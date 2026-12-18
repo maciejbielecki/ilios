@@ -1,0 +1,430 @@
+//! Owner-only files and directories for key material.
+//!
+//! * Unix: files `0600` (set at creation), directories `0700`.
+//! * Windows: a protected DACL (inherited ACEs removed) granting full
+//!   control only to the current user, `SYSTEM` and `BUILTIN\Administrators`.
+//!   Directories get the same ACEs as inheritable (`OI CI`), so files created
+//!   inside later inherit owner-only access.
+//!
+//! [`write_private_file`] writes to a temporary file in the same directory,
+//! restricts it **before** any content is written, flushes it to disk and
+//! atomically renames it over the target.
+
+use std::fs;
+use std::io::{self, Write as _};
+use std::path::{Path, PathBuf};
+
+/// Creates or atomically replaces `path` with `bytes`, readable only by its
+/// owner (see module docs). The parent directory must exist.
+pub fn write_private_file(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    let file_name = path.file_name().ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "path has no file name"))?;
+    let dir = match path.parent() {
+        Some(p) if !p.as_os_str().is_empty() => p.to_path_buf(),
+        _ => PathBuf::from("."),
+    };
+    let mut tmp_name = std::ffi::OsString::from(".");
+    tmp_name.push(file_name);
+    tmp_name.push(format!(".tmp-{}", hex::encode(crate::util::random_array::<8>())));
+    let tmp = dir.join(tmp_name);
+
+    let result = (|| {
+        let mut f = create_new_private(&tmp)?;
+        f.write_all(bytes)?;
+        f.sync_all()?;
+        drop(f);
+        fs::rename(&tmp, path)?;
+        sync_dir(&dir);
+        Ok(())
+    })();
+    if result.is_err() {
+        let _ = fs::remove_file(&tmp);
+    }
+    result
+}
+
+/// Creates `path` (and missing parents) and restricts `path` itself to its
+/// owner (see module docs). If it already exists, its permissions are
+/// tightened. Parents created on the way keep default permissions.
+pub fn create_private_dir(path: &Path) -> io::Result<()> {
+    fs::create_dir_all(path)?;
+    restrict_dir(path)
+}
+
+/// Best-effort check whether `path` is accessible only by its owner
+/// (Unix: no group/other permission bits; Windows: every allow-ACE that
+/// applies to the object names the current user, `SYSTEM`, or
+/// Administrators). Intended for warnings, not as a security boundary.
+pub fn is_private(path: &Path) -> io::Result<bool> {
+    imp::is_private(path)
+}
+
+#[cfg(unix)]
+fn create_new_private(path: &Path) -> io::Result<fs::File> {
+    use std::os::unix::fs::{OpenOptionsExt as _, PermissionsExt as _};
+    let f = fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(path)?;
+    // The umask can only remove bits; make the mode exact regardless.
+    f.set_permissions(fs::Permissions::from_mode(0o600))?;
+    Ok(f)
+}
+
+#[cfg(windows)]
+fn create_new_private(path: &Path) -> io::Result<fs::File> {
+    let f = fs::OpenOptions::new().write(true).create_new(true).open(path)?;
+    imp::set_private_acl(path, false)?;
+    Ok(f)
+}
+
+#[cfg(unix)]
+fn restrict_dir(path: &Path) -> io::Result<()> {
+    use std::os::unix::fs::PermissionsExt as _;
+    fs::set_permissions(path, fs::Permissions::from_mode(0o700))
+}
+
+#[cfg(windows)]
+fn restrict_dir(path: &Path) -> io::Result<()> {
+    imp::set_private_acl(path, true)
+}
+
+#[cfg(unix)]
+fn sync_dir(dir: &Path) {
+    if let Ok(d) = fs::File::open(dir) {
+        let _ = d.sync_all();
+    }
+}
+
+#[cfg(not(unix))]
+fn sync_dir(_dir: &Path) {}
+
+#[cfg(unix)]
+mod imp {
+    use std::io;
+    use std::os::unix::fs::PermissionsExt as _;
+    use std::path::Path;
+
+    pub(super) fn is_private(path: &Path) -> io::Result<bool> {
+        let mode = std::fs::metadata(path)?.permissions().mode();
+        Ok(mode & 0o077 == 0)
+    }
+}
+
+#[cfg(windows)]
+mod imp {
+    //! Thin FFI wrappers around the Win32 security API.
+
+    use std::io;
+    use std::os::windows::ffi::OsStrExt as _;
+    use std::path::Path;
+    use std::ptr::null_mut;
+
+    use windows_sys::Win32::Foundation::{CloseHandle, ERROR_SUCCESS, HANDLE, LocalFree};
+    use windows_sys::Win32::Security::Authorization::{
+        ConvertSecurityDescriptorToStringSecurityDescriptorW, ConvertSidToStringSidW, ConvertStringSecurityDescriptorToSecurityDescriptorW,
+        SDDL_REVISION_1, SE_FILE_OBJECT, SetNamedSecurityInfoW,
+    };
+    use windows_sys::Win32::Security::{
+        ACL, DACL_SECURITY_INFORMATION, GetFileSecurityW, GetSecurityDescriptorDacl, GetTokenInformation,
+        PROTECTED_DACL_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR, TOKEN_QUERY, TOKEN_USER, TokenUser,
+    };
+    use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
+
+    fn wide_path(p: &Path) -> Vec<u16> {
+        p.as_os_str().encode_wide().chain(Some(0)).collect()
+    }
+
+    fn wide_str(s: &str) -> Vec<u16> {
+        s.encode_utf16().chain(Some(0)).collect()
+    }
+
+    /// Memory allocated by the system with `LocalAlloc`.
+    struct LocalMem(*mut core::ffi::c_void);
+    impl Drop for LocalMem {
+        fn drop(&mut self) {
+            if !self.0.is_null() {
+                // SAFETY: the pointer was returned by an API documented to
+                // allocate with LocalAlloc and is freed exactly once.
+                unsafe { LocalFree(self.0) };
+            }
+        }
+    }
+
+    struct Handle(HANDLE);
+    impl Drop for Handle {
+        fn drop(&mut self) {
+            // SAFETY: the handle was opened by OpenProcessToken and is closed once.
+            unsafe { CloseHandle(self.0) };
+        }
+    }
+
+    /// Reads a NUL-terminated UTF-16 string.
+    ///
+    /// # Safety
+    /// `p` must point to a valid NUL-terminated UTF-16 string.
+    unsafe fn from_wide(p: *const u16) -> String {
+        let mut n = 0usize;
+        // SAFETY: guaranteed NUL-terminated by the caller.
+        while unsafe { *p.add(n) } != 0 {
+            n += 1;
+        }
+        // SAFETY: `n` elements were just read successfully.
+        String::from_utf16_lossy(unsafe { std::slice::from_raw_parts(p, n) })
+    }
+
+    /// String SID (`S-1-5-21-…`) of the user the current process runs as.
+    pub(super) fn current_user_sid() -> io::Result<String> {
+        let mut token: HANDLE = null_mut();
+        // SAFETY: GetCurrentProcess returns a pseudo handle; `token` is a valid out pointer.
+        if unsafe { OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token) } == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        let token = Handle(token);
+        let mut len = 0u32;
+        // SAFETY: size query with a null buffer of length 0; `len` is a valid out pointer.
+        unsafe { GetTokenInformation(token.0, TokenUser, null_mut(), 0, &mut len) };
+        if len == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        // u64 storage keeps the buffer suitably aligned for TOKEN_USER.
+        let mut buf = vec![0u64; (len as usize).div_ceil(8)];
+        // SAFETY: `buf` has at least `len` writable bytes.
+        if unsafe { GetTokenInformation(token.0, TokenUser, buf.as_mut_ptr().cast(), len, &mut len) } == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        // SAFETY: the call succeeded, so `buf` starts with an initialized TOKEN_USER.
+        let user = unsafe { &*(buf.as_ptr() as *const TOKEN_USER) };
+        let mut s: *mut u16 = null_mut();
+        // SAFETY: the SID points into `buf`, which is alive; `s` is a valid out pointer.
+        if unsafe { ConvertSidToStringSidW(user.User.Sid, &mut s) } == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        let mem = LocalMem(s.cast());
+        // SAFETY: ConvertSidToStringSidW returns a NUL-terminated string.
+        Ok(unsafe { from_wide(mem.0 as *const u16) })
+    }
+
+    /// Replaces the DACL of `path` with a protected owner-only DACL.
+    pub(super) fn set_private_acl(path: &Path, dir: bool) -> io::Result<()> {
+        let sid = current_user_sid()?;
+        let inh = if dir { "OICI" } else { "" };
+        let sddl = wide_str(&format!("D:P(A;{inh};FA;;;SY)(A;{inh};FA;;;BA)(A;{inh};FA;;;{sid})"));
+        let mut sd: PSECURITY_DESCRIPTOR = null_mut();
+        // SAFETY: `sddl` is NUL-terminated; `sd` is a valid out pointer.
+        if unsafe { ConvertStringSecurityDescriptorToSecurityDescriptorW(sddl.as_ptr(), SDDL_REVISION_1, &mut sd, null_mut()) } == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        let sd = LocalMem(sd);
+        let mut present = 0;
+        let mut defaulted = 0;
+        let mut dacl: *mut ACL = null_mut();
+        // SAFETY: `sd` is a valid security descriptor; out pointers are valid.
+        if unsafe { GetSecurityDescriptorDacl(sd.0, &mut present, &mut dacl, &mut defaulted) } == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        if present == 0 || dacl.is_null() {
+            return Err(io::Error::other("constructed security descriptor has no DACL"));
+        }
+        let wpath = wide_path(path);
+        // SAFETY: `wpath` is NUL-terminated; `dacl` points into `sd`, which is alive.
+        let rc = unsafe {
+            SetNamedSecurityInfoW(
+                wpath.as_ptr(),
+                SE_FILE_OBJECT,
+                DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION,
+                null_mut(),
+                null_mut(),
+                dacl,
+                null_mut(),
+            )
+        };
+        if rc != ERROR_SUCCESS {
+            return Err(io::Error::from_raw_os_error(rc as i32));
+        }
+        Ok(())
+    }
+
+    /// The DACL of `path` in SDDL form (`D:…`).
+    pub(super) fn dacl_sddl(path: &Path) -> io::Result<String> {
+        let wpath = wide_path(path);
+        let mut needed = 0u32;
+        // SAFETY: size query with a null buffer of length 0.
+        unsafe { GetFileSecurityW(wpath.as_ptr(), DACL_SECURITY_INFORMATION, null_mut(), 0, &mut needed) };
+        if needed == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        let mut buf = vec![0u64; (needed as usize).div_ceil(8)];
+        // SAFETY: `buf` has at least `needed` writable bytes.
+        if unsafe { GetFileSecurityW(wpath.as_ptr(), DACL_SECURITY_INFORMATION, buf.as_mut_ptr().cast(), needed, &mut needed) } == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        let mut s: *mut u16 = null_mut();
+        // SAFETY: `buf` holds a valid self-relative security descriptor.
+        if unsafe {
+            ConvertSecurityDescriptorToStringSecurityDescriptorW(
+                buf.as_mut_ptr().cast(),
+                SDDL_REVISION_1,
+                DACL_SECURITY_INFORMATION,
+                &mut s,
+                null_mut(),
+            )
+        } == 0
+        {
+            return Err(io::Error::last_os_error());
+        }
+        let mem = LocalMem(s.cast());
+        // SAFETY: the API returns a NUL-terminated string.
+        Ok(unsafe { from_wide(mem.0 as *const u16) })
+    }
+
+    pub(super) fn is_private(path: &Path) -> io::Result<bool> {
+        Ok(sddl_is_private(&dacl_sddl(path)?, &current_user_sid()?))
+    }
+
+    /// Every allow-ACE that applies to the object itself must name SYSTEM,
+    /// Administrators or `user_sid`. A missing (NULL) DACL is not private.
+    pub(super) fn sddl_is_private(sddl: &str, user_sid: &str) -> bool {
+        let Some(d) = sddl.strip_prefix("D:") else { return false };
+        if d.starts_with("NO_ACCESS_CONTROL") {
+            return false;
+        }
+        let aces = &d[d.find('(').unwrap_or(d.len())..];
+        let builtin_admin_account = user_sid.ends_with("-500");
+        for ace in aces.split(')') {
+            let ace = ace.trim_start_matches('(');
+            if ace.is_empty() {
+                continue;
+            }
+            let parts: Vec<&str> = ace.split(';').collect();
+            if parts.len() < 6 {
+                return false;
+            }
+            let (ty, flags, sid) = (parts[0], parts[1], parts[5]);
+            if flags.contains("IO") {
+                continue; // inherit-only: does not apply to this object
+            }
+            if !matches!(ty, "A" | "OA" | "XA" | "ZA") {
+                continue; // deny / audit / other ACE types do not grant access
+            }
+            let ok = sid == "SY" || sid == "BA" || sid.eq_ignore_ascii_case(user_sid) || (sid == "LA" && builtin_admin_account);
+            if !ok {
+                return false;
+            }
+        }
+        true
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn write_replace_and_check() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("agent.key");
+        write_private_file(&p, b"first").unwrap();
+        assert_eq!(fs::read(&p).unwrap(), b"first");
+        assert!(is_private(&p).unwrap());
+        write_private_file(&p, b"second").unwrap();
+        assert_eq!(fs::read(&p).unwrap(), b"second");
+        assert!(is_private(&p).unwrap());
+        // No temp files left behind.
+        let names: Vec<_> = fs::read_dir(dir.path()).unwrap().map(|e| e.unwrap().file_name()).collect();
+        assert_eq!(names.len(), 1, "{names:?}");
+        // A file written normally is not private.
+        let q = dir.path().join("public.txt");
+        fs::write(&q, b"x").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            fs::set_permissions(&q, fs::Permissions::from_mode(0o644)).unwrap();
+        }
+        #[cfg(windows)]
+        {
+            // %TEMP% already inherits an owner-only ACL; add Everyone:(R).
+            let st = std::process::Command::new("icacls").arg(&q).args(["/grant", "*S-1-1-0:(R)"]).output().unwrap();
+            assert!(st.status.success());
+        }
+        assert!(!is_private(&q).unwrap());
+        // Re-writing it privately removes the extra access.
+        write_private_file(&q, b"y").unwrap();
+        assert!(is_private(&q).unwrap());
+        // Errors.
+        assert!(write_private_file(&dir.path().join("missing/x"), b"x").is_err());
+        assert!(is_private(&dir.path().join("nope")).is_err());
+    }
+
+    #[test]
+    fn private_dir() {
+        let dir = tempfile::tempdir().unwrap();
+        let d = dir.path().join("state").join("pki");
+        create_private_dir(&d).unwrap();
+        assert!(d.is_dir());
+        assert!(is_private(&d).unwrap());
+        create_private_dir(&d).unwrap(); // idempotent
+        write_private_file(&d.join("agent.key"), b"k").unwrap();
+        assert!(is_private(&d.join("agent.key")).unwrap());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn unix_modes() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("k");
+        fs::write(&p, b"old").unwrap();
+        fs::set_permissions(&p, fs::Permissions::from_mode(0o666)).unwrap();
+        write_private_file(&p, b"new").unwrap();
+        assert_eq!(fs::metadata(&p).unwrap().permissions().mode() & 0o777, 0o600);
+        let d = dir.path().join("d");
+        create_private_dir(&d).unwrap();
+        assert_eq!(fs::metadata(&d).unwrap().permissions().mode() & 0o777, 0o700);
+        fs::set_permissions(&d, fs::Permissions::from_mode(0o755)).unwrap();
+        assert!(!is_private(&d).unwrap());
+        create_private_dir(&d).unwrap();
+        assert_eq!(fs::metadata(&d).unwrap().permissions().mode() & 0o777, 0o700);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_acl_verified_with_icacls() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("agent.key");
+        write_private_file(&p, b"secret").unwrap();
+        let sid = imp::current_user_sid().unwrap();
+        let sddl = imp::dacl_sddl(&p).unwrap();
+        assert!(sddl.starts_with("D:P"), "{sddl}");
+        assert!(sddl.contains(&sid), "{sddl}");
+        // icacls output (names are localized; flags are not):
+        // exactly three full-control entries, none inherited.
+        let out = std::process::Command::new("icacls").arg(&p).output().unwrap();
+        let text = String::from_utf8_lossy(&out.stdout);
+        assert!(out.status.success(), "{text}");
+        assert_eq!(text.matches(":(F)").count(), 3, "{text}");
+        assert!(!text.contains("(I)"), "{text}");
+
+        // Directory: inheritable entries, and children inherit owner-only access.
+        let d = dir.path().join("state");
+        create_private_dir(&d).unwrap();
+        let out = std::process::Command::new("icacls").arg(&d).output().unwrap();
+        let text = String::from_utf8_lossy(&out.stdout);
+        assert_eq!(text.matches(":(OI)(CI)(F)").count(), 3, "{text}");
+        let child = d.join("plain.txt");
+        fs::write(&child, b"x").unwrap();
+        assert!(is_private(&child).unwrap());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_sddl_parser() {
+        let me = "S-1-5-21-1-2-3-1001";
+        assert!(imp::sddl_is_private(&format!("D:P(A;;FA;;;SY)(A;;FA;;;BA)(A;;FA;;;{me})"), me));
+        assert!(imp::sddl_is_private(&format!("D:AI(A;ID;FA;;;SY)(A;ID;FA;;;{me})"), me));
+        assert!(imp::sddl_is_private("D:P", me));
+        assert!(imp::sddl_is_private("D:P(D;;FA;;;WD)(A;OICIIO;FA;;;BU)(A;;FA;;;SY)", me));
+        assert!(!imp::sddl_is_private("D:P(A;;FA;;;SY)(A;;FR;;;BU)", me));
+        assert!(!imp::sddl_is_private("D:(A;;FA;;;WD)", me));
+        assert!(!imp::sddl_is_private("D:(A;;0x1200a9;;;AU)", me));
+        assert!(!imp::sddl_is_private("D:NO_ACCESS_CONTROL", me));
+        assert!(!imp::sddl_is_private("", me));
+        assert!(!imp::sddl_is_private("D:P(A;;FA;;;S-1-5-21-9-9-9-1002)", me));
+    }
+}

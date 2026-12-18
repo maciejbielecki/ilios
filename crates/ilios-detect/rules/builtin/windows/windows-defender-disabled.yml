@@ -1,0 +1,49 @@
+id: windows-defender-disabled
+name: Microsoft Defender protection disabled
+description: >-
+  Microsoft Defender real-time or other protection was turned off (Defender
+  events 5001/5010/5012, protection_tamper settings), or a command disabled
+  it (Set-MpPreference -Disable..., sc stop WinDefend).
+severity: high
+category: defense_evasion
+os: windows
+mitre: [T1562.001]
+tags: [defender, tamper]
+confidence: 0.8
+title: "Microsoft Defender protection disabled on {{host}}"
+summary: "{{message}} {{process.cmdline}}"
+potential_impact: >-
+  Malware can run undetected; disabling the antivirus is usually immediately
+  followed by payload execution.
+recommended_response: >-
+  Re-enable protection (Set-MpPreference -DisableRealtimeMonitoring $false),
+  enable Tamper Protection, run a full scan, and investigate the process and
+  account that disabled it.
+false_positives:
+  - Installation of a third-party antivirus that takes over from Defender.
+  - Administrators troubleshooting performance problems.
+detect:
+  match:
+    any:
+      - category: malware
+        action: protection_disabled
+      - category: configuration
+        tags: protection_tamper
+      - category: process
+        action: process_start
+        any:
+          - process.cmdline|regex: 'set-mppreference\b.*-disable(realtimemonitoring|behaviormonitoring|ioavprotection|scriptscanning|blockatfirstseen|intrusionpreventionsystem)\s+(\$true|1)'
+          - process.cmdline|regex: '\b(sc|sc\.exe)\s+(stop|config|delete)\s+windefend\b'
+          - process.cmdline|regex: 'reg(\.exe)?\s+add\s+.*\\windows defender.*disableantispyware.*\s/d\s+1'
+tests:
+  - name: defender event and powershell
+    expect: 2
+    events:
+      - {category: malware, action: protection_disabled, message: "Microsoft Defender real-time protection was disabled"}
+      - {category: process, action: process_start, process: {name: powershell.exe, cmdline: "powershell Set-MpPreference -DisableRealtimeMonitoring $true"}}
+  - name: enabling or querying
+    expect: 0
+    events:
+      - {category: process, action: process_start, process: {name: powershell.exe, cmdline: "powershell Set-MpPreference -DisableRealtimeMonitoring $false"}}
+      - {category: process, action: process_start, process: {name: powershell.exe, cmdline: "powershell Get-MpPreference"}}
+      - {category: malware, action: malware_detected}

@@ -1,0 +1,44 @@
+id: audit-policy-changed
+name: Audit policy changed
+description: >-
+  The system audit policy was modified (Windows event 4719, auditpol; Linux
+  auditctl rule changes or audit being disabled). Attackers reduce auditing
+  before acting so that their actions are not recorded.
+severity: medium
+category: defense_evasion
+mitre: [T1562.002]
+tags: [logging, audit]
+confidence: 0.6
+title: "Audit policy changed on {{host}}"
+summary: "{{message}} {{process.cmdline}}"
+potential_impact: >-
+  Reduced audit coverage hides later malicious activity.
+recommended_response: >-
+  Compare the current audit policy with the baseline (auditpol /get
+  /category:* or auditctl -l), restore it, and identify who changed it.
+false_positives:
+  - Group Policy refreshes and planned hardening changes.
+  - Configuration management applying audit rules on Linux.
+detect:
+  match:
+    any:
+      - category: configuration
+        action: audit_policy_change
+      - category: process
+        action: process_start
+        any:
+          - process.cmdline|regex: '\bauditpol(\.exe)?["'']?\s+/(set|clear|remove)\b.*(/success:disable|/failure:disable|/clear|/remove)'
+          - process.cmdline|regex: '\bauditctl\b\s+(-D\b|-e\s*0\b)'
+          - process.cmdline|regex: '\b(systemctl|service)\s+(stop|disable|mask)\s+auditd\b'
+tests:
+  - name: event and commands
+    expect: 3
+    events:
+      - {os: windows, category: configuration, action: audit_policy_change, message: "System audit policy was changed"}
+      - {os: windows, category: process, action: process_start, process: {name: auditpol.exe, cmdline: 'auditpol.exe /set /category:"Logon/Logoff" /success:disable /failure:disable'}}
+      - {category: process, action: process_start, process: {name: auditctl, cmdline: "auditctl -e 0"}}
+  - name: read-only queries
+    expect: 0
+    events:
+      - {os: windows, category: process, action: process_start, process: {name: auditpol.exe, cmdline: "auditpol.exe /get /category:*"}}
+      - {category: process, action: process_start, process: {name: auditctl, cmdline: "auditctl -l"}}

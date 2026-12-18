@@ -1,0 +1,47 @@
+{
+  "items": [
+    {
+      "actor_id": null,
+      "actor_name": "pipeline",
+      "actor_type": "system",
+      "data": { "detection_id": "dfa26c26-7120-48d9-bb93-682599efc061", "rule_id": "windows-powershell-encoded", "severity": "medium", "source": "rule" },
+      "id": 1,
+      "kind": "created",
+      "summary": "Incident opened by rule windows-powershell-encoded",
+      "ts": "2026-12-17T19:08:01.893917Z"
+    },
+    {
+      "actor_id": "01a2853b-f0b0-70ac-82d4-31d3d389a891",
+      "actor_name": "admin",
+      "actor_type": "user",
+      "data": { "text": "fi-a comment" },
+      "id": 16,
+      "kind": "comment",
+      "summary": "fi-a comment",
+      "ts": "2026-12-17T19:18:50.000000Z"
+    },
+    {
+      "actor_id": "01a2853b-f0b0-70ac-82d4-31d3d389a891",
+      "actor_name": "admin",
+      "actor_type": "user",
+      "data": { "decision": "benign", "note": "fi-a test" },
+      "id": 17,
+      "kind": "decision",
+      "summary": "Decision: benign",
+      "ts": "2026-12-17T19:18:52.000000Z"
+    },
+    {
+      "actor_id": "01a2853b-f0b0-70ac-82d4-31d3d389a891",
+      "actor_name": "admin",
+      "actor_type": "user",
+      "data": { "detections_moved": 0, "events_linked": 0, "from_id": "01a28571-12f0-7655-a961-e0f89e1b7cb8", "from_ref": "INC-000002" },
+      "id": 47,
+      "kind": "merged",
+      "summary": "INC-000002 merged into this incident",
+      "ts": "2026-12-17T19:19:07.582717Z"
+    }
+  ],
+  "limit": 1000,
+  "offset": 0,
+  "total": 4
+}

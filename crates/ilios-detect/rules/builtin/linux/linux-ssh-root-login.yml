@@ -1,0 +1,42 @@
+id: linux-ssh-root-login
+name: Direct SSH login as root
+description: >-
+  A remote SSH session was opened directly as root. Direct root logins defeat
+  per-user accountability and are disabled by hardening baselines
+  (PermitRootLogin no).
+severity: medium
+category: initial_access
+os: linux
+mitre: [T1078.003, T1021.004]
+tags: [ssh, root]
+confidence: 0.6
+title: "Root logged in over SSH to {{host}} from {{auth.src_ip}}"
+summary: "Successful SSH login as root on {{host}} from {{auth.src_ip}} using {{auth.method}}."
+potential_impact: >-
+  Full control of the host by whoever holds root credentials or keys; no
+  audit trail of which person used the account.
+recommended_response: >-
+  Confirm the login with the administrators. Set PermitRootLogin to "no" (or
+  "prohibit-password" with tightly controlled keys) and use personal accounts
+  with sudo.
+false_positives:
+  - Automation (configuration management, backups) that logs in as root by design.
+detect:
+  match:
+    category: authentication
+    action: login_success
+    auth.user|cs: root
+    auth.service: sshd
+    not:
+      auth.src_ip|cidr: [127.0.0.0/8, "::1/128"]
+tests:
+  - name: root from remote address
+    expect: 1
+    events:
+      - {category: authentication, action: login_success, auth: {user: root, service: sshd, method: publickey, src_ip: 192.0.2.44}}
+  - name: normal user, or root from localhost
+    expect: 0
+    events:
+      - {category: authentication, action: login_success, auth: {user: alice, service: sshd, src_ip: 192.0.2.44}}
+      - {category: authentication, action: login_success, auth: {user: root, service: sshd, src_ip: 127.0.0.1}}
+      - {category: authentication, action: login_success, auth: {user: root, service: login}}

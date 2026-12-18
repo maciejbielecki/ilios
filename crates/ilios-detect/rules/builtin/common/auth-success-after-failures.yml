@@ -1,0 +1,62 @@
+id: auth-success-after-failures
+name: Successful login after repeated failures
+description: >-
+  At least five failed logins followed by a successful login for the same
+  account from the same source address within 15 minutes. Indicates that a
+  brute-force or guessing attempt may have succeeded.
+severity: high
+category: credential_access
+mitre: [T1110, T1078]
+tags: [bruteforce, authentication]
+confidence: 0.7
+title: "Login for {{auth.user}} from {{auth.src_ip}} succeeded after repeated failures"
+summary: >-
+  {{count}} authentication events for {{auth.user}} from {{auth.src_ip}} on
+  {{host}} ended with a successful login (first {{first_ts}}, success
+  {{last_ts}}).
+potential_impact: >-
+  The account may now be controlled by an attacker who guessed the password.
+recommended_response: >-
+  Contact the account owner to confirm the login. If unconfirmed, disable the
+  account or reset its password, terminate its sessions, and review what was
+  done in the session (process, file and network activity on the host).
+false_positives:
+  - A user who mistyped the password several times before succeeding.
+detect:
+  sequence:
+    window: 15m
+    by: [auth.user, auth.src_ip]
+    steps:
+      - name: failures
+        where: {category: authentication, action: login_failed}
+        count: 5
+      - name: success
+        where: {category: authentication, action: login_success}
+tests:
+  - name: six failures then success
+    expect: 1
+    events:
+      - category: authentication
+        action: login_failed
+        auth: {user: alice, service: sshd, src_ip: 203.0.113.9}
+        repeat: 6
+      - category: authentication
+        action: login_success
+        auth: {user: alice, service: sshd, src_ip: 203.0.113.9}
+  - name: few failures, or success from elsewhere
+    expect: 0
+    events:
+      - category: authentication
+        action: login_failed
+        auth: {user: bob, service: sshd, src_ip: 203.0.113.9}
+        repeat: 3
+      - category: authentication
+        action: login_success
+        auth: {user: bob, service: sshd, src_ip: 203.0.113.9}
+      - category: authentication
+        action: login_failed
+        auth: {user: carol, service: sshd, src_ip: 203.0.113.9}
+        repeat: 6
+      - category: authentication
+        action: login_success
+        auth: {user: carol, service: sshd, src_ip: 192.0.2.10}

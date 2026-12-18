@@ -1,0 +1,167 @@
+# Backup and restore
+
+## What must be backed up
+
+| Item | Where | Why |
+|---|---|---|
+| PostgreSQL database | `[database] url` | all events, incidents, rules, users, audit log, configuration, encrypted secrets |
+| Server data directory | `server.data_dir` (`/var/lib/ilios`, `%ProgramData%\ILIOS\server\data`, Docker volume `server-data`) | `master.key`, `tls/`, `updates/` (signed agent builds), `plugins/` |
+| Configuration | `server.toml`, Linux `/etc/ilios/server.env` | database URL, hostnames, ports |
+| `ILIOS_MASTER_KEY` | wherever you keep it, if you use the variable instead of `master.key` | same as `master.key` |
+
+**The database and the data directory belong together.** The master key
+decrypts every secret in the database (agent CA private key, update-signing
+key, MFA secrets, LLM provider keys, notification channel credentials). A
+database restored without its master key cannot be used: the server refuses
+to start ("secret could not be decrypted (wrong master key…)", observed in
+the DEVOPS restore test). Losing the CA key means every agent must be
+re-enrolled.
+
+A backup archive therefore contains **key material**. Store it like a private
+key: encrypted, access-restricted, off the host.
+
+Agents need no backup for the server's sake. An agent's state directory holds
+its identity and undelivered events; if it is lost, re-enroll the agent.
+
+## Scripts
+
+Verification state (from [../status/devops.md](../status/devops.md)):
+
+| Script | State |
+|---|---|
+| `scripts/ops/backup.sh`, `restore.sh` (Linux) | verified (WSL2): backup with the server running; restore into an empty database and empty data directory; same CA fingerprint afterwards, admin login works, a new agent enrolls, the stored update key produces a byte-identical signature; restore into a non-empty database refused |
+| `scripts/ops/backup.ps1`, `restore.ps1` (Windows) | verified (2026-12-18) unelevated, with the server as a plain process and `pg_dump`/`pg_restore` via `-PgWslDistro`: backup while running; restore into an empty database refused when non-empty, succeeded when empty; same CA fingerprint, identical update signature. Not tested with the Windows service (needs Administrator) |
+
+Both produce and accept the same archive format, so a backup taken on one OS
+can be restored on the other.
+
+### Archive format
+
+`ilios-backup-<host>-<UTC timestamp>.tar.gz` (mode 0600 on Linux; on Windows
+an ACL for SYSTEM, Administrators and the current user) containing:
+
+```
+manifest.json          format "ilios-backup/1"
+SHA256SUMS
+database.dump          pg_dump custom format
+config/server.toml     [config/server.env]
+data/...               copy of the data directory
+```
+
+## Backup
+
+### Linux
+
+```sh
+sudo /path/to/release/ops/backup.sh --out /var/backups/ilios
+```
+
+Options: `--config` (default `/etc/ilios/server.toml`), `--out DIR`,
+`--db-url URL`, `--data-dir DIR`, `--pg-dump "CMD"` (a different client,
+e.g. `/usr/lib/postgresql/18/bin/pg_dump`, or a container command such as
+`docker exec -i ilios-db-1 pg_dump`; the URL is then resolved inside it).
+The database URL is taken from `--db-url`, `$ILIOS_DATABASE__URL`,
+`/etc/ilios/server.env`, then `[database] url`; the data directory from
+`--data-dir`, `$ILIOS_SERVER__DATA_DIR`, `[server] data_dir`, then
+`/var/lib/ilios`.
+
+The dump is always a consistent snapshot. The data directory changes rarely
+(certificate renewal, update uploads, plugin installs); for a fully
+consistent pair stop the server first (`systemctl stop ilios-server`).
+
+### Windows
+
+```powershell
+pwsh ops\backup.ps1 -OutDir D:\backups
+pwsh ops\backup.ps1 -OutDir D:\backups -PgWslDistro Ubuntu
+```
+
+Parameters: `-Config` (default `%ProgramData%\ILIOS\server\server.toml`),
+`-OutDir`, `-DbUrl`, `-DataDir`, `-ServerExe`, and for `pg_dump` (usually not
+installed on a Windows server host; it is searched on `PATH` and in
+`%ProgramFiles%\PostgreSQL\<ver>\bin`): `-PgBin <dir>`, `-PgWslDistro
+<distro>` or `-PgDocker <container>`. The client must be at least as new as
+the PostgreSQL server. Run elevated: the data directory is readable only by
+SYSTEM and Administrators. For a consistent pair stop the service first
+(`Stop-Service ilios-server`).
+
+### Docker Compose (not verified)
+
+The Linux script can dump through the database container and read the data
+volume from the host; for example (container and volume names follow the
+Compose project name `ilios`):
+
+```sh
+docker compose -f deploy/docker/docker-compose.yml stop server
+sudo scripts/ops/backup.sh --pg-dump "docker exec -i ilios-db-1 pg_dump" \
+     --db-url "postgres://ilios:<POSTGRES_PASSWORD>@127.0.0.1:5432/ilios" \
+     --data-dir "$(docker volume inspect -f '{{ .Mountpoint }}' ilios_server-data)" \
+     --out /var/backups/ilios
+docker compose -f deploy/docker/docker-compose.yml start server
+```
+
+This combination has not been run; check the archive (`tar tzf`) after the
+first use.
+
+## Restore
+
+Preconditions (checked by both scripts):
+
+* the server is stopped;
+* the target database exists and is **empty** (no tables in schema
+  `public`) — create it first, e.g. `sudo -u postgres createdb -O ilios ilios`;
+* the target data directory is empty or does not exist.
+
+Steps: verify `SHA256SUMS` → `pg_restore --no-owner --single-transaction`
+into the target database → copy `data/` into the data directory with
+owner-only permissions → optionally restore `config/server.toml`. Then start
+the server: it runs pending migrations and must decrypt its CA and update keys
+with the restored master key, or it refuses to start.
+
+### Linux
+
+```sh
+sudo systemctl stop ilios-server
+sudo -u postgres createdb -O ilios ilios                     # empty target database
+sudo ops/restore.sh /var/backups/ilios/ilios-backup-<host>-<ts>.tar.gz [--restore-config]
+sudo systemctl start ilios-server
+curl -sk https://127.0.0.1:8443/api/v1/health/ready
+```
+
+Options: `--config`, `--db-url URL`, `--data-dir DIR`, `--owner USER`
+(default `ilios`; files 0600, directories 0700), `--pg-restore "CMD"`,
+`--psql "CMD"`, `--restore-config` (the existing file is kept as
+`server.toml.pre-restore`), `--database-only` (used by the upgrade
+rollback).
+
+### Windows
+
+```powershell
+Stop-Service ilios-server
+pwsh ops\restore.ps1 D:\backups\ilios-backup-<host>-<ts>.tar.gz -PgWslDistro Ubuntu [-RestoreConfig]
+Start-Service ilios-server
+curl.exe -sk https://127.0.0.1:8443/api/v1/health/ready
+```
+
+Parameters: `-Archive` (positional), `-Config`, `-DbUrl`, `-DataDir`,
+`-DataDirAccount` (additional accounts for the data directory ACL when the
+server does not run as LocalSystem), `-RestoreConfig`, `-DatabaseOnly`,
+`-PgBin`, `-PgWslDistro`, `-PgDocker`.
+
+### After a restore
+
+* The start-up log line `agent gRPC listening on … (TLS, agent CA <fingerprint>)`
+  must show the same fingerprint as before. If it does, enrolled agents
+  reconnect without re-enrollment and deliver what they buffered meanwhile.
+* Run `GET /api/v1/audit/verify`.
+* Data created after the backup is lost, including agents enrolled after it
+  (re-enroll them) and agent certificates renewed after it (those agents
+  present a certificate whose serial the restored database does not know;
+  re-enroll them with `ilios-agent enroll --force`). The second case follows
+  from the server's serial check and has not been tested.
+
+## Schedules
+
+Neither script schedules itself. Use a systemd timer or cron (Linux) or a
+Task Scheduler task (Windows), and copy the archives off the host. Test a
+restore into a scratch database regularly.

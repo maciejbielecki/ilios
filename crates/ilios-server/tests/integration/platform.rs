@@ -1,0 +1,339 @@
+//! Audit chain, WebSocket hub, rate limiting, HTTPS + security headers,
+//! UI hosting, health, secrets at rest.
+
+use std::time::Duration;
+
+use futures::StreamExt;
+use ilios_server::bus::DomainEvent;
+use reqwest::StatusCode;
+use serde_json::{Value, json};
+use tokio_tungstenite::tungstenite::Message;
+use tokio_tungstenite::tungstenite::client::IntoClientRequest;
+use uuid::Uuid;
+
+use crate::common::{ADMIN_PASS, ADMIN_USER, Client};
+use crate::server;
+
+#[tokio::test]
+async fn health_setup_and_pki_endpoints() {
+    let Some(srv) = server!() else { return };
+    let c = srv.client();
+    let (s, h) = c.get("/health").await;
+    assert_eq!((s, h["status"].clone()), (StatusCode::OK, json!("ok")));
+    assert_eq!(c.get("/health/ready").await.0, StatusCode::OK);
+    let (s, ca) = c.get("/pki/ca").await;
+    assert_eq!(s, StatusCode::OK);
+    assert!(ca["ca_pem"].as_str().unwrap().contains("BEGIN CERTIFICATE"));
+    assert_eq!(ca["fingerprint_sha256"], json!(srv.state.pki.ca_fingerprint()));
+    // private keys are stored encrypted
+    let rows: Vec<Vec<u8>> = sqlx::query_scalar("SELECT private_enc FROM pki_authorities").fetch_all(&srv.state.db).await.unwrap();
+    assert_eq!(rows.len(), 2);
+    for r in rows {
+        assert!(!String::from_utf8_lossy(&r).contains("PRIVATE KEY"));
+    }
+    let key_file = std::fs::read(srv.state.config.server.data_dir.join("tls").join("server.key.enc")).unwrap();
+    assert!(!String::from_utf8_lossy(&key_file).contains("PRIVATE KEY"));
+    srv.stop().await;
+}
+
+#[tokio::test]
+async fn audit_chain_verifies_and_detects_tampering() {
+    let Some(srv) = server!() else { return };
+    let admin = srv.admin().await;
+    for n in ["a", "b", "c"] {
+        admin.post("/systems", json!({ "name": n })).await;
+    }
+    // failed validation of a state-changing call is audited by the middleware
+    admin.post("/systems", json!({ "name": "" })).await;
+    let (s, v) = admin.get("/audit/verify").await;
+    assert_eq!(s, StatusCode::OK);
+    assert_eq!(v["ok"], json!(true), "{v}");
+    let n = v["entries"].as_i64().unwrap();
+    assert!(n >= 6, "{v}");
+    let (_, list) = admin.get("/audit?action=system&limit=2").await;
+    assert_eq!(list["items"].as_array().unwrap().len(), 2);
+    assert_eq!(list["total"], json!(3), "{list}");
+    let (_, fails) = admin.get("/audit?outcome=failure").await;
+    assert!(fails["items"].as_array().unwrap().iter().any(|i| i["action"].as_str().unwrap().starts_with("http.post")), "{fails}");
+
+    let victim: i64 = sqlx::query_scalar("SELECT id FROM audit_log WHERE action = 'system.create' ORDER BY id LIMIT 1 OFFSET 1")
+        .fetch_one(&srv.state.db)
+        .await
+        .unwrap();
+    sqlx::query("UPDATE audit_log SET details = '{\"name\":\"forged\"}' WHERE id = $1").bind(victim).execute(&srv.state.db).await.unwrap();
+    let (_, v) = admin.get("/audit/verify").await;
+    assert_eq!((v["ok"].clone(), v["first_broken_id"].clone()), (json!(false), json!(victim)), "{v}");
+
+    // deleting an entry in the middle is detected as well
+    let Some(srv2) = server!() else { return };
+    let a2 = srv2.admin().await;
+    for n in ["x", "y"] {
+        a2.post("/systems", json!({ "name": n })).await;
+    }
+    let mid: i64 = sqlx::query_scalar("SELECT id FROM audit_log ORDER BY id LIMIT 1 OFFSET 1").fetch_one(&srv2.state.db).await.unwrap();
+    sqlx::query("DELETE FROM audit_log WHERE id = $1").bind(mid).execute(&srv2.state.db).await.unwrap();
+    assert_eq!(a2.get("/audit/verify").await.1["ok"], json!(false));
+    srv2.stop().await;
+    srv.stop().await;
+}
+
+async fn next_frame<S>(ws: &mut S) -> Value
+where
+    S: futures::Stream<Item = Result<Message, tokio_tungstenite::tungstenite::Error>> + Unpin,
+{
+    loop {
+        let m = tokio::time::timeout(Duration::from_secs(10), ws.next()).await.expect("frame in time").expect("open").expect("ok");
+        if let Message::Text(t) = m {
+            let v: Value = serde_json::from_str(&t).unwrap();
+            if v["type"] != "ping" {
+                return v;
+            }
+        }
+    }
+}
+
+#[tokio::test]
+async fn websocket_ticket_cookie_and_permission_filter() {
+    let Some(srv) = server!() else { return };
+    let admin = srv.admin().await;
+    let ws_base = format!("ws://{}/api/v1/ws", srv.http);
+
+    // without credentials
+    assert!(tokio_tungstenite::connect_async(ws_base.as_str()).await.is_err());
+
+    // ticket for a token restricted to agents:read
+    let (_, t) = admin.post("/auth/tokens", json!({ "name": "ws", "scopes": ["agents:read"] })).await;
+    let tc = Client::new(&srv.base);
+    tc.set_bearer(Some(t["token"].as_str().unwrap().to_string()));
+    let (s, tk) = tc.post("/auth/ws-ticket", json!({})).await;
+    assert_eq!(s, StatusCode::OK, "{tk}");
+    let ticket = tk["ticket"].as_str().unwrap().to_string();
+    let (mut ws, _) = tokio_tungstenite::connect_async(format!("{ws_base}?ticket={ticket}")).await.expect("ticket accepted");
+    assert_eq!(next_frame(&mut ws).await["type"], "hello");
+    // tickets are single-use
+    assert!(tokio_tungstenite::connect_async(format!("{ws_base}?ticket={ticket}")).await.is_err());
+
+    let agent = Uuid::now_v7();
+    srv.state.bus.publish(DomainEvent::EventsIngested {
+        system_id: Uuid::now_v7(),
+        agent_id: agent,
+        count: 3,
+        max_severity: ilios_core::Severity::Low,
+    });
+    srv.state.bus.publish(DomainEvent::AgentUpdated { agent_id: agent });
+    let f = next_frame(&mut ws).await;
+    assert_eq!(f["type"], "agent_updated", "events_ingested must be filtered (no events:read): {f}");
+    assert_eq!(f["data"]["agent_id"], json!(agent.to_string()));
+    assert!(f["ts"].is_string());
+    ws.close(None).await.ok();
+
+    // cookie authentication, same origin
+    let mut req = ws_base.as_str().into_client_request().unwrap();
+    req.headers_mut().insert("cookie", format!("ilios_session={}", admin.cookie().unwrap()).parse().unwrap());
+    req.headers_mut().insert("origin", format!("http://{}", srv.http).parse().unwrap());
+    let (mut ws2, _) = tokio_tungstenite::connect_async(req).await.expect("cookie accepted");
+    assert_eq!(next_frame(&mut ws2).await["type"], "hello");
+    srv.state.bus.publish(DomainEvent::EventsIngested {
+        system_id: Uuid::now_v7(),
+        agent_id: agent,
+        count: 1,
+        max_severity: ilios_core::Severity::Info,
+    });
+    let f = next_frame(&mut ws2).await;
+    assert_eq!((f["type"].clone(), f["data"]["count"].clone()), (json!("events_ingested"), json!(1)), "{f}");
+
+    // cross-origin cookie upgrade is refused
+    let mut bad = ws_base.as_str().into_client_request().unwrap();
+    bad.headers_mut().insert("cookie", format!("ilios_session={}", admin.cookie().unwrap()).parse().unwrap());
+    bad.headers_mut().insert("origin", "https://evil.example".parse().unwrap());
+    assert!(tokio_tungstenite::connect_async(bad).await.is_err());
+    srv.stop().await;
+}
+
+#[tokio::test]
+async fn rate_limits() {
+    let Some(srv) = server!(|c| {
+        c.security.auth_rate_limit_per_minute = 3;
+        c.security.rate_limit_per_minute = 1000;
+    }) else {
+        return;
+    };
+    let c = srv.client();
+    let mut limited = None;
+    for _ in 0..6 {
+        let (s, b, h) =
+            c.send(c.request(reqwest::Method::POST, "/auth/login").json(&json!({ "username": "x", "password": "yyyyyyyyyy" }))).await;
+        if s == StatusCode::TOO_MANY_REQUESTS {
+            limited = Some((b, h));
+            break;
+        }
+    }
+    let (b, h) = limited.expect("login is rate limited");
+    assert_eq!(b["error"]["code"], "rate_limited");
+    assert!(h.get("retry-after").is_some());
+    // the general API limit is separate
+    assert_eq!(c.get("/health").await.0, StatusCode::OK);
+
+    let Some(srv2) = server!(|c| c.security.rate_limit_per_minute = 5) else { return };
+    let c2 = srv2.client();
+    let mut codes = Vec::new();
+    for _ in 0..10 {
+        codes.push(c2.get("/health").await.0);
+    }
+    assert!(codes.contains(&StatusCode::TOO_MANY_REQUESTS), "{codes:?}");
+    srv2.stop().await;
+    srv.stop().await;
+}
+
+#[tokio::test]
+async fn https_internal_tls_and_security_headers() {
+    let Some(srv) = server!(|c| c.http.tls = ilios_server::config::HttpTls::Internal) else { return };
+    assert!(srv.tls);
+    let http = reqwest::Client::builder()
+        .add_root_certificate(reqwest::Certificate::from_pem(srv.grpc_ca_pem().as_bytes()).unwrap())
+        .resolve("localhost", srv.http)
+        .build()
+        .unwrap();
+    let base = format!("https://localhost:{}/api/v1", srv.http.port());
+    let c = Client::with_http(&base, http);
+    let (s, _, h) = c.send(c.request(reqwest::Method::GET, "/health")).await;
+    assert_eq!(s, StatusCode::OK);
+    assert!(h.get("strict-transport-security").is_some());
+    assert_eq!(h.get("x-content-type-options").unwrap(), "nosniff");
+    assert_eq!(h.get("x-frame-options").unwrap(), "DENY");
+    assert!(h.get("content-security-policy").unwrap().to_str().unwrap().contains("frame-ancestors 'none'"));
+    assert_eq!(h.get("referrer-policy").unwrap(), "no-referrer");
+    assert_eq!(h.get("cache-control").unwrap(), "no-store");
+    assert!(h.get("access-control-allow-origin").is_none(), "no CORS");
+    let (s, _) = c.post("/setup", json!({ "username": ADMIN_USER, "password": ADMIN_PASS })).await;
+    assert_eq!(s, StatusCode::CREATED);
+    let (_, _, h) =
+        c.send(c.request(reqwest::Method::POST, "/auth/login").json(&json!({ "username": ADMIN_USER, "password": ADMIN_PASS }))).await;
+    assert!(h.get("set-cookie").unwrap().to_str().unwrap().contains("Secure"));
+    // plain HTTP to the TLS port fails
+    assert!(reqwest::get(format!("http://{}/api/v1/health", srv.http)).await.is_err());
+    // body limit
+    let big = "x".repeat(3 * 1024 * 1024);
+    let (s, _) = c.post("/systems", json!({ "name": big })).await;
+    assert_eq!(s, StatusCode::PAYLOAD_TOO_LARGE);
+    srv.stop().await;
+}
+
+#[tokio::test]
+async fn ui_hosting_and_spa_fallback() {
+    // no UI directory → placeholder page, API still works
+    let Some(srv) = server!() else { return };
+    let root = format!("http://{}", srv.http);
+    let r = reqwest::get(format!("{root}/")).await.unwrap();
+    assert_eq!(r.status(), StatusCode::OK);
+    assert!(r.text().await.unwrap().contains("UI not built"));
+    assert_eq!(reqwest::get(format!("{root}/api/v1/health")).await.unwrap().status(), StatusCode::OK);
+    srv.stop().await;
+
+    let ui = tempfile::tempdir().unwrap();
+    std::fs::write(ui.path().join("index.html"), "<!doctype html><title>ILIOS UI</title>").unwrap();
+    std::fs::create_dir_all(ui.path().join("assets")).unwrap();
+    std::fs::write(ui.path().join("assets").join("app-123.js"), "console.log(1)").unwrap();
+    let dir = ui.path().to_string_lossy().into_owned();
+    let Some(srv) = server!(move |c| c.http.static_dir = dir) else { return };
+    let root = format!("http://{}", srv.http);
+    let r = reqwest::get(format!("{root}/incidents/42")).await.unwrap();
+    assert_eq!(r.status(), StatusCode::OK);
+    assert_eq!(r.headers().get("cache-control").unwrap(), "no-cache");
+    assert!(r.text().await.unwrap().contains("ILIOS UI"), "SPA history fallback");
+    let r = reqwest::get(format!("{root}/assets/app-123.js")).await.unwrap();
+    assert_eq!(r.status(), StatusCode::OK);
+    assert!(r.headers().get("cache-control").unwrap().to_str().unwrap().contains("immutable"));
+    assert_eq!(reqwest::get(format!("{root}/assets/missing.js")).await.unwrap().status(), StatusCode::NOT_FOUND);
+    // /api/* never falls back to the SPA
+    let r = reqwest::get(format!("{root}/api/v1/does-not-exist")).await.unwrap();
+    assert_eq!(r.status(), StatusCode::NOT_FOUND);
+    assert!(r.text().await.unwrap().is_empty());
+    assert_eq!(reqwest::get(format!("{root}/api/v2/x")).await.unwrap().status(), StatusCode::NOT_FOUND);
+    srv.stop().await;
+}
+
+/// The probes used by the Dockerfile HEALTHCHECK and the install/upgrade
+/// scripts (`/health/ready` at the root) are real health checks, not the
+/// SPA fallback, and can fail.
+#[tokio::test]
+async fn root_health_probes_are_not_the_spa() {
+    let ui = tempfile::tempdir().unwrap();
+    std::fs::write(ui.path().join("index.html"), "<!doctype html><title>ILIOS UI</title>").unwrap();
+    let dir = ui.path().to_string_lossy().into_owned();
+    let Some(srv) = server!(move |c| c.http.static_dir = dir) else { return };
+    let root = format!("http://{}", srv.http);
+    let audit_count = || async { sqlx::query_scalar::<_, i64>("SELECT count(*) FROM audit_log").fetch_one(&srv.state.db).await.unwrap() };
+    let before = audit_count().await;
+
+    // no session, no cookie: plain requests
+    for path in ["/health", "/health/ready", "/api/v1/health", "/api/v1/health/ready"] {
+        let r = reqwest::get(format!("{root}{path}")).await.unwrap();
+        assert_eq!(r.status(), StatusCode::OK, "{path}");
+        assert!(r.headers().get("content-type").unwrap().to_str().unwrap().starts_with("application/json"), "{path}");
+        assert_eq!(r.headers().get("cache-control").unwrap(), "no-store", "{path}");
+        let b: Value = r.json().await.unwrap();
+        assert_eq!(b["status"], "ok", "{path}: {b}");
+    }
+    let b: Value = reqwest::get(format!("{root}/health/ready")).await.unwrap().json().await.unwrap();
+    assert_eq!((b["database"].clone(), b["migrated"].clone()), (json!(true), json!(true)), "{b}");
+
+    // typos and other paths below /health or /api: 404, never index.html
+    for path in ["/healthz", "/health/", "/health/readyz", "/health/ready/x", "/api", "/apix", "/api/v1/healthz"] {
+        let r = reqwest::get(format!("{root}{path}")).await.unwrap();
+        assert_eq!(r.status(), StatusCode::NOT_FOUND, "{path}");
+        assert!(!r.text().await.unwrap().contains("ILIOS UI"), "{path} served the SPA");
+    }
+    // the SPA still serves its own routes
+    assert_eq!(reqwest::get(format!("{root}/incidents/42")).await.unwrap().status(), StatusCode::OK);
+    // a state-changing method on a root probe is refused and not audited
+    let http = reqwest::Client::new();
+    assert_eq!(http.post(format!("{root}/health/ready")).send().await.unwrap().status(), StatusCode::METHOD_NOT_ALLOWED);
+
+    // not migrated → 503 with the JSON body, at the root and under /api/v1
+    sqlx::query("UPDATE _sqlx_migrations SET success = false WHERE version = (SELECT max(version) FROM _sqlx_migrations)")
+        .execute(&srv.state.db)
+        .await
+        .unwrap();
+    for path in ["/health/ready", "/api/v1/health/ready"] {
+        let r = reqwest::get(format!("{root}{path}")).await.unwrap();
+        assert_eq!(r.status(), StatusCode::SERVICE_UNAVAILABLE, "{path}");
+        let b: Value = r.json().await.unwrap();
+        assert_eq!((b["status"].clone(), b["database"].clone(), b["migrated"].clone()), (json!("unavailable"), json!(true), json!(false)));
+    }
+    sqlx::query("UPDATE _sqlx_migrations SET success = true").execute(&srv.state.db).await.unwrap();
+    assert_eq!(reqwest::get(format!("{root}/health/ready")).await.unwrap().status(), StatusCode::OK);
+    assert_eq!(audit_count().await, before, "probes write no audit entries");
+
+    // database unreachable → 503; liveness stays 200
+    srv.state.db.close().await;
+    let r = reqwest::get(format!("{root}/health/ready")).await.unwrap();
+    assert_eq!(r.status(), StatusCode::SERVICE_UNAVAILABLE);
+    let b: Value = r.json().await.unwrap();
+    assert_eq!((b["status"].clone(), b["database"].clone()), (json!("unavailable"), json!(false)), "{b}");
+    assert_eq!(reqwest::get(format!("{root}/health")).await.unwrap().status(), StatusCode::OK);
+    srv.stop().await;
+}
+
+#[tokio::test]
+async fn settings_registry() {
+    let Some(srv) = server!() else { return };
+    let admin = srv.admin().await;
+    let (s, all) = admin.get("/settings").await;
+    assert_eq!(s, StatusCode::OK);
+    for k in ["retention.events_days", "security.require_mfa_for_admins", "agents.offline_after_secs"] {
+        let e = &all[k];
+        assert!(e.get("value").is_some() && e.get("default").is_some() && e["description"].is_string(), "{k}: {e}");
+    }
+    let (s, b) = admin.put("/settings/retention.events_days", json!({ "value": 0 })).await;
+    assert_eq!(s, StatusCode::UNPROCESSABLE_ENTITY, "{b}");
+    let (s, b) = admin.put("/settings/retention.events_days", json!({ "value": "x" })).await;
+    assert_eq!(s, StatusCode::UNPROCESSABLE_ENTITY, "{b}");
+    let (s, b) = admin.put("/settings/retention.events_days", json!({ "value": 14 })).await;
+    assert_eq!((s, b["value"].clone()), (StatusCode::OK, json!(14)), "{b}");
+    assert_eq!(srv.state.settings.get_i64("retention.events_days"), 14);
+    assert_eq!(admin.put("/settings/no.such.key", json!({ "value": 1 })).await.0, StatusCode::NOT_FOUND);
+    let (_, au) = admin.get("/audit?action=settings.update").await;
+    assert_eq!(au["items"][0]["details"]["new"], json!(14));
+    srv.stop().await;
+}

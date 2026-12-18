@@ -1,0 +1,51 @@
+id: linux-kernel-module-load
+name: Kernel module loaded manually
+description: >-
+  A kernel module was loaded with insmod/modprobe or the init_module syscall,
+  especially from an unusual path. Loadable kernel modules are used by
+  rootkits (Diamorphine, Reptile) to hide in the kernel. Matches process
+  events and kernel events with action module_load.
+severity: medium
+category: persistence
+os: linux
+mitre: [T1547.006, T1014]
+tags: [kernel, rootkit]
+confidence: 0.5
+title: "Kernel module loaded on {{host}}"
+summary: "{{process.user}}: {{process.cmdline}} {{message}}"
+potential_impact: >-
+  Code runs in the kernel with full control of the system and can hide any
+  activity from user-space tools.
+recommended_response: >-
+  Check lsmod and the module file (modinfo, signature, package ownership with
+  dpkg -S / rpm -qf). Unknown modules indicate a rootkit; rebuild the host
+  from trusted media. Consider enabling module signature enforcement or
+  kernel.modules_disabled=1 after boot.
+false_positives:
+  - Administrators loading drivers (VPN, storage, virtualization) by hand.
+  - DKMS rebuilds after kernel updates.
+detect:
+  match:
+    any:
+      - category: kernel
+        action: [module_load, kernel_module_load]
+        not:
+          tags: signed_module
+      - category: process
+        action: process_start
+        any:
+          - process.name|basename: insmod
+          - process.name|basename: modprobe
+            process.cmdline|regex: '\.ko(\.xz|\.zst|\.gz)?\b|\s(/tmp|/dev/shm|/var/tmp|/home)/'
+tests:
+  - name: insmod and kernel event
+    expect: 2
+    events:
+      - {category: process, action: process_start, process: {name: insmod, cmdline: "insmod /tmp/diamorphine.ko"}}
+      - {category: kernel, action: module_load, message: "module diamorphine loaded"}
+  - name: modprobe by name and listing
+    expect: 0
+    events:
+      - {category: process, action: process_start, process: {name: modprobe, cmdline: "modprobe -r nouveau"}}
+      - {category: process, action: process_start, process: {name: lsmod, cmdline: "lsmod"}}
+      - {category: kernel, action: kernel_message, message: "usb 1-1: new device"}

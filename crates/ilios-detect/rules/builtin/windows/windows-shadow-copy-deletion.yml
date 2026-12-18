@@ -1,0 +1,45 @@
+id: windows-shadow-copy-deletion
+name: Volume shadow copies deleted or recovery disabled
+description: >-
+  Commands that delete Volume Shadow Copies or disable Windows recovery
+  (vssadmin delete shadows, wmic shadowcopy delete, wbadmin delete catalog,
+  bcdedit recoveryenabled no). Ransomware does this right before encrypting
+  files.
+severity: critical
+category: impact
+os: windows
+mitre: [T1490]
+tags: [ransomware]
+confidence: 0.9
+title: "Shadow copies / recovery destroyed on {{host}}"
+summary: "{{process.user}}: {{process.cmdline}}"
+potential_impact: >-
+  Local backups are destroyed; encryption of files is likely imminent or in
+  progress.
+recommended_response: >-
+  Isolate the host from the network immediately, preserve memory if
+  possible, and check other hosts for the same activity. Verify offline
+  backups are intact.
+false_positives:
+  - Backup software rotating its own snapshots (rarely with "delete shadows /all").
+detect:
+  match:
+    category: process
+    action: process_start
+    any:
+      - process.cmdline|regex: '\bvssadmin(\.exe)?["'']?\s+(delete\s+shadows|resize\s+shadowstorage\b.*maxsize=\d+(kb|mb)\b)'
+      - process.cmdline|regex: '\bwmic(\.exe)?["'']?\s+shadowcopy\s+delete\b|win32_shadowcopy.*\.delete\(|get-wmiobject\s+win32_shadowcopy.*remove-wmiobject'
+      - process.cmdline|regex: '\bwbadmin(\.exe)?["'']?\s+delete\s+(catalog|systemstatebackup|backup)\b'
+      - process.cmdline|regex: '\bbcdedit(\.exe)?["'']?\s+/set\s+\{?\w+\}?\s+(recoveryenabled\s+no|bootstatuspolicy\s+ignoreallfailures)'
+tests:
+  - name: ransomware commands
+    expect: 3
+    events:
+      - {category: process, action: process_start, process: {name: vssadmin.exe, cmdline: "vssadmin.exe Delete Shadows /All /Quiet"}}
+      - {category: process, action: process_start, process: {name: wmic.exe, cmdline: "wmic shadowcopy delete"}}
+      - {category: process, action: process_start, process: {name: bcdedit.exe, cmdline: "bcdedit /set {default} recoveryenabled No"}}
+  - name: listing shadows
+    expect: 0
+    events:
+      - {category: process, action: process_start, process: {name: vssadmin.exe, cmdline: "vssadmin list shadows"}}
+      - {category: process, action: process_start, process: {name: bcdedit.exe, cmdline: "bcdedit /enum"}}

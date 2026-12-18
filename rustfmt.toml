@@ -1,0 +1,3 @@
+# ILIOS code style: wide lines, as the code base was written.
+max_width = 140
+use_small_heuristics = "Max"

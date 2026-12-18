@@ -1,0 +1,159 @@
+[
+  {
+    "kind": "ntfy",
+    "label": "ntfy",
+    "description": "Push notification through an ntfy server (ntfy.sh or self-hosted).",
+    "config_schema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "additionalProperties": false,
+      "description": "Push notification through an ntfy server (ntfy.sh or self-hosted).",
+      "properties": {
+        "access_token": {
+          "description": "Optional tk_… access token (Bearer).",
+          "format": "password",
+          "title": "Access token",
+          "type": "string",
+          "writeOnly": true,
+          "x-secret": true
+        },
+        "password": {
+          "description": "Password for Basic auth.",
+          "format": "password",
+          "title": "Password",
+          "type": "string",
+          "writeOnly": true,
+          "x-secret": true
+        },
+        "server_url": {
+          "default": "https://ntfy.sh",
+          "description": "ntfy server base URL.",
+          "format": "uri",
+          "title": "Server URL",
+          "type": "string"
+        },
+        "tls_ca_pem": {
+          "description": "Only for servers using a private CA or a self-signed certificate. When set, ONLY these certificates are trusted for this channel instead of the system trust store.",
+          "title": "Custom CA certificate (PEM)",
+          "type": "string",
+          "x-multiline": true
+        },
+        "topic": {
+          "description": "Topic name (letters, digits, - and _; max 64). Anyone who knows a public topic can read it.",
+          "title": "Topic",
+          "type": "string"
+        },
+        "username": {
+          "description": "Optional user for Basic auth (alternative to an access token).",
+          "title": "Username",
+          "type": "string"
+        }
+      },
+      "required": [
+        "topic"
+      ],
+      "title": "ntfy",
+      "type": "object",
+      "x-order": [
+        "server_url",
+        "topic",
+        "access_token",
+        "username",
+        "password",
+        "tls_ca_pem"
+      ]
+    }
+  },
+  {
+    "kind": "webhook",
+    "label": "Webhook",
+    "description": "HTTP request with the notification as JSON (or a custom body) to any endpoint, optionally HMAC-signed.",
+    "config_schema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "additionalProperties": false,
+      "description": "HTTP request with the notification as JSON (or a custom body) to any endpoint, optionally HMAC-signed.",
+      "properties": {
+        "body_template": {
+          "description": "Optional custom body with {{placeholders}}: id, trigger, trigger_label, severity, title, body, subject, url, incident_ref, system, host, os, ts, text, fields_text, notification_json. With a JSON content type, values are inserted JSON-string-escaped (without quotes) and the result must be valid JSON.",
+          "title": "Body template",
+          "type": "string",
+          "x-multiline": true
+        },
+        "content_type": {
+          "default": "application/json",
+          "description": "Content-Type of the body.",
+          "title": "Content type",
+          "type": "string"
+        },
+        "headers": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "description": "Extra request headers, e.g. {\"Authorization\": \"Bearer …\"}. Values are stored as secrets.",
+          "title": "Headers",
+          "type": "object",
+          "writeOnly": true,
+          "x-secret": true
+        },
+        "method": {
+          "default": "POST",
+          "description": "HTTP method.",
+          "enum": [
+            "POST",
+            "PUT",
+            "PATCH"
+          ],
+          "title": "Method",
+          "type": "string"
+        },
+        "secret": {
+          "description": "When set, the body is signed with HMAC-SHA256.",
+          "format": "password",
+          "title": "Signing secret",
+          "type": "string",
+          "writeOnly": true,
+          "x-secret": true
+        },
+        "signature_header": {
+          "default": "X-Ilios-Signature",
+          "description": "Header carrying sha256=<hex>.",
+          "title": "Signature header",
+          "type": "string"
+        },
+        "timestamp_header": {
+          "default": "X-Ilios-Timestamp",
+          "description": "Header carrying the send time (Unix seconds).",
+          "title": "Timestamp header",
+          "type": "string"
+        },
+        "tls_ca_pem": {
+          "description": "Only for servers using a private CA or a self-signed certificate. When set, ONLY these certificates are trusted for this channel instead of the system trust store.",
+          "title": "Custom CA certificate (PEM)",
+          "type": "string",
+          "x-multiline": true
+        },
+        "url": {
+          "description": "http(s) endpoint. Do not put secrets in the URL; use headers or the signing secret.",
+          "format": "uri",
+          "title": "URL",
+          "type": "string"
+        }
+      },
+      "required": [
+        "url"
+      ],
+      "title": "Webhook",
+      "type": "object",
+      "x-order": [
+        "url",
+        "method",
+        "headers",
+        "secret",
+        "signature_header",
+        "timestamp_header",
+        "content_type",
+        "body_template",
+        "tls_ca_pem"
+      ]
+    }
+  }
+]

@@ -1,0 +1,20 @@
+[package]
+name = "ilios-proto"
+description = "ILIOS agent <-> server gRPC protocol (generated with tonic/prost; no protoc required)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+
+[dependencies]
+tonic.workspace = true
+tonic-prost.workspace = true
+prost.workspace = true
+
+[build-dependencies]
+tonic-prost-build = "0.14"
+protox = "0.9"
+
+[lints]
+workspace = true

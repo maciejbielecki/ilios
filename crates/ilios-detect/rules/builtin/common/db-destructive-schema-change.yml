@@ -1,0 +1,41 @@
+id: db-destructive-schema-change
+name: Destructive database schema change
+description: >-
+  A table, schema or database was dropped or truncated (DROP TABLE/DATABASE/
+  SCHEMA, TRUNCATE, MongoDB drop/dropDatabase). Destructive DDL outside a
+  migration window may be sabotage or the final step of a data-extortion
+  attack.
+severity: high
+category: impact
+mitre: [T1485]
+tags: [database]
+confidence: 0.6
+title: "Destructive DDL on {{host}}: {{fields.db.command}}"
+summary: "{{message}} Statement: {{fields.db.statement}}"
+potential_impact: >-
+  Permanent data loss and service outage.
+recommended_response: >-
+  Confirm with the application owners whether a migration was running. If
+  not, revoke the account's privileges, restore the objects from backup and
+  investigate the account's session.
+false_positives:
+  - Schema migrations, test-database resets and ETL jobs that recreate staging tables.
+group_by: [fields.db.database]
+detect:
+  match:
+    category: database
+    action: db_schema_change
+    any:
+      - fields.db.command|regex: '^(drop\s+(table|database|schema)|truncate|dropdatabase|drop)\b'
+      - fields.db.statement|regex: '^\s*(drop\s+(table|database|schema)|truncate)\b'
+tests:
+  - name: drop and truncate
+    expect: 2
+    events:
+      - {category: database, action: db_schema_change, fields: {db.command: DROP TABLE, db.statement: "DROP TABLE customers"}}
+      - {category: database, action: db_schema_change, fields: {db.statement: "TRUNCATE orders"}}
+  - name: additive DDL
+    expect: 0
+    events:
+      - {category: database, action: db_schema_change, fields: {db.command: CREATE TABLE, db.statement: "CREATE TABLE t (id int)"}}
+      - {category: database, action: db_schema_change, fields: {db.command: ALTER TABLE, db.statement: "ALTER TABLE t ADD COLUMN x int"}}

@@ -1,0 +1,88 @@
+{
+  "detection_count": 9,
+  "detections": [
+    {
+      "agent_id": "01a2853c-4929-709c-878c-700a9f5295d9",
+      "category": "execution",
+      "confidence": 0.6000000238418579,
+      "context": {
+        "kind": "match",
+        "matched": {
+          "action": "process_start",
+          "category": "process",
+          "process.cmdline": "\"C:\\Program Files\\WindowsApps\\Microsoft.PowerShell_7.7.1.0_x64__8wekyb3d8bbwe\\pw…",
+          "process.name": "pwsh.exe"
+        }
+      },
+      "event_ids": [
+        "01a28574-1ae4-7400-a879-87c9741b0f14"
+      ],
+      "group_key": "rule:windows-powershell-encoded:f06fea6dc5d8c021dd4f2434",
+      "host": "WIN-HOST-01",
+      "id": "5caf3590-01aa-41ee-a52e-a1b77d0cd4c3",
+      "mitre": [
+        "T1059.001",
+        "T1027"
+      ],
+      "potential_impact": "Execution of arbitrary hidden code, typically a stager that downloads further malware.",
+      "recommended_response": "Decode the Base64 (UTF-16LE) argument to see the actual command, check the parent process and user, and review PowerShell script block logs (event 4104) for the decoded content. Isolate the host if the decoded content is malicious.",
+      "rule_id": "windows-powershell-encoded",
+      "rule_name": "PowerShell with encoded command",
+      "severity": "medium",
+      "source": "rule",
+      "summary": "WIN-HOST-01\\analyst ran: \"C:\\Program Files\\WindowsApps\\Microsoft.PowerShell_7.7.1.0_x64__8wekyb3d8bbwe\\pwsh.exe\" -NoPr",
+      "system_id": "01a2853c-1e3a-7141-83a5-caea4332d9f8",
+      "tags": [
+        "powershell",
+        "obfuscation"
+      ],
+      "title": "Encoded PowerShell command on WIN-HOST-01",
+      "ts": "2026-12-17T19:21:46.667610800Z"
+    },
+    {
+      "agent_id": "01a2853c-4929-709c-878c-700a9f5295d9",
+      "category": "execution",
+      "confidence": 0.6000000238418579,
+      "context": {
+        "kind": "match",
+        "matched": {
+          "action": "process_start",
+          "category": "process",
+          "process.cmdline": "\"C:\\Program Files\\WindowsApps\\Microsoft.PowerShell_7.7.1.0_x64__8wekyb3d8bbwe\\pw…",
+          "process.name": "pwsh.exe"
+        }
+      },
+      "event_ids": [
+        "01a28575-8f3c-7512-8a7d-7f6491e7b374"
+      ],
+      "group_key": "rule:windows-powershell-encoded:f06fea6dc5d8c021dd4f2434",
+      "host": "WIN-HOST-01",
+      "id": "ac7b1637-1ac8-46d8-a89c-ae0c25e9b070",
+      "mitre": [
+        "T1059.001",
+        "T1027"
+      ],
+      "potential_impact": "Execution of arbitrary hidden code, typically a stager that downloads further malware.",
+      "recommended_response": "Decode the Base64 (UTF-16LE) argument to see the actual command, check the parent process and user, and review PowerShell script block logs (event 4104) for the decoded content. Isolate the host if the decoded content is malicious.",
+      "rule_id": "windows-powershell-encoded",
+      "rule_name": "PowerShell with encoded command",
+      "severity": "medium",
+      "source": "rule",
+      "summary": "WIN-HOST-01\\analyst ran: \"C:\\Program Files\\WindowsApps\\Microsoft.PowerShell_7.7.1.0_x64__8wekyb3d8bbwe\\pwsh.exe\" -NoPr",
+      "system_id": "01a2853c-1e3a-7141-83a5-caea4332d9f8",
+      "tags": [
+        "powershell",
+        "obfuscation"
+      ],
+      "title": "Encoded PowerShell command on WIN-HOST-01",
+      "ts": "2026-12-17T19:23:23.498543400Z"
+    }
+  ],
+  "duration_ms": 109,
+  "events_scanned": 3000,
+  "events_unreadable": 0,
+  "from": "2026-12-16T19:32:29.257957600Z",
+  "limit": 3000,
+  "to": "2026-12-17T19:32:29.257957600Z",
+  "truncated": true
+}

@@ -1,0 +1,45 @@
+id: db-login-failure-burst
+name: Burst of failed database logins
+description: >-
+  Many failed logins against a database server from the same client within a
+  few minutes (PostgreSQL, MySQL/MariaDB, SQL Server, MongoDB audit logs).
+  Indicates password guessing against database accounts.
+severity: high
+category: credential_access
+mitre: [T1110]
+tags: [database, bruteforce]
+confidence: 0.75
+title: "{{count}} failed database logins from {{fields.db.client}} on {{host}}"
+summary: >-
+  {{count}} failed {{fields.db.engine}} logins within {{window}} from
+  {{fields.db.client}}; last account {{fields.db.user}}.
+potential_impact: >-
+  Compromise of a database account exposes or allows manipulation of stored
+  data.
+recommended_response: >-
+  Block the client address if it is not an application server. Ensure the
+  database listens only on required interfaces, enforce strong passwords or
+  certificate authentication, and review successful logins from the client.
+false_positives:
+  - An application deployed with a wrong password retrying in a loop.
+detect:
+  threshold:
+    where:
+      category: database
+      action: db_login_failed
+    group_by: [fields.db.client, fields.db.engine]
+    count: 10
+    window: 5m
+tests:
+  - name: fifteen failures fire once
+    expect: 1
+    events:
+      - {category: database, action: db_login_failed, outcome: failure, fields: {db.engine: postgres, db.client: 203.0.113.30, db.user: postgres}, repeat: 15, every: 2s}
+  - name: a continuing attack is extended at 20 and 40 failures
+    expect: 3
+    events:
+      - {category: database, action: db_login_failed, outcome: failure, fields: {db.engine: mysql, db.client: 203.0.113.31, db.user: root}, repeat: 45, every: 2s}
+  - name: occasional failures
+    expect: 0
+    events:
+      - {category: database, action: db_login_failed, fields: {db.engine: postgres, db.client: 10.0.0.30, db.user: app}, repeat: 5, every: 2m}

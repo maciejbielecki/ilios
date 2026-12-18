@@ -1,0 +1,45 @@
+{
+  "analyses_24h": {
+    "blocked_by_policy": 0,
+    "error": 0,
+    "invalid_output": 0,
+    "ok": 4
+  },
+  "breakers": {
+    "01a28570-56d3-76fe-9788-1ce0fa44cbde": {
+      "consecutive_failures": 0,
+      "open": false
+    },
+    "01a28571-edeb-755b-a894-869a26606bdc": {
+      "consecutive_failures": 0,
+      "open": false
+    }
+  },
+  "budget": {
+    "daily_limit": null,
+    "used_today": 800
+  },
+  "enabled": true,
+  "local_only": false,
+  "providers": {
+    "enabled": 2,
+    "local": 1,
+    "total": 2
+  },
+  "queue": {
+    "automatic_pending": 0,
+    "capacity": 256,
+    "concurrency": 2
+  },
+  "routed_tasks": [
+    "classification",
+    "investigation",
+    "verification",
+    "explanation",
+    "recommendation",
+    "report"
+  ],
+  "routes_configured": 6,
+  "service_running": true,
+  "tokens_24h": 800
+}

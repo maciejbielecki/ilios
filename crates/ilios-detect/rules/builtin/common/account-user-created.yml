@@ -1,0 +1,37 @@
+id: account-user-created
+name: Local user account created
+description: >-
+  A new local user account was created (Windows event 4720, Linux
+  useradd/adduser). Attackers create accounts to keep access after the
+  initial compromise.
+severity: low
+category: persistence
+mitre: [T1136.001]
+tags: [account]
+confidence: 0.5
+title: "User account {{fields.target_user}} created on {{host}}"
+summary: "{{message}} (by {{actor.user}})."
+potential_impact: >-
+  An unauthorized account provides persistent access that survives password
+  resets of existing accounts.
+recommended_response: >-
+  Verify the account against a change request. Disable unexpected accounts,
+  check their group memberships and look for logins made with them.
+false_positives:
+  - Onboarding of new staff or service accounts created by installers.
+group_by: [fields.target_user]
+detect:
+  match:
+    category: account
+    action: user_create
+tests:
+  - name: windows and linux user creation
+    expect: 2
+    events:
+      - {os: windows, category: account, action: user_create, message: "User account created: backup2", fields: {target_user: backup2}, actor: {user: Administrator}}
+      - {os: linux, category: account, action: user_create, message: "new user", fields: {target_user: deploy, uid: "1001"}}
+  - name: other account events
+    expect: 0
+    events:
+      - {category: account, action: user_modify, fields: {target_user: deploy}}
+      - {category: account, action: group_create, fields: {group: devs}}

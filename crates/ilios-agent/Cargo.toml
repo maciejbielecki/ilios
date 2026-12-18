@@ -1,0 +1,85 @@
+[package]
+name = "ilios-agent"
+description = "ILIOS monitoring agent for Windows and Linux"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+
+[lib]
+name = "ilios_agent"
+path = "src/lib.rs"
+
+[[bin]]
+name = "ilios-agent"
+path = "src/main.rs"
+
+[features]
+# `platform` pulls in the native collectors of the current OS, `collectors`
+# the cross-platform `agent.*` modules. Both are on by default; building with
+# `--no-default-features` keeps the agent buildable while one of those crates
+# is being edited by its team.
+default = ["platform", "collectors"]
+platform = ["dep:ilios-platform-windows", "dep:ilios-platform-linux"]
+collectors = ["dep:ilios-collectors"]
+
+[dependencies]
+ilios-core.workspace = true
+ilios-proto.workspace = true
+ilios-pki.workspace = true
+ilios-collectors = { workspace = true, optional = true }
+tokio.workspace = true
+tokio-util.workspace = true
+tokio-stream.workspace = true
+futures.workspace = true
+async-trait.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+uuid.workspace = true
+chrono.workspace = true
+thiserror.workspace = true
+anyhow.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+clap.workspace = true
+toml.workspace = true
+sha2.workspace = true
+hex.workspace = true
+base64.workspace = true
+rand.workspace = true
+regex.workspace = true
+tonic.workspace = true
+prost.workspace = true
+rustls.workspace = true
+rusqlite.workspace = true
+# Crate-local dependencies (not in the workspace table).
+tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12", "logging"] }
+hyper-util = { version = "0.1", features = ["tokio"] }
+tower = { version = "0.5", features = ["util"] }
+http = "1"
+
+[target.'cfg(windows)'.dependencies]
+ilios-platform-windows = { workspace = true, optional = true }
+windows-service = "0.8"
+windows-sys = { version = "0.61", features = [
+    "Win32_Foundation",
+    "Win32_Security",
+    "Win32_Security_Authorization",
+    "Win32_System_Threading",
+    "Win32_System_ProcessStatus",
+    "Win32_System_Pipes",
+    "Win32_System_Memory",
+    "Win32_Storage_FileSystem",
+] }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+ilios-platform-linux = { workspace = true, optional = true }
+
+[dev-dependencies]
+tempfile = "3"
+rcgen.workspace = true
+tokio = { workspace = true, features = ["test-util"] }
+
+[lints]
+workspace = true

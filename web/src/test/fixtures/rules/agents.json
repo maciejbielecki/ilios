@@ -1,0 +1,37 @@
+{
+  "items": [
+    {
+      "agent_version": "0.1.0",
+      "applied_config_version": 1,
+      "arch": "x86_64",
+      "config_version": 1,
+      "created_at": "2026-12-17T18:20:50.344275Z",
+      "enrolled_at": "2026-12-17T18:20:50.344275Z",
+      "hostname": "WIN-HOST-01",
+      "id": "01a2853c-4929-709c-878c-700a9f5295d9",
+      "ip_addresses": [
+        "10.0.0.10"
+      ],
+      "kernel": "10.0.19045.7943",
+      "last_event_at": "2026-12-17T19:32:05.096959Z",
+      "last_hello_at": "2026-12-17T19:07:42.584247Z",
+      "last_seen_at": "2026-12-17T19:32:05.322303Z",
+      "machine_id": "00000000-0000-0000-0000-000000000001",
+      "name": "win-e2e",
+      "online": true,
+      "os_family": "windows",
+      "os_name": "Windows 10 Home 22H2",
+      "os_version": "10.0.19045",
+      "privilege_level": "unprivileged",
+      "privilege_separated": false,
+      "remote_addr": "127.0.0.1:50000",
+      "status": "active",
+      "system_id": "01a2853c-1e3a-7141-83a5-caea4332d9f8",
+      "system_name": "e2e",
+      "updated_at": "2026-12-17T19:07:42.584247Z"
+    }
+  ],
+  "total": 1,
+  "limit": 5,
+  "offset": 0
+}

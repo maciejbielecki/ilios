@@ -1,0 +1,73 @@
+// TanStack Query helpers. Every server-state query uses the key
+// `[path, params]`, where `path` is the REST path without `/api/v1` and
+// without query string. Invalidation (after mutations and from WebSocket
+// frames) works on path prefixes, see `invalidatePaths`.
+
+import {
+  useMutation,
+  useQuery,
+  useQueryClient,
+  type QueryClient,
+  type UseMutationOptions,
+  type UseQueryOptions,
+} from '@tanstack/react-query';
+import { api, ApiError, type QueryParams } from './client';
+
+export type ApiQueryKey = readonly [string, QueryParams];
+
+export function apiKey(path: string, params?: QueryParams): ApiQueryKey {
+  return [path, params ?? {}] as const;
+}
+
+type ExtraQueryOptions<T> = Omit<UseQueryOptions<T, ApiError, T, ApiQueryKey>, 'queryKey' | 'queryFn'>;
+
+/** GET `path` with `params`. Pass `null` as path to disable the query. */
+export function useApiQuery<T>(path: string | null, params?: QueryParams, options?: ExtraQueryOptions<T>) {
+  return useQuery<T, ApiError, T, ApiQueryKey>({
+    queryKey: apiKey(path ?? '', params),
+    queryFn: ({ signal }) => api.get<T>(path as string, params, { signal }),
+    ...options,
+    enabled: path !== null && (options?.enabled ?? true),
+  });
+}
+
+/** True when `keyPath` equals `prefix` or lies below it (segment aware). */
+export function pathMatches(keyPath: string, prefix: string): boolean {
+  if (prefix === '' || prefix === '/') return true;
+  const p = prefix.endsWith('/') ? prefix.slice(0, -1) : prefix;
+  return keyPath === p || keyPath.startsWith(`${p}/`);
+}
+
+/** Invalidate every query whose path lies under one of `prefixes`. */
+export function invalidatePaths(qc: QueryClient, prefixes: readonly string[]): Promise<void> {
+  if (prefixes.length === 0) return Promise.resolve();
+  return qc.invalidateQueries({
+    predicate: (q) => {
+      const k = q.queryKey[0];
+      return typeof k === 'string' && prefixes.some((p) => pathMatches(k, p));
+    },
+  });
+}
+
+interface ApiMutationOptions<TVars, TRes> extends Omit<UseMutationOptions<TRes, ApiError, TVars>, 'mutationFn'> {
+  /** Path prefixes to invalidate after success. */
+  invalidate?: string[] | ((vars: TVars, res: TRes) => string[]);
+}
+
+/** A mutation with automatic invalidation of the given path prefixes. */
+export function useApiMutation<TVars = void, TRes = unknown>(
+  fn: (vars: TVars) => Promise<TRes>,
+  options: ApiMutationOptions<TVars, TRes> = {},
+) {
+  const qc = useQueryClient();
+  const { invalidate, onSuccess, ...rest } = options;
+  return useMutation<TRes, ApiError, TVars>({
+    mutationFn: fn,
+    ...rest,
+    onSuccess: async (res, vars, ctx, mctx) => {
+      const prefixes = typeof invalidate === 'function' ? invalidate(vars, res) : invalidate;
+      if (prefixes?.length) await invalidatePaths(qc, prefixes);
+      await onSuccess?.(res, vars, ctx, mctx);
+    },
+  });
+}

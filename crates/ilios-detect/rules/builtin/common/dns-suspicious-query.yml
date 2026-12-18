@@ -1,0 +1,45 @@
+id: dns-suspicious-query
+name: Long or high-entropy DNS query
+description: >-
+  A DNS query for an unusually long name with high character entropy, or an
+  extremely long name. Encoded data in subdomains is the signature of DNS
+  tunnelling (iodine, dnscat2) and DNS-based data exfiltration; random
+  names also come from domain generation algorithms.
+severity: medium
+category: command_and_control
+mitre: [T1071.004, T1048.003, T1568.002]
+tags: [dns, tunnel]
+confidence: 0.5
+title: "Suspicious DNS query from {{host}}"
+summary: "{{process.name}} queried {{network.dns_query}}"
+potential_impact: >-
+  Data may be leaving the network through DNS, bypassing proxies and
+  firewalls, or malware may be locating its C2 servers.
+recommended_response: >-
+  Look up the parent domain's reputation, identify the querying process,
+  and check the volume of queries to the same domain. Block the domain at
+  the resolver if it is malicious.
+false_positives:
+  - Some CDNs, anti-virus cloud lookups and telemetry services use long, random-looking hostnames.
+group_by: [process.name]
+detect:
+  match:
+    category: network
+    action: dns_query
+    any:
+      - network.dns_query|len|gte: 52
+        network.dns_query|entropy|gte: 4.2
+      - network.dns_query|len|gt: 150
+    not:
+      network.dns_query|regex: '\.(in-addr|ip6)\.arpa\.?$|\._(tcp|udp)\.|(^|\.)(avts|avqs)\.mcafee\.com$|\.sophosxl\.net$'
+tests:
+  - name: tunnelling query
+    expect: 1
+    events:
+      - {category: network, action: dns_query, process: {name: powershell.exe}, network: {dns_query: "mz8x3q0vb7nk2rj5wt9yfh4cl6dpg1as.zx7c0v9b8n3m2k5j4h6g1f.t.example-tunnel.com"}}
+  - name: ordinary names
+    expect: 0
+    events:
+      - {category: network, action: dns_query, network: {dns_query: "www.example.com"}}
+      - {category: network, action: dns_query, network: {dns_query: "settings-win.data.microsoft.com"}}
+      - {category: network, action: dns_query, network: {dns_query: "1.2.0.192.in-addr.arpa"}}

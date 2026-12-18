@@ -1,0 +1,44 @@
+id: network-outbound-suspicious-port
+name: Outbound connection to a port typical of malware
+description: >-
+  An outbound connection to a public address on a port commonly used by
+  reverse shells, C2 frameworks, IRC botnets, Tor or cryptocurrency mining
+  pools (4444, 1337, 31337, 6666-6669, 9001, 3333, 5555, 14444, 45700 and
+  similar).
+severity: medium
+category: command_and_control
+mitre: [T1571, T1095]
+tags: [network, c2]
+confidence: 0.5
+title: "{{process.name}} on {{host}} connected to {{network.dst_ip}}:{{network.dst_port}}"
+summary: "Outbound {{network.protocol}} connection from {{process.exe}} ({{process.user}}) to {{network.dst_ip}}:{{network.dst_port}}."
+potential_impact: >-
+  Possible command-and-control channel, reverse shell or cryptominer.
+recommended_response: >-
+  Identify the process and binary that opened the connection, check the
+  destination's reputation, and block it at the egress firewall if it is not
+  a known service. Consider default-deny egress filtering for servers.
+false_positives:
+  - Developer tools and some games use these ports (e.g. 4444 for local debugging proxies, 9001 for some web UIs).
+group_by: [network.dst_ip, network.dst_port]
+detect:
+  match:
+    category: network
+    action: connection_open
+    network.direction: outbound
+    network.dst_port: [1337, 2222, 3333, 4444, 4445, 5555, 6666, 6667, 6668, 6669, 7777, 9001, 9030, 9050, 12345, 14433, 14444, 31337, 45560, 45700]
+    network.dst_ip|cidr: [0.0.0.0/0, "::/0"]
+    not:
+      network.dst_ip|cidr: [10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16, 127.0.0.0/8, 169.254.0.0/16, 100.64.0.0/10, "::1/128", "fc00::/7", "fe80::/10"]
+tests:
+  - name: reverse shell port and mining pool
+    expect: 2
+    events:
+      - {category: network, action: connection_open, process: {name: bash, exe: /usr/bin/bash}, network: {direction: outbound, protocol: tcp, dst_ip: 203.0.113.66, dst_port: 4444}}
+      - {category: network, action: connection_open, process: {name: xmrig}, network: {direction: outbound, protocol: tcp, dst_ip: 198.51.100.3, dst_port: 14444}}
+  - name: normal ports and internal destinations
+    expect: 0
+    events:
+      - {category: network, action: connection_open, network: {direction: outbound, dst_ip: 203.0.113.66, dst_port: 443}}
+      - {category: network, action: connection_open, network: {direction: outbound, dst_ip: 10.1.2.3, dst_port: 4444}}
+      - {category: network, action: connection_open, network: {direction: inbound, dst_ip: 203.0.113.66, dst_port: 4444}}

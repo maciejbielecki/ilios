@@ -1,0 +1,52 @@
+id: log-cleared
+name: Security or system log cleared
+description: >-
+  An event log was cleared (Windows Security event 1102, System event 104) or
+  a Linux log/audit trail was wiped. Clearing logs is a classic anti-forensics
+  step taken right after an intrusion.
+severity: high
+category: defense_evasion
+mitre: [T1070.001, T1070.002]
+tags: [anti_forensics, logging]
+confidence: 0.85
+title: "Log {{fields.cleared_channel}} cleared on {{host}} by {{actor.user}}"
+summary: "{{message}}"
+potential_impact: >-
+  Evidence of earlier activity is destroyed; the attacker may be hiding a
+  compromise.
+recommended_response: >-
+  Treat as suspicious unless a documented maintenance task explains it.
+  Identify the account that cleared the log, review its recent logons, and
+  rely on centrally collected events (ILIOS keeps copies) to reconstruct the
+  timeline.
+false_positives:
+  - Administrators clearing logs during troubleshooting or imaging.
+detect:
+  match:
+    any:
+      - category: configuration
+        action: log_cleared
+      - category: process
+        action: process_start
+        any:
+          - process.cmdline|regex: '\bwevtutil(\.exe)?["'']?\s+(cl|clear-log)\b'
+          - process.cmdline|regex: '\bclear-eventlog\b|\bremove-eventlog\b'
+          - process.cmdline|regex: '\bjournalctl\b.*--(vacuum-(time|size|files)|rotate)\b.*--vacuum|\bjournalctl\b.*--vacuum-(time|size)=?\s*[0-9]+[sm]?\b'
+          - process.cmdline|regex: '(>|truncate\s+-s\s*0|shred\s+(-\S+\s+)*|rm\s+(-\S+\s+)*)\s*/var/log/(auth\.log|secure|syslog|messages|wtmp|btmp|lastlog|audit/audit\.log)\b'
+tests:
+  - name: security log cleared and wevtutil
+    expect: 2
+    events:
+      - {os: windows, category: configuration, action: log_cleared, message: "Event log 'Security' was cleared by eve", fields: {cleared_channel: Security}, actor: {user: eve}}
+      - {os: windows, category: process, action: process_start, process: {name: wevtutil.exe, cmdline: "wevtutil.exe cl Security"}}
+  - name: linux log wiping
+    expect: 2
+    events:
+      - {category: process, action: process_start, process: {name: bash, cmdline: "bash -c 'truncate -s 0 /var/log/auth.log'"}}
+      - {category: process, action: process_start, process: {name: shred, cmdline: "shred -u /var/log/wtmp"}}
+  - name: benign log tooling
+    expect: 0
+    events:
+      - {os: windows, category: process, action: process_start, process: {name: wevtutil.exe, cmdline: "wevtutil.exe qe Security /c:5"}}
+      - {category: process, action: process_start, process: {name: tail, cmdline: "tail -f /var/log/auth.log"}}
+      - {category: process, action: process_start, process: {name: logrotate, cmdline: "logrotate /etc/logrotate.conf"}}

@@ -1,0 +1,32 @@
+{
+  "builtin_yaml": "id: windows-powershell-encoded\nname: PowerShell with encoded command\ndescription: >-\n  PowerShell was started with -EncodedCommand (or any abbreviation such as\n  -enc, -e, -ec), or a script block was flagged as encoded. Encoding hides the\n  real command from casual inspection and is heavily used by malware loaders.\nseverity: medium\ncategory: execution\nos: windows\nmitre: [T1059.001, T1027]\ntags: [powershell, obfuscation]\nconfidence: 0.6\ntitle: \"Encoded PowerShell command on {{host}}\"\nsummary: \"{{process.user}} ran: {{process.cmdline}} (parent {{process.parent_name}})\"\npotential_impact: >-\n  Execution of arbitrary hidden code, typically a stager that downloads\n  further malware.\nrecommended_response: >-\n  Decode the Base64 (UTF-16LE) argument to see the actual command, check the\n  parent process and user, and review PowerShell script block logs (event\n  4104) for the decoded content. Isolate the host if the decoded content is\n  malicious.\nfalse_positives:\n  - Management agents (SCCM, Intune, some monitoring tools) that pass scripts in encoded form.\ndetect:\n  match:\n    any:\n      - category: process\n        action: process_start\n        process.name|basename: [powershell.exe, pwsh.exe, powershell_ise.exe]\n        process.cmdline|regex: '\\s[-/](e|ec|en|enc|enco|encod|encode|encoded|encodedc|encodedco|encodedcom|encodedcomm|encodedcomma|encodedcomman|encodedcommand)\\s+[a-z0-9+/=]{16,}'\n      - category: process\n        action: script_execution\n        tags: encoded_command\ntests:\n  - name: encoded launch and script event\n    expect: 2\n    events:\n      - {category: process, action: process_start, process: {name: powershell.exe, parent_name: winword.exe, cmdline: \"powershell.exe -nop -w hidden -enc SQBFAFgAIAAoAE4AZQB3AC0ATwBiAGoAZQBjAHQA\"}}\n      - {category: process, action: script_execution, tags: [powershell, encoded_command]}\n  - name: normal powershell use\n    expect: 0\n    events:\n      - {category: process, action: process_start, process: {name: powershell.exe, cmdline: \"powershell.exe -ExecutionPolicy RemoteSigned -File C:\\\\scripts\\\\backup.ps1\"}}\n      - {category: process, action: process_start, process: {name: powershell.exe, cmdline: \"powershell.exe -e\"}}\n      - {category: process, action: script_execution, tags: [powershell]}\n",
+  "category": "execution",
+  "created_at": "2026-12-17T19:07:41.474835Z",
+  "created_by": null,
+  "description": "PowerShell was started with -EncodedCommand (or any abbreviation such as -enc, -e, -ec), or a script block was flagged as encoded. Encoding hides the real command from casual inspection and is heavily used by malware loaders.",
+  "enabled": true,
+  "hit_count": 18,
+  "id": "windows-powershell-encoded",
+  "kind": "match",
+  "last_hit_at": "2026-12-17T19:30:46.102770Z",
+  "load_errors": null,
+  "mitre": [
+    "T1059.001",
+    "T1027"
+  ],
+  "name": "PowerShell with encoded command",
+  "os": "windows",
+  "overridden": false,
+  "severity": "medium",
+  "source": "builtin",
+  "tags": [
+    "powershell",
+    "obfuscation"
+  ],
+  "updated_at": "2026-12-17T19:07:41.474835Z",
+  "version": 1,
+  "yaml": "id: windows-powershell-encoded\nname: PowerShell with encoded command\ndescription: >-\n  PowerShell was started with -EncodedCommand (or any abbreviation such as\n  -enc, -e, -ec), or a script block was flagged as encoded. Encoding hides the\n  real command from casual inspection and is heavily used by malware loaders.\nseverity: medium\ncategory: execution\nos: windows\nmitre: [T1059.001, T1027]\ntags: [powershell, obfuscation]\nconfidence: 0.6\ntitle: \"Encoded PowerShell command on {{host}}\"\nsummary: \"{{process.user}} ran: {{process.cmdline}} (parent {{process.parent_name}})\"\npotential_impact: >-\n  Execution of arbitrary hidden code, typically a stager that downloads\n  further malware.\nrecommended_response: >-\n  Decode the Base64 (UTF-16LE) argument to see the actual command, check the\n  parent process and user, and review PowerShell script block logs (event\n  4104) for the decoded content. Isolate the host if the decoded content is\n  malicious.\nfalse_positives:\n  - Management agents (SCCM, Intune, some monitoring tools) that pass scripts in encoded form.\ndetect:\n  match:\n    any:\n      - category: process\n        action: process_start\n        process.name|basename: [powershell.exe, pwsh.exe, powershell_ise.exe]\n        process.cmdline|regex: '\\s[-/](e|ec|en|enc|enco|encod|encode|encoded|encodedc|encodedco|encodedcom|encodedcomm|encodedcomma|encodedcomman|encodedcommand)\\s+[a-z0-9+/=]{16,}'\n      - category: process\n        action: script_execution\n        tags: encoded_command\ntests:\n  - name: encoded launch and script event\n    expect: 2\n    events:\n      - {category: process, action: process_start, process: {name: powershell.exe, parent_name: winword.exe, cmdline: \"powershell.exe -nop -w hidden -enc SQBFAFgAIAAoAE4AZQB3AC0ATwBiAGoAZQBjAHQA\"}}\n      - {category: process, action: script_execution, tags: [powershell, encoded_command]}\n  - name: normal powershell use\n    expect: 0\n    events:\n      - {category: process, action: process_start, process: {name: powershell.exe, cmdline: \"powershell.exe -ExecutionPolicy RemoteSigned -File C:\\\\scripts\\\\backup.ps1\"}}\n      - {category: process, action: process_start, process: {name: powershell.exe, cmdline: \"powershell.exe -e\"}}\n      - {category: process, action: script_execution, tags: [powershell]}\n",
+  "definition": {
+    "kind": "match"
+  }
+}

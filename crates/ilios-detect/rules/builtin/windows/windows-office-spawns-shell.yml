@@ -1,0 +1,54 @@
+id: windows-office-spawns-shell
+name: Office application spawned a shell or script host
+description: >-
+  Word, Excel, PowerPoint, Outlook, Access, Publisher or OneNote started a
+  command interpreter, script host or LOLBin. Office documents with macros or
+  exploits commonly do this to run their first stage.
+severity: high
+category: execution
+os: windows
+mitre: [T1204.002, T1566.001, T1059]
+tags: [office, phishing]
+confidence: 0.8
+title: "{{process.parent_name}} started {{process.name}} on {{host}}"
+summary: "{{process.user}}: {{process.cmdline}}"
+potential_impact: >-
+  A malicious document is executing code; typical of phishing-delivered
+  malware such as banking trojans and ransomware loaders.
+recommended_response: >-
+  Identify the document that was open (recent files, mail attachments),
+  quarantine it, isolate the host, and check for follow-on network
+  connections. Block Office macros from the internet via Group Policy and
+  enable the attack surface reduction rule "Block Office applications from
+  creating child processes".
+false_positives:
+  - Office add-ins or legitimate macros that call scripts, typically in finance departments.
+detect:
+  match:
+    category: process
+    action: process_start
+    process.parent_name|basename: [winword.exe, excel.exe, powerpnt.exe, outlook.exe, msaccess.exe, mspub.exe, onenote.exe, visio.exe]
+    process.name|basename:
+      - cmd.exe
+      - powershell.exe
+      - pwsh.exe
+      - wscript.exe
+      - cscript.exe
+      - mshta.exe
+      - rundll32.exe
+      - regsvr32.exe
+      - certutil.exe
+      - bitsadmin.exe
+      - msbuild.exe
+      - schtasks.exe
+      - wmic.exe
+tests:
+  - name: word starts powershell
+    expect: 1
+    events:
+      - {category: process, action: process_start, process: {name: powershell.exe, parent_name: WINWORD.EXE, cmdline: "powershell -w hidden -c iex ..."}}
+  - name: office starting itself or a browser
+    expect: 0
+    events:
+      - {category: process, action: process_start, process: {name: msedge.exe, parent_name: outlook.exe}}
+      - {category: process, action: process_start, process: {name: powershell.exe, parent_name: explorer.exe}}

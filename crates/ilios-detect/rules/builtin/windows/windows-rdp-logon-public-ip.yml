@@ -1,0 +1,52 @@
+id: windows-rdp-logon-public-ip
+name: RDP logon from a public IP address
+description: >-
+  A successful Remote Desktop (logon type 10) logon whose source is a public,
+  internet-routable address. RDP exposed to the internet is one of the most
+  common ransomware entry points.
+severity: high
+category: initial_access
+os: windows
+mitre: [T1021.001, T1133]
+tags: [rdp, remote_access]
+confidence: 0.6
+title: "RDP logon to {{host}} from public address {{auth.src_ip}} as {{auth.user}}"
+summary: "{{auth.domain}}\\{{auth.user}} logged on to {{host}} over RDP from {{auth.src_ip}} ({{auth.src_host}})."
+potential_impact: >-
+  Interactive control of the host by an external party; typical precursor of
+  ransomware deployment and data theft.
+recommended_response: >-
+  Verify the logon with the account owner. Do not expose RDP directly to the
+  internet: put it behind a VPN or RD Gateway with MFA, restrict source
+  addresses, and enable Network Level Authentication and account lockout.
+false_positives:
+  - Administrators connecting from home without a VPN.
+  - Cloud-hosted servers administered over the internet by design.
+detect:
+  match:
+    category: authentication
+    action: login_success
+    auth.logon_type: "10"
+    auth.src_ip|cidr: [0.0.0.0/0, "::/0"]
+    not:
+      auth.src_ip|cidr:
+        - 10.0.0.0/8
+        - 172.16.0.0/12
+        - 192.168.0.0/16
+        - 127.0.0.0/8
+        - 169.254.0.0/16
+        - 100.64.0.0/10
+        - "::1/128"
+        - "fc00::/7"
+        - "fe80::/10"
+tests:
+  - name: RDP from internet address
+    expect: 1
+    events:
+      - {category: authentication, action: login_success, auth: {user: Administrator, domain: SRV1, logon_type: "10", src_ip: 203.0.113.77}}
+  - name: RDP from LAN, network logon from internet, no address
+    expect: 0
+    events:
+      - {category: authentication, action: login_success, auth: {user: Administrator, logon_type: "10", src_ip: 192.168.1.20}}
+      - {category: authentication, action: login_success, auth: {user: Administrator, logon_type: "3", src_ip: 203.0.113.77}}
+      - {category: authentication, action: login_success, auth: {user: Administrator, logon_type: "10", src_ip: "-"}}

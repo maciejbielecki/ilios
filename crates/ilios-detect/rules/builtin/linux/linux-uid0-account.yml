@@ -1,0 +1,50 @@
+id: linux-uid0-account
+name: Account with UID 0 created or assigned
+description: >-
+  A user account with UID 0 other than root was created, or a command gave an
+  account UID 0 (useradd -o -u 0, usermod -u 0, or a direct write of a ":0:"
+  line to /etc/passwd). Any UID 0 account is a second root account.
+severity: critical
+category: persistence
+os: linux
+mitre: [T1136.001, T1098]
+tags: [account, root, backdoor]
+confidence: 0.9
+title: "UID 0 account activity on {{host}}"
+summary: "{{message}} {{process.cmdline}}"
+potential_impact: >-
+  A hidden root-equivalent account gives an attacker full, persistent control
+  of the host.
+recommended_response: >-
+  Treat as a compromise: identify the account (awk -F: '$3==0' /etc/passwd),
+  lock and remove it, find who created it (auth and process events around the
+  time), and look for further persistence.
+false_positives:
+  - Extremely rare; some legacy appliances ship a second UID 0 account (e.g. "toor").
+detect:
+  match:
+    any:
+      - category: account
+        action: [user_create, user_modify]
+        any:
+          - fields.uid: "0"
+          - tags: uid0_account
+        not:
+          fields.target_user|cs: root
+      - category: process
+        action: process_start
+        any:
+          - process.cmdline|regex: '\b(useradd|adduser|usermod)\b.*\s(-u|--uid)\s*0(\s|$)'
+          - process.cmdline|regex: ':0:0:.*>>?\s*/etc/passwd'
+tests:
+  - name: useradd with uid 0 and the account event
+    expect: 2
+    events:
+      - {category: account, action: user_create, message: "new user: name=sysadm, UID=0", fields: {target_user: sysadm, uid: "0"}, tags: [uid0_account]}
+      - {category: process, action: process_start, process: {name: useradd, cmdline: "useradd -o -u 0 -g 0 sysadm"}}
+  - name: normal accounts and commands
+    expect: 0
+    events:
+      - {category: account, action: user_create, fields: {target_user: deploy, uid: "1001"}}
+      - {category: process, action: process_start, process: {name: useradd, cmdline: "useradd -u 1002 web"}}
+      - {category: process, action: process_start, process: {name: usermod, cmdline: "usermod -u 1003 web"}}

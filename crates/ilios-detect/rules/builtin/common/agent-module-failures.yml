@@ -1,0 +1,36 @@
+id: agent-module-failures
+name: Agent module failing repeatedly
+description: >-
+  An ILIOS agent module failed at least three times within 30 minutes. A
+  collector that keeps crashing leaves a blind spot; repeated failures of
+  privileged modules can also indicate tampering with the helper process.
+severity: medium
+category: defense_evasion
+mitre: [T1562.001]
+tags: [agent, health]
+confidence: 0.6
+title: "Agent module {{fields.module_id}} failing on {{host}}"
+summary: "{{count}} failures within {{window}}; last error: {{fields.error}}"
+potential_impact: >-
+  Events from the failing module are not collected.
+recommended_response: >-
+  Read the error message and the agent log, check module configuration and
+  permissions, and restart the agent after fixing the cause.
+false_positives:
+  - Misconfiguration (missing log file, wrong path) after deployment.
+detect:
+  threshold:
+    where: {category: agent, action: module_failed}
+    group_by: [fields.module_id]
+    count: 3
+    window: 30m
+    cooldown: 2h
+tests:
+  - name: crash loop of one module
+    expect: 1
+    events:
+      - {category: agent, action: module_failed, module: agent, fields: {module_id: agent.fim, error: "permission denied"}, repeat: 4, every: 2m}
+  - name: different modules failing once
+    expect: 0
+    events:
+      - {category: agent, action: module_failed, module: agent, fields: {module_id: m, error: x}, repeat: 3, every: 1m, increment: [fields.module_id]}

@@ -1,0 +1,46 @@
+id: windows-powershell-encoded
+name: PowerShell with encoded command
+description: >-
+  PowerShell was started with -EncodedCommand (or any abbreviation such as
+  -enc, -e, -ec), or a script block was flagged as encoded. Encoding hides the
+  real command from casual inspection and is heavily used by malware loaders.
+severity: medium
+category: execution
+os: windows
+mitre: [T1059.001, T1027]
+tags: [powershell, obfuscation]
+confidence: 0.6
+title: "Encoded PowerShell command on {{host}}"
+summary: "{{process.user}} ran: {{process.cmdline}} (parent {{process.parent_name}})"
+potential_impact: >-
+  Execution of arbitrary hidden code, typically a stager that downloads
+  further malware.
+recommended_response: >-
+  Decode the Base64 (UTF-16LE) argument to see the actual command, check the
+  parent process and user, and review PowerShell script block logs (event
+  4104) for the decoded content. Isolate the host if the decoded content is
+  malicious.
+false_positives:
+  - Management agents (SCCM, Intune, some monitoring tools) that pass scripts in encoded form.
+detect:
+  match:
+    any:
+      - category: process
+        action: process_start
+        process.name|basename: [powershell.exe, pwsh.exe, powershell_ise.exe]
+        process.cmdline|regex: '\s[-/](e|ec|en|enc|enco|encod|encode|encoded|encodedc|encodedco|encodedcom|encodedcomm|encodedcomma|encodedcomman|encodedcommand)\s+[a-z0-9+/=]{16,}'
+      - category: process
+        action: script_execution
+        tags: encoded_command
+tests:
+  - name: encoded launch and script event
+    expect: 2
+    events:
+      - {category: process, action: process_start, process: {name: powershell.exe, parent_name: winword.exe, cmdline: "powershell.exe -nop -w hidden -enc SQBFAFgAIAAoAE4AZQB3AC0ATwBiAGoAZQBjAHQA"}}
+      - {category: process, action: script_execution, tags: [powershell, encoded_command]}
+  - name: normal powershell use
+    expect: 0
+    events:
+      - {category: process, action: process_start, process: {name: powershell.exe, cmdline: "powershell.exe -ExecutionPolicy RemoteSigned -File C:\\scripts\\backup.ps1"}}
+      - {category: process, action: process_start, process: {name: powershell.exe, cmdline: "powershell.exe -e"}}
+      - {category: process, action: script_execution, tags: [powershell]}

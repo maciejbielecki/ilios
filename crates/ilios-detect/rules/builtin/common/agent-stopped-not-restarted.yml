@@ -1,0 +1,36 @@
+id: agent-stopped-not-restarted
+name: ILIOS agent stopped and did not come back
+description: >-
+  The ILIOS agent reported that it was stopping and no agent_start followed
+  from the same host within 15 minutes. Attackers stop security agents
+  before acting; a host that stays silent is also a monitoring gap.
+severity: high
+category: defense_evasion
+mitre: [T1562.001, T1489]
+tags: [agent, tamper]
+confidence: 0.6
+title: "ILIOS agent on {{host}} stopped and has not restarted"
+summary: "Agent stop at {{first_ts}} (exit code {{fields.exit_code}}); no restart within {{within}}."
+potential_impact: >-
+  No security events are collected from the host while the agent is down.
+recommended_response: >-
+  Check whether the host was shut down or the agent was stopped on purpose
+  (maintenance). If neither, start the agent and investigate who stopped it
+  (service control and process events before the stop).
+false_positives:
+  - Planned host shutdowns, decommissioning and agent uninstalls.
+detect:
+  absence:
+    trigger: {category: agent, action: agent_stop}
+    expected: {category: agent, action: agent_start}
+    within: 15m
+tests:
+  - name: stop without start
+    expect: 1
+    events:
+      - {category: agent, action: agent_stop, module: agent, fields: {exit_code: 0}}
+  - name: stop followed by start
+    expect: 0
+    events:
+      - {category: agent, action: agent_stop, module: agent, fields: {exit_code: 0}}
+      - {category: agent, action: agent_start, module: agent, at: 2m}

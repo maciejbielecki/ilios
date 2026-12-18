@@ -1,0 +1,267 @@
+//! Notifications through the real stack: channel CRUD with masked secrets and
+//! secret-preserving PATCH, test delivery, policy matching by severity /
+//! system / category, throttling with digest, deduplication and failures
+//! (with attempts) against in-process webhook and ntfy-style receivers.
+
+mod ainotify_common;
+#[path = "integration/common.rs"]
+mod common;
+
+use std::time::Duration;
+
+use ainotify_common::*;
+use ilios_server::bus::DomainEvent;
+use reqwest::StatusCode;
+use serde_json::{Value, json};
+use uuid::Uuid;
+
+async fn webhook(c: &common::Client, name: &str, url: &str) -> String {
+    let (s, b) = c.post("/notifications/channels", json!({ "name": name, "kind": "webhook", "config": { "url": url } })).await;
+    assert_eq!(s, StatusCode::CREATED, "{b}");
+    b["id"].as_str().unwrap().to_string()
+}
+
+async fn policy(c: &common::Client, body: Value) -> String {
+    let (s, b) = c.post("/notifications/policies", body).await;
+    assert_eq!(s, StatusCode::CREATED, "{b}");
+    b["id"].as_str().unwrap().to_string()
+}
+
+async fn deliveries(srv: &common::TestServer, q: &str) -> Vec<Value> {
+    sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+        "SELECT jsonb_build_object('status', status, 'trigger', trigger, 'policy_id', policy_id, 'incident_id', incident_id,
+            'channel_id', channel_id, 'attempts', attempts, 'error', error, 'subject', subject)
+         FROM notification_deliveries WHERE {q} ORDER BY ts"
+    )))
+    .fetch_all(&srv.state.db)
+    .await
+    .unwrap()
+}
+
+#[tokio::test]
+async fn channel_crud_masks_and_preserves_secrets() {
+    let Some(srv) = server!() else { return };
+    let admin = srv.admin().await;
+    let rx = MockReceiver::start().await;
+
+    let (s, kinds) = admin.get("/notifications/channel-kinds").await;
+    assert_eq!(s, StatusCode::OK);
+    assert_eq!(kinds.as_array().unwrap().len(), 8);
+
+    let (s, b) = admin.post("/notifications/channels", json!({ "name": "bad", "kind": "webhook", "config": { "url": "ftp://x" } })).await;
+    assert_eq!(s, StatusCode::UNPROCESSABLE_ENTITY, "{b}");
+    let (s, _) = admin.post("/notifications/channels", json!({ "name": "bad", "kind": "pager", "config": {} })).await;
+    assert_eq!(s, StatusCode::UNPROCESSABLE_ENTITY);
+
+    let (s, ch) = admin
+        .post(
+            "/notifications/channels",
+            json!({ "name": "hook", "kind": "webhook", "config": {
+                "url": format!("{}/hook", rx.url), "headers": { "Authorization": "Bearer whsec-VERYSECRET" }, "secret": "sign-VERYSECRET" } }),
+        )
+        .await;
+    assert_eq!(s, StatusCode::CREATED, "{ch}");
+    assert_eq!(ch["config"]["secret"], "********");
+    assert_eq!(ch["config"]["headers"]["Authorization"], "********");
+    assert!(!ch.to_string().contains("VERYSECRET"));
+    let id = ch["id"].as_str().unwrap().to_string();
+
+    // PATCH: change the URL, send the masked values back and an empty secret: all kept
+    let (s, ch2) = admin
+        .patch(
+            &format!("/notifications/channels/{id}"),
+            json!({ "config": { "url": format!("{}/hook2", rx.url), "headers": { "Authorization": "********" }, "secret": "" } }),
+        )
+        .await;
+    assert_eq!(s, StatusCode::OK, "{ch2}");
+    assert_eq!(ch2["config"]["url"], format!("{}/hook2", rx.url));
+    assert_eq!(ch2["config"]["secret"], "********");
+
+    let (s, t) = admin.post(&format!("/notifications/channels/{id}/test"), json!({})).await;
+    assert_eq!(s, StatusCode::OK, "{t}");
+    assert_eq!(t["ok"], true, "{t}");
+    let req = rx.requests().last().cloned().unwrap();
+    assert_eq!(req.path, "/hook2");
+    assert_eq!(req.headers.get("authorization").unwrap(), "Bearer whsec-VERYSECRET");
+    assert!(req.headers.get("x-ilios-signature").unwrap().to_str().unwrap().starts_with("sha256="));
+    assert_eq!(req.body["notification"]["trigger"], "test");
+    let rows = deliveries(&srv, "status = 'test'").await;
+    assert_eq!(rows.len(), 1);
+    let (_, ch3) = admin.get(&format!("/notifications/channels/{id}")).await;
+    assert_eq!(ch3["last_test_ok"], true);
+
+    // null removes the signing secret
+    let (_, _) = admin.patch(&format!("/notifications/channels/{id}"), json!({ "config": { "secret": null } })).await;
+    admin.post(&format!("/notifications/channels/{id}/test"), json!({})).await;
+    let req = rx.requests().last().cloned().unwrap();
+    assert!(req.headers.get("x-ilios-signature").is_none());
+
+    // nothing secret in the audit log
+    let rows: Vec<Value> = sqlx::query_scalar("SELECT to_jsonb(a) FROM audit_log a").fetch_all(&srv.state.db).await.unwrap();
+    let audit = Value::Array(rows).to_string();
+    assert!(audit.contains("notification.channel.update"));
+    assert!(!audit.contains("VERYSECRET"));
+    let (_, list) = admin.get("/notifications/channels").await;
+    assert!(!list.to_string().contains("VERYSECRET"));
+
+    let (s, _) = admin.delete(&format!("/notifications/channels/{id}")).await;
+    assert_eq!(s, StatusCode::NO_CONTENT);
+    srv.stop().await;
+}
+
+#[tokio::test]
+async fn policies_match_by_severity_system_and_category() {
+    let Some(srv) = server!() else { return };
+    let admin = srv.admin().await;
+    let hook = MockReceiver::start().await;
+    let ntfy = MockReceiver::start().await;
+    let (s, b) = admin.put("/settings/notifications.public_base_url", json!({ "value": "https://ilios.example.org" })).await;
+    assert_eq!(s, StatusCode::OK, "{b}");
+    let w = webhook(&admin, "hook", &format!("{}/in", hook.url)).await;
+    let (s, n) = admin
+        .post(
+            "/notifications/channels",
+            json!({ "name": "push", "kind": "ntfy", "config": { "server_url": ntfy.url, "topic": "ilios-alerts" } }),
+        )
+        .await;
+    assert_eq!(s, StatusCode::CREATED, "{n}");
+    let n = n["id"].as_str().unwrap().to_string();
+    let sys_a = create_system(&srv, "sys-a", 2).await;
+    let sys_b = create_system(&srv, "sys-b", 2).await;
+
+    let (s, b) = admin.post("/notifications/policies", json!({ "name": "x", "triggers": ["system_health"], "channel_ids": [w] })).await;
+    assert_eq!(s, StatusCode::UNPROCESSABLE_ENTITY, "{b}");
+    let (s, _) = admin.post("/notifications/policies", json!({ "name": "x", "channel_ids": [Uuid::now_v7()] })).await;
+    assert_eq!(s, StatusCode::UNPROCESSABLE_ENTITY);
+
+    let p1 = policy(
+        &admin,
+        json!({ "name": "high on A", "triggers": ["incident_created"], "min_severity": "high", "system_ids": [sys_a], "channel_ids": [w] }),
+    )
+    .await;
+    policy(&admin, json!({ "name": "malware anywhere", "min_severity": "low", "categories": ["malware"], "channel_ids": [n] })).await;
+
+    let mut bus = srv.state.bus.subscribe();
+    let i1 = seed_incident(&srv, sys_a, 3, "High on A", "credential_access", &["m"]).await;
+    let i2 = seed_incident(&srv, sys_b, 3, "High on B", "credential_access", &["m"]).await;
+    let i3 = seed_incident(&srv, sys_a, 2, "Medium on A", "credential_access", &["m"]).await;
+    let i4 = seed_incident(&srv, sys_b, 1, "Malware on B", "malware", &["m"]).await;
+    for i in [i1, i2, i3, i4] {
+        srv.state.bus.publish(DomainEvent::IncidentCreated { incident_id: i });
+    }
+    wait(15, "deliveries", || async { (hook.count() >= 1 && ntfy.count() >= 1).then_some(()) }).await;
+    tokio::time::sleep(Duration::from_millis(800)).await;
+    assert_eq!(hook.count(), 1, "only the high incident on A");
+    assert_eq!(ntfy.count(), 1, "only the malware incident");
+    let body = &hook.requests()[0].body["notification"];
+    assert_eq!(body["title"], "High on A");
+    assert_eq!(body["severity"], "high");
+    assert_eq!(body["url"], format!("https://ilios.example.org/incidents/{i1}"));
+    assert!(body["incident_ref"].as_str().unwrap().starts_with("INC-"));
+    let np = &ntfy.requests()[0];
+    assert_eq!(np.path, "/ilios-alerts");
+    // the title travels RFC 2047-encoded in X-Title
+    let enc = np.headers.get("x-title").unwrap().to_str().unwrap().to_string();
+    let b64 = enc.trim_start_matches("=?UTF-8?B?").trim_end_matches("?=");
+    use base64::Engine as _;
+    let title = String::from_utf8(base64::engine::general_purpose::STANDARD.decode(b64).unwrap()).unwrap();
+    assert!(title.contains("Malware on B"), "{title}");
+    assert!(ntfy.raw()[0].contains("Seeded by the test"), "{}", ntfy.raw()[0]);
+
+    let rows = deliveries(&srv, &format!("incident_id = '{i1}'")).await;
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0]["status"], "sent");
+    assert_eq!(rows[0]["policy_id"], p1);
+    assert_eq!(rows[0]["attempts"], 1);
+    assert!(timeline_kinds(&srv, i1).await.contains(&"notification".to_string()));
+    assert!(deliveries(&srv, &format!("incident_id IN ('{i2}', '{i3}')")).await.is_empty());
+    let mut published = 0;
+    while let Ok(ev) = bus.try_recv() {
+        if matches!(ev, DomainEvent::NotificationDelivery { .. }) {
+            published += 1;
+        }
+    }
+    assert!(published >= 2, "NotificationDelivery published");
+    let (s, log) = admin.get(&format!("/notifications/deliveries?incident_id={i4}")).await;
+    assert_eq!(s, StatusCode::OK);
+    assert_eq!(log["total"], 1);
+    assert_eq!(log["items"][0]["channel_kind"], "ntfy");
+    srv.stop().await;
+}
+
+#[tokio::test]
+async fn burst_is_throttled_with_one_digest_and_duplicates_are_suppressed() {
+    let Some(srv) = server!() else { return };
+    let admin = srv.admin().await;
+    let rx = MockReceiver::start().await;
+    let w = webhook(&admin, "hook", &format!("{}/in", rx.url)).await;
+    policy(
+        &admin,
+        json!({ "name": "flood", "min_severity": "info", "channel_ids": [w], "throttle_window_secs": 3, "throttle_max": 2, "dedup_window_secs": 600 }),
+    )
+    .await;
+    let sys = create_system(&srv, "sys", 2).await;
+    let mut ids = Vec::new();
+    for i in 0..5 {
+        ids.push(seed_incident(&srv, sys, 2, &format!("burst {i}"), "x", &["m"]).await);
+    }
+    for i in &ids {
+        srv.state.bus.publish(DomainEvent::IncidentCreated { incident_id: *i });
+    }
+    let all = wait(10, "burst outcomes", || async {
+        let r = deliveries(&srv, "trigger = 'incident_created'").await;
+        (r.len() == 5).then_some(r)
+    })
+    .await;
+    let sent = all.iter().filter(|r| r["status"] == "sent").count();
+    let throttled = all.iter().filter(|r| r["status"] == "throttled").count();
+    assert_eq!((sent, throttled), (2, 3), "{all:?}");
+    let digest = wait(15, "digest", || async {
+        let r = deliveries(&srv, "trigger = 'throttle_digest'").await;
+        (!r.is_empty()).then_some(r)
+    })
+    .await;
+    assert_eq!(digest.len(), 1, "exactly one digest: {digest:?}");
+    assert_eq!(digest[0]["status"], "sent");
+    assert!(digest[0]["policy_id"].is_null() && digest[0]["incident_id"].is_null());
+    assert_eq!(rx.count(), 3, "2 alerts + 1 digest");
+    assert!(rx.requests()[2].body["notification"]["title"].as_str().unwrap().contains("3 further alerts"));
+
+    // duplicate of an already notified incident (window passed, so not throttled)
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    srv.state.bus.publish(DomainEvent::IncidentCreated { incident_id: ids[0] });
+    let dup = wait(10, "dedup", || async {
+        let r = deliveries(&srv, &format!("incident_id = '{}' AND status = 'deduplicated'", ids[0])).await;
+        (!r.is_empty()).then_some(r)
+    })
+    .await;
+    assert_eq!(dup.len(), 1);
+    assert_eq!(rx.count(), 3, "duplicate not delivered");
+    srv.stop().await;
+}
+
+#[tokio::test]
+async fn failures_are_recorded_with_attempts_and_degrade_health() {
+    let Some(srv) = server!() else { return };
+    let admin = srv.admin().await;
+    let rx = MockReceiver::start().await;
+    rx.set_status(500);
+    let w = webhook(&admin, "broken", &format!("{}/in", rx.url)).await;
+    policy(&admin, json!({ "name": "all", "min_severity": "info", "channel_ids": [w] })).await;
+    let sys = create_system(&srv, "sys", 2).await;
+    let inc = seed_incident(&srv, sys, 3, "will fail", "x", &["m"]).await;
+    srv.state.bus.publish(DomainEvent::IncidentCreated { incident_id: inc });
+    let rows = wait(20, "failed delivery", || async {
+        let r = deliveries(&srv, &format!("incident_id = '{inc}'")).await;
+        (!r.is_empty()).then_some(r)
+    })
+    .await;
+    assert_eq!(rows[0]["status"], "failed");
+    assert_eq!(rows[0]["attempts"], 3, "{rows:?}");
+    assert!(rows[0]["error"].as_str().unwrap().contains("500"), "{rows:?}");
+    assert_eq!(rx.count(), 3);
+    let (s, m) = admin.get("/modules/notify.webhook").await;
+    assert_eq!(s, StatusCode::OK, "{m}");
+    assert_eq!(m["health"]["state"], "degraded", "{m}");
+    srv.stop().await;
+}

@@ -1,0 +1,159 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: "0"
+  RUST_BACKTRACE: "1"
+
+jobs:
+  # ------------------------------------------------------------------ Linux
+  rust-linux:
+    name: Rust (ubuntu-latest)
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:18
+        env:
+          POSTGRES_USER: ilios
+          POSTGRES_PASSWORD: ilios_ci
+          POSTGRES_DB: postgres
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U ilios" --health-interval 5s --health-timeout 5s --health-retries 20
+    env:
+      # Tests create and drop their own ilios_test_<random> databases through this admin URL.
+      ILIOS_TEST_DATABASE_URL: postgres://ilios:ilios_ci@127.0.0.1:5432/postgres
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@v2
+      - name: rustfmt
+        run: cargo fmt --all --check
+      - name: clippy
+        run: cargo clippy --workspace --all-targets --locked -- -D warnings
+      - name: tests (PostgreSQL 18 service)
+        run: cargo test --workspace --locked
+      - name: dependency policy (rustls + ring only)
+        run: bash scripts/build/check-deps.sh
+
+  # ------------------------------------------------------------------ Windows (GNU, the project's toolchain)
+  rust-windows-gnu:
+    name: Rust (windows-latest, x86_64-pc-windows-gnu)
+    runs-on: windows-latest
+    env:
+      ILIOS_TEST_DATABASE_URL: postgres://ilios:ilios_ci@127.0.0.1:5432/postgres
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@v4
+      - name: Rust stable-x86_64-pc-windows-gnu (rustup is preinstalled on the runner)
+        run: |
+          rustup toolchain install stable-x86_64-pc-windows-gnu --profile minimal -c rustfmt -c clippy
+          rustup default stable-x86_64-pc-windows-gnu
+          rustc -vV
+      - name: MinGW gcc (bundled SQLite and ring are compiled with it)
+        run: |
+          if (-not (Get-Command gcc -ErrorAction SilentlyContinue)) {
+            if (Test-Path C:\mingw64\bin\gcc.exe) { "C:\mingw64\bin" | Out-File -Append $env:GITHUB_PATH }
+            else {
+              C:\msys64\usr\bin\pacman.exe -S --noconfirm --needed mingw-w64-x86_64-gcc
+              "C:\msys64\mingw64\bin" | Out-File -Append $env:GITHUB_PATH
+            }
+          }
+      - run: gcc --version
+      - uses: Swatinem/rust-cache@v2
+      - name: PostgreSQL (preinstalled on the runner, service disabled by default)
+        run: |
+          $svc = Get-Service -Name "postgresql*" | Select-Object -First 1
+          Set-Service -Name $svc.Name -StartupType Manual
+          Start-Service -Name $svc.Name
+          $env:PGPASSWORD = "root"
+          & "$env:PGBIN\psql.exe" -h 127.0.0.1 -U postgres -v ON_ERROR_STOP=1 -c "CREATE ROLE ilios LOGIN CREATEDB PASSWORD 'ilios_ci'"
+          & "$env:PGBIN\psql.exe" -h 127.0.0.1 -U postgres -At -c "SELECT version()"
+      - name: rustfmt
+        run: cargo fmt --all --check
+      - name: clippy
+        run: cargo clippy --workspace --all-targets --locked -- -D warnings
+      - name: tests (PostgreSQL on the runner)
+        run: cargo test --workspace --locked
+
+  # ------------------------------------------------------------------ Windows MSVC (build only)
+  rust-windows-msvc:
+    name: Rust check (windows-latest, x86_64-pc-windows-msvc)
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: cargo check (all targets)
+        run: cargo check --workspace --all-targets --locked
+
+  # ------------------------------------------------------------------ Web UI
+  web:
+    name: Web UI (typecheck, lint, test, build)
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: web
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - run: npm ci --no-audit --no-fund
+      - run: npm run typecheck
+      - run: npm run lint
+      - run: npm test
+      - run: npm run build
+
+  # ------------------------------------------------------------------ Docker image (+ Compose smoke test)
+  docker:
+    name: Docker image + Compose smoke test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Compose files are valid
+        env:
+          POSTGRES_PASSWORD: validation-only
+        run: |
+          docker compose -f deploy/docker/docker-compose.yml config --quiet
+          docker compose -f deploy/docker/docker-compose.yml -f deploy/docker/docker-compose.ollama.yml config --quiet
+      - name: Build, start, JSON probes /health + /health/ready (503 with the DB stopped), setup status, UI, tear down
+        run: bash deploy/docker/smoke-test.sh --https-port 11443 --grpc-port 11444
+
+  # ------------------------------------------------------------------ Packaging scripts (Linux, fast)
+  packaging-lint:
+    name: Packaging scripts (syntax)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: shell syntax
+        run: for f in scripts/build/*.sh scripts/install/*.sh scripts/ops/*.sh packaging/*/*.sh deploy/docker/*.sh; do bash -n "$f"; done
+      - name: PowerShell syntax
+        shell: pwsh
+        run: |
+          $bad = 0
+          foreach ($f in Get-ChildItem -Recurse -Include *.ps1, *.psm1 scripts, packaging) {
+            $errs = $null
+            [void][System.Management.Automation.Language.Parser]::ParseFile($f.FullName, [ref]$null, [ref]$errs)
+            if ($errs) { $bad++; $errs | ForEach-Object { "$($f.Name): $_" } }
+          }
+          if ($bad) { exit 1 }

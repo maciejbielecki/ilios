@@ -1,0 +1,42 @@
+id: container-docker-socket-mount
+name: Container runtime socket mounted into a container
+description: >-
+  A container was started with the Docker / containerd / CRI-O socket
+  mounted inside it. Access to the socket equals root on the host: the
+  container can start new privileged containers.
+severity: high
+category: privilege_escalation
+mitre: [T1610, T1611]
+tags: [container]
+confidence: 0.6
+title: "Container runtime socket mounted into a container on {{host}}"
+summary: "{{process.user}}: {{process.cmdline}} {{message}}"
+potential_impact: >-
+  Full host takeover from inside the container.
+recommended_response: >-
+  Verify the workload needs the socket (CI runners, monitoring). Otherwise
+  remove the mount. Prefer rootless runtimes or a socket proxy that exposes
+  only read-only endpoints.
+false_positives:
+  - Portainer, Traefik, Watchtower, CI runners and monitoring agents.
+detect:
+  match:
+    any:
+      - category: container
+        action: [container_start, container_create]
+        fields.mounts|regex: '/(var/)?run/(docker|containerd/containerd|crio/crio|podman/podman)\.sock'
+      - category: process
+        action: process_start
+        process.name|basename: [docker, podman, nerdctl]
+        process.cmdline|regex: '\s(run|create)\s.*(-v|--volume|--mount)[= ]\s*\S*/(var/)?run/(docker|containerd/containerd|crio/crio|podman/podman)\.sock'
+tests:
+  - name: docker.sock mount
+    expect: 2
+    events:
+      - {category: process, action: process_start, process: {name: docker, cmdline: "docker run -d -v /var/run/docker.sock:/var/run/docker.sock attacker/tool"}}
+      - {category: container, action: container_start, fields: {mounts: ["/var/run/docker.sock:/var/run/docker.sock", "/data:/data"]}}
+  - name: data volume mounts
+    expect: 0
+    events:
+      - {category: process, action: process_start, process: {name: docker, cmdline: "docker run -d -v /srv/data:/data postgres"}}
+      - {category: container, action: container_start, fields: {mounts: ["/srv/data:/data"]}}

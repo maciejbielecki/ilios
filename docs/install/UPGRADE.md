@@ -1,0 +1,165 @@
+# Upgrading ILIOS
+
+Verification state (from [../status/devops.md](../status/devops.md)): only
+one ILIOS version (0.1.0) exists, so **no real version-to-version upgrade has
+been performed**. The upgrade scripts are *built, not verified*. What was
+verified: re-installing the same `.deb` over itself restarts running services
+and keeps conffiles. Read this whole page before upgrading and take a backup
+first ([BACKUP_RESTORE.md](BACKUP_RESTORE.md)).
+
+## Principles
+
+* Database migrations are embedded in `ilios-server` and run automatically at
+  start (`ilios-server migrate` runs them and exits). They are
+  **forward-only**: an older binary may refuse a database that a newer binary
+  has migrated. A rollback after migration therefore needs the pre-upgrade
+  database backup.
+* The data directory (`master.key`, CA, update key, plugins) is never
+  rewritten by an upgrade. Agents stay enrolled; their certificates chain to
+  the same CA.
+* `server.toml` is kept (it is a conffile in the packages and is never
+  overwritten by the install scripts). Validate it with the new binary before
+  switching: unknown keys are errors.
+* Upgrade the server first, then the agents.
+
+## Server
+
+### Linux, installed with `install-server.sh` (built, not verified)
+
+```sh
+tar xzf ilios-<new>-linux-x86_64.tar.gz
+sudo ./ilios-<old>-linux-x86_64/ops/upgrade-server.sh --from /path/to/ilios-<new>-linux-x86_64 \
+     [--backup-dir /var/backups/ilios] [--config /etc/ilios/server.toml]
+```
+
+Steps performed: preflight (the new binary runs and `config check` accepts
+the config, run as user `ilios`) → stop the service → backup with
+`ops/backup.sh` (server stopped, so consistent) → keep the current binary and
+UI as `*.prev` → install the new binary and UI → start (migrations run,
+`Type=notify` waits for READY) → wait for readiness. If the new version does
+not become ready, the previous binary and UI are put back automatically.
+
+Rollback:
+
+```sh
+sudo ops/upgrade-server.sh --rollback
+sudo ops/upgrade-server.sh --rollback --restore-db /var/backups/ilios/ilios-backup-<host>-<ts>.tar.gz
+```
+
+`--rollback` restores `/usr/bin/ilios-server.prev` and the previous UI. If
+the new version already migrated the database, also restore the pre-upgrade
+dump with `--restore-db`; it runs `restore.sh --database-only`, which drops
+nothing and requires an **empty** target database, so rename or drop the
+database and recreate it empty first:
+
+```sh
+sudo systemctl stop ilios-server
+sudo -u postgres psql -c 'ALTER DATABASE ilios RENAME TO ilios_failed_upgrade'
+sudo -u postgres createdb -O ilios ilios
+sudo ops/upgrade-server.sh --rollback --restore-db <archive>
+```
+
+The script refuses to run on package-managed installs.
+
+### Linux, `.deb` / `.rpm`
+
+```sh
+sudo ops/backup.sh --out /var/backups/ilios      # or /path/to/release/ops/backup.sh
+sudo apt install ./ilios-server_<new>-1_amd64.deb
+# or
+sudo dnf upgrade ./ilios-server-<new>-1.x86_64.rpm
+```
+
+The package restarts a running server (`systemctl try-restart`); the
+conffile `/etc/ilios/server.toml` is kept. For a rollback, install the old
+package version and restore the database backup as above.
+
+### Windows, installed with `install-server.ps1` (built, not verified)
+
+```powershell
+pwsh ops\upgrade-server.ps1 -From C:\Temp\ilios-<new>-windows-x86_64 -BackupDir D:\backups [-PgBin <dir> | -PgWslDistro <distro> | -PgDocker <container>]
+pwsh ops\upgrade-server.ps1 -Rollback [-RestoreDb D:\backups\ilios-backup-<host>-<ts>.tar.gz]
+```
+
+Same sequence as on Linux (preflight, stop, `backup.ps1`, keep
+`ilios-server.exe.prev` / `web.prev`, copy, start, wait for readiness,
+automatic put-back on failure). Needs an elevated PowerShell. `pg_dump` must
+be available (`-PgBin`, `-PgWslDistro` or `-PgDocker`, see
+[BACKUP_RESTORE.md](BACKUP_RESTORE.md)). Parameters: `-From`, `-BackupDir`
+(default `%ProgramData%\ILIOS\backups`), `-Rollback`, `-RestoreDb`,
+`-InstallDir`, `-Config`, `-PgBin`, `-PgWslDistro`, `-PgDocker`.
+
+### Windows, MSI (built, not verified)
+
+Back up with `ops\backup.ps1`, then run the new MSI (major upgrade). The MSI
+starts the service at the end only if `server.toml` exists.
+
+### Docker Compose (not verified)
+
+```sh
+cd deploy/docker
+docker compose exec server true      # make sure it runs, then back up (BACKUP_RESTORE.md)
+git pull                             # or unpack the new source tree
+docker compose up -d --build
+docker compose ps
+```
+
+The volumes `db-data` and `server-data` are kept. Do not use
+`docker compose down -v`.
+
+### After a server upgrade
+
+* Check readiness: `curl -sk https://127.0.0.1:8443/api/v1/health/ready`.
+* Check that the CA fingerprint in the start-up log
+  (`agent gRPC listening on … (TLS, agent CA <fingerprint>)`) is unchanged.
+* `GET /api/v1/audit/verify` should still report `ok: true`.
+* Built-in detection rules are refreshed from the new rule pack at start.
+  Rules you disabled stay disabled and rules you overrode are not
+  overwritten; unchanged built-ins get the new version.
+
+## Agents
+
+Three ways, in order of convenience:
+
+1. **Signed update through the server** (binary updates verified in tests
+   against a temporary target; a live service restart is not verified).
+   Publish the new agent binary; agents with `update.enabled = true` (the
+   default) download it, verify SHA-256 and the Ed25519 signature against the
+   key pinned at enrollment, replace the binary and exit with code 75 so that
+   the service manager restarts them.
+
+   ```sh
+   export ILIOS_API_TOKEN=ilios_pat_...        # API token with agents:write
+   ops/publish-agent-update.sh --server https://ilios.example.org:8443 --ca ca.pem \
+       --file ilios-<new>-linux-x86_64/bin/ilios-agent --version <new> --os linux --arch x86_64 --package binary
+   ```
+
+   ```powershell
+   $env:ILIOS_API_TOKEN = "ilios_pat_..."
+   pwsh ops\publish-agent-update.ps1 -Server https://ilios.example.org:8443 -CaFile ca.pem `
+       -File ilios-<new>-windows-x86_64\ilios-agent.exe -Version <new> -Os windows -Arch x86_64 -Package binary
+   ```
+
+   The script sends `POST /api/v1/agent-updates` (multipart: `version`, `os`,
+   `arch`, `package`, optional `release_notes`, `file`) and exits 0 only if
+   the server's SHA-256 of the stored file equals the local one. The `.sh`
+   and `.ps1` versions were both verified (WSL and Windows).
+   Package updates (`--package deb|rpm|msi`) are applied only on agents with
+   `update.allow_package_updates = true` and are *implemented, not verified*;
+   otherwise the agent reports that a manual installation is required.
+   On Windows the running executable is moved aside to `.exe.old` (code path
+   unit-tested only).
+
+2. **Package manager**: `sudo apt install ./ilios-agent_<new>-1_amd64.deb` /
+   `sudo dnf upgrade ./ilios-agent-<new>-1.x86_64.rpm` (restarts running
+   services, keeps `/etc/ilios/agent.toml` and the identity); on Windows run
+   the new MSI (it restarts the services when the agent is enrolled).
+
+3. **Install script again**: `sudo ./install/install-agent.sh --no-enroll`
+   (Linux; already-enrolled agents keep their identity) or
+   `pwsh .\install\install-agent.ps1 -NoEnroll` (Windows; stops the services,
+   replaces the binary, keeps the identity).
+
+The identity, buffered events and cached configuration in the state directory
+survive all three methods. Events produced while the agent is stopped are not
+collected, but events already buffered are delivered after the restart.

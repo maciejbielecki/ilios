@@ -1,0 +1,39 @@
+id: db-sql-injection
+name: SQL injection pattern in database queries
+description: >-
+  The database collector tagged queries as suspected SQL injection (stacked
+  queries, UNION-based extraction, tautologies, time-based functions,
+  information_schema probing) or as executing OS commands from SQL
+  (xp_cmdshell, COPY ... PROGRAM).
+severity: high
+category: initial_access
+mitre: [T1190]
+tags: [database, sqli]
+confidence: 0.6
+title: "SQL injection pattern against {{fields.db.database}} on {{host}}"
+summary: "{{fields.db.application}} as {{fields.db.user}} from {{fields.db.client}}: {{fields.db.statement}}"
+potential_impact: >-
+  Data theft or modification through a vulnerable application; with command
+  execution features, full compromise of the database server.
+recommended_response: >-
+  Find the application endpoint that issued the query (web server logs at
+  the same time), fix it with parameterised queries, and restrict the
+  application account's privileges. Disable xp_cmdshell / COPY PROGRAM for
+  application accounts.
+false_positives:
+  - Security scanners run against the application; ORMs that generate UNION queries.
+group_by: [fields.db.user, fields.db.application]
+detect:
+  match:
+    category: database
+    tags: [sqli_suspected, command_execution]
+tests:
+  - name: union injection and xp_cmdshell
+    expect: 2
+    events:
+      - {category: database, action: db_query, tags: [sqli_suspected, schema_probe], fields: {db.statement: "SELECT name FROM products WHERE id=? UNION SELECT table_name FROM information_schema.tables"}}
+      - {category: database, action: db_admin_operation, tags: [command_execution], fields: {db.statement: "EXEC xp_cmdshell ?"}}
+  - name: untagged statements
+    expect: 0
+    events:
+      - {category: database, action: db_query, tags: [sensitive_table], fields: {db.statement: "SELECT * FROM users WHERE id=?"}}

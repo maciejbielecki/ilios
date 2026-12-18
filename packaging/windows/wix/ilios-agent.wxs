@@ -1,0 +1,119 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  ILIOS agent MSI (WiX v5). Built by packaging/windows/build-msi.ps1, which passes:
+    Version     product version (x.y.z)
+    SourceDir   release folder containing ilios-agent.exe
+    AgentToml   agent.toml to install (update.package = "msi")
+    LicenseFile LICENSE
+    NoticesFile THIRD-PARTY-NOTICES.md
+    ServiceSid  SID of NT SERVICE\ilios-agent (S-1-5-80-..., computed from the service name)
+
+  Installs:
+    %ProgramFiles%\ILIOS\ilios-agent.exe
+    services ilios-agent-helper (LocalSystem) and ilios-agent (NT SERVICE\ilios-agent), auto start,
+      restart on failure after 5 s (WixToolset.Util ServiceConfig, counter reset after 1 day)
+    %ProgramData%\ILIOS\agent\agent.toml (never overwritten, kept on uninstall)
+    %ProgramData%\ILIOS\agent\state and \logs: SYSTEM + Administrators full, the service account modify
+      (the services write logs\agent.log and logs\helper.log; ilios-agent service install does not create logs\)
+  The services are started by the MSI only when the agent is already enrolled
+  (state\identity.json exists, e.g. on upgrades). First install:
+    msiexec /i ilios-agent-<v>-x64.msi /qn
+    "%ProgramFiles%\ILIOS\ilios-agent.exe" enroll (double-dash)bundle-file C:\path\bundle.txt
+    then re-apply the state ACL (see docs/status/devops.md) and: ilios-agent service start
+  (XML comments cannot contain a double dash; "(double-dash)bundle-file" means the CLI option.
+  Do not pass the bundle itself on the command line: it is a secret and visible in process lists.)
+-->
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs"
+     xmlns:util="http://wixtoolset.org/schemas/v4/wxs/util">
+  <Package Name="ILIOS Agent" Manufacturer="ILIOS contributors" Version="$(var.Version)"
+           UpgradeCode="CEA8283A-C189-467F-98F2-CA0310BA70B3" Scope="perMachine" InstallerVersion="500"
+           Language="1033">
+    <SummaryInformation Description="ILIOS infrastructure security monitoring - agent" />
+    <MajorUpgrade DowngradeErrorMessage="A newer version of [ProductName] is already installed." />
+    <MediaTemplate EmbedCab="yes" CompressionLevel="high" />
+    <Property Id="ARPCOMMENTS" Value="AGPL-3.0-or-later" />
+
+    <!-- Already enrolled? Then (re)start the services at the end of the installation. -->
+    <Property Id="AGENT_ENROLLED">
+      <DirectorySearch Id="SearchState" Path="[CommonAppDataFolder]ILIOS\agent\state" Depth="0">
+        <FileSearch Id="SearchIdentity" Name="identity.json" />
+      </DirectorySearch>
+    </Property>
+
+    <StandardDirectory Id="ProgramFiles64Folder">
+      <Directory Id="INSTALLFOLDER" Name="ILIOS">
+        <Component Id="AgentExe" Bitness="always64">
+          <File Id="AgentExeFile" Source="$(var.SourceDir)\ilios-agent.exe" KeyPath="yes" />
+          <ServiceInstall Id="HelperService" Name="ilios-agent-helper"
+                          DisplayName="ILIOS Agent Privileged Collector Helper"
+                          Description="ILIOS privileged collector helper: hosts the collectors that need LocalSystem; no network access, no identity material."
+                          Type="ownProcess" Start="auto" ErrorControl="normal" Account="LocalSystem"
+                          Arguments="helper --service" Vital="yes">
+            <util:ServiceConfig FirstFailureActionType="restart" SecondFailureActionType="restart" ThirdFailureActionType="restart" RestartServiceDelayInSeconds="5" ResetPeriodInDays="1" />
+          </ServiceInstall>
+          <ServiceInstall Id="MainService" Name="ilios-agent" DisplayName="ILIOS Agent"
+                          Description="ILIOS monitoring agent: buffers events locally and delivers them to the ILIOS server over mutual TLS."
+                          Type="ownProcess" Start="auto" ErrorControl="normal" Account="NT SERVICE\ilios-agent"
+                          Arguments="run --service --privilege-mode separated" Vital="yes">
+            <util:ServiceConfig FirstFailureActionType="restart" SecondFailureActionType="restart" ThirdFailureActionType="restart" RestartServiceDelayInSeconds="5" ResetPeriodInDays="1" />
+          </ServiceInstall>
+          <ServiceControl Id="StopRemoveMain" Name="ilios-agent" Stop="both" Remove="uninstall" Wait="yes" />
+          <ServiceControl Id="StopRemoveHelper" Name="ilios-agent-helper" Stop="both" Remove="uninstall" Wait="yes" />
+        </Component>
+
+        <Component Id="AgentLicense" Bitness="always64">
+          <File Id="AgentLicenseFile" Name="LICENSE-ilios-agent.txt" Source="$(var.LicenseFile)" KeyPath="yes" />
+        </Component>
+
+        <Component Id="AgentNotices" Bitness="always64">
+          <File Id="AgentNoticesFile" Name="THIRD-PARTY-NOTICES-ilios-agent.md" Source="$(var.NoticesFile)" KeyPath="yes" />
+        </Component>
+
+        <Component Id="StartWhenEnrolled" Condition="AGENT_ENROLLED" Bitness="always64">
+          <RegistryValue Root="HKLM" Key="SOFTWARE\ILIOS\Agent" Name="StartOnInstall" Type="integer" Value="1" KeyPath="yes" />
+          <ServiceControl Id="StartHelper" Name="ilios-agent-helper" Start="install" Wait="no" />
+          <ServiceControl Id="StartMain" Name="ilios-agent" Start="install" Wait="no" />
+        </Component>
+      </Directory>
+    </StandardDirectory>
+
+    <StandardDirectory Id="CommonAppDataFolder">
+      <Directory Id="IliosData" Name="ILIOS">
+        <Directory Id="AgentDataDir" Name="agent">
+          <Component Id="AgentConfig" NeverOverwrite="yes" Permanent="yes" Bitness="always64">
+            <CreateFolder>
+              <PermissionEx Sddl="D:PAI(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)" />
+            </CreateFolder>
+            <File Id="AgentToml" Name="agent.toml" Source="$(var.AgentToml)" KeyPath="yes">
+              <PermissionEx Sddl="D:PAI(A;;FA;;;SY)(A;;FA;;;BA)(A;;FR;;;$(var.ServiceSid))" />
+            </File>
+          </Component>
+          <Directory Id="AgentStateDir" Name="state">
+            <Component Id="AgentStateFolder" Permanent="yes" Bitness="always64" Guid="5C4C1E5E-3E0B-4F0E-9E25-6B1C4A7D2E01">
+              <CreateFolder>
+                <PermissionEx Sddl="D:PAI(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;0x1301bf;;;$(var.ServiceSid))" />
+              </CreateFolder>
+            </Component>
+          </Directory>
+          <Directory Id="AgentLogDir" Name="logs">
+            <Component Id="AgentLogFolder" Permanent="yes" Bitness="always64" Guid="5C4C1E5E-3E0B-4F0E-9E25-6B1C4A7D2E02">
+              <CreateFolder>
+                <PermissionEx Sddl="D:PAI(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;0x1301bf;;;$(var.ServiceSid))" />
+              </CreateFolder>
+            </Component>
+          </Directory>
+        </Directory>
+      </Directory>
+    </StandardDirectory>
+
+    <Feature Id="Agent" Title="ILIOS Agent" Level="1">
+      <ComponentRef Id="AgentExe" />
+      <ComponentRef Id="AgentLicense" />
+      <ComponentRef Id="AgentNotices" />
+      <ComponentRef Id="StartWhenEnrolled" />
+      <ComponentRef Id="AgentConfig" />
+      <ComponentRef Id="AgentStateFolder" />
+      <ComponentRef Id="AgentLogFolder" />
+    </Feature>
+  </Package>
+</Wix>

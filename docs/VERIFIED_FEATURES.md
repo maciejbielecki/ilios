@@ -1,0 +1,674 @@
+# ILIOS verified features
+
+> Assembled on 2026-12-17/18 from the team status files in [`docs/status/`](status/). The project lead's own
+> end-to-end checks are in the [MASTER verification](#master-verification) section at the end.
+
+One table per area. The **Status** column keeps each team's wording; no status has been upgraded. Where two
+status files disagree, the weaker claim is shown and a note (D1, D2, …) in
+[Disagreements](#disagreements-between-status-files) explains it. **OS**: `both` = run on Windows 10 and on
+Linux (WSL Ubuntu); `linux.*` rows are Linux, `windows.*` rows are Windows.
+
+## Status legend
+
+| Status | Meaning |
+|---|---|
+| `verified` (with qualifiers such as `(unit)`, `(WSL)`, `(Linux)`) | exercised by tests and/or a real run as described in the Evidence column |
+| `verified (mock)` / `implemented, verified against mocks only` | verified only against in-process mock servers, never a real third-party service |
+| `partial` | part verified, part not (see Evidence) |
+| `implemented, not verified` / `built, not verified` | code or artefact exists; not exercised |
+| `not verified` | not exercised, usually needs Administrator or an external service |
+| `not implemented` | not in the code |
+
+Mixed rows (for example `verified (journal) / implemented, not verified (file fallback)`) are kept as written.
+
+## Verified by MASTER on real systems
+
+MASTER (the project lead) ran the product end to end on this machine: Windows 10 Home 19045 (unelevated
+PowerShell session) and Ubuntu 26.04 under WSL2 (root, systemd, PostgreSQL 18). The complete list, with what
+was observed, is in [MASTER verification](#master-verification) at the end of this file. In short:
+
+* `ilios-server` runs natively on Windows and on Linux; Windows and Linux agents enroll with a pinned CA,
+  talk mTLS and deliver native telemetry; one server holds agents of both operating systems.
+* Detection rule → incident → AI analysis → notification works on both servers with real telemetry.
+* The web UI shows real data on every page; health probes, RBAC-guarded API and audit log work.
+* 641 (Windows) and 656 (Linux) automated tests pass; `cargo fmt --check` and `cargo clippy -D warnings` are
+  clean on both.
+
+Not verified anywhere:
+
+* Anything that needs Administrator on Windows: installing the services (scripts and MSI), the Security event
+  log, account/firewall/Defender change collection, the agent's service-account ACL hand-off.
+* Kernel ETW tracing (`windows.etw`) is not implemented.
+* A real LLM (local or cloud) and real third-party chat services: only protocol-compatible stand-ins were used.
+* Linux agent → Windows server (WSL2 cannot reach the Windows loopback without a firewall rule).
+* The Linux netlink process connector in an initial PID namespace (WSL2 and containers are not one).
+* The CI workflows on GitHub (they were only run step by step locally).
+
+## Agent core (`ilios-agent`)
+
+Source: [agent-core](status/agent-core.md).
+
+| Feature | OS | Status | Evidence |
+|---|---|---|---|
+| CLI `run`, `helper`, `enroll`, `status [--json]`, `modules [--json]`, `collect`, `service …`, `version` | both | verified | Ran every command on Windows and WSL (see D7 for the `modules` output) |
+| `agent.toml` + per-OS defaults + `ILIOS_AGENT_*` env overrides | both | verified | unit tests `config::*`; real runs with custom configs |
+| Enrollment (bundle / server+token+fingerprint / `--ca-file`), P-256 key + CSR, CA pinning, identity files, `--force` | both | verified | `tests/transport.rs::enrollment_pinning_and_errors` |
+| Enrollment bundle off the command line: `--bundle-file`, `--bundle-stdin`, `--bundle` kept (mutually exclusive) | both | verified | `enroll::tests::bundle_text_is_trimmed_and_decoded`, `bundle_from_file_and_stdin`; built binary, all three forms |
+| No ANSI colour codes in redirected logs | both | verified | `logging::tests::ansi_only_for_text_on_a_unix_terminal`; redirected runs with 0 ESC bytes |
+| Windows key/state ACL hand-off to the service account after an elevated enroll | Windows | implemented, partially verified | `secure_state::tests::*` unelevated; the elevated enroll and `service install` were not run |
+| Actionable enroll/run errors (unknown CA, name mismatch, used/expired token, clock, revoked) | both | verified (CA, name, token, revoked), implemented, not verified (clock skew/expired cert) | integration tests assert the hint text |
+| mTLS AgentLink via tokio-rustls custom connector (rustls + ring only) | both | verified | all transport tests against the in-process mock server (see D6) |
+| Hello after every (re)connect, on `resend_hello`, after config / helper state change | both | verified | lifecycle test counts Hellos |
+| Heartbeat with `AgentHealth` (buffer stats, applied config version, module health) | both | verified | lifecycle test (`applied_config_version == 2` in heartbeat) |
+| Batching (`batch_max_events`, `batch_max_delay_ms`, 16 MiB cap) + gzip (see D1) | both | verified | lifecycle test (gzip-encoded requests counted by mock) |
+| At-least-once delivery; delete only acked | both | verified | outage test; `rejected_events_are_dropped_not_retried` |
+| Server outage → buffered → reconnect with backoff + jitter → drained | both | verified | lifecycle test stops and restarts the mock |
+| Live config (`GetConfig` on new version, restart only changed modules, privacy change applied) | both | verified | lifecycle test v1→v2 |
+| Certificate renewal (server flag or < 1/3 lifetime), new key, atomic swap, reconnect | both | verified (server flag), implemented, not verified (1/3-lifetime trigger) | lifecycle test (new serial in next Hello); `identity::renewal_due` unit test |
+| Clock-skew warning (> 30 s vs server time) | both | implemented, not verified | — |
+| Not-enrolled start: buffer locally, pick up identity when it appears | both | verified | `not_enrolled_buffers_then_delivers_after_enrollment` + real runs |
+| Revoked identity: keep buffering, actionable error, resume | both | verified | `revoked_agent_keeps_buffering_with_actionable_error` |
+| SQLite buffer (WAL, ordered, bounded, evict oldest lowest-severity, `dropped_events`, `buffer_overflow`) | both | verified | unit tests `buffer::*` (5) |
+| Module runtime: registry, manifest checks, probe, enable, supervision with backoff, panic isolation, hot reconfig, orderly shutdown | both | verified | unit tests `runtime::*` with fake collectors; real runs (release builds abort on panic, see limitations) |
+| Privacy stage (redaction regexes, cmdline/raw switches, length limit, salted username pseudonyms) | both | verified | unit tests `privacy::*`; lifecycle test |
+| Agent self-events `agent_start`, `agent_stop`, `module_failed`, `config_applied`, `buffer_overflow` (+ `certificate_renewed`, `update_rejected`) | both | verified (start, stop, config_applied, module_failed, update_rejected), implemented, not verified (`buffer_overflow` event end-to-end) | lifecycle / helper tests |
+| Privilege separation — Linux (helper root, main unprivileged, Unix socket 0600 + SO_PEERCRED) | Linux | verified | WSL real run with a temporary unprivileged user; IPC unit tests |
+| Privilege separation — Windows (named pipe, DACL, client SID check) | Windows | verified (two console processes, same user), not verified (LocalSystem helper + `NT SERVICE\ilios-agent` main) | real run, two console processes |
+| IPC framing (length-delimited JSON, 16 MiB cap, cancel-safe reader) | both | verified | unit tests incl. 10 MiB frame, garbage, truncation, cancel-safety regression |
+| Helper crash → main keeps running, modules Failed + `module_failed`, reconnect | both | verified | unit test + real runs (kill helper, restart) |
+| Linux service: sd_notify READY/WATCHDOG/STOPPING, SIGTERM/SIGINT, hardened units, install/start/stop/uninstall | Linux | verified | WSL real run under systemd |
+| Windows service: SCM dispatcher, stop/shutdown, install/uninstall/start/stop | Windows | implemented, not verified | `service install` unelevated → "cannot open the Service Control Manager (run as Administrator)" |
+| Secure update: CheckUpdate → resumable DownloadUpdate → SHA-256 + Ed25519 vs pinned key | both | verified | lifecycle test: tampered artifact and wrong-key signature rejected |
+| Update apply `binary` (atomic replace + exit 75) | both | verified (in-process, temp target), not verified (live service restart) | lifecycle test replaces a temp "executable" |
+| Update apply `deb`/`rpm`/`msi` via helper with `allow_package_updates = true` | both | implemented, not verified | — |
+| Footprint (bounded channels, back-pressure, no busy loops) | both | verified | measured idle CPU/memory on both OSes |
+| `--no-default-features` build | both | verified | `cargo check -p ilios-agent --no-default-features` |
+| No aws-lc / OpenSSL / native-tls | both | verified | `cargo tree -p ilios-agent -e normal --prefix none [--target all]` (only `openssl-probe` on Linux) |
+
+## Collectors (`agent.*`, `crates/ilios-collectors`)
+
+Source: [collectors](status/collectors.md).
+
+| Feature | OS | Status | Evidence |
+|---|---|---|---|
+| `agent.metrics`: CPU, memory, swap, disk usage and I/O, interfaces, process count, uptime | both | verified | unit tests; `collect agent.metrics` on both OSes |
+| metrics: load average | Linux | verified (Linux) | example on WSL shows `cpu.load1/5/15` (Windows has no load average) |
+| metrics: edge-triggered threshold alerts (`performance_anomaly`) | both | verified | `metrics::tests` threshold state machine; real alert on WSL |
+| `agent.fim`: SHA-256 baseline, realtime (ReadDirectoryChangesW / inotify), debounce, rescan, rename pairing | both | verified | `tests/fim.rs`; example on both OSes |
+| fim: `file_create/modify/delete/rename/permission_change`, `integrity_violation` | both | verified | `tests/fim.rs`; Linux-only test for chmod and unreadable dirs |
+| fim: suspicious executables in temp/world-writable dirs, downloads | both | verified | `tests/fim.rs`; WSL example (`/tmp/ilios-demo-dropper`) |
+| fim: permission errors degrade instead of failing | both | verified | Linux test (unreadable dir); Windows example (non-elevated, `C:\Windows\Temp`) |
+| `agent.healthcheck`: `http`, `tcp`, `process` checks (see D4) | both | `not implemented` per [detect](status/detect.md) limitations; collectors.md: verified | `tests/healthcheck.rs` with in-process HTTP server, closed port, process checks |
+| healthcheck: `health_failed`/`health_ok`, `api_unavailable`, `app_restart`, latency metrics and `performance_anomaly` (see D4) | both | `not implemented` per [detect](status/detect.md) limitations; collectors.md: verified | integration test (down → `api_unavailable` → recovery) + unit tests |
+| healthcheck: process matching on Linux | Linux | verified | Linux integration test |
+| `agent.logfile`: glob tailing, rotation, persisted offsets, UTF-8/UTF-16 + BOM, multiline, truncation | both | verified | `tests/logfile.rs` + `tail::tests` |
+| logfile: parsers (regex, JSON, nginx/apache, syslog, `LEVEL message`), level → severity | both | verified | `logparse::tests` table tests |
+| logfile: per-source rate limit with start/summary events | both | verified | `rate_limit_summary_and_truncation` |
+| `agent.database`: adapter trait + registry, tailing, multiline, offsets, auto-discovery | both | verified | `tests/database.rs` (four engines' log files, UTF-16 ERRORLOG) |
+| database: PostgreSQL logs (stderr, csvlog, jsonlog, pgaudit, auth failures, …) | both | verified | `postgres::tests::samples` + integration (realistic samples, no real DB server) |
+| database: MySQL/MariaDB (general log, Enterprise/Percona audit JSON, `server_audit`, error log) | both | verified | `mysql::tests::samples` + integration |
+| database: SQL Server ERRORLOG | both | verified | `mssql::tests::samples` + integration |
+| database: MongoDB (4.4+ JSON log, Enterprise/Percona audit) | both | verified | `mongodb::tests::samples` + integration |
+| database: classification (`db_login_failed`, `db_user_create/delete`, …) + tags (`sqli_suspected`, …) | both | verified | `sql::tests` tables + integration |
+| database: literal masking, password clauses always redacted, `raw` only with `collect_raw` and masking off | both | verified | `sql::tests::masking`, `database::tests::masking_sampling_and_password_redaction`, integration no-leak assertion |
+| `agent.secrets`: private keys, cloud/SaaS tokens, URL credentials, password assignments, world-readable `.env` (Unix) | both | verified | `secrets::tests` + `tests/secrets.rs` (Linux: 2 tests incl. `.env` mode) |
+| `agent.config_drift`: baseline, `config_change` (diff, secret-redacted), `config_drift` / resolved, accept via `revision` | both | verified | `config_drift::tests` + `tests/config_drift.rs` |
+| `examples/collect.rs` (probe + events as JSON lines + final health) | both | verified | run for metrics and fim on both OSes |
+| Warning-free build, clippy clean | both (verified: Windows only) | verified | `cargo build/clippy -p ilios-collectors --all-targets` (Windows) |
+| No aws-lc / openssl / native-tls | both | verified | `cargo tree -p ilios-collectors -e normal --prefix none` → empty |
+
+## Linux platform (`linux.*`, `crates/ilios-platform-linux`)
+
+All rows were verified in WSL2 Ubuntu 26.04.1 (systemd, root). The crate compiles to nothing on Windows.
+
+Source: [platform-linux](status/platform-linux.md).
+
+| Feature | OS | Status | Evidence |
+|---|---|---|---|
+| Adapter: host_info (hostname, os-release, kernel, arch, IPs, machine-id, virtualization) | Linux | verified | `linux_probe` output |
+| Adapter: privilege (euid 0 → Full; capabilities or groups → Partial) | Linux | verified | probe reports `Full` as root; classifier unit-tested |
+| Adapter: collectors + typed accessors | Linux | verified | unit test validates all 14 manifests and probes |
+| `linux.journald` follow with persisted cursor, restart/backoff, filters | Linux | verified | live run: 138 events |
+| Shared parsers (systemd, kernel, cron, package managers, polkit, logind, account tools) | Linux | verified | unit tests with real-format samples, live events |
+| `linux.auth` (sshd, sudo, su, login, PAM) from journal; file fallback | Linux | verified (journal) / implemented, not verified (file fallback live; parser unit-tested) | live: failed/invalid/password/publickey logins, su, sudo |
+| `linux.syslog` RFC3164/3339/5424 files, rotation-aware offsets, dedupe | Linux | partial | parsers and rotation unit-tested; live reports `standby` because a journal exists |
+| `linux.auditd` (log parse, serial reassembly, USER_*/CRED_*, AVC, …) | Linux | implemented, not verified | parser tests incl. real WSL audit.log lines; auditd cannot run in WSL2 |
+| `linux.process` netlink proc connector + /proc enrichment; `/proc` polling (2 s) outside the initial PID namespace (see D12) | Linux | verified | live: 743 process_start / 675 process_stop / 17 privilege_change |
+| `linux.ebpf` assessment (kernel, BTF, CAP_BPF, lockdown) | Linux | verified | probe detail; eBPF sensors are `not_implemented` |
+| `linux.filesystem` inotify recursive, rename pairing, attrib, overflow rescan | Linux | verified | live in `/etc/ilios-fs-test`; live test |
+| `linux.network` /proc/net + fd → pid attribution, listeners, aggregation | Linux | verified | live: listener, inbound and outbound connections, close events |
+| DNS queries via `resolvectl monitor` | Linux | verified | live: two dns_query events (capability reported `limited` on this host) |
+| `linux.systemd` state diff + unit-file baseline | Linux | verified | live: install/start/stop/failed/removal of test units |
+| `linux.cron` crontab, cron.d, periodic dirs, user crontabs, anacron, at, timers | Linux | verified (cron) / implemented, not verified (at, anacron, timers live) | live: cron.d create/modify/delete, user crontab, 3 task_run |
+| `linux.kernel` /dev/kmsg, OOM, segfault, firewall log, MAC denials; /proc/modules diff → `module_load`/`unload`; taint (see D4) | Linux | `not implemented` per [detect](status/detect.md) limitations for `module_load`; platform-linux.md: verified (kmsg, segfault) / implemented, not verified (module load, taint live) | live: python segfault → `segfault`; module diff unit-tested only |
+| `linux.containers` Docker/Podman API events + inspect, posture flags (see D4) | Linux | `not implemented` per [detect](status/detect.md) limitations; platform-linux.md: implemented, not verified | unit tests incl. a mock engine on a real unix socket; no engine socket in the test distro |
+| `linux.security_config` passwd/group/shadow metadata, sudoers, sshd_config, pam.d, ld.so.preload, authorized_keys, hosts, sysctls, MAC | Linux | verified | live: user/group changes, sudoers NOPASSWD, SSH key add/remove, /etc/hosts |
+| `linux.packages` dpkg/rpm inventory, install/upgrade/remove | Linux | verified (dpkg) / implemented, not verified (rpm) | live: inventory 3×, sshpass install/remove |
+
+## Windows platform (`windows.*`, `crates/ilios-platform-windows`)
+
+All rows were run on Windows 10 22H2, **not elevated**. The crate compiles to nothing on Linux.
+
+Source: [platform-windows](status/platform-windows.md).
+
+| Feature | OS | Status | Evidence |
+|---|---|---|---|
+| Adapter: host_info, privilege, typed accessors | Windows | verified | `win_probe`; `adapter_lists_all_modules_with_valid_manifests` (13 manifests) |
+| `windows.eventlog` System, Application, PowerShell, Defender, Firewall, LSM channels | Windows | verified | live run; `live_subscription_delivers_application_event`; bookmarks resumed |
+| `windows.eventlog` normalization table | Windows | verified (offline) | 28 captured+sanitized fixtures, 13 documented Security samples, 25 unit tests |
+| `windows.eventlog` Security channel (4624/4625/4688/4720…/1102 …) | Windows | implemented, not verified (needs Administrator) | probe reports `unavailable` with `ERROR_ACCESS_DENIED` |
+| TaskScheduler/Operational, DNS-Client/Operational, Sysmon | Windows | implemented, not verified | probe reports disabled / not installed |
+| `windows.process` snapshot + start/stop + parent enrichment | Windows | verified | live run (ping start/stop); tests incl. live child spawn |
+| `windows.services` SCM inventory + changes | Windows | verified | live `service_stop`; enumeration and diff tests (install paths unit-tested only) |
+| `windows.network` TCP/UDP v4+v6, diffing, noise controls | Windows | verified | live outbound 1.1.1.1:443; parser/diff tests; live listener test |
+| `windows.filesystem` ReadDirectoryChangesW | Windows | verified | live run (create/modify/rename/delete); live test |
+| `windows.registry` RegNotifyChangeKeyValue + value diff | Windows | verified | live HKCU add/modify/delete; live test |
+| `windows.scheduled_tasks` COM inventory + diff | Windows | verified | live `schtasks /Create` / `/Delete` |
+| `windows.accounts` NetApi users/groups diff | Windows | partial | live read test; diff unit-tested (changes need Administrator) |
+| `windows.firewall` INetFwPolicy2 profiles + rules | Windows | partial | live read (3 profiles, 617 rules); diff unit-tested |
+| `windows.defender` WMI MSFT_MpComputerStatus | Windows | partial | live `protection_status`; transitions unit-tested |
+| `windows.powershell` logging posture | Windows | verified | live probe |
+| `windows.software` Uninstall-key inventory + changes | Windows | partial | live `software_inventory` (61 packages); install/remove/upgrade unit-tested |
+| `windows.etw` real-time ETW consumer | Windows | not implemented | probe reports `not_implemented` |
+
+## PKI and identity (`crates/ilios-pki`)
+
+Source: [pki](status/pki.md).
+
+| Feature | OS | Status | Evidence |
+|---|---|---|---|
+| `CertificateAuthority::generate` (P-256, CA:TRUE pathlen 0, KU, random serial) | both | verified | `ca::tests::ca_generate_properties` |
+| `CertificateAuthority::from_pem` / `cert_pem` / `key_pem` / `fingerprint` / `not_after` | both | verified | `ca_pem_round_trip_and_validation` |
+| `issue_server_cert` (IP/DNS SANs, EKU serverAuth) | both | verified | `server_cert_names_and_usage` + TLS round trips |
+| `issue_agent_cert` from CSR (PoP, only public key used, CN=uuid, SAN URI, clientAuth) | both | verified | `agent_cert_from_csr_ignores_requested_subject_and_extensions` |
+| CSR tampering / unsupported keys / malformed input | both | verified | `tampered_csr_is_rejected`, `unsupported_csr_keys_are_rejected`, `malformed_csr_never_panics` |
+| `generate_key_and_csr`, `csr_for_key`, `cert_matches_key` | both | verified | `generated_csr_and_renewal_with_same_key` |
+| `cert_info_from_der` / `cert_info_from_pem` | both | verified | unit tests + mTLS test |
+| Garbage input never panics | both | verified | `garbage_never_panics`, `truncated_certificates_never_panic` |
+| `fingerprint_der`, `normalize_fingerprint`, `sha256_hex`, `constant_time_eq`, `random_token` | both | verified | `util::tests::*` |
+| `tls::pinned_ca_verifier` / `client_config_pinned` | both | verified | real TLS over 127.0.0.1, positive and negative pin cases |
+| `tls::client_config_mtls` / `tls::server_config(…, client_auth_optional)` | both | verified | mTLS round trips, foreign/expired/missing client cert cases |
+| `tls::server_config_no_client_auth` | both | verified | `https_config_offers_h2_and_http11` |
+| TLS 1.3 / ALPN / explicit ring provider | both | verified | round trips negotiate `h2` without a process-default provider |
+| `signing` (Ed25519, `tag ‖ 0x00 ‖ sha256`, keygen, key_id, streaming sha256) | both | verified | good/tampered/wrong-key cases; RFC 8032 test vector 1 |
+| `EnrollmentBundle` encode/decode | both | verified | round trips; 21 malformed cases; `Debug` redacts token |
+| `secure_fs` on Linux (0600 files, 0700 dirs, atomic temp+rename) | Linux | verified | `unix_modes`, `write_replace_and_check`, `private_dir` |
+| `secure_fs` on Windows (protected DACL: user, SYSTEM, Administrators) | Windows | verified | `windows_acl_verified_with_icacls` (non-elevated session) |
+| End-to-end enrollment → AgentLink (public API only) | both | verified | `tests/enrollment_flow.rs` |
+| No aws-lc / openssl / native-tls | both | verified | `cargo tree -p ilios-pki -e normal --prefix none` |
+
+## Server foundation (config, auth, RBAC, audit, ingestion, REST, WebSocket, UI hosting, service integration)
+
+Integration tests use a real PostgreSQL 18 and ran on Windows and Linux. The manual run was on Windows only.
+
+Source: [agent-core](status/agent-core.md), [server-foundation](status/server-foundation.md).
+
+| Feature | OS | Status | Evidence |
+|---|---|---|---|
+| A. `App::build(config)` / `app.run(shutdown)`, port 0, bound addresses | both | verified | every integration test starts the server on `127.0.0.1:0` |
+| A. TOML config + `ILIOS_<SECTION>__<KEY>` env overrides + validation | both | verified | `config::tests::*`; `config check` on the dev config |
+| A. `config/server.example.toml` | both | verified | `example_parses_and_validates`; `ilios-server config example` |
+| A. CLI `run`, `migrate`, `config check`, `config example`, `admin create-user / reset-password / list-users`, `version` | both (manual run: Windows only) | partial | `run`, `config check`, `version` run manually; `migrate` and `admin *` built but not run (see D9) |
+| A. Logging text/JSON, graceful shutdown | both | verified (text) | manual run log; tests stop via shutdown future (JSON format: implemented, not verified) |
+| A. OTLP | both | not implemented | `validation_lists_all_problems` (non-empty `telemetry.otlp_endpoint` is rejected at start) |
+| B. sqlx pool, embedded migrations on start, `migrate` command | both | verified | every test runs the migrations on a fresh database |
+| B. Migration `0002_metric_event_ids.sql` | both | verified | `full_agent_path` (metric batch sent twice stored once) |
+| B. Daily partitions, retention (event partitions, metric pruning) | both | partial | partition creation runs in every test; retention job not exercised |
+| C. Master key (`ILIOS_MASTER_KEY` or `<data_dir>/master.key`, owner-only) | both | verified | tests in a temp data dir; manual run `source=GeneratedFile` |
+| C. Secret box (XChaCha20-Poly1305, versioned, AAD `table.column:row_id`) | both | verified | unit tests; `health_setup_and_pki_endpoints` |
+| D. Argon2id passwords, policy, lockout | both | verified | `setup_login_csrf_and_lockout` (423 `account_locked`) |
+| D. Opaque sessions (hashed, HttpOnly/SameSite=Strict, `Secure` with TLS, idle + absolute expiry, revocation) | both | verified | `session_expiry_revocation_and_password_change`, `https_internal_tls_and_security_headers` |
+| D. CSRF for cookie-authenticated mutations | both | verified | `setup_login_csrf_and_lockout` |
+| D. API tokens (scopes ∩ role, expiry, revocation, hash only) | both | verified | `api_tokens_scopes_and_revocation` |
+| D. TOTP MFA + recovery codes, pending sessions, `require_mfa_for_admins` | both | verified | `mfa_enrollment_login_and_recovery`, `require_mfa_for_admins_restricts_session` |
+| D. Permission guard on every protected route (RBAC matrix) | both | verified | `permission_matrix_per_role` (4 roles × 20 routes) |
+| D. Per-IP rate limiting (general + strict auth class) | both | verified | `rate_limits` |
+| D. Hash-chained audit log, serialized appends, `/audit/verify` | both | verified | `audit_chain_verifies_and_detects_tampering` |
+| D. Security headers, body limit, timeouts, no CORS, trusted proxies | both | verified | `https_internal_tls_and_security_headers`; `clientip` unit tests |
+| E. Agent CA + Ed25519 update key (load or create, encrypted) | both | verified | tests; manual run |
+| E. Server certificate for `server.hostnames`, re-issue on change/expiry | both | verified | `pki::tests::*`; manual run |
+| E. HTTPS `tls = internal \| files \| off` | both | partial | `internal` and `off` verified in tests; `files` implemented, not verified |
+| E. gRPC over tokio-rustls, peer certificate → agent | both | verified | `full_agent_path` |
+| E. gRPC gzip request decompression (requested by agent-core; see D1) | both | no status given in any status file | — (code: `crates/ilios-server/src/grpc/mod.rs` lines 146–152 call `accept_compressed(CompressionEncoding::Gzip)`) |
+| F. Enrollment (strict rate limit, atomic token use, audited, returns update public key) | both | verified | `full_agent_path` |
+| F. AgentLink Hello / Heartbeat / SendEvents / GetConfig / RenewCertificate / CheckUpdate / DownloadUpdate | both | verified | `full_agent_path` |
+| G. Ingestion (validation, idempotent bulk insert, counts, identity stamping, metrics, inventory, pipeline channel) | both | verified | `full_agent_path` (inventory upsert: implemented, not verified) |
+| H. Effective config layering global→system→agent, version bump, JSON Schema validation | both | verified | `full_agent_path` |
+| H. Liveness online/offline + bus events | both | verified | `liveness_goes_offline` |
+| H. Signed agent updates (upload → SHA-256 → Ed25519 → `<data_dir>/updates`) | both | verified | `full_agent_path` |
+| I. REST sections (Health, Auth, Users, Dashboard, Systems, Agents/enrollment/updates, Module configuration, Events, Audit/settings) | both (manual curl run: Windows only) | verified | integration tests + manual curl run |
+| J. Domain bus + WebSocket hub (ticket or cookie + same origin, permission-filtered frames, ping) | both | verified | `websocket_ticket_cookie_and_permission_filter` |
+| K. UI hosting (SPA fallback, cache headers, "UI not built" page) | both | verified | `ui_hosting_and_spa_fallback`; manual run served `web/dist` |
+| L. Reserved stubs for PIPELINE / AI-NOTIFY (see D2) | both | verified | compiled and mounted; the `/incidents` stub answers a bare 404 (superseded by PIPELINE) |
+| M. Linux SIGTERM/SIGINT + `sd_notify` READY/STOPPING | Linux | implemented, not verified | not run under systemd |
+| M. Windows SCM service + `service install / uninstall / start / stop` | Windows | not verified (needs Administrator) | — |
+
+## Detection engine and built-in rules (`crates/ilios-detect`)
+
+Source: [detect](status/detect.md).
+
+| Feature | OS | Status | Evidence |
+|---|---|---|---|
+| YAML rule language, strict parser, `validate(yaml)` with line-accurate diagnostics | both | verified | `rule.rs` unit tests, `tests/robustness.rs::arbitrary_yaml_never_panics` |
+| Rule keys (id, name, severity, category, os, mitre, templates, tests, …) | both | verified | `rule.rs` tests, `tests/builtin_rules.rs` |
+| Conditions (equals/in, contains*, startswith, endswith, regex, glob, cidr, comparisons, exists; all/any/not; transforms; `cs`) | both | verified | `cond.rs` tests |
+| Field access by dotted path | both | verified | `field.rs` tests |
+| Detect kinds: match / threshold / sequence / absence | both | verified | `engine/tests.rs` |
+| `Engine::new`, `set_rules` (hot reload), `process`, `process_batch`, `tick(now)` | both | verified | `engine/tests.rs` |
+| Bounded memory, `EngineStats` | both | verified | `lru_eviction_bounds_groups`, `tests/robustness.rs` |
+| Out-of-order tolerance | both | verified | `threshold_out_of_order_and_late_events`, absence watermark test |
+| `Detection` output (serde) with `group_key` | both | verified | engine/TI/behaviour tests |
+| Behaviour analytics (first-seen process, new login source, new port, new destination, unusual hours, EWMA spikes) | both | verified | `behavior.rs` tests |
+| Threat-intel matcher (ip, cidr, domain, url, sha256, process_name, file_path glob) | both | verified | `ti.rs` tests, 7 000-indicator throughput test |
+| Suppressions | both | verified | `suppress.rs` tests, `hostile_suppressions_never_panic` |
+| Vulnerabilities: OSV parsing, CVSS v3.x/v2, version compare generic/Debian/RPM, `match_packages` | both | verified | `vuln/*` tests |
+| Built-in rule pack: 56 rules (14 Windows, 14 Linux, 28 cross-platform) | both | verified | `tests/builtin_rules.rs` |
+| Rule tests as data (`tests:` block), `test_rule`, `run_rule_tests` | both | verified | `every_rule_has_positive_and_negative_tests`, `every_rule_passes_its_tests` |
+| `detection_modules()` manifests `detect.rules`, `detect.behavior`, `detect.threat_intel`, `detect.vuln` | both | verified | `modules.rs` test |
+| No panics on arbitrary event JSON / rule YAML | both | verified | `tests/robustness.rs` (fixed-seed fuzzing) |
+| Throughput (≈124 000 events/s Windows, ≈151 000 events/s Linux, release) | both | verified | `tests/throughput.rs` |
+| Windows + Linux build and tests | both | verified | 80 tests pass on each OS; clippy clean on both |
+| Built-in rule `windows-powershell-encoded` → real incident on Windows | Windows | verified (reported by MASTER) | MASTER real run (see [Verified by MASTER](#verified-by-master-on-real-systems)) |
+
+## Server pipeline (incidents, rules API, TI, vulnerabilities, remediation)
+
+Tests ran on Windows and Linux (WSL). The real run with a real `ilios-agent` was on Windows only.
+
+Source: [server-pipeline](status/server-pipeline.md).
+
+| Feature | OS | Status | Evidence |
+|---|---|---|---|
+| Rule store: seed/refresh built-in pack, never overwrite admin `enabled`/override | both | verified | `rules_crud_validation_hot_reload_and_dry_run`; real run `inserted=56` |
+| Hot reload on every rule/TI/suppression change | both | verified | custom rule fires without restart; disabled rule stops firing |
+| `hit_count` / `last_hit_at` for rules, suppressions, indicators | both | verified | flow tests |
+| Engine runner off async threads, `tick` every `pipeline.tick_secs` (30) | both | verified (processing), implemented (tick) | all flow tests |
+| Behaviour state persisted/restored | both | implemented, not verified | — |
+| Bounded queue, lag, overload behaviour, stats | both | verified (stats/lag), implemented (shedding) | `/pipeline/stats` in tests and real run; shedding not provoked |
+| External detector hook `pipeline/hooks.rs` | both | verified | `threat_intel_and_external_detector_hits` |
+| Detections → incidents: persist all, suppression, race-safe grouping | both | verified | `concurrent_detections_with_one_key_create_one_incident` |
+| Attach: counters, time range, MITRE/tags union, escalation (never lower), event snapshots, timeline, bus | both | verified | `bruteforce_lifecycle_escalation_sequence_and_reopen` |
+| Resolved/closed + new hit → new incident | both | verified | same test |
+| Sequence rule → incident | both | verified | same test (`auth-success-after-failures`) |
+| Suppressions (stored `suppressed=true`, no incident) | both | verified | `suppression_records_detection_without_incident` |
+| Threat intel incl. bulk import with per-line results | both | verified | `threat_intel_and_external_detector_hits`, real run |
+| OSV import, matching on import and on inventory change, findings | both | verified | `osv_import_matches_inventory` |
+| Incident API (list/filters/sort, stats, create, detail, PATCH, events, detections, timeline, comments, decisions, merge) (see D2) | both | verified | `incident_api_filters_patch_comments_decisions_merge_rbac`, real run |
+| Rules API (CRUD from YAML, diagnostics, enable/disable, validate, dry-run, reset) | both | verified | `rules_crud_validation_hot_reload_and_dry_run`, real run |
+| Remediation catalog, policies, propose/approve/reject, server execution, manual tasks, AI rows, expiry | both | verified | `remediation_policy_approval_execution_and_manual_tasks`, real run (`disable_agent` refused the running agent) |
+| WebSocket frame for a new incident; bus events | both | verified | flow test (cookie WS `incident_created`) |
+| `module_manifests()` | both | verified | used by `/modules` (AI-NOTIFY registry) |
+| Module switches `detect.rules` / `detect.threat_intel` via `PATCH /modules/{id}` (no restart) (see D10) | both | verified | `detection_module_switches_apply_without_restart` |
+| Module switches `detect.behavior` / `detect.vuln` | both | implemented, not verified | — |
+| `core.incidents`, `core.remediation` switches | both | not supported (by design) | `PATCH /modules/core.incidents` → 409 `toggle_not_supported` |
+
+## AI layer (`crates/ilios-ai`)
+
+No adapter has been run against a real hosted API or a real local LLM.
+
+Source: [ai](status/ai.md).
+
+| Feature | OS | Status | Evidence |
+|---|---|---|---|
+| `LlmProvider` trait, `build_provider`, `ProviderConfig` | both | verified | unit tests (`config.rs`), provider tests |
+| `provider_kinds()` catalog | both | verified | unit test |
+| OpenAI adapter (Chat Completions, JSON mode, `max_completion_tokens`, `/models`) | both | implemented, verified against mocks only | `tests/providers.rs::openai_request_shape_and_parse` |
+| OpenRouter adapter | both | implemented, verified against mocks only | `openrouter_headers_and_in_body_error` |
+| Anthropic adapter (Messages API, `x-api-key`, `anthropic-version: 2026-10-21`) | both | implemented, verified against mocks only | `anthropic_request_shape_and_parse`, `anthropic_refusal_and_overloaded` |
+| Gemini adapter (`generateContent`, key in header only) | both | implemented, verified against mocks only | `gemini_request_shape_key_in_header_not_url`, `gemini_blocked_prompt_and_rate_limit_hint` |
+| Ollama adapter (native `/api/chat`, `/api/tags`) | both | implemented, verified against mocks only | `ollama_native_protocol`, `ollama_model_not_found` |
+| LM Studio / vLLM / LocalAI / generic OpenAI-compatible | both | implemented, verified against mocks only | `local_openai_compatible_kinds` (LocalAI defaults not verified against docs) |
+| Custom adapter (URL, headers, JSON template, JSON pointers) | both | verified (mock) | `custom_adapter_template_and_pointers`, `custom_adapter_config_validation` |
+| No tools / function calling | both | verified | every shape test asserts no `tools`/`tool_choice`/`functions` |
+| Error classification | both | verified | `classification_of_statuses`, `timeout_is_classified`, `connection_refused_is_classified` |
+| Retries: backoff + jitter, `Retry-After` honoured | both | verified | `retries_server_errors_with_backoff`, `honours_retry_after`, … |
+| API keys never in errors / logs / URLs | both | verified | `auth_error_never_contains_key`, `redirects_are_not_followed` |
+| Router: primary + ordered fallbacks, per-task routes, concurrent tasks | both | verified | `tests/router.rs` |
+| Circuit breaker | both | verified | `circuit_breaker_opens_and_recovers`, `breaker_ignores_request_specific_errors` |
+| Local-only mode | both | verified | `local_only_never_contacts_external_providers` (external mock: 0 requests) |
+| Token-budget hook (`TokenBudget::check/record`) | both | verified | `token_budget_blocks_before_contacting_provider` |
+| Data policy, pseudonyms, reverse map | both | verified | `tests/privacy.rs` |
+| Secret redaction (always) | both | verified | `secrets_redacted`, `secrets_always_redacted_even_when_everything_allowed` |
+| Event selection (`max_events_per_prompt`) and token fitting | both | verified | `max_events_keeps_first_last_and_highest_severity`, `token_budget_truncates_and_drops` |
+| Injection-hardened prompts | both | verified | `prompt.rs` unit tests, `prompt_injection_stays_in_data_block_and_validation_holds` |
+| Injection heuristic → `meta.injection.suspected` | both | verified | `json_escaped_answer_detected`, `benign_evidence_not_flagged` |
+| Strict JSON output (extraction, required fields, enums, ranges, MITRE ids, remediation allow-list) | both | verified | `tests/output.rs`, analysis tests |
+| One repair retry, then `InvalidOutput` | both | verified | `repair_retry_fixes_invalid_answer`, `invalid_twice_is_invalid_output_never_a_guess` |
+| Tasks: classification, investigation, correlation, risk_assessment, false_positive, explanation, recommendation | both | implemented; classification/investigation verified end-to-end (mock) | `tests/analysis.rs` |
+| Verification task (different model) + `combine()` → Consensus | both | verified (mock) | `verification_uses_different_model_and_combines`, `verification_and_consensus` |
+| Report task (Markdown) | both | verified (mock) | `report_task_produces_markdown` |
+| `ai_modules()` manifests (`ai.<kind>` ×10 + `ai.analysis`) (see D8) | both | verified | `manifests_validate` (core `ModuleManifest::validate`) |
+| `examples/llm_check.rs` | both | implemented, not verified against a real endpoint | compiles (`cargo test --all-targets`) |
+| TLS: rustls + ring only | both | verified | `cargo tree -p ilios-ai -e normal --prefix none` |
+
+## Server AI, notifications, modules and reports
+
+The 18 integration tests ran on Windows and Linux against real PostgreSQL 18; LLMs and notification
+receivers are in-process mocks. The manual run was on Windows only, with mocks.
+
+Source: [server-ai-notify](status/server-ai-notify.md).
+
+| Feature | OS | Status | Evidence |
+|---|---|---|---|
+| AI providers CRUD, secrets sealed, write-only | both | verified | `provider_crud_secrets_test_and_models` |
+| Provider kinds, test, refresh-models, manual models | both | verified | same test + manual run |
+| Routes per task, policy (settings), status | both | verified | `routes_policy_and_status` |
+| Hot-reloaded router | both | verified | every AI test changes config through the API |
+| Bus worker: bounded queue (256), 2 concurrent jobs, per-incident de-duplication | both | verified (dedup/queue indirectly) | auto-analysis tests; `on_demand_analysis_rules` |
+| Every attempt stored in `ai_analyses` | both | verified | `invalid_output_leaves_incident_untouched`, auto-analysis tests |
+| Incident advisory update (ai_status, summary, bounded confidence ±0.15) | both | verified | `auto_analysis_verified_by_second_model` |
+| Verification by a different model, verified/disputed | both | verified | `auto_analysis_verified_by_second_model`, `verification_disagreement_marks_disputed` |
+| `invalid_output` handling | both | verified | `invalid_output_leaves_incident_untouched` |
+| Local-only mode never contacts non-local providers | both | verified | `local_only_never_contacts_external_provider` |
+| Prompt-injection resistance | both | verified | `prompt_injection_does_not_change_behaviour` |
+| AI remediation proposals restricted to `remediation_policies` | both | verified | `remediation_proposals_follow_policy` |
+| `POST /incidents/{id}/analyze`, `GET /incidents/{id}/analyses` | both | verified | `on_demand_analysis_rules` |
+| Daily token budget | both | implemented, not verified | — |
+| Notification channel kinds, CRUD with validate/merge/mask/encrypt | both | verified | `channel_crud_masks_and_preserves_secrets` |
+| Channel test (`test` delivery row, last_test_*) | both | verified | same test |
+| Policies CRUD and matching by trigger/severity/system/category | both | verified | `policies_match_by_severity_system_and_category` |
+| Throttle with one digest, dedup | both | verified | `burst_is_throttled_with_one_digest_and_duplicates_are_suppressed` |
+| Failures recorded with attempts, module health degraded | both | verified | `failures_are_recorded_with_attempts_and_degrade_health` |
+| Every delivery persisted, timeline `notification`, `NotificationDelivery` published | both | verified | notify tests, manual run |
+| Triggers incident_created/escalated/status_changed/ai_analyzed, agent_offline/online, remediation_pending | both | partial | incident_created and incident_ai_analyzed verified; others mapped but not tested |
+| Deep links from `notifications.public_base_url` | both | verified | ntfy `X-Click` asserted in the policy test |
+| Module registry seeding (core.server, ai.*, notify.*, PIPELINE manifests) | both | verified | `module_registry_is_seeded_and_switches_work` |
+| Module health, enable/disable, settings | both | verified | same test |
+| Plugin install (multipart), stored under `<data_dir>/plugins`, always disabled (see D3) | both | `not implemented` per [plugin](status/plugin.md) ("Server integration"); server-ai-notify.md: verified | `plugin_install_verify_enable_detect_and_revoke`, `unsigned_plugin_is_never_enabled` |
+| Plugin enable requires verified signature and dependencies (see D3) | both | `not implemented` per [plugin](status/plugin.md); server-ai-notify.md: verified (dependency check: implemented, not verified) | same tests |
+| Signers CRUD (`pki:manage`), revoke disables plugins | both | verified | same test + RBAC test |
+| Plugin detection through PIPELINE's `ExternalDetector` hook (see D3) | both | `not implemented` per [plugin](status/plugin.md) ("routing events to plugins"); server-ai-notify.md: verified | same test: enrolled agent sends `process_start` `/tmp/evil.sh` |
+| Plugin auto-disable on repeated failure | both | implemented, not verified | — |
+| Plugin delete (plugins only) | both | verified | same test |
+| Reports: incident, system_summary, security_overview, compliance_audit | both | verified | `reports_are_factual_with_optional_ai_narrative` |
+| Optional AI narrative, labelled with model | both | verified | same test |
+| Reports list/get/download/delete | both | verified | same test |
+| RBAC on all routes, audit of every state change | both | verified (representative) | `rbac_on_ai_notify_routes`, audit asserts, manual run |
+
+## Notifications library (`crates/ilios-notify`)
+
+No provider has been verified against the real service.
+
+Source: [notify](status/notify.md).
+
+| Feature | OS | Status | Evidence |
+|---|---|---|---|
+| `Notification` model, `Trigger`, `DeliveryReceipt` | both | verified | unit tests (`model.rs`), serde round trips |
+| `Channel` trait, `build_channel(_with)` | both | verified | all provider tests |
+| Telegram | both | verified (mock) | `tests/providers.rs` telegram_* |
+| Discord (webhook) | both | verified (mock) | discord_* |
+| Slack incoming webhook (Block Kit) | both | verified (mock) | slack_incoming_webhook_blocks, slack_webhook_invalid_token_* |
+| Slack bot token + `chat.postMessage` | both | verified (mock) | slack_bot_*, slack_429_waits_for_retry_after_header |
+| Matrix | both | verified (mock) | matrix_* |
+| SMTP (own client: EHLO, STARTTLS, implicit TLS, AUTH PLAIN/LOGIN, …) | both | verified (mock) | `tests/smtp.rs` |
+| Gotify | both | verified (mock) | gotify_* |
+| ntfy | both | verified (mock) | ntfy_* |
+| Webhook (HMAC-SHA256 `X-Ilios-Signature`, `X-Ilios-Timestamp`, body template) | both | verified (mock) | webhook_*, `hmac_known_vector` (RFC 4231) |
+| `channel_kinds()` with JSON Schema | both | verified | `catalog_covers_all_kinds_with_schemas` |
+| `validate_config`, `mask_secrets`, `merge_secrets`, `secret_fields`, `config_schema` | both | verified | `validation_accepts_valid_and_rejects_invalid`, `mask_and_merge_round_trip`, `merge_semantics` |
+| URL rules (http/https only, no credentials, no fragment) | both | verified | `service_url_rules` |
+| `AddressPolicy` (`allow_private_addresses`, default true) | both | verified | `private_ip_detection`, `address_policy`, `private_address_policy_blocks_before_any_request` |
+| Throttle (sliding window, suppression counting, digest) | both | verified | `throttle.rs` unit tests, `dispatcher_throttles_and_emits_digest` |
+| Deduper | both | verified | `dedup_window_and_escalation` |
+| `Policy::matches`, `Dispatcher` | both | verified | `tests/config_policy.rs` |
+| Retries / backoff / `Retry-After` / timeouts | both | verified (mock) | retries_*, retry_after_beyond_limit_fails_fast, request_timeout, … |
+| Error classification | both | verified (mock) | provider tests |
+| Secret redaction in all errors/receipts/logs | both | verified (mock) | `no_provider_error_contains_its_secret` + per-provider redaction tests |
+| `notify_modules()` | both | verified | `manifests_are_valid` |
+| `examples/notify_send.rs` | Windows | verified (error paths only) | ran on Windows: unreachable webhook → exit 1; invalid config → exit 2 |
+| Real-service delivery for any provider | both | not implemented / not verified | — (needs credentials) |
+
+## Plugins (`crates/ilios-plugin`)
+
+Source: [plugin](status/plugin.md).
+
+| Feature | OS | Status | Evidence |
+|---|---|---|---|
+| Manifest validation for any module (`validate_module_manifest`) | both | verified | `manifest::tests::*` |
+| Plugin manifest (`PluginManifest`) | both | verified | `manifest::tests::rejects_bad_manifests` (16 cases) |
+| Settings validation (`validate_settings`, `CompiledSchema`) | both | verified | `schema::tests::*` |
+| Dependency resolution (`resolve_enable_order`, `required_by`) | both | verified | `deps::tests::*` |
+| Lifecycle state machine | both | verified | `lifecycle::tests::*`, sandbox tests |
+| `.ilpkg` format (tar.gz) parse/build | both | verified | `package::tests::*` (limits, traversal, links, garbage inputs) |
+| Ed25519 signing / verification | both | verified | `signature::tests::verify_matrix`, `tests/sandbox.rs::signature_policy_gates_instantiation`, e2e |
+| Sandbox (`PluginHost`, `LoadedPlugin`) on wasmi 2.0 | both | verified | `tests/sandbox.rs` (14 tests) |
+| Signature gate | both | verified | sandbox + e2e + CLI tests |
+| ABI v1 output validation | both | verified | `abi::tests::*`, sandbox tests |
+| Guest SDK + example plugin (`guest/`) | both (native guest tests: Windows only) | verified | `cargo test` in `guest/` (Windows); wasm fixture used by e2e/CLI tests on both OSes |
+| End-to-end pack → sign → verify → load → init → on_event | both | verified | `tests/e2e.rs` (4 tests) |
+| CLI `ilios-plugin` (keygen, pack, sign, verify, inspect, run) | both | verified | `tests/cli.rs::cli_end_to_end` |
+| Docs (`docs/modules/PLUGIN_DEVELOPMENT.md`, `MODULE_CONTRACT.md`) | n/a | implemented, not verified | reviewed by the author |
+| Server integration (install/enable API, persistence of health, routing events to plugins) (see D3) | both | not implemented | — |
+
+## Frontend (`web/`)
+
+The UI is browser code; the OS column gives the host where the team's checks ran. The table below is the
+first frontend pass ([frontend](status/frontend.md)), in which no page was verified against a live backend
+(see D5). The second pass, [frontend-integration](status/frontend-integration.md) (2026-12-18), aligned the
+incidents, remediation, overview, rules, reports, agent-update, AI, providers, integrations and modules
+pages with the real API: typecheck, lint and **114 vitest tests in 20 files** pass, with page tests built on
+real response fixtures; request bodies were checked live through the API. **No page was rendered in a
+browser against the live server** in that pass, live WebSocket refresh was not observed, and several
+part B/C live checks were not re-run after an interruption (see that file's "Not verified").
+
+Source: [frontend](status/frontend.md), [frontend-integration](status/frontend-integration.md).
+
+| Feature | OS | Status | Evidence |
+|---|---|---|---|
+| Fetch wrapper, error envelope, CSRF, 401 | n/a (checks run on Windows) | verified (unit) | `client.test.ts` |
+| Login + MFA step, first-run setup, must_change_password | n/a (Windows) | implemented, not verified | login page rendered with backend-down state |
+| Theme (system/light/dark, persisted) | n/a (Windows) | verified (manual) | dev server, both schemes |
+| App shell, collapsible/mobile nav, RBAC nav filtering | n/a (Windows) | partial verified | `permissions.test.tsx`; mobile layout not viewed |
+| WebSocket client, invalidation, toasts | n/a (Windows) | verified (unit) for pure logic | `realtime.test.ts` |
+| JSON-Schema form renderer | n/a (Windows) | verified (unit) | `SchemaForm.test.tsx` |
+| Overview | n/a (Windows) | implemented, not verified | typecheck/lint |
+| Systems list/detail/CRUD | n/a (Windows) | implemented, not verified | typecheck/lint |
+| Agents list/detail, enrollment | n/a (Windows) | implemented, not verified | typecheck/lint |
+| Incidents list + investigation view | n/a (Windows) | implemented, not verified | typecheck/lint |
+| Network / Processes / Files / Databases / Applications / Logs explorers | n/a (Windows) | implemented, not verified | typecheck/lint, `eventFields.test.ts` |
+| AI Center (status, policy, routes, analyses) | n/a (Windows) | implemented, not verified | typecheck/lint |
+| LLM Providers (CRUD, test, model discovery, manual models) | n/a (Windows) | implemented, not verified | typecheck/lint |
+| Integrations (channels, test, policies, delivery log) | n/a (Windows) | implemented, not verified | typecheck/lint |
+| Modules (catalog, layered config, agent policies, server modules/plugins, upload, signers) | n/a (Windows) | implemented, not verified | typecheck/lint |
+| Detection Rules (list, YAML editor, validate, dry-run, suppressions, indicators, vulnerabilities) | n/a (Windows) | implemented, not verified | typecheck/lint |
+| Audit Logs (filters, detail, chain verify) | n/a (Windows) | implemented, not verified | typecheck/lint |
+| Settings (general, users, remediation policies, agent updates) | n/a (Windows) | implemented, not verified | typecheck/lint |
+| Profile (password, TOTP + recovery codes, sessions, API tokens, theme) | n/a (Windows) | implemented, not verified | typecheck/lint |
+| Reports (generate, list, view md/html/json, download) | n/a (Windows) | implemented, not verified | typecheck/lint |
+
+## Installation and packaging (DEVOPS)
+
+Source: [devops](status/devops.md). Linux runs: WSL2 Ubuntu 26.04 with systemd; Windows runs: not elevated.
+
+| Feature | OS | Status | Evidence |
+|---|---|---|---|
+| Release build `scripts/build/build-release.ps1` | Windows | verified | exit 0; zip + `.sha256`, `SHA256SUMS` |
+| Release build `scripts/build/build-release.sh` | Linux | verified (WSL) | exit 0; tarball with owner 0/0 and exact modes |
+| Release tree layout | both | verified | listings; `sha256sum -c SHA256SUMS` |
+| Dependency policy `scripts/build/check-deps.sh` | both | verified | "dependency policy OK: 546 unique normal dependencies …" |
+| Docker image `deploy/docker/Dockerfile` | Linux container | verified (2026-12-17, not re-run after a machine restart) | `smoke-test.sh`: image built, container `healthy`, uid 10001 |
+| Compose `deploy/docker/docker-compose.yml` | Linux container | verified (same) | throw-away project: db + server healthy, setup status, UI, CA fingerprint matches the log; `down -v` clean. First-admin setup and agent enrollment against the container: not done |
+| Ollama overlay `docker-compose.ollama.yml` | Linux container | built, not verified | `docker compose … config --quiet` |
+| `.dockerignore` | — | verified | build context excludes target/, node_modules, dist/, .env*, keys |
+| systemd unit `deploy/systemd/ilios-server.service` | Linux | verified (WSL) | `active (running)`, `systemd-analyze security` 1.1 |
+| `install-server.sh` / `uninstall-server.sh` | Linux | verified (WSL) | install with `--create-local-db`; `--purge --drop-db` removes everything |
+| `install-agent.sh` / `uninstall-agent.sh` | Linux | verified (WSL) | agent connected, main as `ilios-agent`, helper root, `agent.key` 0600; `--purge` clean |
+| `.deb` packages | Linux | verified (WSL) | install, setup-db, enable, enroll, connected; re-install restarts services, keeps conffiles; purge clean |
+| `.rpm` packages | Linux | verified (container, no systemd) | AlmaLinux 9.9: `dnf install`, `rpm -V`, `config check`, agent runs, `dnf remove` clean; unit start not exercised |
+| Windows install/uninstall scripts | Windows | built, not verified (needs Administrator) | parse OK; `-WhatIf` plans; unelevated run refuses |
+| WiX MSIs | Windows | built, not verified (needs Administrator) | ICE validation exit 0; unsigned |
+| Portable zip | Windows | verified (build) | contents listed |
+| `backup.sh` / `restore.sh` | Linux | verified (WSL) | restore into empty DB: same CA fingerprint, login, enrollment, identical update signature; non-empty DB refused; wrong master key → server refuses to start |
+| `backup.ps1` / `restore.ps1` | Windows | verified (2026-12-18, unelevated, server as a plain process, pg tools via WSL) | same checks as Linux; not tested with the Windows service |
+| `upgrade-server.sh` / `.ps1` | both | built, not verified | syntax / `-WhatIf` only; only one version exists |
+| `publish-agent-update.sh` / `.ps1` | both | verified | server SHA-256 equals local on both OSes |
+| CI `.github/workflows/ci.yml`, `release.yml` | — | built, not verified on GitHub | never executed on GitHub. devops.md (2026-12-17): `cargo fmt --check` and `clippy -D warnings` failed locally; MASTER reports both now pass on Windows after `rustfmt.toml` was added (not re-run for this draft) |
+
+## Code changes not yet covered by a status file
+
+Present in the code on 2026-12-18 but not recorded in any server status file, so no status is given here:
+root `/health` and `/health/ready` probes and 404 (not the UI) for unknown `/health*` and `/api*` paths
+(`http/mod.rs`); `toggle_supported` derived from the PATCH check (`api/modules.rs`); `INC-…`/number ids on
+the AI incident routes, merged incidents final (409 `incident_merged`), `GET /users/assignable` and 422 for
+non-assignable assignees (`api/incidents.rs`, `api/users.rs`); `[logging] file` with size rotation
+(`logfile.rs`); server-generated enrollment commands using `--bundle-stdin` (`api/enrollment.rs`);
+`windows.process` / `windows.network` limitation texts naming Security 4688/5156 and Sysmon 1/3.
+
+## Disagreements between status files
+
+Where files disagree, the tables keep the weaker claim. Code checks are noted but do not upgrade a status.
+
+| # | Topic | What the files say | What the code shows |
+|---|---|---|---|
+| D1 | gzip on AgentLink | [agent-core](status/agent-core.md) asks the server to accept gzip | `crates/ilios-server/src/grpc/mod.rs` calls `accept_compressed(Gzip)` and `send_compressed(Gzip)`; no server status row covers it |
+| D2 | `/incidents` route | [server-foundation](status/server-foundation.md) row L: stub answers 404; pipeline and ai-notify: the foundation RBAC test fails because of it | `tests/integration/rbac.rs` now expects 200 for `/incidents`; not re-run for this draft |
+| D3 | Plugin server integration | [plugin](status/plugin.md): not implemented; [server-ai-notify](status/server-ai-notify.md): install, enable, signers, detection verified | `crates/ilios-server/src/plugins/` exists; plugin.md predates it |
+| D4 | Emitters for kernel module load, container posture, health checks | [detect](status/detect.md): no emitter; [platform-linux](status/platform-linux.md), [collectors](status/collectors.md): emitted | `linux.kernel` emits `module_load`, `linux.containers` sets `fields.privileged`/`mounts` on `container_start`, `agent.healthcheck` sets `fields.check`/`app`. Field gaps remain, see [EVENT_VOCABULARY.md](architecture/EVENT_VOCABULARY.md) |
+| D5 | UI against a live server | [frontend](status/frontend.md): no page verified live; [frontend-integration](status/frontend-integration.md): API calls checked live, no browser rendering | MASTER reports the first-wave pages verified live |
+| D6 | Enrolled agent operation | [agent-core](status/agent-core.md): only against the mock server | [server-pipeline](status/server-pipeline.md) and MASTER report real server ↔ agent runs |
+| D7 | Modules listed by the Windows agent | [agent-core](status/agent-core.md): 5 modules | `runtime.rs` registers the platform adapter's collectors plus 7 `agent.*`; the output came from an earlier build |
+| D8 | `ai.<kind>` manifests | [ai](status/ai.md): valid (core validator); [server-ai-notify](status/server-ai-notify.md): fail the stricter plugin validator | two different validators; not a contradiction |
+| D9 | CLI `admin create-user` | [server-foundation](status/server-foundation.md): built, not run | used by the pipeline and ai-notify manual runs |
+| D10 | Detection module switches | [server-ai-notify](status/server-ai-notify.md) limitation: `detect.*` cannot be toggled (409) | [server-pipeline](status/server-pipeline.md) (newer): `detect.rules`/`detect.threat_intel` switches verified, `detect.behavior`/`detect.vuln` implemented, not verified; `core.incidents`/`core.remediation` still 409. `GET /modules` `toggle_supported` now uses the same check as `PATCH` |
+| D11 | `panic = "abort"` in release builds | [agent-core](status/agent-core.md) limitation | root `Cargo.toml` no longer sets it (default unwind, with a comment); the runtime tests with a panicking collector pass in a release build on Windows (MASTER, 2026-12-18) |
+| D12 | `linux.process` mechanism under WSL2 | [platform-linux](status/platform-linux.md): live run with the netlink proc connector in WSL2 | the module falls back to `/proc` polling (default 2 s) when the agent is not in the initial PID namespace (`netlink::in_initial_pid_namespace`); MASTER reports the fallback for containers and WSL2. Which mechanism the live run used is not recorded |
+
+## Test counts
+
+As stated in the status files ("Linux" = WSL Ubuntu). There is no status file for `ilios-core`.
+
+| Crate | Windows | Linux |
+|---|---|---|
+| `ilios-agent` | 54 (49 unit + 5 integration, 2026-12-18) | 52 (47 + 5) |
+| `ilios-collectors` | 60 | 62 |
+| `ilios-platform-linux` | — | 90 unit + 4 gated live |
+| `ilios-platform-windows` | 79 (incl. live, 2026-12-18) | — |
+| `ilios-pki` | 44 | 43 |
+| `ilios-detect` | 80 | 80 |
+| `ilios-ai` | 81 | 81 |
+| `ilios-notify` | 71 | 71 |
+| `ilios-plugin` | 48 (+ 2 native guest tests) | 48 |
+| `ilios-server` | 112 (reported by MASTER, 2026-12-18; the status files give older partial counts: 64 lib unit + 18 + 8 + 18 integration) | 112 (same source) |
+| `web/` (vitest) | 114 in 20 files ([frontend-integration](status/frontend-integration.md)) | not run |
+
+## Known limitations
+
+Short form; details and evidence are in each status file.
+
+**Agent** ([agent-core](status/agent-core.md)): Windows service and the two-account helper split
+(LocalSystem helper + `NT SERVICE\ilios-agent`) not verified; package updates (deb/rpm/msi) and the Windows
+running-exe swap not exercised; clock-skew warning and the 1/3-lifetime renewal trigger not provoked; helper
+placement derived from free-text manifest permissions; modules whose source is missing restart with backoff
+(1 s → 300 s); Windows services log to `agent.log` / `helper.log` only (rotated at start-up, no Event
+Log), and `service install` itself does not create the `logs` folder (the script and MSI do); the elevated
+enroll ACL hand-off is not run; the install scripts pass the bundle with `--bundle-file` / `--bundle-stdin` (changed on 2026-12-18).
+
+**Collectors** ([collectors](status/collectors.md)): Windows FIM compares attributes only (no ACL/owner);
+`notify` can lose events under load (rescans compensate); logfile/database tailers poll every 0.5–1 s and
+copy-truncate rotation can lose lines; no SQL Server Audit (`.sqlaudit`), Oracle or event-log DB auditing;
+SQL heuristics are regex-based; healthcheck `body_regex` sees the first 1 MiB; `agent.secrets` scans text
+files ≤ 1 MiB by default.
+
+**Linux** ([platform-linux](status/platform-linux.md)): auditd cannot run in WSL2/containers (parser-tested
+only); container engines verified only against a mock socket; network monitoring diffs snapshots (short
+connections can be missed); no fanotify/process attribution for file changes; security config, cron,
+packages and unit files are polled; btmp/wtmp parsing and eBPF sensors not implemented; kernel module
+load/taint not triggered live; `linux.process` uses `/proc` polling outside the initial PID namespace (D12).
+
+**Windows** ([platform-windows](status/platform-windows.md)): `windows.etw` not implemented; process list
+and network tables polled every 2 s by default (elevated or not; Security 4688/5156 or Sysmon 1/3 via
+`windows.eventlog` are the alternatives); Security log, account, firewall and Defender change collection need Administrator and are
+unverified (Security mapping checked only against documented samples); polling modules miss changes that
+revert between polls; HKU expansion only at module start; Store/MSIX apps not inventoried.
+
+**PKI** ([pki](status/pki.md)): no CRL/OCSP (revocation is the server's serial check); CA key accepted only
+as unencrypted PKCS#8 (the server encrypts it); zeroization best effort; server DNS names ASCII only.
+
+**Server** ([server-foundation](status/server-foundation.md), [server-pipeline](status/server-pipeline.md),
+[server-ai-notify](status/server-ai-notify.md)): OTLP export not implemented (rejected at start); audit
+chain cannot detect tail truncation; TOTP replay protection per process; retention job, `tls = files`,
+inventory upsert, JSON logging, CLI `migrate`, systemd notify and the Windows service not verified;
+behaviour baselines saved every 5 min only; merged incidents get no alias; no remote command channel to
+agents (manual remediation = operator task); automatic remediation not supported; threshold extensions fire
+at doubling milestones; only `detection` plugins run; `system_health` notification trigger not offered.
+
+**Detection** ([detect](status/detect.md)): one active sequence run per key; global absence watermark;
+engine window state in memory only; OSV `GIT` ranges ignored, CVSS v4 not scored, non-dpkg/RPM ecosystems
+use generic version comparison; behavioural detections are low-confidence hints after a learning period.
+
+**AI** ([ai](status/ai.md)): every adapter verified only against mocks (MASTER: exercised only against an
+OpenAI-compatible stand-in, no real model); secret redaction and injection detection are pattern-based;
+token counts estimated (chars/3); no streaming; circuit breaker state in memory; daily token budget
+implemented, not verified.
+
+**Notifications** ([notify](status/notify.md)): no real third-party service contacted; built-in SMTP client
+without SMTPUTF8/PIPELINING/CRAM-MD5/XOAUTH2; throttle and dedup state in memory; DNS rebinding residual
+risk for the private-address check; retries after a timeout may duplicate messages (except Matrix).
+
+**Plugins** ([plugin](status/plugin.md)): wasmi interpreter (slower than JIT), fuel only, no wall-clock
+timeout; plugin state lost after a trap; package `README.md` not covered by the signature.
+
+**Frontend** ([frontend](status/frontend.md)): no end-to-end browser tests; AI analyses list shows the
+newest 100; TOTP secret shown as text (no QR code).
+
+**Packaging** ([devops](status/devops.md)): Windows installers and MSIs unverified and unsigned; RPM unit
+start not exercised; no real upgrade performed; CI never run on GitHub.
+
+## MASTER verification
+
+Checked by MASTER on 2026-12-17 and 2026-12-18 with real processes, not mocks, unless a row says otherwise.
+"Windows server" = `ilios-server.exe` run as a plain process on Windows 10 with its database in PostgreSQL 18;
+"Linux server" = `ilios-server` run natively in Ubuntu 26.04 (WSL2). The final builds (after the last code
+change) were deployed to both before the last pass. The repeatable parts are scripts in `scripts/e2e/`:
+`bootstrap.ps1`, `acceptance.ps1`, `ai-check.ps1`, `linux-scenarios.sh`, `mock-llm.mjs`, `webhook-receiver.mjs`.
+
+| Feature | OS | Result | Evidence |
+|---|---|---|---|
+| Server starts, migrates its database, serves API + UI over TLS | Windows, Linux | verified | both servers up; `acceptance.ps1`: 0 failed checks on Windows, 0 on Linux after notifications were configured |
+| Health probes | Windows, Linux | verified | `/health/ready` and `/api/v1/health/ready` return JSON 200; `/health/readyz` returns 404 (was the UI before the fix). The 503 case is covered by the integration test, not provoked live |
+| First-admin setup, login, session + CSRF, audit log | Windows, Linux | verified | `bootstrap.ps1` against both servers; audit entries listed |
+| Agent enrollment with pinned CA fingerprint, mTLS, 90-day certificate | Windows, Linux | verified | Windows agent → Windows server; Linux agent → Linux server; Windows agent → Linux server. Fingerprint in the API equals the one in the server log |
+| Enrollment from a bundle file | Windows | verified | `enroll --bundle-file` with a UTF-8 BOM + CRLF file; agent online; `agent.key` ACL = SYSTEM, Administrators, current user |
+| Linux agent → Windows server | — | not verified | WSL2 cannot reach the Windows loopback without a firewall rule (needs Administrator) |
+| Native telemetry, Windows | Windows | verified | events from `windows.process`, `windows.network`, `windows.services`, `windows.eventlog`, `windows.defender`, `windows.software` plus `agent.*`; 20 modules, capabilities 70 supported / 29 limited / 24 unavailable / 3 not implemented (unelevated) |
+| Native telemetry, Linux | Linux | verified | events from `linux.process`, `linux.kernel`, `linux.filesystem`, `linux.journald`, `agent.fim` and others; 21 modules, capabilities 48 supported / 21 limited / 19 unavailable / 8 not implemented (WSL2) |
+| Capability honesty | Windows, Linux | verified | modules that cannot work here report `unavailable`/`limited` with a reason (auditd and the netlink connector under WSL2, Security log without Administrator); a permanently unavailable collector is reported once and re-checked every 15 min instead of restarting in a loop |
+| Offline buffering | Windows | verified | server stopped ~90 s; the agent buffered 356 events, dropped none, and delivered 575 events from the outage window after reconnect |
+| Reconnect with persisted identity after restart | Windows, Linux | verified | agents came back online after every server and agent restart, including a machine restart |
+| Detection rules on real telemetry | Windows | verified | `windows-powershell-encoded` on a harmless `powershell -EncodedCommand` |
+| Detection rules on real telemetry | Linux | verified | `linux-cron-modified`, `auth-password-spray` (8 accounts in one incident), `linux-base64-to-shell` from `linux-scenarios.sh` |
+| Incident creation, grouping, new incident after resolution | Windows, Linux | verified | repeated hits raise `detection_count` on the open incident; after resolving, the next hit opens a new incident |
+| Detection module switches (`PATCH /modules/detect.*`) | Windows | verified (API) | flag `toggle_supported` agrees with what PATCH accepts; behaviour and vulnerability switches are implemented but have no test |
+| AI analysis on demand and automatic | Windows, Linux | verified (stand-in model) | `ai-check.ps1`: refused with `ai_disabled` when off; analysis stored, verified by a second model, shown on the timeline; a new incident was analysed automatically. The model was `mock-llm.mjs`, an OpenAI-compatible stand-in, **not a real LLM** |
+| AI output validation | Windows, Linux | verified | an answer with a verdict outside the schema was rejected, repaired once, then stored as `invalid_output`; the incident was not changed |
+| AI is advisory only | Windows, Linux | verified | incident status and severity unchanged by analyses; no remediation executed |
+| Local-only mode | Linux | verified | a provider not marked local is refused and recorded as `blocked_by_policy` |
+| Data-privacy policy for external providers | Linux | verified | the prompt recorded by the stand-in for an external-flagged provider contains pseudonyms instead of IP addresses, host names and user names; the local provider received the real values; each request uses a fresh random evidence boundary |
+| Real local model (Ollama, LM Studio, …) and cloud providers | — | not verified | no model server on this machine; provider adapters are covered by tests against protocol mocks only |
+| Notifications: webhook with HMAC signature | Windows, Linux | verified | channel created through the API (secret masked on read), test send, and real `incident_created`, `incident_ai_analyzed`, `incident_status_changed` deliveries received by a local receiver with signature and timestamp headers |
+| Notifications: ntfy | Windows | verified (local receiver) | test message accepted by a local ntfy-protocol receiver (frontend team run) |
+| Telegram, Discord, Slack, Matrix, SMTP, Gotify | — | not verified | no real services contacted; covered by tests against protocol mocks |
+| Web UI on live data | Windows server | verified | Overview, Systems, Agents (detail, capabilities, modules, metrics, configuration), Enrollment, Incidents (list, detail, AI analysis, timeline), Network, Processes, Files, Databases, Applications, Logs, Detection Rules, AI Center, LLM Providers, Integrations, Modules, Reports, Audit, Settings: real data, honest empty states, no console errors; light and dark theme; 375 px width without horizontal overflow |
+| Live updates in the UI | Windows server | verified | a new detection changed the incident list without reload; the UI recovered by itself after a server restart |
+| Server file logging without colour codes | Windows | verified | `[logging] file` written while running; no ANSI sequences in redirected agent or server output (team run + my run of the server) |
+| Automated tests | Windows | verified | `cargo test --workspace`: 641 passed, 0 failed, 3 ignored (doc tests) |
+| Automated tests | Linux | verified | `cargo test --workspace`: 656 passed, 0 failed, 3 ignored |
+| Web tests and build | Windows | verified | typecheck, lint, 114 tests, production build |
+| Formatting and lints | Windows, Linux | verified | `cargo fmt --all --check` clean; `cargo clippy --workspace --all-targets -- -D warnings` clean on both |
+| Rules only match actions that collectors emit | both | verified | `scripts/dev/check-rule-vocabulary.ps1`; one alias (`kernel_module_load`) and one tag (`signed_module`) have no emitter |
+| Dependency licences | both | verified | 389 Rust crate versions and 83 bundled npm packages, all permissive; see `docs/legal/LICENSE_REVIEW.md` and `THIRD-PARTY-NOTICES.md` |
+| Native Linux install, `.deb`, systemd units | Linux (WSL2) | verified by DEVOPS on the final code | `install-server.sh` and the `.deb` on scratch ports: readiness JSON 200, then 503 while the database role was locked, then 200 again; agent enrolled with `--bundle-file` / `--bundle-stdin` and came online; purge left nothing. Not repeated by MASTER |
+| Docker Compose deployment | Docker Desktop on Windows | verified by DEVOPS on the final code | image built from the current tree (187 MiB, non-root), container `healthy` through the real probe, probe 200 → 503 (database stopped) → 200, first admin created through `/api/v1/setup`, a native Windows agent enrolled against the Compose server and showed online with events; `down -v` afterwards. Not repeated by MASTER |
+| `.rpm` packages | AlmaLinux 9 container | partial | installed, verified and removed on 2026-12-17 with the previous build, without systemd; not repeated with the final build |
+| Backup and restore | Linux, Windows | verified by DEVOPS (2026-12-17 / 12-18) | restore into an empty database keeps the CA fingerprint and signing key; restore into a non-empty database is refused |
+| Windows install scripts and MSIs | Windows | built, not verified | `-WhatIf` plans and `wix msi validate` pass; real installs need Administrator |
+| Windows services, MSI, elevated collectors | Windows | not verified | needs Administrator |
+
+Limits of this verification that are easy to miss:
+
+* Both "machines" are one physical computer; the Linux side is WSL2, which is not an initial PID namespace.
+  There `linux.process` falls back to `/proc` polling every 2 s and auditd is unavailable, so the kernel-event
+  paths were never exercised end to end, and processes shorter than the polling interval can be missed. The
+  same 2 s polling applies to `windows.process` and `windows.network` regardless of elevation.
+* All servers ran as plain processes or systemd units in WSL, never as a Windows service.
+* Load, long-running stability and upgrade between two released versions were not tested (only one version
+  exists).

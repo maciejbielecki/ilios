@@ -1,0 +1,119 @@
+//! PostgreSQL pool, embedded migrations and periodic maintenance
+//! (event partitions, retention, expired sessions/tokens).
+
+use std::time::Duration;
+
+use sqlx::PgPool;
+use sqlx::migrate::Migrator;
+use sqlx::postgres::{PgConnectOptions, PgPoolOptions};
+use tokio_util::sync::CancellationToken;
+
+use crate::config::DatabaseSection;
+use crate::state::AppState;
+
+/// Migrations embedded at compile time (`crates/ilios-server/migrations`).
+pub static MIGRATOR: Migrator = sqlx::migrate!("./migrations");
+
+/// Connect a pool. The error never contains the password.
+pub async fn connect(cfg: &DatabaseSection) -> anyhow::Result<PgPool> {
+    let opts: PgConnectOptions = cfg.url.parse().map_err(|_| anyhow::anyhow!("database.url is not a valid PostgreSQL URL"))?;
+    let opts = opts.application_name("ilios-server");
+    let pool = PgPoolOptions::new()
+        .max_connections(cfg.max_connections)
+        .acquire_timeout(Duration::from_secs(cfg.connect_timeout_secs.max(1)))
+        .connect_with(opts)
+        .await
+        .map_err(|e| anyhow::anyhow!("cannot connect to the database at {}: {e}", crate::config::mask_url_password(&cfg.url)))?;
+    Ok(pool)
+}
+
+/// Apply pending migrations.
+pub async fn migrate(pool: &PgPool) -> anyhow::Result<()> {
+    MIGRATOR.run(pool).await.map_err(|e| anyhow::anyhow!("database migration failed: {e}"))?;
+    Ok(())
+}
+
+/// True when every embedded migration has been applied successfully.
+pub async fn is_migrated(pool: &PgPool) -> bool {
+    let applied: Result<i64, _> = sqlx::query_scalar("SELECT count(*) FROM _sqlx_migrations WHERE success").fetch_one(pool).await;
+    matches!(applied, Ok(n) if n >= MIGRATOR.iter().count() as i64)
+}
+
+/// Create the event partitions around today. Returns how many were created.
+pub async fn ensure_partitions(pool: &PgPool) -> Result<i32, sqlx::Error> {
+    sqlx::query_scalar("SELECT ilios_ensure_event_partitions(2, 7)").fetch_one(pool).await
+}
+
+/// Apply retention: drop old event partitions, prune metric samples and
+/// expired sessions/tickets. Returns `(partitions dropped, samples deleted)`.
+pub async fn apply_retention(state: &AppState) -> Result<(i32, u64), sqlx::Error> {
+    let events_days = state.settings.get_i64("retention.events_days").max(1) as i32;
+    let metrics_days = state.settings.get_i64("retention.metrics_days").max(1) as i32;
+    let dropped: i32 = sqlx::query_scalar("SELECT ilios_drop_old_event_partitions($1)").bind(events_days).fetch_one(&state.db).await?;
+    let mut deleted = 0u64;
+    loop {
+        // bounded batches keep locks and WAL bursts small
+        let n = sqlx::query(
+            "DELETE FROM metric_samples WHERE ctid IN (
+                 SELECT ctid FROM metric_samples WHERE ts < now() - make_interval(days => $1) LIMIT 50000)",
+        )
+        .bind(metrics_days)
+        .execute(&state.db)
+        .await?
+        .rows_affected();
+        deleted += n;
+        if n < 50_000 {
+            break;
+        }
+    }
+    sqlx::query("DELETE FROM metric_event_ids WHERE ts < now() - make_interval(days => $1)")
+        .bind(metrics_days + 1)
+        .execute(&state.db)
+        .await?;
+    sqlx::query("DELETE FROM sessions WHERE expires_at < now() - interval '7 days' OR revoked_at < now() - interval '7 days'")
+        .execute(&state.db)
+        .await?;
+    Ok((dropped, deleted))
+}
+
+/// Background maintenance: partitions every 6 h, retention daily (first run
+/// one minute after start), settings refresh every 30 s, limiter pruning,
+/// server certificate refresh daily.
+pub async fn maintenance_loop(state: AppState, cancel: CancellationToken, on_cert_change: impl Fn() + Send + 'static) {
+    let mut partitions = tokio::time::interval(Duration::from_secs(6 * 3600));
+    let mut settings = tokio::time::interval(Duration::from_secs(30));
+    let mut daily = tokio::time::interval_at(tokio::time::Instant::now() + Duration::from_secs(60), Duration::from_secs(24 * 3600));
+    for t in [&mut partitions, &mut settings, &mut daily] {
+        t.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    }
+    loop {
+        tokio::select! {
+            _ = cancel.cancelled() => return,
+            _ = partitions.tick() => {
+                match ensure_partitions(&state.db).await {
+                    Ok(n) if n > 0 => tracing::info!(created = n, "event partitions created"),
+                    Ok(_) => {}
+                    Err(e) => tracing::warn!("partition maintenance failed: {e}"),
+                }
+            }
+            _ = settings.tick() => {
+                if let Err(e) = state.settings.reload(&state.db).await {
+                    tracing::warn!("settings reload failed: {e}");
+                }
+                state.rate.prune();
+                state.tickets.prune();
+            }
+            _ = daily.tick() => {
+                match apply_retention(&state).await {
+                    Ok((d, m)) => tracing::info!(partitions_dropped = d, metric_samples_deleted = m, "retention applied"),
+                    Err(e) => tracing::warn!("retention failed: {e}"),
+                }
+                match state.pki.refresh_server_cert(&state.secrets, &state.config.server.hostnames) {
+                    Ok(true) => on_cert_change(),
+                    Ok(false) => {}
+                    Err(e) => tracing::error!("server certificate refresh failed: {e:#}"),
+                }
+            }
+        }
+    }
+}

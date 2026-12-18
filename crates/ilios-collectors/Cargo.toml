@@ -1,0 +1,36 @@
+[package]
+name = "ilios-collectors"
+description = "ILIOS cross-platform agent monitoring modules"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+
+[dependencies]
+ilios-core.workspace = true
+tokio.workspace = true
+tokio-util.workspace = true
+async-trait.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+chrono.workspace = true
+tracing.workspace = true
+sha2.workspace = true
+hex.workspace = true
+regex.workspace = true
+reqwest.workspace = true
+rustls.workspace = true
+rand.workspace = true
+# Crate-local dependencies (not in the workspace table).
+sysinfo = "0.38"   # 0.39+ needs rustc 1.95 (workspace MSRV is 1.88)
+notify = "8"      # 9.x needs rustc 1.91 (workspace MSRV is 1.88)
+globset = "0.4"
+walkdir = "2"
+similar = "2"
+
+[dev-dependencies]
+tempfile = "3"
+
+[lints]
+workspace = true

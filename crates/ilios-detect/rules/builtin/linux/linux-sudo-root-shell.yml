@@ -1,0 +1,41 @@
+id: linux-sudo-root-shell
+name: Interactive root shell via sudo
+description: >-
+  sudo was used to start an interactive root shell (sudo -i, sudo -s,
+  sudo su, sudo bash) instead of running a specific command. Root shells
+  bypass per-command sudo logging.
+severity: low
+category: privilege_escalation
+os: linux
+mitre: [T1548.003]
+tags: [sudo, root]
+confidence: 0.4
+title: "{{auth.user}} opened a root shell with sudo on {{host}}"
+summary: "sudo by {{auth.user}} ran {{auth.command}} as {{auth.target_user}} on {{host}}."
+potential_impact: >-
+  Commands run in the shell are not individually logged by sudo; if the
+  account is compromised the attacker has unrestricted root access.
+recommended_response: >-
+  Confirm the activity with the user. Prefer per-command sudo rules and
+  session recording (sudo log_input/log_output or auditd TTY logging) for
+  administrative shells.
+false_positives:
+  - Routine administration by system administrators.
+detect:
+  match:
+    category: authentication
+    action: sudo
+    auth.target_user: root
+    auth.command|regex: '^\s*(\S*/)?((ba|z|da|k|tc|c|fi)?sh|su)(\s+(-[a-z]*|root|--login))*\s*$'
+tests:
+  - name: sudo su and sudo -i
+    expect: 2
+    events:
+      - {category: authentication, action: sudo, auth: {user: alice, target_user: root, command: /usr/bin/su}}
+      - {category: authentication, action: sudo, auth: {user: alice, target_user: root, command: /bin/bash}}
+  - name: specific commands
+    expect: 0
+    events:
+      - {category: authentication, action: sudo, auth: {user: alice, target_user: root, command: /usr/bin/apt update}}
+      - {category: authentication, action: sudo, auth: {user: alice, target_user: root, command: /usr/bin/bash /opt/deploy.sh}}
+      - {category: authentication, action: sudo, auth: {user: alice, target_user: postgres, command: /bin/bash}}

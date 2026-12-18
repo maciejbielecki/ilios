@@ -1,0 +1,87 @@
+{
+  "category": "execution",
+  "created_at": "2026-12-17T19:17:46.918185Z",
+  "created_by": "01a2853b-f0b0-70ac-82d4-31d3d389a891",
+  "definition": {
+    "category": "execution",
+    "confidence": 0.699999988079071,
+    "description": "Test rule created by the frontend integration pass; fires on any PowerShell start.",
+    "detect": {
+      "condition": {
+        "all": [
+          {
+            "pred": {
+              "field": "category",
+              "op": "equals",
+              "values": [
+                "process"
+              ]
+            }
+          },
+          {
+            "pred": {
+              "field": "action",
+              "op": "equals",
+              "values": [
+                "process_start"
+              ]
+            }
+          },
+          {
+            "pred": {
+              "field": "process.name",
+              "op": "in",
+              "transform": "basename",
+              "values": [
+                "powershell.exe",
+                "pwsh.exe"
+              ]
+            }
+          }
+        ]
+      },
+      "kind": "match"
+    },
+    "enabled": false,
+    "false_positives": [],
+    "group_by": [],
+    "id": "fi-b-powershell-start",
+    "mitre": [
+      "T1059.001"
+    ],
+    "name": "fi-b: PowerShell process started",
+    "os": "windows",
+    "potential_impact": "",
+    "recommended_response": "",
+    "references": [],
+    "severity": "low",
+    "summary": "",
+    "tags": [
+      "fi-b",
+      "test"
+    ],
+    "title": "PowerShell started on {{host}}"
+  },
+  "description": "Test rule created by the frontend integration pass; fires on any PowerShell start.",
+  "enabled": false,
+  "hit_count": 34,
+  "id": "fi-b-powershell-start",
+  "kind": "match",
+  "last_hit_at": "2026-12-17T19:19:14.756008Z",
+  "load_errors": null,
+  "mitre": [
+    "T1059.001"
+  ],
+  "name": "fi-b: PowerShell process started",
+  "os": "windows",
+  "overridden": false,
+  "severity": "low",
+  "source": "custom",
+  "tags": [
+    "fi-b",
+    "test"
+  ],
+  "updated_at": "2026-12-17T19:19:17.537211Z",
+  "version": 1,
+  "yaml": "id: fi-b-powershell-start\nname: \"fi-b: PowerShell process started\"\ndescription: Test rule created by the frontend integration pass; fires on any PowerShell start.\nseverity: low\ntitle: \"PowerShell started on {{host}}\"\ncategory: execution\nos: windows\nmitre: [T1059.001]\ntags: [fi-b, test]\nenabled: false\ndetect:\n  match:\n    category: process\n    action: process_start\n    process.name|basename: [powershell.exe, pwsh.exe]\n"
+}

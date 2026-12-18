@@ -1,0 +1,17 @@
+{
+  "duplicates": 1,
+  "imported": 3,
+  "invalid": 1,
+  "kind": "ip",
+  "results": [
+    { "id": "01a28572-bb19-721d-9dac-e42ea531fe28", "line": 2, "status": "imported", "value": "192.0.2.10" },
+    { "id": "01a28572-bb19-721d-9dac-e42fcf5308a1", "line": 3, "status": "imported", "value": "192.0.2.11" },
+    { "line": 4, "message": "invalid IP address", "status": "invalid", "value": "not-an-ip" },
+    { "line": 5, "message": "repeated in this import", "status": "duplicate", "value": "192.0.2.10" },
+    { "id": "01a28572-bb19-721d-9dac-e4306f2e07b4", "line": 7, "status": "imported", "value": "198.51.100.7" }
+  ],
+  "results_truncated": false,
+  "skipped": 2,
+  "source": "fi-b-feed",
+  "total": 5
+}

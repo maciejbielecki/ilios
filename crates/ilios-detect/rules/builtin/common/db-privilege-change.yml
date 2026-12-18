@@ -1,0 +1,38 @@
+id: db-privilege-change
+name: Database privileges granted or role changed
+description: >-
+  A database account was created or received new privileges (GRANT, ALTER
+  ROLE, sp_addsrvrolemember, MongoDB role grants). Highest severity when
+  superuser/administrative roles are involved.
+severity: medium
+category: privilege_escalation
+mitre: [T1098, T1136]
+tags: [database]
+confidence: 0.5
+title: "Database permission change on {{host}} by {{fields.db.user}}"
+summary: "{{message}} Statement: {{fields.db.statement}}"
+potential_impact: >-
+  An account can read or modify data it should not have access to; attackers
+  grant themselves superuser rights for persistence.
+recommended_response: >-
+  Verify the change against a change request. Revoke unexpected privileges
+  and drop unexpected accounts, then review what the account did after the
+  change.
+false_positives:
+  - Database migrations and DBA maintenance.
+group_by: [fields.db.database]
+detect:
+  match:
+    category: database
+    action: [db_permission_change, db_user_create]
+tests:
+  - name: grant and create user
+    expect: 2
+    events:
+      - {category: database, action: db_permission_change, message: "postgres: GRANT by app on shop", fields: {db.user: app, db.statement: "GRANT ALL PRIVILEGES ON ALL TABLES IN SCHEMA public TO intruder"}}
+      - {category: database, action: db_user_create, fields: {db.user: root, db.statement: "CREATE USER intruder IDENTIFIED BY ?"}}
+  - name: queries
+    expect: 0
+    events:
+      - {category: database, action: db_query, fields: {db.statement: "SELECT 1"}}
+      - {category: database, action: db_admin_operation, fields: {db.command: CHECKPOINT}}

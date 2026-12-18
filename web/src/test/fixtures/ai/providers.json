@@ -1,0 +1,48 @@
+[
+  {
+    "base_url": "http://receiver.example.test:18199/v1",
+    "created_at": "2026-12-17T19:19:25.947636Z",
+    "effective_base_url": "http://receiver.example.test:18199/v1",
+    "enabled": true,
+    "extra_header_names": [],
+    "has_api_key": false,
+    "has_extra_headers": false,
+    "id": "01a28571-edeb-755b-a894-869a26606bdc",
+    "is_local": false,
+    "kind": "openai_compatible",
+    "last_test_at": "2026-12-17T19:19:36.744953Z",
+    "last_test_detail": "connection error: connection refused",
+    "last_test_ok": false,
+    "max_retries": 2,
+    "model_count": 0,
+    "name": "fi-c-external",
+    "settings": {},
+    "timeout_secs": 60,
+    "updated_at": "2026-12-17T19:19:25.947636Z"
+  },
+  {
+    "base_url": "http://receiver.example.test:18180/v1",
+    "created_at": "2026-12-17T19:17:41.727729Z",
+    "effective_base_url": "http://receiver.example.test:18180/v1",
+    "enabled": true,
+    "extra_header_names": [
+      "X-Test"
+    ],
+    "has_api_key": false,
+    "has_extra_headers": true,
+    "id": "01a28570-56d3-76fe-9788-1ce0fa44cbde",
+    "is_local": true,
+    "kind": "openai_compatible",
+    "last_test_at": "2026-12-17T19:17:53.097315Z",
+    "last_test_detail": "connected; 2 model(s) available",
+    "last_test_ok": true,
+    "max_retries": 2,
+    "model_count": 2,
+    "name": "fi-c-mock",
+    "settings": {
+      "json_mode": "none"
+    },
+    "timeout_secs": 30,
+    "updated_at": "2026-12-17T19:18:06.167245Z"
+  }
+]

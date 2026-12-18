@@ -1,0 +1,25 @@
+{
+  "enabled": true,
+  "local_only": false,
+  "auto_analyze_min_severity": "high",
+  "verify_min_severity": "medium",
+  "verify_with_different_model": true,
+  "max_events_per_prompt": 50,
+  "daily_token_budget": null,
+  "external": {
+    "allow_cmdline": false,
+    "allow_usernames": false,
+    "allow_ips": false,
+    "allow_hostnames": false,
+    "allow_file_paths": false,
+    "allow_raw": false
+  },
+  "local": {
+    "allow_cmdline": true,
+    "allow_usernames": true,
+    "allow_ips": true,
+    "allow_hostnames": true,
+    "allow_file_paths": true,
+    "allow_raw": false
+  }
+}

@@ -1,0 +1,57 @@
+{
+  "detections": {
+    "dropped_no_system": 0,
+    "duplicates": 0,
+    "external": 0,
+    "incidents_created": 3,
+    "incidents_updated": 28,
+    "storage_errors": 0,
+    "suppressed": 0,
+    "total": 52
+  },
+  "engine": {
+    "absence_pending": 0,
+    "detections_behavior": 0,
+    "detections_rule": 52,
+    "detections_threat_intel": 0,
+    "events_processed": 6972,
+    "folded_hits": 0,
+    "groups_evicted_lru": 0,
+    "groups_expired": 0,
+    "late_events_dropped": 0,
+    "rule_evaluations": 64678,
+    "rules_loaded": 56,
+    "rules_rejected": 0,
+    "sequence_runs": 0,
+    "threshold_groups": 0
+  },
+  "external_detectors": [],
+  "queue": {
+    "batches_processed": 658,
+    "batches_received": 658,
+    "batches_shed": 0,
+    "engine_ms_last": 1,
+    "events_processed": 6996,
+    "events_received": 6996,
+    "events_shed": 0,
+    "lag_ms_last": 0,
+    "lag_ms_max": 214,
+    "last_batch_at": "2026-12-17T19:31:49.550Z",
+    "max_queue_events": 500000,
+    "queued_batches": 0,
+    "queued_events": 0
+  },
+  "rules": {
+    "loaded": 56,
+    "rejected": []
+  },
+  "suppressions": {
+    "loaded": 1,
+    "rejected": 0
+  },
+  "threat_indicators": {
+    "loaded": 3,
+    "rejected": 0
+  },
+  "ticks": 48
+}

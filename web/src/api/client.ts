@@ -1,0 +1,253 @@
+// The single fetch wrapper of the UI. Implements the conventions of
+// ARCHITECTURE.md §6: relative `/api/v1` base, JSON bodies, the error
+// envelope `{error:{code,message,details}}`, `X-CSRF-Token` on mutating
+// requests of cookie-authenticated sessions, and a global 401 hook.
+
+import type { ApiErrorBody, ListResponse, Page } from './types';
+
+export const API_BASE = '/api/v1';
+
+export type QueryParams = Record<string, string | number | boolean | null | undefined | readonly (string | number)[]>;
+
+/** Error raised for every non-2xx response and for network failures. */
+export class ApiError extends Error {
+  readonly status: number;
+  readonly code: string;
+  readonly details: Record<string, unknown> | undefined;
+  /** True when the body carried the documented error envelope. */
+  readonly envelope: boolean;
+
+  constructor(status: number, code: string, message: string, details?: Record<string, unknown>, envelope = false) {
+    super(message);
+    this.name = 'ApiError';
+    this.status = status;
+    this.code = code;
+    this.details = details;
+    this.envelope = envelope;
+  }
+
+  /** Network error / server unreachable (status 0). */
+  get isNetwork(): boolean {
+    return this.status === 0;
+  }
+
+  /**
+   * The endpoint does not exist on this server (yet): 501, 405, or a 404 that
+   * did not come with the API error envelope (i.e. no route matched), or an
+   * explicit `not_implemented` code. A 404 *with* the envelope means the
+   * requested resource does not exist.
+   */
+  get isUnavailable(): boolean {
+    if (this.status === 501 || this.status === 405) return true;
+    if (this.code === 'not_implemented' || this.code === 'route_not_found') return true;
+    return this.status === 404 && !this.envelope;
+  }
+
+  get isForbidden(): boolean {
+    return this.status === 403;
+  }
+
+  get isUnauthorized(): boolean {
+    return this.status === 401;
+  }
+
+  /** Field-level validation messages if the server supplied them in `details`. */
+  fieldErrors(): Record<string, string> {
+    const out: Record<string, string> = {};
+    const d = this.details;
+    if (!d) return out;
+    const candidates = [d.fields, d.errors, d];
+    for (const c of candidates) {
+      if (Array.isArray(c)) {
+        for (const e of c) {
+          if (e && typeof e === 'object') {
+            const o = e as Record<string, unknown>;
+            const path = String(o.path ?? o.field ?? o.instance_path ?? o.pointer ?? '').replace(/^\/|^\$\.?/, '').replace(/\//g, '.');
+            const msg = String(o.message ?? o.error ?? '');
+            if (msg) out[path] = msg;
+          }
+        }
+        if (Object.keys(out).length) return out;
+      } else if (c && typeof c === 'object' && c !== d) {
+        for (const [k, v] of Object.entries(c as Record<string, unknown>)) {
+          if (typeof v === 'string') out[k] = v;
+          else if (Array.isArray(v) && typeof v[0] === 'string') out[k] = v.join('; ');
+        }
+        if (Object.keys(out).length) return out;
+      }
+    }
+    return out;
+  }
+}
+
+let csrfToken: string | null = null;
+let unauthorizedHandler: ((path: string) => void) | null = null;
+
+export function setCsrfToken(token: string | null | undefined): void {
+  csrfToken = token ?? null;
+}
+
+export function getCsrfToken(): string | null {
+  return csrfToken;
+}
+
+/** Called for every 401 except on requests flagged `skipAuthRedirect`. */
+export function setUnauthorizedHandler(fn: ((path: string) => void) | null): void {
+  unauthorizedHandler = fn;
+}
+
+/** Serialize query parameters; empty values are omitted, arrays become comma lists. */
+export function buildQuery(params?: QueryParams): string {
+  if (!params) return '';
+  const sp = new URLSearchParams();
+  for (const [k, v] of Object.entries(params)) {
+    if (v === undefined || v === null || v === '') continue;
+    if (Array.isArray(v)) {
+      if (v.length === 0) continue;
+      sp.set(k, v.join(','));
+    } else {
+      sp.set(k, String(v));
+    }
+  }
+  const s = sp.toString();
+  return s ? `?${s}` : '';
+}
+
+export function apiUrl(path: string, query?: QueryParams): string {
+  return `${API_BASE}${path.startsWith('/') ? path : `/${path}`}${buildQuery(query)}`;
+}
+
+export interface RequestOptions {
+  query?: QueryParams;
+  body?: unknown;
+  form?: FormData;
+  signal?: AbortSignal;
+  /** Do not trigger the global 401 handler (login, /auth/me probing). */
+  skipAuthRedirect?: boolean;
+  headers?: Record<string, string>;
+}
+
+const MUTATING = new Set(['POST', 'PUT', 'PATCH', 'DELETE']);
+
+async function parseError(res: Response): Promise<ApiError> {
+  let code = `http_${res.status}`;
+  let message = res.statusText || `HTTP ${res.status}`;
+  let details: Record<string, unknown> | undefined;
+  let envelope = false;
+  const text = await res.text().catch(() => '');
+  if (text) {
+    try {
+      const body = JSON.parse(text) as Partial<ApiErrorBody>;
+      if (body && typeof body === 'object' && body.error && typeof body.error === 'object') {
+        envelope = true;
+        code = body.error.code || code;
+        message = body.error.message || message;
+        details = body.error.details;
+      }
+    } catch {
+      // not JSON: keep the status text, include a short excerpt for context
+      if (text.length < 300) message = `${message}: ${text.trim()}`;
+    }
+  }
+  return new ApiError(res.status, code, message, details, envelope);
+}
+
+export async function request<T>(method: string, path: string, opts: RequestOptions = {}): Promise<T> {
+  const headers: Record<string, string> = { Accept: 'application/json', ...opts.headers };
+  let body: BodyInit | undefined;
+  if (opts.form) {
+    body = opts.form;
+  } else if (opts.body !== undefined) {
+    headers['Content-Type'] = 'application/json';
+    body = JSON.stringify(opts.body);
+  }
+  if (MUTATING.has(method) && csrfToken) headers['X-CSRF-Token'] = csrfToken;
+
+  let res: Response;
+  try {
+    res = await fetch(apiUrl(path, opts.query), {
+      method,
+      headers,
+      body,
+      credentials: 'same-origin',
+      signal: opts.signal,
+    });
+  } catch (e) {
+    if (e instanceof DOMException && e.name === 'AbortError') throw e;
+    throw new ApiError(0, 'network_error', 'The ILIOS server could not be reached.');
+  }
+
+  if (!res.ok) {
+    const err = await parseError(res);
+    if (res.status === 401 && !opts.skipAuthRedirect) unauthorizedHandler?.(path);
+    throw err;
+  }
+  if (res.status === 204 || res.status === 205) return undefined as T;
+  const ct = res.headers.get('content-type') ?? '';
+  if (ct.includes('application/json')) return (await res.json()) as T;
+  const text = await res.text();
+  if (!text) return undefined as T;
+  try {
+    return JSON.parse(text) as T;
+  } catch {
+    return text as T;
+  }
+}
+
+export const api = {
+  get: <T>(path: string, query?: QueryParams, opts?: Omit<RequestOptions, 'query'>) =>
+    request<T>('GET', path, { ...opts, query }),
+  post: <T>(path: string, body?: unknown, opts?: RequestOptions) => request<T>('POST', path, { ...opts, body }),
+  put: <T>(path: string, body?: unknown, opts?: RequestOptions) => request<T>('PUT', path, { ...opts, body }),
+  patch: <T>(path: string, body?: unknown, opts?: RequestOptions) => request<T>('PATCH', path, { ...opts, body }),
+  del: <T = void>(path: string, opts?: RequestOptions) => request<T>('DELETE', path, opts),
+  upload: <T>(path: string, form: FormData, opts?: RequestOptions) => request<T>('POST', path, { ...opts, form }),
+};
+
+/** Items of a collection response (envelope or plain array). */
+export function asItems<T>(r: ListResponse<T> | { items?: T[] } | null | undefined): T[] {
+  if (!r) return [];
+  if (Array.isArray(r)) return r;
+  return Array.isArray(r.items) ? r.items : [];
+}
+
+/** Total of a collection response; falls back to the item count. */
+export function totalOf<T>(r: ListResponse<T> | null | undefined): number {
+  if (!r) return 0;
+  if (Array.isArray(r)) return r.length;
+  return typeof (r as Page<T>).total === 'number' ? (r as Page<T>).total : asItems(r).length;
+}
+
+/** Download a server response as a file (e.g. `GET /reports/{id}?download=1`). */
+export async function downloadFile(path: string, query?: QueryParams, fallbackName = 'download'): Promise<void> {
+  let res: Response;
+  try {
+    res = await fetch(apiUrl(path, query), { credentials: 'same-origin' });
+  } catch {
+    throw new ApiError(0, 'network_error', 'The ILIOS server could not be reached.');
+  }
+  if (!res.ok) {
+    const err = await parseError(res);
+    if (res.status === 401) unauthorizedHandler?.(path);
+    throw err;
+  }
+  const blob = await res.blob();
+  const cd = res.headers.get('content-disposition') ?? '';
+  const m = /filename\*?=(?:UTF-8'')?"?([^";]+)"?/i.exec(cd);
+  const name = m?.[1] ? decodeURIComponent(m[1]) : fallbackName;
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = name;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+/** Human-readable message for any thrown value. */
+export function errorMessage(e: unknown): string {
+  if (e instanceof ApiError) return e.message;
+  if (e instanceof Error) return e.message;
+  return String(e);
+}

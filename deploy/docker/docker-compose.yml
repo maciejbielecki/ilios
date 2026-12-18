@@ -1,0 +1,76 @@
+# ILIOS server + PostgreSQL with Docker Compose.
+#
+# First run (from deploy/docker/):
+#   cp .env.example .env
+#   # set POSTGRES_PASSWORD (hex only, e.g. `openssl rand -hex 24`) and ILIOS_HOSTNAMES /
+#   # ILIOS_PUBLIC_GRPC_URL to the name agents and browsers will use
+#   docker compose up -d --build
+#   docker compose ps                         # wait for "healthy"
+#   docker compose logs server | grep -i fingerprint   # CA fingerprint to compare with GET /api/v1/pki/ca
+#   open https://<host>:8443/ and create the first administrator
+#
+# Optional local LLM: docker compose -f docker-compose.yml -f docker-compose.ollama.yml up -d
+#
+# Data lives in two named volumes: db-data (PostgreSQL) and server-data
+# (/var/lib/ilios: master key, CA, update key, plugins). Back up BOTH together;
+# `docker compose down` keeps them, `docker compose down -v` DELETES them.
+# Agents are installed natively on the monitored hosts, never in containers.
+
+name: ilios
+
+services:
+  db:
+    image: postgres:18-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ilios
+      POSTGRES_DB: ilios
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in deploy/docker/.env (see .env.example)}
+      POSTGRES_INITDB_ARGS: "--auth-host=scram-sha-256 --auth-local=scram-sha-256"
+    volumes:
+      - db-data:/var/lib/postgresql
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ilios -d ilios -h 127.0.0.1"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+      start_period: 10s
+    # Not published: only the server reaches the database.
+    networks: [backend]
+
+  server:
+    build:
+      context: ../..
+      dockerfile: deploy/docker/Dockerfile
+    image: ${ILIOS_IMAGE:-ilios-server:local}
+    restart: unless-stopped
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      ILIOS_DATABASE__URL: postgres://ilios:${POSTGRES_PASSWORD}@db:5432/ilios
+      ILIOS_SERVER__HOSTNAMES: ${ILIOS_HOSTNAMES:-localhost}
+      ILIOS_SERVER__PUBLIC_GRPC_URL: ${ILIOS_PUBLIC_GRPC_URL:-https://localhost:8444}
+      ILIOS_LOGGING__LEVEL: ${ILIOS_LOG_LEVEL:-info}
+    ports:
+      - "${ILIOS_HTTPS_PORT:-8443}:8443"   # REST API + web UI (HTTPS, internal CA)
+      - "${ILIOS_GRPC_PORT:-8444}:8444"    # agents (mutual TLS)
+    volumes:
+      - server-data:/var/lib/ilios
+    read_only: true
+    tmpfs:
+      - /tmp:size=64m,mode=1777
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true
+    networks: [backend, frontend]
+    # Health check: defined in the image (GET /health/ready on loopback).
+
+volumes:
+  db-data:
+  server-data:
+
+networks:
+  backend:
+    internal: true
+  frontend: {}

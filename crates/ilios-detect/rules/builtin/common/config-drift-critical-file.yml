@@ -1,0 +1,43 @@
+id: config-drift-critical-file
+name: Security-critical configuration drifted from baseline
+description: >-
+  A configuration file that controls authentication or system security
+  (sshd_config, PAM, sudoers, passwd/shadow/group, hosts, resolv.conf, audit
+  rules, nsswitch, Windows hosts file) changed or no longer matches its
+  approved baseline (config_drift / integrity_violation).
+severity: high
+category: defense_evasion
+mitre: [T1556, T1562, T1565.001]
+tags: [config_drift, fim]
+confidence: 0.6
+title: "Critical configuration changed on {{host}}: {{file.path}}"
+summary: "{{message}} (+{{fields.config.added_lines}}/-{{fields.config.removed_lines}} lines)"
+potential_impact: >-
+  Weakened authentication (e.g. PermitRootLogin, PAM backdoors), redirected
+  name resolution or disabled auditing.
+recommended_response: >-
+  Review the diff against the baseline. Revert unauthorized changes,
+  identify who made them (process and authentication events at that time)
+  and update the baseline only after approval.
+false_positives:
+  - Planned changes deployed before the baseline was updated; package upgrades replacing default files.
+group_by: [file.path]
+detect:
+  match:
+    any:
+      - category: configuration
+        action: config_drift
+      - category: file
+        action: integrity_violation
+    file.path|regex: '^/etc/(ssh/sshd_config(\.d/.*)?|pam\.d/.*|security/.*\.conf|passwd|shadow|group|gshadow|hosts|resolv\.conf|nsswitch\.conf|audit/(auditd\.conf|rules\.d/.*|audit\.rules)|login\.defs|sudo\.conf)$|(?i)^[a-z]:\\windows\\system32\\drivers\\etc\\hosts$'
+tests:
+  - name: sshd_config drift and hosts tamper
+    expect: 2
+    events:
+      - {category: configuration, action: config_drift, message: "configuration drift from baseline: /etc/ssh/sshd_config (modified)", file: {path: /etc/ssh/sshd_config}, fields: {config.added_lines: 1, config.removed_lines: 1}}
+      - {os: windows, category: file, action: integrity_violation, file: {path: 'C:\Windows\System32\drivers\etc\hosts'}}
+  - name: non-critical drift and routine changes
+    expect: 0
+    events:
+      - {category: configuration, action: config_drift, file: {path: /etc/nginx/nginx.conf}}
+      - {category: configuration, action: config_change, file: {path: /etc/ssh/sshd_config}}

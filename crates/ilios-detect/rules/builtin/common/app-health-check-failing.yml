@@ -1,0 +1,41 @@
+id: app-health-check-failing
+name: Application health check failing repeatedly
+description: >-
+  An application or API health check failed at least three times within ten
+  minutes (health_failed / api_unavailable events). Persistent failures mean
+  an outage rather than a transient blip.
+severity: medium
+category: availability
+mitre: [T1499]
+tags: [application, availability]
+confidence: 0.7
+title: "Health check {{fields.check}} failing on {{host}}"
+summary: "{{count}} failed checks within {{window}}; last: {{message}}"
+potential_impact: >-
+  Users cannot reach the service; may be caused by a crash, resource
+  exhaustion or a denial-of-service attack.
+recommended_response: >-
+  Check the application's logs and resource metrics (CPU, memory, disk,
+  connections) and restart or fail over if needed. Look at recent
+  deployments and configuration changes.
+false_positives:
+  - Planned maintenance windows (use a suppression with an expiry).
+detect:
+  threshold:
+    where:
+      category: application
+      action: [health_failed, api_unavailable]
+    group_by: [fields.check]
+    count: 3
+    window: 10m
+    cooldown: 30m
+tests:
+  - name: three failures in a row
+    expect: 1
+    events:
+      - {category: application, action: health_failed, message: "GET /healthz returned 503", fields: {check: shop-api}, repeat: 4, every: 1m}
+  - name: single failure followed by recovery
+    expect: 0
+    events:
+      - {category: application, action: health_failed, fields: {check: shop-api}}
+      - {category: application, action: health_ok, fields: {check: shop-api}, repeat: 10, every: 1m}

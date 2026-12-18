@@ -1,0 +1,101 @@
+#!/usr/bin/env bash
+# Upgrade (and roll back) a native ILIOS server installed by install-server.sh.
+#
+#   sudo ops/upgrade-server.sh --from /path/to/ilios-<new>-linux-x86_64 [--backup-dir /var/backups/ilios]
+#   sudo ops/upgrade-server.sh --rollback [--restore-db ARCHIVE]
+#
+# Upgrade: preflight (new binary runs, config validates with it) -> stop ->
+#   backup (ops/backup.sh, server stopped = consistent) -> keep the current
+#   binary/UI as *.prev -> install new binary/UI -> start (migrations run at
+#   start, Type=notify waits for READY) -> /health/ready. If the new version
+#   does not become ready, the previous binary/UI are put back automatically.
+#
+# Rollback (--rollback): put back /usr/bin/ilios-server.prev and the previous UI.
+#   Migrations are forward-only: if the new version already migrated the
+#   database, the old binary may refuse the newer schema. Then restore the
+#   pre-upgrade backup into an empty database as well:
+#     --restore-db ARCHIVE  restores only the database (restore.sh --database-only);
+#     it drops nothing: rename or drop the database and recreate it empty first
+#     (see docs/status/devops.md).
+#
+# Packaged installs (.deb/.rpm): run ops/backup.sh, then `apt install ./ilios-server_<v>.deb`
+# or `dnf upgrade ./ilios-server-<v>.rpm`; the package restarts a running server.
+set -euo pipefail
+die() { echo "error: $*" >&2; exit 1; }
+[ "$(id -u)" = 0 ] || die "run as root"
+HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+FROM=""; BACKUP_DIR="/var/backups/ilios"; ROLLBACK=0; RESTORE_DB=""; CONFIG="/etc/ilios/server.toml"
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --from) FROM="$(cd "$2" && pwd)"; shift 2 ;;
+    --backup-dir) BACKUP_DIR="$2"; shift 2 ;;
+    --rollback) ROLLBACK=1; shift ;;
+    --restore-db) RESTORE_DB="$2"; shift 2 ;;
+    --config) CONFIG="$2"; shift 2 ;;
+    -h|--help) sed -n '2,22p' "$0"; exit 0 ;;
+    *) die "unknown argument: $1" ;;
+  esac
+done
+if command -v dpkg >/dev/null && dpkg -S /usr/bin/ilios-server >/dev/null 2>&1; then die "package-managed install: use apt (see --help)"; fi
+if command -v rpm >/dev/null && rpm -qf /usr/bin/ilios-server >/dev/null 2>&1; then die "package-managed install: use dnf (see --help)"; fi
+step() { echo "==> $*"; }
+port="$(sed -n 's/^bind = "[^"]*:\([0-9]*\)"/\1/p' "$CONFIG" | head -1)"; port="${port:-8443}"
+
+wait_ready() {
+  local body=""
+  # 200 + {"status":"ok",...} only when the database is reachable and migrated (503 otherwise).
+  for _ in $(seq 1 60); do
+    body="$(curl -skf "https://127.0.0.1:$port/health/ready" || true)"
+    case "$body" in *'"status":"ok"'*) return 0 ;; esac; sleep 1
+  done
+  return 1
+}
+
+swap_back() {
+  [ -x /usr/bin/ilios-server.prev ] || die "no /usr/bin/ilios-server.prev to roll back to"
+  systemctl stop ilios-server || true
+  mv -f /usr/bin/ilios-server.prev /usr/bin/ilios-server
+  if [ -d /usr/share/ilios/web.prev ]; then rm -rf /usr/share/ilios/web; mv /usr/share/ilios/web.prev /usr/share/ilios/web; fi
+  step "previous binary and UI restored: $(/usr/bin/ilios-server version)"
+}
+
+if [ "$ROLLBACK" = 1 ]; then
+  swap_back
+  if [ -n "$RESTORE_DB" ]; then "$HERE/restore.sh" "$RESTORE_DB" --config "$CONFIG" --database-only; fi
+  systemctl start ilios-server
+  wait_ready && step "ready after rollback" || die "not ready after rollback: journalctl -u ilios-server; restore the pre-upgrade backup with --restore-db"
+  exit 0
+fi
+
+[ -n "$FROM" ] || die "--from <release dir> is required"
+NEW="$FROM/bin/ilios-server"
+[ -x "$NEW" ] || die "$NEW not found"
+OLD_V="$(/usr/bin/ilios-server version)"; NEW_V="$("$NEW" version)"
+step "current: $OLD_V"; step "new:     $NEW_V"
+runuser -u ilios -- "$NEW" --config "$CONFIG" config check >/dev/null || die "the new version rejects $CONFIG (run: $NEW --config $CONFIG config check)"
+
+was_active=0; systemctl is-active --quiet ilios-server && was_active=1
+systemctl stop ilios-server
+step "stopped; taking a backup"
+"$HERE/backup.sh" --config "$CONFIG" --out "$BACKUP_DIR"
+
+cp -p /usr/bin/ilios-server /usr/bin/ilios-server.prev
+rm -rf /usr/share/ilios/web.prev; cp -a /usr/share/ilios/web /usr/share/ilios/web.prev
+install -m 0755 "$NEW" /usr/bin/ilios-server.new && mv -f /usr/bin/ilios-server.new /usr/bin/ilios-server
+rm -rf /usr/share/ilios/web.new; cp -r "$FROM/web" /usr/share/ilios/web.new
+chown -R root:root /usr/share/ilios/web.new; find /usr/share/ilios/web.new -type d -exec chmod 0755 {} +; find /usr/share/ilios/web.new -type f -exec chmod 0644 {} +
+rm -rf /usr/share/ilios/web; mv /usr/share/ilios/web.new /usr/share/ilios/web
+[ -f "$FROM/systemd/ilios-server.service" ] && install -m 0644 "$FROM/systemd/ilios-server.service" /usr/lib/systemd/system/ilios-server.service
+systemctl daemon-reload
+step "installed $NEW_V; starting (database migrations run now)"
+if systemctl start ilios-server && wait_ready; then
+  step "upgrade complete: $NEW_V is ready. Previous binary kept as /usr/bin/ilios-server.prev"
+  [ "$was_active" = 1 ] || { systemctl stop ilios-server; step "stopped again (it was not running before)"; }
+else
+  echo "upgrade FAILED — rolling back the binary (journalctl -u ilios-server for the cause)" >&2
+  swap_back
+  if systemctl start ilios-server && wait_ready; then
+    die "rolled back to $OLD_V, which is running. The pre-upgrade backup is in $BACKUP_DIR"
+  fi
+  die "the previous version does not start either (probably migrated schema): restore the backup from $BACKUP_DIR with: $0 --rollback --restore-db <archive> (after recreating an empty database)"
+fi

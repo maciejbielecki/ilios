@@ -1,0 +1,110 @@
+#!/usr/bin/env bash
+# ILIOS server restore (Linux) from an archive made by backup.sh / backup.ps1.
+#
+#   sudo ops/restore.sh ilios-backup-<host>-<ts>.tar.gz [--config /etc/ilios/server.toml]
+#        [--db-url URL] [--data-dir DIR] [--owner ilios] [--pg-restore "CMD"] [--psql "CMD"]
+#        [--restore-config] [--database-only]
+#
+# Preconditions (checked):
+#   * the server is stopped (systemctl stop ilios-server)
+#   * the target database exists and is EMPTY (no tables in schema public).
+#     Create it first, e.g.:  sudo -u postgres createdb -O ilios ilios
+#   * the target data directory is empty or does not exist
+#
+# Steps: verify SHA256SUMS -> pg_restore --no-owner --single-transaction into the
+# target database -> copy data/ into the data directory (owner --owner, 0700/0600)
+# -> optionally restore config/server.toml (--restore-config; the existing file is
+# kept as server.toml.pre-restore).
+# Then start the server: it runs pending migrations and must be able to decrypt
+# its CA/update keys with the restored master key (it refuses to start otherwise).
+set -euo pipefail
+umask 077
+die() { echo "error: $*" >&2; exit 1; }
+[ $# -ge 1 ] || { sed -n '2,20p' "$0"; exit 2; }
+ARCHIVE="$1"; shift
+CONFIG="/etc/ilios/server.toml"; DB_URL=""; DATA_DIR=""; OWNER="ilios"
+PG_RESTORE="pg_restore"; PSQL="psql"; RESTORE_CONFIG=0; DB_ONLY=0
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --config) CONFIG="$2"; shift 2 ;;
+    --db-url) DB_URL="$2"; shift 2 ;;
+    --data-dir) DATA_DIR="$2"; shift 2 ;;
+    --owner) OWNER="$2"; shift 2 ;;
+    --pg-restore) PG_RESTORE="$2"; shift 2 ;;
+    --psql) PSQL="$2"; shift 2 ;;
+    --restore-config) RESTORE_CONFIG=1; shift ;;
+    --database-only) DB_ONLY=1; shift ;;
+    *) die "unknown argument: $1" ;;
+  esac
+done
+[ -f "$ARCHIVE" ] || die "$ARCHIVE not found"
+
+toml_get() {
+  awk -v s="[$1]" -v k="$2" '
+    /^[[:space:]]*\[/ { sec = $0; gsub(/[[:space:]]/, "", sec); next }
+    sec == s && $0 ~ "^[[:space:]]*" k "[[:space:]]*=" {
+      v = $0; sub(/^[^=]*=[[:space:]]*/, "", v); sub(/[[:space:]]+#.*$/, "", v)
+      if (v ~ /^".*"$/) { v = substr(v, 2, length(v) - 2) }
+      print v; exit
+    }' "$3"
+}
+ENV_FILE="$(dirname "$CONFIG")/server.env"
+env_get() { [ -f "$ENV_FILE" ] && sed -n "s/^$1=//p" "$ENV_FILE" | tail -1 | sed 's/^"\(.*\)"$/\1/'; }
+
+if command -v systemctl >/dev/null && systemctl is-active --quiet ilios-server 2>/dev/null; then
+  die "ilios-server is running: systemctl stop ilios-server"
+fi
+
+WORK="$(mktemp -d)"; trap 'rm -rf "$WORK"' EXIT
+echo "==> unpacking and verifying $ARCHIVE"
+tar -C "$WORK" -xzf "$ARCHIVE"
+B="$(find "$WORK" -mindepth 1 -maxdepth 1 -type d | head -1)"
+[ -f "$B/manifest.json" ] && [ -f "$B/SHA256SUMS" ] && [ -f "$B/database.dump" ] || die "not an ILIOS backup archive"
+grep -q '"format": "ilios-backup/1"' "$B/manifest.json" || die "unsupported backup format"
+(cd "$B" && sha256sum --quiet --strict -c SHA256SUMS) || die "checksum mismatch — archive is corrupt or was modified"
+echo "    checksums OK ($(wc -l < "$B/SHA256SUMS") files)"
+
+if [ "$RESTORE_CONFIG" = 1 ] && [ -f "$B/config/server.toml" ]; then
+  [ -f "$CONFIG" ] && cp -p "$CONFIG" "$CONFIG.pre-restore"
+  install -D -m 0640 "$B/config/server.toml" "$CONFIG"
+  getent group "$OWNER" >/dev/null && chown "root:$OWNER" "$CONFIG"
+  if [ -f "$B/config/server.env" ]; then install -m 0640 "$B/config/server.env" "$ENV_FILE"; getent group "$OWNER" >/dev/null && chown "root:$OWNER" "$ENV_FILE"; fi
+  echo "==> restored $CONFIG (previous file kept as $CONFIG.pre-restore)"
+fi
+
+[ -n "$DB_URL" ] || DB_URL="${ILIOS_DATABASE__URL:-}"
+[ -n "$DB_URL" ] || DB_URL="$(env_get ILIOS_DATABASE__URL || true)"
+[ -n "$DB_URL" ] || { [ -f "$CONFIG" ] && DB_URL="$(toml_get database url "$CONFIG")"; } || true
+[ -n "$DB_URL" ] || die "no database URL (--db-url, ILIOS_DATABASE__URL or $CONFIG)"
+[ -n "$DATA_DIR" ] || DATA_DIR="${ILIOS_SERVER__DATA_DIR:-}"
+[ -n "$DATA_DIR" ] || { [ -f "$CONFIG" ] && DATA_DIR="$(toml_get server data_dir "$CONFIG")"; } || true
+[ -n "$DATA_DIR" ] || DATA_DIR="/var/lib/ilios"
+
+# Target checks
+# shellcheck disable=SC2086
+n="$($PSQL -X -At --no-password --dbname="$DB_URL" -c "SELECT count(*) FROM pg_tables WHERE schemaname = 'public'")" \
+  || die "cannot connect to the target database (create it first; it must be empty)"
+[ "$n" = 0 ] || die "target database is not empty ($n tables in schema public); restore needs an empty database"
+if [ "$DB_ONLY" = 0 ] && [ -d "$DATA_DIR" ] && [ -n "$(ls -A "$DATA_DIR")" ]; then
+  die "data directory $DATA_DIR is not empty; move it away first (or --database-only)"
+fi
+
+echo "==> pg_restore into ${DB_URL##*/}"
+# shellcheck disable=SC2086
+$PG_RESTORE --no-owner --no-acl --exit-on-error --single-transaction --no-password --dbname="$DB_URL" < "$B/database.dump"
+
+if [ "$DB_ONLY" = 1 ]; then
+  echo "==> database restored; data directory left unchanged (--database-only)"
+  exit 0
+fi
+echo "==> data directory $DATA_DIR"
+mkdir -p "$DATA_DIR"
+tar -C "$B/data" -cf - . | tar -C "$DATA_DIR" --no-same-owner -xf -
+if [ "$(id -u)" = 0 ] && getent passwd "$OWNER" >/dev/null; then
+  chown -R "$OWNER:$(id -gn "$OWNER")" "$DATA_DIR"
+fi
+chmod 0700 "$DATA_DIR"
+find "$DATA_DIR" -type d -exec chmod 0700 {} +
+find "$DATA_DIR" -type f -exec chmod 0600 {} +
+echo "==> restore complete. Start the server (systemctl start ilios-server) and check:"
+echo "    curl -sk https://127.0.0.1:8443/health/ready  (expect 200 {\"status\":\"ok\",...}); the CA fingerprint in the log must match the old one."

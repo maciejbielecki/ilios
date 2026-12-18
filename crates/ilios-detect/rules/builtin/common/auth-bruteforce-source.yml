@@ -1,0 +1,75 @@
+id: auth-bruteforce-source
+name: Brute-force login attempts from one source
+description: >-
+  Many failed logins from the same source address against one host within a
+  short time. Works for every normalized login_failed event: SSH, sudo/su,
+  console, RDP, SMB/NTLM and Kerberos pre-authentication failures on Linux
+  and Windows.
+severity: high
+category: credential_access
+mitre: [T1110, T1110.001]
+tags: [bruteforce, authentication]
+confidence: 0.8
+title: "Brute force: {{count}} failed logins from {{auth.src_ip}} on {{host}}"
+summary: >-
+  {{count}} failed logins from {{auth.src_ip}} within {{window}} (threshold
+  {{threshold}}); last attempted account {{auth.user}} via {{auth.service}}.
+potential_impact: >-
+  A successful guess gives the attacker a valid account on the host and a
+  foothold for lateral movement. Sustained attempts can also lock out
+  legitimate accounts.
+recommended_response: >-
+  Block or rate-limit the source address at the perimeter or host firewall.
+  Check whether any login from the same address succeeded (rule
+  auth-success-after-failures). Enforce key-based SSH authentication,
+  account lockout policies and MFA for remote access, and disable direct
+  root/Administrator logins.
+false_positives:
+  - A service, scheduled job or mapped drive retrying with an expired password.
+  - Authorized vulnerability scanners or penetration tests.
+group_by: []
+detect:
+  threshold:
+    where:
+      category: authentication
+      action: login_failed
+      auth.src_ip|cidr: [0.0.0.0/0, "::/0"]
+      not:
+        auth.src_ip|cidr: [127.0.0.0/8, "::1/128"]
+    group_by: [auth.src_ip]
+    count: 10
+    window: 5m
+tests:
+  - name: twelve SSH failures from one address fire once
+    expect: 1
+    events:
+      - category: authentication
+        action: login_failed
+        outcome: failure
+        auth: {user: root, service: sshd, src_ip: 203.0.113.50}
+        repeat: 12
+  - name: Windows network logon failures
+    expect: 1
+    events:
+      - os: windows
+        category: authentication
+        action: login_failed
+        auth: {user: Administrator, logon_type: "3", src_ip: 198.51.100.4}
+        repeat: 10
+        every: 5s
+  - name: below threshold, spread out, or local
+    expect: 0
+    events:
+      - category: authentication
+        action: login_failed
+        auth: {user: bob, service: sshd, src_ip: 203.0.113.51}
+        repeat: 9
+      - category: authentication
+        action: login_failed
+        auth: {user: bob, service: sshd, src_ip: 203.0.113.52}
+        repeat: 10
+        every: 60s
+      - category: authentication
+        action: login_failed
+        auth: {user: bob, service: sudo, src_ip: 127.0.0.1}
+        repeat: 20

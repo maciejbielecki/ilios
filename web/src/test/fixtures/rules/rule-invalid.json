@@ -1,0 +1,27 @@
+{
+  "validate": {
+    "errors": [
+      { "column": 3, "line": 1, "message": "missing required key \"title\"" },
+      { "column": 11, "line": 3, "message": "invalid severity \"extreme\"; use info, low, medium, high or critical" },
+      { "column": 5, "line": 8, "message": "unknown modifier \"nosuchop\" in \"process.name|nosuchop\"; operators: equals, in, contains, contains_any, contains_all, startswith, endswith, regex, glob, cidr, gt, gte, lt, lte, exists; transforms: len, entropy, basename; flag: cs" }
+    ],
+    "rule": null,
+    "valid": false
+  },
+  "save422": {
+    "error": {
+      "code": "validation_failed",
+      "details": {
+        "errors": [
+          { "column": 3, "line": 1, "message": "missing required key \"title\"" },
+          { "column": 11, "line": 3, "message": "invalid severity \"extreme\"; use info, low, medium, high or critical" },
+          { "column": 5, "line": 8, "message": "unknown modifier \"nosuchop\" in \"process.name|nosuchop\"; operators: equals, in, contains, contains_any, contains_all, startswith, endswith, regex, glob, cidr, gt, gte, lt, lte, exists; transforms: len, entropy, basename; flag: cs" }
+        ],
+        "fields": { "yaml": "line 1:3: missing required key \"title\"" }
+      },
+      "message": "the rule is invalid: line 1:3: missing required key \"title\""
+    }
+  },
+  "builtin409": { "error": { "code": "builtin_rule", "message": "built-in rules cannot be deleted; disable or override them instead" } },
+  "range422": { "error": { "code": "validation_failed", "details": { "fields": { "range": "a dry-run covers at most 7 days" } }, "message": "a dry-run covers at most 7 days" } }
+}

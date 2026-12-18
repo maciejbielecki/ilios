@@ -1,0 +1,85 @@
+{
+  "items": [
+    {
+      "category": "persistence",
+      "created_at": "2026-12-17T19:07:41.474835Z",
+      "created_by": null,
+      "description": "A new local user account was created (Windows event 4720, Linux useradd/adduser). Attackers create accounts to keep access after the initial compromise.",
+      "enabled": true,
+      "hit_count": 0,
+      "id": "account-user-created",
+      "kind": "match",
+      "last_hit_at": null,
+      "load_errors": null,
+      "mitre": [
+        "T1136.001"
+      ],
+      "name": "Local user account created",
+      "os": null,
+      "overridden": true,
+      "severity": "medium",
+      "source": "builtin",
+      "tags": [
+        "account"
+      ],
+      "updated_at": "2026-12-17T19:18:59.776884Z",
+      "version": 2
+    },
+    {
+      "category": "execution",
+      "created_at": "2026-12-17T19:17:46.918185Z",
+      "created_by": "01a2853b-f0b0-70ac-82d4-31d3d389a891",
+      "description": "Test rule created by the frontend integration pass; fires on any PowerShell start.",
+      "enabled": false,
+      "hit_count": 34,
+      "id": "fi-b-powershell-start",
+      "kind": "match",
+      "last_hit_at": "2026-12-17T19:19:14.756008Z",
+      "load_errors": null,
+      "mitre": [
+        "T1059.001"
+      ],
+      "name": "fi-b: PowerShell process started",
+      "os": "windows",
+      "overridden": false,
+      "severity": "low",
+      "source": "custom",
+      "tags": [
+        "fi-b",
+        "test"
+      ],
+      "updated_at": "2026-12-17T19:19:17.537211Z",
+      "version": 1
+    },
+    {
+      "category": "execution",
+      "created_at": "2026-12-17T19:07:41.474835Z",
+      "created_by": null,
+      "description": "PowerShell was started with -EncodedCommand (or any abbreviation such as -enc, -e, -ec), or a script block was flagged as encoded. Encoding hides the real command from casual inspection and is heavily used by malware loaders.",
+      "enabled": true,
+      "hit_count": 18,
+      "id": "windows-powershell-encoded",
+      "kind": "match",
+      "last_hit_at": "2026-12-17T19:30:46.102770Z",
+      "load_errors": null,
+      "mitre": [
+        "T1059.001",
+        "T1027"
+      ],
+      "name": "PowerShell with encoded command",
+      "os": "windows",
+      "overridden": false,
+      "severity": "medium",
+      "source": "builtin",
+      "tags": [
+        "powershell",
+        "obfuscation"
+      ],
+      "updated_at": "2026-12-17T19:07:41.474835Z",
+      "version": 1
+    }
+  ],
+  "total": 3,
+  "limit": 500,
+  "offset": 0
+}

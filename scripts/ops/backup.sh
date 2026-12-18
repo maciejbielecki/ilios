@@ -1,0 +1,126 @@
+#!/usr/bin/env bash
+# ILIOS server backup (Linux): PostgreSQL dump (custom format) + the server
+# data directory + the configuration, in one timestamped archive with a
+# manifest and SHA-256 checksums.
+#
+#   !!! The archive contains KEY MATERIAL: the master key (decrypts every
+#   !!! secret in the database), the agent CA private key (encrypted under the
+#   !!! master key), the update-signing key and the database password. Store it
+#   !!! like a private key: encrypted, access-restricted, off the host.
+#
+# Usage:
+#   sudo ops/backup.sh [--config /etc/ilios/server.toml] [--out /var/backups/ilios]
+#                      [--db-url URL] [--data-dir DIR] [--pg-dump "CMD"]
+#
+#   --pg-dump  command used instead of `pg_dump`, e.g. a newer client
+#              ("/usr/lib/postgresql/18/bin/pg_dump") or a container
+#              ("docker exec -i ilios-db-1 pg_dump" — the URL is then resolved inside it).
+#
+# Resolution order: database URL = --db-url, $ILIOS_DATABASE__URL, /etc/ilios/server.env,
+# [database] url in the config. Data dir = --data-dir, $ILIOS_SERVER__DATA_DIR,
+# [server] data_dir in the config, /var/lib/ilios.
+#
+# Consistency: the dump is a consistent snapshot; the data directory changes
+# rarely (certificate renewal, update uploads, plugin installs). For a fully
+# consistent pair stop the server first (systemctl stop ilios-server).
+#
+# Output: <out>/ilios-backup-<host>-<UTC timestamp>.tar.gz (mode 0600) containing
+#   manifest.json, SHA256SUMS, database.dump, config/server.toml[, config/server.env], data/...
+set -euo pipefail
+umask 077
+die() { echo "error: $*" >&2; exit 1; }
+
+CONFIG="/etc/ilios/server.toml"; OUT="$PWD"; DB_URL=""; DATA_DIR=""; PG_DUMP="pg_dump"
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --config) CONFIG="$2"; shift 2 ;;
+    --out) OUT="$2"; shift 2 ;;
+    --db-url) DB_URL="$2"; shift 2 ;;
+    --data-dir) DATA_DIR="$2"; shift 2 ;;
+    --pg-dump) PG_DUMP="$2"; shift 2 ;;
+    -h|--help) sed -n '2,30p' "$0"; exit 0 ;;
+    *) die "unknown argument: $1" ;;
+  esac
+done
+
+# toml_get SECTION KEY FILE — minimal reader for the flat `key = "value"` lines ILIOS configs use.
+toml_get() {
+  awk -v s="[$1]" -v k="$2" '
+    /^[[:space:]]*\[/ { sec = $0; gsub(/[[:space:]]/, "", sec); next }
+    sec == s && $0 ~ "^[[:space:]]*" k "[[:space:]]*=" {
+      v = $0; sub(/^[^=]*=[[:space:]]*/, "", v); sub(/[[:space:]]+#.*$/, "", v)
+      if (v ~ /^".*"$/) { v = substr(v, 2, length(v) - 2) } else if (v ~ /^'"'"'.*'"'"'$/) { v = substr(v, 2, length(v) - 2) }
+      print v; exit
+    }' "$3"
+}
+ENV_FILE="$(dirname "$CONFIG")/server.env"
+env_get() { [ -f "$ENV_FILE" ] && sed -n "s/^$1=//p" "$ENV_FILE" | tail -1 | sed 's/^"\(.*\)"$/\1/'; }
+
+[ -n "$DB_URL" ] || DB_URL="${ILIOS_DATABASE__URL:-}"
+[ -n "$DB_URL" ] || DB_URL="$(env_get ILIOS_DATABASE__URL || true)"
+[ -n "$DB_URL" ] || { [ -f "$CONFIG" ] && DB_URL="$(toml_get database url "$CONFIG")"; } || true
+[ -n "$DB_URL" ] || die "no database URL (--db-url, ILIOS_DATABASE__URL or [database] url in $CONFIG)"
+[ -n "$DATA_DIR" ] || DATA_DIR="${ILIOS_SERVER__DATA_DIR:-}"
+[ -n "$DATA_DIR" ] || { [ -f "$CONFIG" ] && DATA_DIR="$(toml_get server data_dir "$CONFIG")"; } || true
+[ -n "$DATA_DIR" ] || DATA_DIR="/var/lib/ilios"
+[ -d "$DATA_DIR" ] || die "data directory $DATA_DIR does not exist"
+
+MASTER_FROM_ENV=0
+if [ -n "${ILIOS_MASTER_KEY:-}" ] || [ -n "$(env_get ILIOS_MASTER_KEY || true)" ]; then MASTER_FROM_ENV=1; fi
+if [ ! -f "$DATA_DIR/master.key" ]; then
+  if [ "$MASTER_FROM_ENV" = 1 ]; then
+    echo "WARNING: the master key comes from ILIOS_MASTER_KEY and is NOT in this backup; keep it separately." >&2
+  else
+    die "$DATA_DIR/master.key not found — is $DATA_DIR the server's data_dir?"
+  fi
+fi
+
+mkdir -p "$OUT"
+TS="$(date -u +%Y%m%dT%H%M%SZ)"
+HOST="$(hostname -s 2>/dev/null || hostname)"
+NAME="ilios-backup-$HOST-$TS"
+WORK="$(mktemp -d)"; trap 'rm -rf "$WORK"' EXIT
+B="$WORK/$NAME"; mkdir -p "$B/config"
+
+echo "==> pg_dump (custom format)"
+# shellcheck disable=SC2086 # PG_DUMP may be a multi-word command by design
+$PG_DUMP --format=custom --compress=6 --no-password --dbname="$DB_URL" > "$B/database.dump" \
+  || die "pg_dump failed (is the client at least as new as the server? try --pg-dump)"
+[ -s "$B/database.dump" ] || die "pg_dump produced an empty file"
+PGDUMP_VERSION="$($PG_DUMP --version 2>/dev/null | head -1 || echo unknown)"
+
+echo "==> data directory $DATA_DIR"
+tar -C "$DATA_DIR" --numeric-owner -cf - . | (mkdir -p "$B/data" && tar -C "$B/data" -xpf -)
+[ -f "$CONFIG" ] && cp -p "$CONFIG" "$B/config/server.toml"
+[ -f "$ENV_FILE" ] && cp -p "$ENV_FILE" "$B/config/server.env"
+
+SERVER_VERSION="unknown"
+for b in /usr/bin/ilios-server "$(command -v ilios-server 2>/dev/null || true)"; do
+  if [ -n "$b" ] && [ -x "$b" ]; then SERVER_VERSION="$("$b" version 2>/dev/null || echo unknown)"; break; fi
+done
+DB_NAME="${DB_URL##*/}"; DB_NAME="${DB_NAME%%\?*}"
+
+(cd "$B" && find . -type f -printf '%P\n' | LC_ALL=C sort | xargs -d '\n' sha256sum > "$WORK/sums")
+mv "$WORK/sums" "$B/SHA256SUMS"
+json_str() { printf '%s' "$1" | sed 's/\\/\\\\/g; s/"/\\"/g'; }
+cat > "$B/manifest.json" <<EOF
+{
+  "format": "ilios-backup/1",
+  "created_at": "$(date -u +%Y-%m-%dT%H:%M:%SZ)",
+  "host": "$(json_str "$HOST")",
+  "os": "linux",
+  "server_version": "$(json_str "$SERVER_VERSION")",
+  "pg_dump_version": "$(json_str "$PGDUMP_VERSION")",
+  "database_name": "$(json_str "$DB_NAME")",
+  "data_dir": "$(json_str "$DATA_DIR")",
+  "master_key_included": $([ -f "$DATA_DIR/master.key" ] && echo true || echo false),
+  "contains_key_material": true,
+  "files": "see SHA256SUMS"
+}
+EOF
+ARCHIVE="$OUT/$NAME.tar.gz"
+tar -C "$WORK" --numeric-owner -czf "$ARCHIVE" "$NAME"
+chmod 0600 "$ARCHIVE"
+(cd "$OUT" && sha256sum "$NAME.tar.gz" > "$NAME.tar.gz.sha256" && chmod 0600 "$NAME.tar.gz.sha256")
+echo "==> $ARCHIVE ($(du -h "$ARCHIVE" | cut -f1))"
+echo "WARNING: this archive contains the master key and the database password. Encrypt it and store it off-host."

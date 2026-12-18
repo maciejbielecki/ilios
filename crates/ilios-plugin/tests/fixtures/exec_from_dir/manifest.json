@@ -1,0 +1,41 @@
+{
+  "id": "example.exec_from_dir",
+  "name": "Execution from watched directories",
+  "version": "1.0.0",
+  "description": "Example detection plugin: raises a detection when a process is started from one of the configured directories (temporary and public directories by default).",
+  "kind": "detection",
+  "dependencies": [],
+  "config_schema": {
+    "type": "object",
+    "properties": {
+      "directories": {
+        "title": "Watched directories",
+        "description": "Directory prefixes; matching is case-insensitive and treats \\ and / alike.",
+        "type": "array",
+        "items": { "type": "string", "minLength": 1, "maxLength": 260 },
+        "minItems": 1,
+        "maxItems": 64
+      },
+      "severity": {
+        "title": "Detection severity",
+        "type": "string",
+        "enum": ["info", "low", "medium", "high", "critical"]
+      }
+    },
+    "required": ["directories"],
+    "additionalProperties": false
+  },
+  "default_settings": {
+    "directories": ["/tmp/", "/var/tmp/", "/dev/shm/", "C:\\Windows\\Temp\\", "C:\\Users\\Public\\"],
+    "severity": "high"
+  },
+  "enabled_by_default": false,
+  "capabilities": ["detection.process_execution"],
+  "permissions": [],
+  "docs": "Flags `process_start` events whose `process.exe` lies inside a watched directory. Reads only the event it is given; no network, file or clock access.",
+  "plugin": {
+    "abi_version": 1,
+    "entry": "exec_from_dir.wasm",
+    "plugin_kind": "detection"
+  }
+}

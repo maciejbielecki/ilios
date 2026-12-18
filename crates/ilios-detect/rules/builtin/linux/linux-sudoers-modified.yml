@@ -1,0 +1,44 @@
+id: linux-sudoers-modified
+name: sudoers configuration modified
+description: >-
+  /etc/sudoers or a file in /etc/sudoers.d was created or changed, or a
+  command appended to it directly. Attackers add NOPASSWD rules to keep root
+  access.
+severity: high
+category: privilege_escalation
+os: linux
+mitre: [T1548.003]
+tags: [sudo, fim]
+confidence: 0.7
+title: "sudoers changed on {{host}}: {{file.path}}"
+summary: "{{action}} {{file.path}} {{process.cmdline}}"
+potential_impact: >-
+  Any account named in the new rule can become root, possibly without a
+  password.
+recommended_response: >-
+  Diff the file against the baseline (visudo -c, configuration management),
+  remove unauthorized entries, and investigate the account that made the
+  change.
+false_positives:
+  - Configuration management or package installs (e.g. cloud-init adding the default user).
+group_by: [file.path]
+detect:
+  match:
+    any:
+      - category: file
+        action: [file_create, file_modify, file_rename, file_permission_change, integrity_violation]
+        file.path|regex: '^/etc/sudoers(\.d/.*)?$'
+      - category: process
+        action: process_start
+        process.cmdline|regex: '>>?\s*/etc/sudoers(\.d/\S*)?\b|\btee\s+(-a\s+)?/etc/sudoers'
+tests:
+  - name: file change and echo append
+    expect: 2
+    events:
+      - {category: file, action: file_create, file: {path: /etc/sudoers.d/99-backdoor}}
+      - {category: process, action: process_start, process: {name: bash, cmdline: "bash -c 'echo \"www-data ALL=(ALL) NOPASSWD:ALL\" >> /etc/sudoers'"}}
+  - name: reading sudoers
+    expect: 0
+    events:
+      - {category: process, action: process_start, process: {name: cat, cmdline: "cat /etc/sudoers"}}
+      - {category: file, action: file_modify, file: {path: /etc/sudo.conf.bak}}

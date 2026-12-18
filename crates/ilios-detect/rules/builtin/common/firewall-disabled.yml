@@ -1,0 +1,47 @@
+id: firewall-disabled
+name: Host firewall disabled
+description: >-
+  The host firewall was switched off or flushed: netsh advfirewall ... state
+  off, Set-NetFirewallProfile -Enabled False, ufw disable, stopping
+  firewalld/nftables, or flushing iptables/nftables rules.
+severity: high
+category: defense_evasion
+mitre: [T1562.004]
+tags: [firewall, tamper]
+confidence: 0.7
+title: "Firewall disabled on {{host}}"
+summary: "{{process.user}} ran: {{process.cmdline}}"
+potential_impact: >-
+  All listening services become reachable from the network, enabling remote
+  exploitation and lateral movement.
+recommended_response: >-
+  Re-enable the firewall and restore its rule set from the baseline. Confirm
+  whether the change was planned and investigate the account and process
+  responsible.
+false_positives:
+  - Troubleshooting by administrators; provisioning scripts that reload rules by flushing them first.
+detect:
+  match:
+    category: process
+    action: process_start
+    any:
+      - process.cmdline|regex: '\bnetsh(\.exe)?["'']?\s+(advfirewall\s+set\s+\w+\s+state\s+off|firewall\s+set\s+opmode\s+(mode=)?disable)'
+      - process.cmdline|regex: 'set-netfirewallprofile\b.*-enabled\s+(\$?false|0)'
+      - process.cmdline|regex: '\bufw\s+disable\b'
+      - process.cmdline|regex: '\b(systemctl|service)\s+(stop|disable|mask)\s+(firewalld|nftables|ufw|iptables)\b'
+      - process.cmdline|regex: '\b(iptables|ip6tables)\s+(-t\s+\w+\s+)?(-F|--flush)\s*$|\b(iptables|ip6tables)\s+-P\s+INPUT\s+ACCEPT\b|\bnft\s+flush\s+ruleset\b'
+tests:
+  - name: windows and linux variants
+    expect: 4
+    events:
+      - {os: windows, category: process, action: process_start, process: {name: netsh.exe, cmdline: "netsh advfirewall set allprofiles state off"}}
+      - {os: windows, category: process, action: process_start, process: {name: powershell.exe, cmdline: "powershell Set-NetFirewallProfile -Profile Domain,Public -Enabled False"}}
+      - {category: process, action: process_start, process: {name: ufw, cmdline: "ufw disable"}}
+      - {category: process, action: process_start, process: {name: iptables, cmdline: "iptables -F"}}
+  - name: enabling and listing rules
+    expect: 0
+    events:
+      - {os: windows, category: process, action: process_start, process: {name: netsh.exe, cmdline: "netsh advfirewall set allprofiles state on"}}
+      - {category: process, action: process_start, process: {name: ufw, cmdline: "ufw enable"}}
+      - {category: process, action: process_start, process: {name: iptables, cmdline: "iptables -L -n"}}
+      - {category: process, action: process_start, process: {name: iptables, cmdline: "iptables -F DOCKER-USER -t filter -A x"}}

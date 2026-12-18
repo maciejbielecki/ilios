@@ -1,0 +1,1662 @@
+# ILIOS administrator guide
+
+This guide covers day-2 operation of an ILIOS server and its agents: users, agents,
+configuration, detection, incidents, remediation, AI, notifications, reports, audit,
+retention, health and troubleshooting.
+
+- Installation and first start: [../install/INSTALL.md](../install/INSTALL.md)
+- Every REST endpoint with request and response shapes: [../api/REST.md](../api/REST.md)
+- Design background: [../architecture/ARCHITECTURE.md](../architecture/ARCHITECTURE.md)
+- What has been verified end to end, and how: [../VERIFIED_FEATURES.md](../VERIFIED_FEATURES.md) and [../status/](../status/)
+
+Conventions in this guide:
+
+- API paths are relative to `/api/v1` on the HTTPS port (default `8443`). `POST /rules` means
+  `POST https://ilios.example.org:8443/api/v1/rules`.
+- UI references name the page (route) and the tab or panel, as defined in `web/src/App.tsx` and
+  `web/src/pages/**`.
+- Source files are cited relative to the repository root.
+- Status wording follows the status files. "Implemented, not verified" means the code and its unit
+  tests exist, but no end-to-end run has confirmed the behaviour.
+
+Contents:
+
+1. [Users and roles](#1-users-and-roles)
+2. [Account security](#2-account-security)
+3. [Systems and agents](#3-systems-and-agents)
+4. [Agent configuration](#4-agent-configuration)
+5. [Detection](#5-detection)
+6. [Incidents](#6-incidents)
+7. [Remediation](#7-remediation)
+8. [AI analysis (optional)](#8-ai-analysis-optional)
+9. [Notifications](#9-notifications)
+10. [Modules and plugins](#10-modules-and-plugins)
+11. [Reports](#11-reports)
+12. [Audit log](#12-audit-log)
+13. [Retention and settings reference](#13-retention-and-settings-reference)
+14. [Health and monitoring](#14-health-and-monitoring)
+15. [Troubleshooting](#15-troubleshooting)
+
+---
+
+## 1. Users and roles
+
+### 1.1 Roles and permissions
+
+ILIOS has four fixed roles. Permissions are fixed per role; custom roles do not exist
+(`crates/ilios-core/src/rbac.rs`).
+
+| Permission | admin | operator | analyst | viewer |
+|---|:-:|:-:|:-:|:-:|
+| `dashboard:read` | yes | yes | yes | yes |
+| `systems:read` | yes | yes | yes | yes |
+| `systems:write` | yes | yes | | |
+| `agents:read` | yes | yes | yes | yes |
+| `agents:write` | yes | yes | | |
+| `agents:enroll` | yes | yes | | |
+| `events:read` | yes | yes | yes | yes |
+| `incidents:read` | yes | yes | yes | yes |
+| `incidents:write` | yes | yes | yes | |
+| `rules:read` | yes | yes | yes | yes |
+| `rules:write` | yes | yes | | |
+| `ai:read` | yes | yes | yes | yes |
+| `ai:write` | yes | yes | | |
+| `ai:analyze` | yes | yes | yes | |
+| `integrations:read` | yes | yes | yes | yes |
+| `integrations:write` | yes | yes | | |
+| `modules:read` | yes | yes | yes | yes |
+| `modules:write` | yes | yes | | |
+| `reports:read` | yes | yes | yes | yes |
+| `reports:write` | yes | yes | yes | |
+| `remediation:read` | yes | yes | yes | yes |
+| `remediation:propose` | yes | yes | yes | |
+| `remediation:approve` | yes | | | |
+| `audit:read` | yes | | | |
+| `users:manage` | yes | | | |
+| `settings:read` | yes | | | |
+| `settings:write` | yes | | | |
+| `pki:manage` | yes | | | |
+
+What the admin-only permissions gate (from the route handlers in `crates/ilios-server/src/api/*.rs`):
+
+| Permission | Endpoints |
+|---|---|
+| `users:manage` | all of `/users*` |
+| `settings:read` / `settings:write` | `GET /settings`, `GET /settings/{key}` / `PUT /settings/{key}`; also `PUT /remediation/policies/{action}` |
+| `audit:read` | `/audit`, `/audit/verify` |
+| `remediation:approve` | `POST /remediations/{id}/approve`, `POST /remediations/{id}/reject` |
+| `pki:manage` | `POST /modules/signers`, `DELETE /modules/signers/{id}` (plugin trust) |
+
+Other notable gates:
+
+- Agent updates: `GET /agent-updates` needs `agents:read`; upload and delete need `agents:write`.
+- Enrollment tokens (list, create, revoke) need `agents:enroll`.
+- Vulnerability findings and advisories are read with `events:read`. Importing advisories needs
+  `rules:write`. Changing a finding's status needs `incidents:write`.
+- Manual remediation results (`POST /remediations/{id}/result`) need `remediation:propose`.
+
+The UI hides navigation entries the user cannot use. Routes are guarded with the same permission
+names (`web/src/App.tsx`). The **Settings** page shows its tabs per permission:
+
+| Tab | Permission |
+|---|---|
+| General | `settings:read` |
+| Users | `users:manage` |
+| Remediation | `remediation:read` |
+| Agent updates | `agents:read` |
+
+### 1.2 Managing users (UI and API)
+
+UI: **Settings → Users**. API: `/users` (`crates/ilios-server/src/api/users.rs`).
+
+| Action | API |
+|---|---|
+| List / get | `GET /users`, `GET /users/{id}` |
+| Create | `POST /users` with `{username, password, role, email?, display_name?, must_change_password?}` |
+| Change role, e-mail, display name, disabled flag | `PATCH /users/{id}` |
+| Delete | `DELETE /users/{id}` |
+| Reset password | `POST /users/{id}/reset-password` with `{new_password}` |
+| Reset MFA | `POST /users/{id}/reset-mfa` |
+
+Rules enforced by the server:
+
+- Usernames are 3–64 characters from `A–Z a–z 0–9 . _ @ -`. A duplicate gives 409 `username_taken`.
+- The last enabled admin cannot be demoted, disabled or deleted: 409 `last_admin`.
+- Disabling a user revokes that user's sessions.
+- A password reset by an administrator:
+  - unlocks the account;
+  - revokes the user's sessions;
+  - sets `must_change_password`, unless the administrator resets their own password.
+- `reset-mfa` clears the user's TOTP secret and recovery codes.
+
+### 1.3 Command-line user administration
+
+The server binary can manage users directly in the database. Use it to recover when no
+administrator can log in. Admin commands run pending migrations first. They write audit entries
+with actor type `system`, actor id `cli` and actor name `cli@<host>` (`crates/ilios-server/src/main.rs`).
+
+```text
+ilios-server admin create-user --username <U> [--role admin|operator|analyst|viewer] [--email <E>] [--must-change-password]
+ilios-server admin reset-password --username <U>
+ilios-server admin list-users
+```
+
+- The password is read as one line from standard input. When standard input is a terminal, the
+  command prompts and warns `(input is visible; pipe it via stdin to avoid that)`.
+- The default role is `admin`.
+- `list-users` prints the columns `USERNAME ROLE DISABLED MFA LOCKED`.
+- `reset-password` prints `password of {username} reset; {n} session(s) revoked; account unlocked`.
+- Unlike the API reset, the CLI `reset-password` does **not** set `must_change_password` and does
+  not touch MFA. Use `POST /users/{id}/reset-mfa` from another admin account to clear MFA.
+
+Linux (shell):
+
+```bash
+printf '%s\n' "$NEW_PASSWORD" | sudo ilios-server -c /etc/ilios/server.toml admin reset-password --username alice
+sudo ilios-server -c /etc/ilios/server.toml admin list-users
+```
+
+Windows (elevated PowerShell):
+
+```powershell
+$cfg = "$env:ProgramData\ILIOS\server\server.toml"
+$NewPassword | & "$env:ProgramFiles\ILIOS\ilios-server.exe" -c $cfg admin reset-password --username alice
+& "$env:ProgramFiles\ILIOS\ilios-server.exe" -c $cfg admin list-users
+```
+
+`%ProgramFiles%\ILIOS` is the install directory used by `packaging/windows/install-server.ps1`
+and the MSI; see [../install/INSTALL.md](../install/INSTALL.md).
+
+Status: the admin CLI is built and its `--help` output is confirmed. `create-user` was used in the
+pipeline and AI/notification manual test runs. `reset-password` and `list-users` have not been run
+end to end (`docs/status/server-foundation.md`).
+
+### 1.4 Password policy
+
+From `crates/ilios-server/src/auth/password.rs`:
+
+- at least 10 characters and at most 1024 bytes;
+- must not contain the username (case-insensitive);
+- must not consist of a single repeated character;
+- on change, the new password must differ from the current one.
+
+Passwords are hashed with Argon2id (m = 19 MiB, t = 2, p = 1).
+
+### 1.5 `must_change_password`
+
+A session of a user with `must_change_password = true` is restricted. Every endpoint except
+`GET /auth/me`, `POST /auth/logout` and `POST /auth/password` returns 403
+`password_change_required`. The UI sends such users to the change-password page
+(`web/src/pages/auth/ChangePasswordPage.tsx`).
+
+### 1.6 Login lockout and rate limits
+
+Lockout is configured in `server.toml` under `[security]`. These values are not runtime settings
+(`crates/ilios-server/src/config.rs`).
+
+| Key | Default | Effect |
+|---|---|---|
+| `login_max_failures` | 5 | failed logins before the account is locked |
+| `login_lockout_minutes` | 15 | lock duration |
+| `rate_limit_per_minute` | 600 | general API requests per client IP |
+| `auth_rate_limit_per_minute` | 20 | login / setup requests per client IP |
+
+Behaviour:
+
+- Failed MFA codes count toward the lockout as well.
+- A locked account gets 423 `account_locked` ("too many failed logins; the account is temporarily
+  locked"), with a `Retry-After` header and `details.retry_after_secs`.
+- Ways to unlock before the lock expires:
+  - `POST /users/{id}/reset-password`;
+  - `ilios-server admin reset-password`.
+
+---
+
+## 2. Account security
+
+### 2.1 Multi-factor authentication (TOTP)
+
+From `crates/ilios-server/src/auth/mfa.rs` and `crates/ilios-server/src/api/auth.rs`.
+
+- RFC 6238 TOTP: SHA-1, 6 digits, 30-second step, ±1 step tolerance.
+- A code is accepted once per step per user. Replay tracking is held in memory per server process.
+- Enabling MFA returns 10 single-use recovery codes in the form `xxxxx-xxxxx`.
+
+| Step | API | UI |
+|---|---|---|
+| Start enrolment | `POST /auth/mfa/setup` returns `{secret, otpauth_url}`. The issuer is the `ui.instance_name` setting. | Profile page |
+| Confirm | `POST /auth/mfa/enable` with `{code}` returns `{recovery_codes}` | Profile page |
+| Disable | `POST /auth/mfa/disable` with `{password, code}` | Profile page |
+
+Errors:
+
+| Code | Meaning |
+|---|---|
+| 409 `mfa_already_enabled` | MFA is already on |
+| 409 `mfa_setup_required` | `enable` was called before `setup` |
+| 401 `invalid_code` | wrong TOTP or recovery code |
+
+**Enforcing MFA for administrators.** Set `security.require_mfa_for_admins` to `true` (runtime
+setting, section 13). An admin without MFA then gets 403 `mfa_enrollment_required` on everything
+except `/auth/me`, `/auth/logout`, `/auth/password`, `/auth/mfa/setup` and `/auth/mfa/enable`.
+
+**Login with MFA.** A login for a user with MFA returns `{mfa_required: true}`. Until the code is
+verified, other calls return 401 `mfa_required`.
+
+### 2.2 Sessions
+
+Browser sessions use an opaque cookie and need the `X-CSRF-Token` header on state-changing
+requests. A missing or wrong token gives 403 `csrf_failed`.
+
+Lifetimes are `server.toml` settings under `[security]`:
+
+| Key | Default |
+|---|---|
+| `session_idle_minutes` | 30 |
+| `session_absolute_hours` | 12 |
+
+The idle value must not exceed the absolute value; `ilios-server config check` reports that.
+
+- Users see and revoke their own sessions: `GET /auth/sessions`, `DELETE /auth/sessions/{id}`.
+- `POST /auth/password` with `{current_password, new_password}` revokes all of the user's other
+  sessions. The response field `other_sessions_revoked` gives the count.
+
+### 2.3 API tokens
+
+API tokens are for scripts and integrations. Send them as `Authorization: Bearer <token>`.
+
+| Property | Value |
+|---|---|
+| Create | `POST /auth/tokens` with `{name, scopes?, expires_at?}` returns `{token, record}` |
+| Format | `ilios_pat_` followed by 43 characters. The token is shown once; only its SHA-256 is stored. `token_prefix` (first 8 characters after `ilios_pat_`) identifies it in lists. |
+| Scopes | Each scope must be a permission the creating user's role has (otherwise 422). Effective permissions are role ∩ scopes. Empty or missing scopes mean the full role. |
+| Revoke | `DELETE /auth/tokens/{id}` |
+| Audit | Actions are recorded with actor type `api_token` and actor id `<user id>:<token id>` |
+
+`GET /auth/me` reports `auth_method` as `session` or `api_token`.
+
+Some operations need an interactive session. Calls with a token return 403 `session_required`
+("this operation requires an interactive session, not an API token"). These are:
+
+- `POST /auth/password`;
+- `POST /auth/mfa/setup`, `POST /auth/mfa/enable`, `POST /auth/mfa/disable`;
+- `POST /auth/tokens` (a token cannot mint tokens).
+
+Example: a read-only token for a monitoring script.
+
+```bash
+curl -s -H "Authorization: Bearer $ILIOS_API_TOKEN" https://ilios.example.org:8443/api/v1/incidents/stats
+```
+
+```powershell
+Invoke-RestMethod -Headers @{ Authorization = "Bearer $env:ILIOS_API_TOKEN" } -Uri https://ilios.example.org:8443/api/v1/incidents/stats
+```
+
+If the server uses its internal CA, the client must trust that CA. See [../install/INSTALL.md](../install/INSTALL.md).
+
+---
+
+## 3. Systems and agents
+
+### 3.1 Systems
+
+A *system* groups agents and incidents, for example a server role or an application environment.
+UI: **Systems** page. API: `/systems` (`crates/ilios-server/src/api/systems.rs`).
+
+Fields:
+
+- `name` (unique; a duplicate gives 409 `name_taken`)
+- `description`
+- `environment`
+- `criticality` (0–4)
+- `owner`
+- `tags` (at most 50)
+
+A system that still has agents or incidents cannot be deleted. The response is 409
+`system_in_use` ("the system still has agents or incidents; move or remove them first") with
+`details.agents` and `details.incidents`.
+
+### 3.2 Enrollment tokens
+
+UI: **Agents → Enroll** (`/agents/enroll`). API: `/enrollment-tokens` (`crates/ilios-server/src/api/enrollment.rs`).
+
+`POST /enrollment-tokens` accepts:
+
+| Field | Default | Range |
+|---|---|---|
+| `system_id` | required | |
+| `name` | | |
+| `max_uses` | 1 | 1–10000 |
+| `expires_in_hours` | setting `enrollment.default_expiry_hours` (24) | 1–8760 |
+
+The response contains:
+
+- `record`;
+- a `bundle` string (server URL, token and pinned CA fingerprint);
+- install commands (`install.windows`, `install.linux`) generated by
+  `crates/ilios-server/src/api/enrollment.rs`:
+
+```powershell
+# elevated PowerShell (Run as Administrator)
+'<bundle>' | & "$env:ProgramFiles\ILIOS\ilios-agent.exe" enroll --bundle-stdin
+icacls "$env:ProgramData\ILIOS\agent\state\*" /reset /T /C /Q
+& "$env:ProgramFiles\ILIOS\ilios-agent.exe" service start
+```
+
+```bash
+printf '%s\n' '<bundle>' | sudo runuser -u ilios-agent -- ilios-agent enroll --bundle-stdin
+sudo systemctl enable --now ilios-agent-helper ilios-agent
+```
+
+Notes:
+
+- The bundle is passed on standard input so it does not appear in process listings. It is still
+  a secret: it stays in the shell history of whoever pastes the command. Alternatively save it to a
+  file and use `enroll --bundle-file <PATH>` (see [../install/INSTALL.md](../install/INSTALL.md)).
+  `--bundle <value>` still works but exposes the bundle in process listings.
+- Linux enrolls as the service account, so the identity files belong to `ilios-agent`.
+- Windows: an elevated `enroll` with the `ilios-agent` service installed gives the service account
+  access to the state directory and `agent.key` (`crates/ilios-agent/src/secure_state.rs`). This
+  path has not been run (needs Administrator); the `icacls ... /reset` step is kept so the
+  inherited ACL from `service install` applies in any case.
+
+- The secret is shown once; only its SHA-256 is stored.
+- Token status is reported in this order of precedence: `revoked`, `used` (uses ≥ `max_uses`),
+  `expired`, `active`.
+- `DELETE /enrollment-tokens/{id}` revokes a token.
+
+The agent can also enroll without a bundle:
+
+```text
+ilios-agent enroll --server <URL> --token <TOKEN> (--ca-fingerprint <SHA256> | --ca-file <PEM>) [--name <NAME>] [--force]
+```
+
+Enrollment failures seen by the agent:
+
+- `invalid or expired enrollment token`
+- `too many enrollment attempts, retry later`
+
+Verified: pinned-CA enrollment of a Linux and a Windows agent against a Linux server, and of a
+Windows agent against a Windows server.
+
+### 3.3 Certificates and rotation
+
+Each agent has a P-256 client certificate issued by the server's agent CA
+(`crates/ilios-server/src/pki/`).
+
+- Validity is the runtime setting `agents.certificate_days` (default 90, range 1–825). A change
+  applies to certificates issued after it.
+- The server flags renewal when less than one third of the lifetime remains. The agent then
+  renews over the authenticated gRPC channel (`docs/status/pki.md`).
+- The gRPC port (default `8444`) requires mutual TLS. The server refuses a connection with one of
+  these messages (`crates/ilios-server/src/grpc/link.rs`):
+  - `client certificate has been revoked`
+  - `agent is disabled` (or another non-active status)
+  - `unknown client certificate`
+  - `client certificate does not match the registered identity`
+
+The agent CA fingerprint is logged when the gRPC listener starts:
+`agent gRPC listening on <addr> (TLS, agent CA <fingerprint>)`.
+
+### 3.4 Disable, enable, revoke, delete
+
+UI: **Agents** page and agent detail page. API: `crates/ilios-server/src/api/agents.rs`. All of
+these need `agents:write`.
+
+| Action | API | Effect |
+|---|---|---|
+| Rename / move | `PATCH /agents/{id}` with `{name?, system_id?}` | Moving to another system bumps the agent's config version, so the new system's configuration applies. |
+| Disable | `POST /agents/{id}/disable` | Status `disabled`. The next gRPC call is refused; the identity is kept. |
+| Enable | `POST /agents/{id}/enable` | Status `active` again. |
+| Revoke | `POST /agents/{id}/revoke` | Status `revoked`, all certificates revoked. Permanent: the host must re-enroll. |
+| Delete | `DELETE /agents/{id}` | Only for revoked agents. Otherwise 409 `agent_not_revoked` ("only revoked agents can be deleted; revoke it first"). |
+
+Enable or disable on a revoked agent returns 409 `agent_revoked` ("the agent identity has been
+revoked; it must re-enroll"). To reinstall an agent on a host whose identity was revoked, run
+`enroll` again with a new token; `--force` replaces an existing local identity.
+
+### 3.5 Liveness
+
+An agent is **online** when its status is `active` and its last contact is within the offline
+threshold:
+
+- The threshold is the setting `agents.offline_after_secs`.
+- `0` (the default) means 3 × the heartbeat interval. With the default heartbeat of 30 s this is
+  90 s.
+- A server loop checks every 5 seconds. It logs `agent went offline` and publishes AgentOffline /
+  AgentOnline events. These events drive the `agent_offline` and `agent_online` notification
+  triggers.
+
+Per-agent data is available on the agent detail page and through these endpoints:
+
+- `GET /agents/{id}/config` returns the effective configuration;
+- `GET /agents/{id}/software` returns the inventory;
+- `GET /agents/{id}/metrics`.
+
+### 3.6 Agent updates
+
+UI: **Settings → Agent updates**. API: `/agent-updates` (`crates/ilios-server/src/api/agent_updates.rs`).
+
+Upload with a multipart `POST /agent-updates`:
+
+| Field | Values |
+|---|---|
+| `version` | letters, digits, `.`, `-`, `+`; max 64 |
+| `os` | `windows` or `linux` |
+| `arch` | lowercase letters, digits, `_`; max 16 |
+| `package` | `msi`, `deb`, `rpm` or `binary` |
+| `release_notes` | optional |
+| `file` | the artifact; size limit `[http] max_upload_bytes` (default 512 MiB) |
+
+The server hashes the file (SHA-256), signs it with its Ed25519 update key and stores it under
+`<data_dir>/updates/`. Errors:
+
+- 409 `already_exists`: the version/os/arch/package combination already exists;
+- 413 `payload_too_large`: the file is over the size limit.
+
+**An upload is offered immediately.** There is no API to stage or disable an uploaded update.
+Every agent with a matching os, arch and package type and an older version is offered the newest
+newer version at its next heartbeat. Remove an update with `DELETE /agent-updates/{id}`.
+
+Agent side (`crates/ilios-agent/src/update.rs`):
+
+- The download is resumable. The SHA-256 and the Ed25519 signature are checked against the update
+  key pinned at enrollment.
+- A rejected artifact is deleted, reported as an `update_rejected` event, and not downloaded again.
+- `binary` updates replace the executable atomically. The agent then exits with code 75 so the
+  service manager restarts it.
+- `msi`, `deb` and `rpm` updates are installed only with `allow_package_updates = true` in
+  `[update]` of `agent.toml`. Otherwise the agent reports `update {v} available — manual
+  installation required ({pkg} package; set update.allow_package_updates = true to install
+  automatically)`.
+- `[update] enabled = false` turns updates off on that agent.
+
+Status: implemented. A real update rollout through a service manager has not been verified
+(service installation needs Administrator on Windows).
+
+### 3.7 Agent command line for troubleshooting
+
+`ilios-agent --help` lists these commands:
+
+| Command | Purpose |
+|---|---|
+| `run [--service] [--privilege-mode single\|separated]` | run in the foreground |
+| `helper [--service]` | privileged collector helper (separated mode) |
+| `enroll ...` | see 3.2 |
+| `status [--json]` | identity, connection, buffer and module health |
+| `modules [--json]` | modules with manifests and a live capability probe |
+| `collect --module <ID> [--seconds 10] [--settings <file.json>]` | run one collector locally and print events as JSON lines |
+| `service install\|uninstall\|start\|stop` | manage the system service |
+| `version` | version information |
+
+- Configuration file: `--config`, or `ILIOS_AGENT_CONFIG`. The default is `/etc/ilios/agent.toml`
+  or `%ProgramData%\ILIOS\agent\agent.toml`.
+- Exit codes: 0 success, 1 error, 2 `collect` failure, 75 restart requested.
+
+```bash
+sudo ilios-agent status
+sudo ilios-agent modules
+sudo ilios-agent collect --module linux.auth --seconds 30
+```
+
+```powershell
+& "$env:ProgramFiles\ILIOS\ilios-agent.exe" status
+& "$env:ProgramFiles\ILIOS\ilios-agent.exe" modules
+& "$env:ProgramFiles\ILIOS\ilios-agent.exe" collect --module windows.eventlog --seconds 30
+```
+
+Module ids differ per platform; `ilios-agent modules` lists the ones present on the host.
+
+`agent.toml` keys (`crates/ilios-agent/dist/agent.toml.example`):
+
+| Key | Default |
+|---|---|
+| `server_url` | set by `enroll` |
+| `state_dir` | `/var/lib/ilios-agent` / `%ProgramData%\ILIOS\agent\state` |
+| `log_level` | `info` |
+| `log_format` | `text` (or `json`) |
+| `privilege_mode` | `single` (or `separated`) |
+| `ipc_endpoint` | `/run/ilios-agent/helper.sock` / `\\.\pipe\ilios-agent-helper` |
+| `agent_user` | `ilios-agent` |
+| `helper_modules` | `[]` |
+| `shutdown_timeout_secs` | 10 |
+| `compression` | `true` |
+| `[update] enabled` | `true` |
+| `[update] allow_package_updates` | `false` |
+| `[update] package` | `binary` |
+
+- Keys can be overridden with `ILIOS_AGENT_<KEY>` environment variables
+  ([../status/agent-core.md](../status/agent-core.md)).
+- `ILIOS_AGENT_LOG` sets a log filter.
+
+---
+
+## 4. Agent configuration
+
+Agent behaviour is configured centrally. `agent.toml` holds only local bootstrap settings.
+
+### 4.1 Layering
+
+Configuration has three scopes: `global`, `system` and `agent`. The more specific scope wins
+(`crates/ilios-server/src/agents/config.rs`).
+
+- **Module configs**: `PUT /module-configs` with
+  `{scope_type: global|system|agent, scope_id, module_id, enabled, settings}`.
+  - `enabled` comes from the most specific scope that sets it.
+  - `settings` are deep-merged across scopes over the module manifest's defaults. The result is
+    validated against the manifest's JSON Schema. On failure the response is 422 with
+    `details.fields.settings`.
+  - Settings for a module id the server has no manifest for are stored with `validated: false`.
+  - The response includes `agents_affected`.
+- **Agent policies**: `PUT /agent-policies` with `{scope_type, scope_id, policy}`;
+  `DELETE /agent-policies/{id}`. Policies are deep-merged in scope order. **Arrays replace**
+  rather than merge.
+
+Every change bumps the `config_version` of the affected non-revoked agents. Agents see the new
+version in the heartbeat response, fetch the configuration (GetConfig) and apply it without a
+restart.
+
+`GET /agents/{id}/config` shows `{config, source_scope, policy_scopes, applied_version}`.
+Compare `applied_version` with the server's version to see whether the agent picked the change
+up. The catalog of agent modules and their schemas is at `GET /module-catalog`.
+
+### 4.2 Agent policy keys
+
+| Key | Default | Range |
+|---|---|---|
+| `heartbeat_interval_secs` | 30 | 5–3600 |
+| `batch_max_events` | 500 | 1–10000 |
+| `batch_max_delay_ms` | 2000 | 100–600000 |
+| `buffer_max_mb` | 512 | 16–65536 |
+| `privacy` | see 4.3 | |
+
+The agent buffers events on disk up to `buffer_max_mb` while the server is unreachable and
+redelivers them later. This offline buffering and redelivery is verified.
+
+### 4.3 Privacy settings
+
+The `privacy` object (`crates/ilios-core/src/agent.rs` `PrivacyPolicy`) is applied **on the agent**
+before events leave the host (`crates/ilios-agent/src/privacy.rs`).
+
+| Key | Default | Effect |
+|---|---|---|
+| `collect_cmdline` | `true` | `false` removes `process.cmdline`, `process.parent_cmdline` and `auth.command` |
+| `collect_raw` | `false` | keep the raw source record |
+| `collect_usernames` | `true` | `false` replaces `actor.user`, `process.user`, `auth.user`, `auth.target_user`, `file.owner` and `service.account` with `anon:<16 hex>` (salted SHA-256; the salt is per agent) |
+| `redact_patterns` | 3 built-in patterns (key=value secrets, credentials in URLs, Bearer tokens) | Regexes, case-insensitive, at most 100. Matches are replaced with `[REDACTED]` in the message, command lines, raw record and all string fields. |
+| `max_field_len` | 8192 | 64–1048576 |
+
+Example policy for one system:
+
+```json
+{
+  "scope_type": "system",
+  "scope_id": "6f1c2a6e-0000-4000-8000-000000000001",
+  "policy": {
+    "heartbeat_interval_secs": 60,
+    "privacy": { "collect_usernames": false, "collect_cmdline": true }
+  }
+}
+```
+
+Disabling command lines or usernames reduces what detection rules can match. Many built-in rules
+use `process.cmdline` or `auth.user`.
+
+### 4.4 Helper placement (privilege separation)
+
+With `privilege_mode = "separated"`:
+
+- The agent runs as `agent_user`.
+- Modules that need elevated rights run in the `ilios-agent helper` process (root / LocalSystem).
+  The two communicate over `ipc_endpoint`.
+- Placement is decided from the permissions in each module's manifest. `helper_modules` in
+  `agent.toml` forces additional modules into the helper.
+
+`single` runs everything in one process. Details: [../status/agent-core.md](../status/agent-core.md).
+
+Status: running the Windows service in either mode needs Administrator and has not been verified.
+
+---
+
+## 5. Detection
+
+Detection is deterministic and runs on the server. Built-in and custom rules use the same YAML
+language (`crates/ilios-detect`). Threat intelligence, behaviour analytics and vulnerability
+matching add further detections. Each rule detection either opens or updates an incident, or is
+suppressed.
+
+UI: **Detection Rules** page (`/rules`), with the tabs Rules, Suppressions, Threat indicators and
+Vulnerabilities. The rule editor is at `/rules/new` and `/rules/{id}`.
+
+### 5.1 Rule language reference
+
+Source: rustdoc of `crates/ilios-detect/src/lib.rs`, `rule.rs` and `cond.rs`.
+
+**Top-level keys**
+
+| Key | Notes |
+|---|---|
+| `id` | `[a-z0-9][a-z0-9._-]*`, at most 96 characters |
+| `name`, `description` | |
+| `severity` | `info`, `low`, `medium`, `high`, `critical` |
+| `category` | free text, e.g. `credential_access` |
+| `os` | `windows`, `linux` or `any` |
+| `mitre`, `tags` | lists |
+| `enabled` | |
+| `confidence` | 0–1, default 0.7 |
+| `title`, `summary`, `potential_impact`, `recommended_response` | templates (see below) |
+| `false_positives`, `references`, `author` | |
+| `group_by` | fields that separate incidents |
+| `detect` | exactly one of `match`, `threshold`, `sequence`, `absence` |
+| `tests` | embedded tests; they must pass for the rule to be accepted |
+
+**Field paths**
+
+- Top-level: `id`, `ts`, `observed_at`, `agent_id`, `system_id`, `os`, `host`, `module`,
+  `category`, `action`, `outcome`, `severity`, `message`, `tags`, `raw`.
+- Sections: `actor.*`, `process.*`, `file.*`, `network.*`, `auth.*`, `service.*`, `registry.*`,
+  `source.*`.
+- `fields.<key>`: a literal dotted key is tried first.
+
+The event vocabulary is in [../architecture/EVENT_VOCABULARY.md](../architecture/EVENT_VOCABULARY.md).
+
+**Conditions**
+
+- A mapping is an AND of its keys. A list of conditions is also an AND.
+- `any:`, `all:` and `not:` combine conditions.
+- A key is written `path[|transform][|operator][|cs]`. A list value means "any of these values".
+
+| Operators | |
+|---|---|
+| equality | `equals` (alias `eq`, `is`; the default), `in` |
+| substring | `contains`, `contains_any`, `contains_all`, `startswith` (`starts_with`), `endswith` (`ends_with`) |
+| pattern | `regex` (`re`), `glob` |
+| network | `cidr` |
+| numeric | `gt`, `gte`, `lt`, `lte` |
+| presence | `exists` |
+
+| Transforms | |
+|---|---|
+| `len` (`length`) | string or list length |
+| `entropy` | Shannon entropy of the string |
+| `basename` | last path component |
+
+Matching is case-insensitive unless `|cs` is appended.
+
+**Detect kinds**
+
+| Kind | Keys | Semantics |
+|---|---|---|
+| `match` | condition | one event |
+| `threshold` | `where`, `group_by`, `count`, `window`, `distinct`, `cooldown` (default = window), `across_hosts` | `count` matching events (or `count` distinct values of `distinct`) per group within `window`. Fires once, then re-reports at doubling milestones. |
+| `sequence` | `window`, `by`, `across_hosts`, `cooldown`, `steps` (2–16 entries with `name`, `where`, `count`, `by`) | ordered steps within `window`, correlated by `by` |
+| `absence` | `trigger`, `expected`, `within`, `by` | `trigger` seen and no `expected` within `within` |
+
+**Templates.** `{{field.path}}` inserts event values. These context names are also available:
+
+- `count`, `threshold`, `window`
+- `distinct_field`, `distinct_count`, `distinct_sample`
+- `group`, `first_ts`, `last_ts`
+- `steps`, `within`
+- `rule.id`, `rule.name`
+
+**Incident grouping.** Detections with the same group key (`rule:<id>:<hash of group_by values>`)
+update one live incident.
+
+**Embedded tests.** Each entry of `tests` has:
+
+- `name`;
+- `expect`: the number of detections;
+- `events`: each with optional `repeat`, `every`, `increment`, `at` and `ts`.
+
+`POST /rules`, `PUT /rules/{id}` and `POST /rules/validate` run the tests. A failing test rejects
+the rule with `embedded test "<name>" expected N detection(s), got M`. The rule source is limited
+to 1 MiB.
+
+### 5.2 Examples from the built-in pack
+
+**Match** (`crates/ilios-detect/rules/builtin/windows/windows-powershell-encoded.yml`, excerpt).
+This rule produced a real incident on a Windows host in the verified Windows run.
+
+```yaml
+id: windows-powershell-encoded
+name: PowerShell with encoded command
+severity: medium
+category: execution
+os: windows
+mitre: [T1059.001, T1027]
+confidence: 0.6
+title: "Encoded PowerShell command on {{host}}"
+summary: "{{process.user}} ran: {{process.cmdline}} (parent {{process.parent_name}})"
+detect:
+  match:
+    any:
+      - category: process
+        action: process_start
+        process.name|basename: [powershell.exe, pwsh.exe, powershell_ise.exe]
+        process.cmdline|regex: '\s[-/](e|ec|en|enc|enco|encod|encode|encoded|encodedc|encodedco|encodedcom|encodedcomm|encodedcomma|encodedcomman|encodedcommand)\s+[a-z0-9+/=]{16,}'
+      - category: process
+        action: script_execution
+        tags: encoded_command
+```
+
+**Threshold** (`common/auth-bruteforce-source.yml`, excerpt with one of its tests):
+
+```yaml
+id: auth-bruteforce-source
+severity: high
+title: "Brute force: {{count}} failed logins from {{auth.src_ip}} on {{host}}"
+detect:
+  threshold:
+    where:
+      category: authentication
+      action: login_failed
+      auth.src_ip|cidr: [0.0.0.0/0, "::/0"]
+      not:
+        auth.src_ip|cidr: [127.0.0.0/8, "::1/128"]
+    group_by: [auth.src_ip]
+    count: 10
+    window: 5m
+tests:
+  - name: twelve SSH failures from one address fire once
+    expect: 1
+    events:
+      - category: authentication
+        action: login_failed
+        outcome: failure
+        auth: {user: root, service: sshd, src_ip: 203.0.113.50}
+        repeat: 12
+```
+
+**Sequence** (`common/auth-success-after-failures.yml`, excerpt):
+
+```yaml
+detect:
+  sequence:
+    window: 15m
+    by: [auth.user, auth.src_ip]
+    steps:
+      - name: failures
+        where: {category: authentication, action: login_failed}
+        count: 5
+      - name: success
+        where: {category: authentication, action: login_success}
+```
+
+**Absence** (`common/agent-stopped-not-restarted.yml`, excerpt):
+
+```yaml
+detect:
+  absence:
+    trigger: {category: agent, action: agent_stop}
+    expected: {category: agent, action: agent_start}
+    within: 15m
+```
+
+### 5.3 Built-in rules (56)
+
+Location: `crates/ilios-detect/rules/builtin/`. All are `match` rules unless marked otherwise.
+
+**Common (28)**
+
+| Rule id | Severity |
+|---|---|
+| `account-privileged-group-add` | high |
+| `account-user-created` | low |
+| `agent-buffer-overflow` | medium |
+| `agent-module-failures` (threshold) | medium |
+| `agent-stopped-not-restarted` (absence) | high |
+| `agent-tamper-command` | high |
+| `app-health-check-failing` (threshold) | medium |
+| `app-restart-loop` (threshold) | medium |
+| `audit-policy-changed` | medium |
+| `auth-account-lockout-burst` (threshold) | medium |
+| `auth-bruteforce-source` (threshold) | high |
+| `auth-password-spray` (threshold) | high |
+| `auth-success-after-failures` (sequence) | high |
+| `config-drift-critical-file` | high |
+| `container-docker-socket-mount` | high |
+| `container-privileged` | high |
+| `db-bulk-read` | medium |
+| `db-destructive-schema-change` | high |
+| `db-login-failure-burst` (threshold) | high |
+| `db-privilege-change` | medium |
+| `db-sql-injection` | high |
+| `dns-suspicious-query` | medium |
+| `firewall-disabled` | high |
+| `log-cleared` | high |
+| `malware-detected` | high |
+| `network-outbound-suspicious-port` | medium |
+| `network-port-scan` (threshold) | medium |
+| `secret-exposed` | medium |
+
+**Linux (14)**
+
+| Rule id | Severity |
+|---|---|
+| `linux-authorized-keys-modified` | medium |
+| `linux-base64-to-shell` | high |
+| `linux-cron-modified` | medium |
+| `linux-download-pipe-shell` | high |
+| `linux-exec-from-tmp` | medium |
+| `linux-history-tampering` | medium |
+| `linux-kernel-module-load` | medium |
+| `linux-ld-preload` | high |
+| `linux-new-suid-binary` | high |
+| `linux-reverse-shell` | critical |
+| `linux-ssh-root-login` | medium |
+| `linux-sudo-root-shell` | low |
+| `linux-sudoers-modified` | high |
+| `linux-uid0-account` | critical |
+
+**Windows (14)**
+
+| Rule id | Severity |
+|---|---|
+| `windows-amsi-bypass` | high |
+| `windows-credential-dumping` | critical |
+| `windows-defender-disabled` | high |
+| `windows-defender-exclusion` | high |
+| `windows-lolbin-certutil` | high |
+| `windows-lolbin-proxy-execution` | high |
+| `windows-office-spawns-shell` | high |
+| `windows-powershell-download-cradle` | high |
+| `windows-powershell-encoded` | medium |
+| `windows-rdp-logon-public-ip` | high |
+| `windows-run-key-persistence` | medium |
+| `windows-scheduled-task-suspicious` | high |
+| `windows-service-install-suspicious-path` | high |
+| `windows-shadow-copy-deletion` | critical |
+
+Some rules depend on event sources that need Administrator or are not implemented on Windows,
+such as the Security log and ETW (`windows.etw` is not implemented). Those rules cannot fire
+until the source delivers events. See [../status/platform-windows.md](../status/platform-windows.md)
+and [../status/collectors.md](../status/collectors.md).
+
+### 5.4 Managing rules
+
+API: `crates/ilios-server/src/api/rules.rs`. Every change hot-reloads the engine; the state of
+unchanged rules is kept.
+
+| Action | API | Notes |
+|---|---|---|
+| Create | `POST /rules` with `{yaml}` | 409 `already_exists` for a duplicate id |
+| Edit | `PUT /rules/{id}` with `{yaml}` | The YAML `id` must equal the path id. The current enabled flag is kept. Editing a built-in marks it `overridden`. |
+| Enable / disable | `POST /rules/{id}/enable`, `POST /rules/{id}/disable` | |
+| Reset a built-in | `POST /rules/{id}/reset` | Restores the pack version. A custom rule gives 409 `not_builtin`. |
+| Delete | `DELETE /rules/{id}` | A built-in gives 409 `builtin_rule` ("built-in rules cannot be deleted; disable or override them instead") |
+| Validate | `POST /rules/validate` | syntax, semantics and embedded tests |
+| Engine statistics | `GET /pipeline/stats` | loaded and rejected rules, indicators, suppressions, module switches |
+
+### 5.5 Testing a rule against stored events (dry run)
+
+`POST /rules/test` with either `yaml` or `rule_id`. Optional fields:
+
+- the time window: `range`, or `from` and `to` (default: the last 24 hours);
+- `system_id`, `agent_id`;
+- `limit`.
+
+Limits:
+
+- The window must not exceed the setting `rules.test_max_range_days` (default 7, max 30).
+- The **newest** `limit` events in the window are scanned, newest first. `limit` is capped by
+  `rules.test_max_events` (default 50000). Older events in the window are not scanned when the cap
+  is reached; `truncated` is then true.
+- The run times out after 60 seconds: 408 `timeout`.
+- At most 1000 detections are returned.
+- Response fields: `events_scanned`, `events_unreadable`, `truncated`, `limit`, `from`, `to`,
+  `duration_ms`, `detection_count`, `detections`.
+
+A dry run does not create detections or incidents. Threshold and sequence state comes only from
+the scanned events.
+
+### 5.6 Suppressions
+
+UI: **Detection Rules → Suppressions**. API: `/suppressions` (`crates/ilios-server/src/api/suppressions.rs`).
+
+Body fields:
+
+- `name`, `reason`, `enabled`
+- `rule_id`, `system_id`, `agent_id`
+- `conditions` (at most 50)
+- `expires_at`
+
+How conditions match (`crates/ilios-detect/src/suppress.rs`):
+
+- A key starting with `detection.` matches the detection itself.
+- Any other key is an event path. All event conditions must hold on the same linked event.
+- Values are case-insensitive. `*` and `?` turn a value into a glob.
+
+A suppressed detection is still stored, with `suppressed = true`. It does not open or update an
+incident.
+
+### 5.7 Threat intelligence
+
+UI: **Detection Rules → Threat indicators**. API: `/threat-indicators` (`crates/ilios-server/src/api/threat_intel.rs`).
+
+- Kinds: `ip`, `cidr`, `domain`, `url`, `sha256`, `process_name`, `file_path`.
+- Create one indicator with `{kind, value, severity (default high), source (default "manual"),
+  description, expires_at, enabled}`. The same kind + value + source gives 409 `already_exists`.
+- Bulk import with `{kind, source, severity?, description?, expires_at?, values}`:
+  - one value per line;
+  - empty lines and lines starting with `#` are skipped;
+  - at most 100000 lines;
+  - the response reports a result per line.
+
+Example (bulk import from a file):
+
+```bash
+jq -Rs '{kind:"ip", source:"blocklist-2026-12", values:.}' blocklist.txt |
+  curl -s -H "Authorization: Bearer $ILIOS_API_TOKEN" -H 'Content-Type: application/json' \
+       -d @- https://ilios.example.org:8443/api/v1/threat-indicators/import
+```
+
+```powershell
+$body = @{ kind = 'ip'; source = 'blocklist-2026-12'; values = (Get-Content -Raw blocklist.txt) } | ConvertTo-Json
+Invoke-RestMethod -Method Post -Headers @{ Authorization = "Bearer $env:ILIOS_API_TOKEN" } -ContentType 'application/json' `
+  -Body $body -Uri https://ilios.example.org:8443/api/v1/threat-indicators/import
+```
+
+### 5.8 Behaviour analytics
+
+The server runs six behaviour analyzers (`crates/ilios-detect/src/behavior.rs`):
+
+- `first_seen_process`
+- `new_login_source`
+- `new_listening_port`
+- `new_outbound_destination`
+- `unusual_login_hours`
+- `volume_spike`
+
+Each entity learns a baseline for 7 days before it can alert. Baselines are saved every
+`pipeline.behavior_persist_secs` (default 300).
+
+Switches:
+
+- `pipeline.behavior_enabled` turns behaviour analytics off. It takes effect after a server
+  restart.
+- Switching off the module `detect.behavior` (section 10) discards behaviour detections
+  immediately, while baselines keep learning.
+
+There are no per-analyzer settings on the server; the defaults of `BehaviorConfig` are used.
+
+### 5.9 Vulnerabilities (OSV)
+
+UI: **Detection Rules → Vulnerabilities**.
+
+- Import advisories in OSV JSON (one object or an array) with
+  `POST /vulnerabilities/advisories/import` (`rules:write`).
+- Advisories are matched against the software inventory that agents report.
+- Findings are listed with `GET /vulnerabilities/findings`. Set their status with
+  `PATCH /vulnerabilities/findings/{id}` and `{status: open|accepted|fixed}`.
+- There is no automatic advisory feed. Matching limits are listed in [../status/detect.md](../status/detect.md).
+
+---
+
+## 6. Incidents
+
+UI: **Incidents** page and incident detail page (timeline, evidence, AI panel, remediation
+panel). API: `crates/ilios-server/src/api/incidents.rs`, `crates/ilios-server/src/pipeline/incidents.rs`.
+
+**Statuses**
+
+- `open`, `investigating`, `contained`, `resolved`, `closed`, `false_positive`.
+- `open`, `investigating` and `contained` are *live*. A new detection with the same group key
+  updates the live incident instead of creating a new one.
+- An incident can be addressed by UUID, by reference (`INC-000042`) or by number (`42`) on every
+  `/incidents/{id}/...` route.
+
+**Workflow**
+
+| Step | API |
+|---|---|
+| List and filter | `GET /incidents` (`status`, `severity_min`, `system_id`, `agent_id`, `assignee_id`, `category`, `source`, `rule_id`, `q`, `range`/`from`/`to`, `sort`, `order`) |
+| Create manually | `POST /incidents` with `{title, description, severity, system_id, agent_id?, category, event_ids, tags}` |
+| Triage: assign, change status/severity, edit | `PATCH /incidents/{id}` (`status`, `severity`, `assignee_id`, `title`, `description`, `tags`, `resolution`, `category`) |
+| Comment | `POST /incidents/{id}/comments` with `{text}` |
+| Record a decision | `POST /incidents/{id}/decisions` with `{decision, note}` |
+| Merge | `POST /incidents/{id}/merge` with `{into_id}` |
+| Evidence | `GET /incidents/{id}/events`, `/detections`, `/timeline` |
+| Metrics | `GET /incidents/stats` (counts, MTTA, MTTR; see [../status/server-pipeline.md](../status/server-pipeline.md)) |
+
+- **Decisions** are `true_positive`, `false_positive`, `benign`, `accepted_risk` or `escalate`.
+  A decision is recorded on the timeline and in the audit log; it does **not** change the status.
+  Set the status separately.
+- **Merge:**
+  - The source's detections move to the target, and event snapshots are combined up to the cap.
+  - The target's severity becomes the higher of the two.
+  - The source is closed with the resolution `Merged into INC-…`.
+  - A merged incident is final: changing its status or resolution, or merging another incident
+    into it, gives 409 `incident_merged`; a second merge of the same source gives 409
+    `already_merged`. Comments, decisions and other fields stay editable. Merging into itself
+    gives 422.
+- **Assignee:** only enabled users whose role has `incidents:write` (admin, operator, analyst) can
+  be assigned; anything else gives 422. `GET /users/assignable` (permission `incidents:write`)
+  lists them with `id`, `username` and `display_name` only; the UI's assignee control uses it.
+- **Reopening** a closed incident while another live incident has the same group key gives
+  409 `live_incident_exists`.
+- Each incident keeps at most `pipeline.incident_max_linked_events` (default 500) event
+  snapshots. Snapshots stay after the source event partitions are dropped by retention.
+
+---
+
+## 7. Remediation
+
+Remediation in ILIOS is **proposal → human approval → execution**:
+
+- There is no automatic remediation.
+- There is no remote command channel to agents.
+- Actions marked `manual` are tracked operator tasks with instructions. Only the `server` actions
+  are carried out by ILIOS itself (`crates/ilios-server/src/pipeline/remediation.rs`).
+
+### 7.1 Action catalog (13)
+
+`GET /remediation/catalog` returns the catalog with JSON Schemas for `params`. All actions apply
+to Windows and Linux.
+
+| Action | Executor | Risk | Needs | Parameters |
+|---|---|---|---|---|
+| `disable_agent` | server | medium | agent | none |
+| `revoke_agent` | server | high | agent | `reason?` |
+| `create_suppression` | server | low | | `name` (required), `reason`, `rule_id`, `system_id`, `agent_id`, `conditions`, `expires_in_hours` |
+| `add_threat_indicator` | server | low | | `kind`, `value` (required), `severity`, `description`, `expires_in_hours` |
+| `mark_false_positive` | server | low | incident | `note?` |
+| `isolate_host` | manual | high | agent | `allow` (up to 20 entries) |
+| `kill_process` | manual | medium | agent | `pid` or `process_name` |
+| `disable_user_account` | manual | medium | agent | `username` |
+| `block_ip` | manual | medium | agent | `ip`, `direction` (`inbound`, `outbound`, `both`) |
+| `stop_service` | manual | medium | agent | `service_name` |
+| `quarantine_file` | manual | medium | agent | `path` |
+| `rotate_credentials` | manual | low | | `account`, `scope?` |
+| `collect_forensics` | manual | low | agent | `artifacts` (`memory`, `processes`, `network`, `logs`, `persistence`, `disk`) |
+
+For actions that need an agent, `agent_id` defaults to the incident's agent.
+
+### 7.2 Policies
+
+UI: **Settings → Remediation**. API: `GET /remediation/policies`; `PUT /remediation/policies/{action}`
+(`settings:write`) with `{enabled?, require_approval?, allow_ai_proposal?, max_auto_severity?}`.
+
+Initial state:
+
+| Field | Server actions | Manual actions |
+|---|---|---|
+| `enabled` | `false` | `true` |
+| `require_approval` | `true` | `true` |
+| `allow_ai_proposal` | `true` | `true` |
+
+Enable a server action explicitly before it can be approved.
+
+`require_approval: false` is rejected with 422 ("automatic remediation is not supported in this
+version; every action requires approval"). A non-null `max_auto_severity` is also rejected.
+
+### 7.3 Flow
+
+1. **Propose:** `POST /incidents/{id}/remediations` with `{action_type, agent_id?, params, rationale}`
+   (`remediation:propose`). AI analysis can also propose actions when `allow_ai_proposal` is true.
+   A proposal for a disabled action is stored as `blocked_by_policy`.
+2. **Decide:** `POST /remediations/{id}/approve` or `/reject`, with an optional `{note}`
+   (`remediation:approve`, admin only).
+   - Parameters and policy are re-checked at decision time.
+   - Possible errors: 409 `blocked_by_policy`, 409 `invalid_state`, 409 `expired`.
+3. **Execute:**
+   - Server actions run immediately after approval. Statuses: `executing`, then `succeeded` or
+     `failed`.
+   - Manual actions become a task (`task_status` `pending`) with OS-specific instructions. The
+     operator who carried it out records the outcome with `POST /remediations/{id}/result` and
+     `{status: succeeded|failed, note}`. This works only for manual actions (409 `not_manual`)
+     in the right state (409 `invalid_state`).
+4. **Expiry:** undecided proposals expire after `remediation.proposal_expiry_hours` (default 72).
+   The incident timeline then shows `Remediation proposal {at} expired without a decision`.
+
+All statuses: `proposed`, `blocked_by_policy`, `approved`, `rejected`, `executing`, `succeeded`,
+`failed`, `expired`.
+
+---
+
+## 8. AI analysis (optional)
+
+AI is optional and **off by default** (`ai.enabled = false`). Detection, incidents and remediation
+work without it.
+
+AI output is advisory:
+
+- Models have no tools.
+- The output never changes incident status, severity, assignment or closing.
+- The output may fill `ai_summary`, `potential_impact` and `recommended_response` (only while
+  empty or still holding earlier AI text) and move `confidence` by at most ±0.15
+  (`crates/ilios-server/src/ai_service/worker.rs`).
+
+Status: all AI behaviour is verified against mock providers only; the end-to-end runs used an
+OpenAI-compatible stand-in server, not a real model. No real cloud or local LLM has been tested ([../status/ai.md](../status/ai.md), [../status/server-ai-notify.md](../status/server-ai-notify.md)).
+
+UI: **AI Center** (`/ai`, with the panels Policy, Task routing and Recent analyses) and
+**AI Center → Providers** (`/ai/providers`). The incident detail page has an AI panel.
+
+### 8.1 Providers and models
+
+API: `/ai/providers` (`crates/ilios-server/src/api/ai.rs`, `crates/ilios-ai/src/config.rs`).
+
+| `kind` | Default base URL | API key | Local by default |
+|---|---|---|---|
+| `openai` | `https://api.openai.com/v1` | required | no |
+| `anthropic` | `https://api.anthropic.com/v1` | required | no |
+| `openrouter` | `https://openrouter.ai/api/v1` | required | no |
+| `gemini` | `https://generativelanguage.googleapis.com/v1beta` | required | no |
+| `ollama` | `http://127.0.0.1:11434` | no | yes |
+| `lmstudio` | `http://127.0.0.1:1234/v1` | no | yes |
+| `vllm` | `http://127.0.0.1:8000/v1` | no | yes |
+| `localai` | `http://127.0.0.1:8080/v1` | no | yes |
+| `openai_compatible` | none, `base_url` required | optional | no |
+| `custom` | none, `base_url` required | optional | no |
+
+**Provider body** (`POST /ai/providers`, `PATCH /ai/providers/{id}`):
+
+| Field | Notes |
+|---|---|
+| `name` | unique, 1–128 characters |
+| `kind` | from the table above |
+| `base_url` | |
+| `api_key` | `""` clears the stored key |
+| `is_local` | |
+| `enabled` | |
+| `timeout_secs` | 1–600 |
+| `max_retries` | 0–10 |
+| `extra_headers` | at most 20 |
+| `settings` | JSON object, at most 16 KiB |
+
+API keys and extra headers are stored encrypted. Reads return only `has_api_key` and
+`extra_header_names`.
+
+**Custom adapter settings** (`crates/ilios-ai/src/provider/custom.rs`):
+
+- `request_template` (with the placeholders `{{model}}`, `{{system}}`, `{{prompt}}`,
+  `{{temperature}}`, `{{max_tokens}}`, `{{messages}}`);
+- `response_text_pointer`;
+- optional `prompt_tokens_pointer` / `completion_tokens_pointer`;
+- `api_key_header` / `api_key_prefix`;
+- `models_url`, `models_pointer`, `model_id_field`;
+- `test_model`.
+
+Other provider operations:
+
+- `POST /ai/providers/{id}/test` runs a connection test.
+- `POST /ai/providers/{id}/refresh-models` fetches the model list.
+- Models can also be added by hand: `POST /ai/models` with
+  `{provider_id, model, display_name, context_tokens, max_output_tokens, enabled}`.
+
+### 8.2 Task routing
+
+Tasks:
+
+- `classification`, `investigation`
+- `verification`
+- `correlation`, `risk_assessment`, `false_positive`
+- `explanation`, `recommendation`
+- `report`
+
+Configure each task with `PUT /ai/routes/{task}` and `{enabled, model_id, fallback_model_ids,
+temperature, max_output_tokens}`. The router tries the primary model, then the fallbacks. A
+failing provider is skipped by a circuit breaker.
+
+- Automatic analysis uses `investigation` when it is routed, otherwise `classification`. Only these
+  two tasks update incident fields; other tasks are stored and shown on the timeline.
+- `report` is used for the optional narrative in reports (section 11).
+
+### 8.3 Policy
+
+API: `GET /ai/policy`, `PUT /ai/policy` (`ai:write`). The same values are the settings of the
+`ai.analysis` module and are stored as `ai.*` settings (`crates/ilios-server/src/ai_service/policy.rs`).
+
+| Setting | Default | Meaning |
+|---|---|---|
+| `ai.enabled` | `false` | master switch |
+| `ai.local_only` | `false` | never contact non-local providers |
+| `ai.auto_analyze_min_severity` | `high` | lowest incident severity analysed automatically (`never` disables; in the API `null` means `never`) |
+| `ai.verify_min_severity` | `high` | lowest severity whose analysis is verified by a second model |
+| `ai.verify_with_different_model` | `true` | verification must use another model |
+| `ai.max_events_per_prompt` | 50 | 1–500 |
+| `ai.daily_token_budget` | 0 (unlimited) | estimated tokens per day; `null` in the API is stored as 0 |
+
+Automatic analysis also requires the module `ai.analysis` to be enabled and a usable
+`investigation` or `classification` route.
+
+### 8.4 Data policy
+
+Two data policies apply: one for providers marked local and one for all others (`external`).
+Disallowed values are replaced by stable pseudonyms such as `user_1`. Secrets matching the
+redaction rules are always removed.
+
+| Setting | external default | local default |
+|---|---|---|
+| `allow_cmdline` | `false` | `true` |
+| `allow_usernames` | `false` | `true` |
+| `allow_ips` | `false` | `true` |
+| `allow_hostnames` | `false` | `true` |
+| `allow_file_paths` | `false` | `true` |
+| `allow_raw` | `false` | `false` |
+
+Keys are `ai.external.<name>` and `ai.local.<name>`. In `PUT /ai/policy` they are set through the
+`external` and `local` sub-objects.
+
+### 8.5 Running and verifying analyses
+
+- Manual run: `POST /incidents/{id}/analyze` with `{task?, model_id?}` (`ai:analyze`).
+- Errors:
+  - 409 `ai_disabled`;
+  - 409 `no_route`;
+  - 409 `local_only_mode` (the chosen model is not local while `ai.local_only` is on);
+  - 503 `queue_full`.
+- Results: `GET /incidents/{id}/analyses`, `GET /ai/analyses`.
+- The answer must be one JSON object that passes schema checks. One repair attempt is made; after
+  that the run fails with `invalid_output`.
+- Verification runs when the incident's severity reaches `ai.verify_min_severity` and a
+  `verification` route exists. The incident's `ai_status` becomes `verified` or `disputed`.
+
+Known limits (from [../status/ai.md](../status/ai.md)):
+
+- token counts are estimated as characters / 3;
+- the default context is 8192 tokens;
+- no streaming;
+- the evidence selection keeps the first, last and highest-severity events;
+- prompt-injection phrasing in telemetry is flagged (`meta.injection`), not removed;
+- the daily budget is implemented, not verified.
+
+---
+
+## 9. Notifications
+
+UI: **Integrations** page, with the panels Channels, Policies and Delivery log. API:
+`/notifications/*` (`crates/ilios-server/src/api/notifications.rs`, `crates/ilios-notify`).
+
+Status: delivery for all eight kinds is verified against mock services only. No real chat or
+mail service has been tested ([../status/notify.md](../status/notify.md)).
+
+### 9.1 Channels
+
+`POST /notifications/channels` with `{name, kind, enabled, config}`.
+
+- `GET /notifications/channel-kinds` returns each kind's JSON Schema.
+- Secret fields are masked as `********` on read. Sending `********` back in a PATCH keeps the
+  stored value.
+- `POST /notifications/channels/{id}/test` sends a test message.
+
+| Kind | Fields (required in bold, secret marked *s*) |
+|---|---|
+| `telegram` | **`bot_token`** *s*, **`chat_id`**, `message_thread_id`, `silent_low_severity` (default true), `api_base_url` (default `https://api.telegram.org`), `tls_ca_pem` |
+| `discord` | **`webhook_url`** *s*, `username`, `avatar_url`, `thread_id` |
+| `slack` | `mode` (`webhook` default, or `bot`), `webhook_url` *s* (webhook mode), `bot_token` *s* and `channel` (bot mode), `api_base_url` (default `https://slack.com/api`) |
+| `matrix` | **`homeserver_url`**, **`access_token`** *s*, **`room_id`** (an internal id such as `!AbCdEf:example.org`), `msgtype` (`m.text` default, or `m.notice`), `tls_ca_pem` |
+| `smtp` | **`host`**, `port` (587), `security` (`starttls` default, `tls`, `none`), `username`, `password` *s*, **`from`**, **`to`** (list), `reply_to`, `subject_prefix` (`[ILIOS]`), `helo_name` (`localhost`), `allow_insecure_auth` (false), `tls_ca_pem` |
+| `gotify` | **`server_url`**, **`app_token`** *s*, `tls_ca_pem` |
+| `ntfy` | `server_url` (default `https://ntfy.sh`), **`topic`**, `access_token` *s*, or `username` + `password` *s*, `tls_ca_pem` |
+| `webhook` | **`url`**, `method` (`POST` default, `PUT`, `PATCH`), `headers` (secret map), `secret` *s* (HMAC-SHA256 signing), `signature_header` (`X-Ilios-Signature`, value `sha256=<hex>`), `timestamp_header` (`X-Ilios-Timestamp`), `content_type` (`application/json`), `body_template`, `tls_ca_pem` |
+
+- `tls_ca_pem`: when set, **only** these CA certificates are trusted for the channel, instead of
+  the system trust store.
+- A public ntfy topic can be read by anyone who knows its name.
+
+### 9.2 Policies and triggers
+
+A policy routes triggers to channels. Create it with `POST /notifications/policies`:
+
+| Field | Default | Range / values |
+|---|---|---|
+| `name`, `enabled` | | |
+| `triggers` | | see below |
+| `min_severity` | | |
+| `system_ids` | empty = all | |
+| `categories` | empty = all | |
+| `channel_ids` | | |
+| `throttle_window_secs` | 300 | 0–86400 |
+| `throttle_max` | 10 | 0–10000 |
+| `dedup_window_secs` | 900 | 0–604800 |
+
+Triggers (`crates/ilios-notify/src/model.rs`):
+
+- `incident_created`
+- `incident_escalated`
+- `incident_status_changed`
+- `incident_ai_analyzed`
+- `agent_offline`
+- `agent_online`
+- `remediation_pending`
+- `system_health`
+
+`system_health` is rejected by the server with "system_health is not produced by this server
+version".
+
+**Throttling:**
+
+- At most `throttle_max` messages per channel per sliding window of `throttle_window_secs`.
+- Excess alerts are counted and later sent as one digest ("Alerts suppressed").
+- `0` in either field disables throttling.
+
+**Deduplication:**
+
+- A repeat notification for the same channel, incident and trigger within `dedup_window_secs` is
+  held back, unless the severity rose.
+- `0` disables deduplication.
+
+Throttle and dedup state is in memory. After a restart, at most one extra window of alerts may be
+delivered.
+
+### 9.3 Deep links
+
+Set `notifications.public_base_url` (for example `https://ilios.example.org:8443`) to include links
+of the form `<public_base_url>/incidents/<id>` in messages. When the setting is empty, messages
+contain no links.
+
+### 9.4 Delivery log
+
+`GET /notifications/deliveries` lists every outcome. Filters: `status`, `channel_id`,
+`incident_id`, `trigger`, `from`, `to`.
+
+| Status | Meaning |
+|---|---|
+| `sent` | delivered |
+| `failed` | delivery failed after retries |
+| `throttled` | held back by throttling |
+| `deduplicated` | held back by deduplication |
+
+Each dispatch also adds a `notification` entry to the incident timeline.
+
+---
+
+## 10. Modules and plugins
+
+UI: **Modules** page. API: `/modules` (`crates/ilios-server/src/api/modules.rs`). The module
+contract and plugin authoring are documented in [../modules/MODULE_CONTRACT.md](../modules/MODULE_CONTRACT.md)
+and [../modules/PLUGIN_DEVELOPMENT.md](../modules/PLUGIN_DEVELOPMENT.md).
+
+### 10.1 Built-in modules
+
+| Module | Switchable | Notes |
+|---|---|---|
+| `core.server` | no | 409 `cannot_disable` ("the server core module cannot be disabled") |
+| `detect.rules` | yes | the rule set is empty while off |
+| `detect.behavior` | yes | behaviour detections are discarded while off; baselines keep learning |
+| `detect.threat_intel` | yes | the indicator set is empty while off |
+| `detect.vuln` | yes | no matching while off; a full re-match runs when it is switched on again |
+| other pipeline modules (for example `core.incidents`, `core.remediation`) | no | 409 `toggle_not_supported` |
+| `ai.analysis` | yes | its settings are the AI policy (section 8.3) |
+| `ai.*`, `notify.*` | yes | switches honoured by the AI and notification services |
+
+- Detection module switches apply without a restart. Verified for `detect.rules` and
+  `detect.threat_intel`; the `detect.behavior` and `detect.vuln` switches are implemented, not
+  verified ([../status/server-pipeline.md](../status/server-pipeline.md)).
+- `GET /modules` returns `toggle_supported`, computed by the same check as `PATCH`
+  (`toggle_refusal` in `crates/ilios-server/src/api/modules.rs`): `false` only for `core.server`,
+  `core.incidents` and `core.remediation`. The Modules page shows a switch only where it is `true`.
+- Settings of built-ins other than `ai.analysis` are rejected with 409 `settings_not_supported`.
+  Use `/settings`, `/ai` or `/notifications` instead.
+
+### 10.2 Plugins
+
+- Install with a multipart `POST /modules/install` (`file` field).
+- Plugins are always installed **disabled**.
+- A plugin can be enabled only when its package signature verifies against a trusted signer. Add
+  signers with `POST /modules/signers` and `{name, public_key}` (base64 Ed25519; `pki:manage`).
+  Remove them with `DELETE /modules/signers/{id}`.
+
+Errors:
+
+| Code | Meaning |
+|---|---|
+| 409 `already_installed` | delete the plugin first to replace it |
+| 409 `id_reserved` | the plugin uses a built-in module id |
+| 409 `dependencies_disabled` | enable the required modules first |
+| 409 `required_by_enabled` | other enabled modules depend on this one |
+| 409 `builtin_module` | built-in modules cannot be deleted |
+| 409 `plugin_init_failed` | the plugin rejected its settings |
+
+A detection plugin runs in a WebAssembly sandbox. A plugin that keeps failing is disabled
+automatically. Status: see [../status/plugin.md](../status/plugin.md).
+
+---
+
+## 11. Reports
+
+UI: **Reports** page and report view. API: `/reports` (`crates/ilios-server/src/api/reports.rs`).
+
+`POST /reports` (`reports:write`) with `{kind, title?, params, use_ai, audience?}`:
+
+| `kind` | Required params | Default period |
+|---|---|---|
+| `incident` | `params.incident_id` | |
+| `system_summary` | `params.system_id` | 7 days |
+| `security_overview` | `params.system_id` optional | 7 days |
+| `compliance_audit` | | 30 days |
+
+- The period is set with `params.range`, or `params.from` and `params.to`. It is limited to 366
+  days.
+- Reports are generated synchronously as Markdown from database facts only.
+- With `use_ai: true`, and when the AI policy and a `report` route allow it, an AI narrative is
+  appended in a separate, clearly labelled section that names the model. The factual sections
+  never depend on AI.
+- Read a report with `GET /reports/{id}`; `?download=1` returns it as a file download.
+- Delete with `DELETE /reports/{id}`.
+
+---
+
+## 12. Audit log
+
+UI: **Audit** page (`audit:read`). API: `crates/ilios-server/src/api/audit.rs`, `crates/ilios-server/src/audit.rs`.
+
+Security-relevant changes are appended to a hash-chained audit log. Each entry stores the hash of
+the previous one. Examples:
+
+- logins;
+- user, setting, rule, policy, agent and module changes;
+- remediation decisions.
+
+`GET /audit` filters:
+
+| Filter | Matching |
+|---|---|
+| `actor` | name substring or exact id |
+| `actor_type` | |
+| `action` | exact, or a prefix such as `auth` that matches `auth.*` |
+| `target_type`, `target_id` | |
+| `outcome` | `success`, `failure` or `denied` |
+| time | `range`, or `from` and `to` |
+
+`GET /audit/verify` recomputes the whole chain and returns `{ok, entries, first_broken_id}`. When
+`ok` is false, `first_broken_id` is the first entry whose hash does not match. Investigate that as
+possible tampering with the database.
+
+```bash
+curl -s -H "Authorization: Bearer $ILIOS_API_TOKEN" https://ilios.example.org:8443/api/v1/audit/verify
+```
+
+```powershell
+Invoke-RestMethod -Headers @{ Authorization = "Bearer $env:ILIOS_API_TOKEN" } -Uri https://ilios.example.org:8443/api/v1/audit/verify
+```
+
+The server does not prune the audit log.
+
+---
+
+## 13. Retention and settings reference
+
+### 13.1 Retention
+
+A daily maintenance task applies retention, first one minute after start
+(`crates/ilios-server/src/db/mod.rs`):
+
+| Data | Kept for |
+|---|---|
+| Events | `retention.events_days` (whole daily partitions are dropped) |
+| Metric samples | `retention.metrics_days` |
+| Expired or revoked sessions | removed 7 days after expiry or revocation |
+
+The server does not prune these:
+
+- incidents and their event snapshots;
+- detections;
+- the audit log;
+- AI analyses;
+- notification deliveries;
+- reports.
+
+Plan database capacity accordingly. Backups: [../install/BACKUP_RESTORE.md](../install/BACKUP_RESTORE.md).
+
+### 13.2 Runtime settings
+
+Runtime settings are stored in the database and changed without a restart (unless noted):
+
+- UI: **Settings → General**.
+- API: `GET /settings`, `PUT /settings/{key}` with `{value}`.
+- The server refreshes its in-memory copy every 30 seconds.
+- An invalid value gives 422 on `value`.
+
+| Key | Default | Range | Meaning |
+|---|---|---|---|
+| `retention.events_days` | `[retention]` in server.toml (30) | 1–3650 | event retention |
+| `retention.metrics_days` | `[retention]` in server.toml (14) | 1–3650 | metric retention |
+| `security.require_mfa_for_admins` | `[security]` in server.toml (false) | bool | restrict admins without MFA |
+| `agents.offline_after_secs` | 0 | 0–86400 | offline threshold; 0 = 3 × heartbeat |
+| `agents.certificate_days` | 90 | 1–825 | agent certificate validity |
+| `enrollment.default_expiry_hours` | 24 | 1–8760 | default enrollment token lifetime |
+| `events.default_range_hours` | 24 | 1–8760 | default window of `/events` |
+| `ingest.max_event_bytes` | 262144 | 1024–4194304 | larger events are rejected |
+| `ingest.max_future_skew_secs` | 300 | 0–86400 | event timestamps further in the future are clamped |
+| `ingest.max_batch_events` | 5000 | 1–100000 | events per agent batch |
+| `ui.instance_name` | `ILIOS` | ≤ 64 chars | shown in the UI and as the TOTP issuer |
+| `pipeline.max_queue_events` | 500000 | 1000–50000000 | detection queue size before shedding |
+| `pipeline.tick_secs` | 30 | 5–600 | detection clock tick (windows, absence) |
+| `pipeline.incident_max_linked_events` | 500 | 10–100000 | event snapshots per incident |
+| `pipeline.behavior_enabled` | true | bool | behaviour analytics; **restart required** |
+| `pipeline.behavior_persist_secs` | 300 | 30–86400 | baseline save interval |
+| `rules.test_max_events` | 50000 | 100–1000000 | dry-run event cap |
+| `rules.test_max_range_days` | 7 | 1–30 | dry-run window cap |
+| `remediation.proposal_expiry_hours` | 72 | 1–8760 | undecided proposals expire |
+| `notifications.public_base_url` | empty | ≤ 256 chars | base URL for deep links |
+| `ai.*` | see section 8.3 and 8.4 | | AI policy |
+
+Sources: `crates/ilios-server/src/settings.rs`, `pipeline/mod.rs`, `ai_service/policy.rs`,
+`notify_service/mod.rs`.
+
+### 13.3 server.toml
+
+Static configuration is read at start.
+
+- Location: `-c`, or `ILIOS_CONFIG`. The default is `/etc/ilios/server.toml` or
+  `%ProgramData%\ILIOS\server\server.toml`.
+- Any key can be overridden with `ILIOS_<SECTION>__<KEY>`.
+- `ilios-server config example` prints a full example.
+- `ilios-server config check` validates a file.
+
+| Section | Keys (defaults) |
+|---|---|
+| `[server]` | `data_dir` (`/var/lib/ilios` / `%ProgramData%\ILIOS\server\data`), `hostnames` (`["localhost"]`), `public_grpc_url` (`https://localhost:8444`, must start with `https://`) |
+| `[database]` | connection settings, `max_connections` (20), `connect_timeout_secs` (10) |
+| `[http]` | `bind` (`0.0.0.0:8443`), `tls` (`internal`, `files`, `off`), `static_dir` (`web/dist`), `trusted_proxies`, `max_body_bytes` (2 MiB), `max_upload_bytes` (512 MiB), `request_timeout_secs` (30) |
+| `[grpc]` | `bind` (`0.0.0.0:8444`) |
+| `[security]` | `login_max_failures` (5), `login_lockout_minutes` (15), `session_idle_minutes` (30), `session_absolute_hours` (12), `rate_limit_per_minute` (600), `auth_rate_limit_per_minute` (20), `require_mfa_for_admins` (initial value of the runtime setting) |
+| `[retention]` | `events_days` (30), `metrics_days` (14); initial values of the runtime settings |
+| `[telemetry]` | `otlp_endpoint`: must stay empty (section 14) |
+| `[logging]` | `level` (`info`), `format` (`text` or `json`) |
+
+See [../install/INSTALL.md](../install/INSTALL.md) for the full file and TLS options.
+
+---
+
+## 14. Health and monitoring
+
+`/health` and `/health/ready` are served both at the server root and under `/api/v1`, without
+authentication and without audit entries. Unmatched paths below `/health` or `/api` return 404
+(never the UI). The other endpoints in the table are under `/api/v1`.
+
+| Endpoint | Auth | Response |
+|---|---|---|
+| `GET /health` | none | `{"status":"ok","version":"<version>"}`. Liveness: the process answers. |
+| `GET /health/ready` | none | `{"status":"ok"\|"unavailable","database":bool,"migrated":bool}`. 200 when the database is reachable and all migrations are applied, otherwise 503. |
+| `GET /pipeline/stats` | `rules:read` | queue, rules, indicators, suppressions, module switches |
+| Modules page / `GET /modules` | `modules:read` | health of built-in modules, computed from live data (for example `notify.<kind>` is degraded when the latest delivery of an enabled channel failed) |
+| Dashboard | `dashboard:read` | overview counters |
+
+Use `/api/v1/health/ready` for load balancer and orchestration probes:
+
+```bash
+curl -fsS https://ilios.example.org:8443/api/v1/health/ready
+```
+
+```powershell
+Invoke-RestMethod -Uri https://ilios.example.org:8443/api/v1/health/ready
+```
+
+- **Logs:** `[logging] level` and `format`. Use `json` for log shippers. On Linux the service logs
+  go to the systemd journal (`journalctl -u ilios-server`, unit `deploy/systemd/ilios-server.service`).
+  On Windows the service is named `ilios-server`.
+- **OpenTelemetry export is not implemented.** A non-empty `[telemetry] otlp_endpoint` makes
+  configuration validation fail with `telemetry.otlp_endpoint: OpenTelemetry export is not
+  implemented in this version; leave it empty`.
+- The pipeline sheds load when its queue exceeds `pipeline.max_queue_events`. Watch
+  `/pipeline/stats` on busy installations.
+
+---
+
+## 15. Troubleshooting
+
+Where the logs are:
+
+- Server on Linux (systemd): `journalctl -u ilios-server`. Docker: `docker compose logs server`.
+- Server as a Windows service: stdout is discarded, so set `[logging] file` in `server.toml`
+  (see [../install/INSTALL.md](../install/INSTALL.md#6-server-native-windows)); otherwise there
+  are no server logs.
+- Agent on Linux: `journalctl -u ilios-agent -u ilios-agent-helper`.
+- Agent as a Windows service: `%ProgramData%\ILIOS\agent\logs\agent.log` and `helper.log`
+  (rotated at start-up only; no Event Log).
+
+Messages below are quoted from the code.
+
+| Symptom / message | Where | Cause and fix |
+|---|---|---|
+| `UI not built. The REST API is available under /api/v1.` | browser, `https://<host>:8443/` | `[http] static_dir` does not contain the built web UI. Point it at the installed UI directory or build `web/`. |
+| 423 `account_locked` | login | Wait for `Retry-After`, or unlock with `POST /users/{id}/reset-password` or `ilios-server admin reset-password`. |
+| 403 `password_change_required` | any API call | The user must change the password first (`POST /auth/password`). |
+| 403 `mfa_enrollment_required` | any API call by an admin | `security.require_mfa_for_admins` is on; enrol MFA via the Profile page. |
+| 403 `session_required` | token-based script | The endpoint needs an interactive session (section 2.3). |
+| 403 `csrf_failed` | browser or cookie-based client | Missing or stale `X-CSRF-Token` header. |
+| `invalid or expired enrollment token` | `ilios-agent enroll` | The token was revoked, used up or expired. Create a new one (section 3.2). |
+| `too many enrollment attempts, retry later` | `ilios-agent enroll` | Enrollment rate limit; wait and retry. |
+| `client certificate has been revoked` / `agent is disabled` | agent log | The agent was revoked (re-enroll) or disabled (enable it). |
+| `unknown client certificate` | agent log | The server has no record of this identity, for example after the agent was deleted or the database was restored. Re-enroll with `--force`. |
+| Agent shown offline but running | Agents page | Check the network path to port 8444 and the agent's `ilios-agent status`. The threshold is `agents.offline_after_secs` (section 3.5). |
+| `update {v} available — manual installation required (...)` | agent log | Package-type update without `allow_package_updates = true` (section 3.6). |
+| `cannot open the Service Control Manager (run as Administrator)` | `ilios-agent service ...` on Windows | Run the command in an elevated PowerShell. |
+| `privileged helper not reachable: ...` | `ilios-agent status` in separated mode | The helper service or process is not running, or `ipc_endpoint` differs between agent and helper. |
+| `linux.auditd` reports `AUDIT_GET denied although running as root: ...` | `ilios-agent modules` on Linux | The kernel refuses audit control outside the initial namespace (WSL2, containers). auditd cannot run there; the other Linux collectors still work. |
+| `the service subcommands manage a Windows service; on Linux use the systemd unit (...)` | `ilios-server service ...` on Linux | Use `systemctl` on Linux. |
+| `telemetry.otlp_endpoint: OpenTelemetry export is not implemented in this version; leave it empty` | server start / `config check` | Clear `otlp_endpoint`. |
+| `embedded test "<name>" expected N detection(s), got M` | saving a rule | Fix the rule or its tests (section 5.1). |
+| 408 `timeout` from `POST /rules/test` | rule editor | Narrow the window or lower `limit` (section 5.5). |
+| 409 `system_in_use` | deleting a system | Move or revoke and delete its agents and close out its incidents first. |
+| 409 `blocked_by_policy` | approving remediation | The action is disabled in **Settings → Remediation** (server actions start disabled). |
+| 409 `ai_disabled` / `no_route` | Analyze button | Enable AI (`ai.enabled`) and route `investigation` or `classification` to a model. |
+| Notification not received | Integrations → Delivery log | Check the status: `failed` (see the error, use the channel test), `throttled` or `deduplicated` (policy windows, section 9.2). |
+| Event timestamps look shifted | Events | Agent clocks ahead of the server by more than `ingest.max_future_skew_secs` are clamped; fix time synchronisation on the host. |
+| `/api/v1/health/ready` returns 503 | probes | The database is unreachable or migrations are pending (`ilios-server migrate`). |
+
+Useful commands:
+
+```bash
+sudo ilios-server -c /etc/ilios/server.toml config check
+sudo ilios-agent status --json
+```
+
+```powershell
+& "$env:ProgramFiles\ILIOS\ilios-server.exe" -c "$env:ProgramData\ILIOS\server\server.toml" config check
+& "$env:ProgramFiles\ILIOS\ilios-agent.exe" status --json
+```
+
+Not verified (see [../VERIFIED_FEATURES.md](../VERIFIED_FEATURES.md)):
+
+- everything that needs Administrator on Windows: service installation, the Security event log,
+  account, firewall and Defender change collection, and ETW (`windows.etw` is not implemented);
+- process monitoring by polling (2 s) on Windows and on Linux outside the initial PID namespace
+  (containers, WSL2): very short-lived processes can be missed;
+- the CI workflows (never run on GitHub);
+- real cloud LLM providers and real chat or mail services (tested against mocks only);
+- a Linux agent connecting to a Windows server through WSL NAT.

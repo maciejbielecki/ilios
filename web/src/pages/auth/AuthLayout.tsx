@@ -1,0 +1,33 @@
+import type { ReactNode } from 'react';
+import { Logo } from '../../components/Logo';
+import { Spinner } from '../../components/ui';
+
+export function AuthLayout({ title, subtitle, children }: { title: string; subtitle?: ReactNode; children: ReactNode }) {
+  return (
+    <div className="auth-screen">
+      <main className="auth-card">
+        <div className="auth-brand">
+          <Logo size={56} />
+          <div>
+            <div className="auth-word">ILIOS</div>
+            <div className="auth-tag">Infrastructure security monitoring</div>
+          </div>
+        </div>
+        <h1 className="auth-title">{title}</h1>
+        {subtitle ? <p className="auth-sub">{subtitle}</p> : null}
+        {children}
+      </main>
+    </div>
+  );
+}
+
+export function FullScreenLoader() {
+  return (
+    <div className="auth-screen">
+      <div className="auth-loading">
+        <Logo size={48} />
+        <Spinner label="Loading session" />
+      </div>
+    </div>
+  );
+}

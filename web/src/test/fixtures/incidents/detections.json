@@ -1,0 +1,30 @@
+{
+  "items": [
+    {
+      "agent_id": "01a2853c-4929-709c-878c-700a9f5295d9",
+      "agent_name": "win-e2e",
+      "confidence": 0.6000000238418579,
+      "context": { "kind": "match", "matched": { "action": "process_start", "category": "process", "process.cmdline": "pwsh.exe -EncodedCommand dAByAGEAcAB7AGUA" } },
+      "event_ids": ["01a28567-7da5-7321-8b3b-7e6bbfdf92ea"],
+      "group_key": "rule:windows-powershell-encoded:f06fea6dc5d8c021dd4f2434",
+      "host": "WIN-HOST-01",
+      "id": "dfa26c26-7120-48d9-bb93-682599efc061",
+      "incident_id": "01a28567-7def-7484-a8ac-4641108b3256",
+      "incident_ref": "INC-000001",
+      "rule_id": "windows-powershell-encoded",
+      "rule_name": "PowerShell with encoded command",
+      "severity": "medium",
+      "source": "rule",
+      "summary": "operator ran powershell.exe with an encoded command",
+      "suppressed": false,
+      "suppression_id": null,
+      "system_id": "01a2853c-1e3a-7141-83a5-caea4332d9f8",
+      "system_name": "e2e",
+      "title": "Encoded PowerShell command on WIN-HOST-01",
+      "ts": "2026-12-17T19:08:01.893917Z"
+    }
+  ],
+  "total": 8,
+  "limit": 500,
+  "offset": 0
+}

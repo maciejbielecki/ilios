@@ -1,0 +1,27 @@
+{
+  "items": [
+    {
+      "advisory_id": "FI-B-TEST-0001",
+      "agent_id": "01a2853c-4929-709c-878c-700a9f5295d9",
+      "agent_name": "win-e2e",
+      "ecosystem": "Windows",
+      "first_seen": "2026-12-17T19:20:58.606984Z",
+      "fixed_version": "2.1.9",
+      "hostname": "WIN-HOST-01",
+      "id": "01a28573-57ed-70c8-a8ef-bae2335813a5",
+      "installed_version": "2.1.8",
+      "last_seen": "2026-12-17T19:20:58.606984Z",
+      "os_family": "windows",
+      "package": "balenaEtcher",
+      "reference": "https://example.invalid/fi-b-test-0001",
+      "severity": "medium",
+      "status": "open",
+      "summary": "fi-b synthetic advisory: balenaEtcher before 2.1.9 (integration test, not a real vulnerability)",
+      "system_id": "01a2853c-1e3a-7141-83a5-caea4332d9f8",
+      "system_name": "e2e"
+    }
+  ],
+  "total": 1,
+  "limit": 50,
+  "offset": 0
+}

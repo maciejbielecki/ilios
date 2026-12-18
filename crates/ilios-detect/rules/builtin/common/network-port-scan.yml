@@ -1,0 +1,48 @@
+id: network-port-scan
+name: Port scan from one source
+description: >-
+  One source address connected to (or was blocked on) many different
+  destination ports of a host within one minute — a vertical port scan.
+  Uses inbound connection and firewall events (Windows 5156/5157, Sysmon 3,
+  Linux firewall logs).
+severity: medium
+category: discovery
+mitre: [T1046]
+tags: [network, scan]
+confidence: 0.7
+title: "Port scan from {{network.src_ip}} against {{host}}"
+summary: >-
+  {{distinct_count}} different ports probed by {{network.src_ip}} within
+  {{window}} (threshold {{threshold}}), e.g. {{distinct_sample}}.
+potential_impact: >-
+  Reconnaissance that usually precedes exploitation of exposed services.
+recommended_response: >-
+  Block the source if it is external. If it is internal, find the process
+  doing the scanning on that machine — an internal scanner that is not an
+  authorized tool indicates a compromised host performing lateral
+  reconnaissance.
+false_positives:
+  - Authorized vulnerability scanners and asset discovery tools (add them to a suppression).
+detect:
+  threshold:
+    where:
+      category: network
+      action: [connection_open, firewall_block, firewall_allow]
+      network.src_ip|exists: true
+      network.dst_port|exists: true
+      not:
+        network.direction: [outbound, listen]
+    group_by: [network.src_ip]
+    distinct: network.dst_port
+    count: 25
+    window: 1m
+tests:
+  - name: thirty ports in thirty seconds
+    expect: 1
+    events:
+      - {category: network, action: firewall_block, network: {direction: inbound, protocol: tcp, src_ip: 198.51.100.77, dst_port: 20}, repeat: 30, every: 1s, increment: [network.dst_port]}
+  - name: many connections to one port, or outbound
+    expect: 0
+    events:
+      - {category: network, action: connection_open, network: {direction: inbound, src_ip: 198.51.100.78, dst_port: 443}, repeat: 100, every: 1s}
+      - {category: network, action: connection_open, network: {direction: outbound, src_ip: 10.0.0.5, dst_port: 1000}, repeat: 40, every: 1s, increment: [network.dst_port]}

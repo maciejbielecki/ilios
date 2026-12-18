@@ -1,0 +1,658 @@
+# ILIOS REST API (v1) — as built
+
+This is the reference for the HTTP API served by `ilios-server`. It was
+written from the route definitions in `crates/ilios-server/src/api/*.rs`
+(mounted by `api/mod.rs` and `http/mod.rs`). Where this file and the code
+disagree, the code wins.
+
+* Base path: `/api/v1` on the HTTPS listener (`http.bind`, default
+  `0.0.0.0:8443`). The web UI is served from the same origin.
+* JSON field names are `snake_case`, timestamps RFC 3339 UTC, ids UUID strings.
+* Severities are the strings `info | low | medium | high | critical`. Severity
+  filters (`severity_min`, `min_severity`, ...) also accept `0..4`.
+* The agent side (gRPC) is described in [AGENT_PROTOCOL.md](AGENT_PROTOCOL.md).
+  Roles are explained in the [Administrator guide](../admin/ADMIN_GUIDE.md).
+
+Contents: [Conventions](#conventions) · [Permissions](#permissions) ·
+[Examples](#examples) · [Routes](#routes) · [WebSocket](#websocket)
+
+---
+
+## Conventions
+
+### Authentication
+
+Two mechanisms, checked by the `AuthContext` extractor
+(`crates/ilios-server/src/auth/mod.rs`):
+
+| | Session (browser) | API token |
+|---|---|---|
+| How | Cookie `ilios_session` (`HttpOnly; SameSite=Strict; Path=/`, `Secure` when the HTTPS listener uses TLS) | Header `Authorization: Bearer ilios_pat_<43 chars>` |
+| Obtained from | `POST /auth/login` (+ `POST /auth/mfa/verify` when MFA is on) | `POST /auth/tokens` (shown once) |
+| CSRF | Every request other than `GET`/`HEAD`/`OPTIONS` must send `X-CSRF-Token: <csrf_token>`; otherwise 403 `csrf_failed` | Not needed |
+| Effective permissions | The role's permissions | The role's permissions ∩ the token's `scopes` (no scopes = all role permissions) |
+| Lifetime | Idle `security.session_idle_minutes` (default 30, sliding) and absolute `security.session_absolute_hours` (default 12) | Optional `expires_at`; revocable |
+
+The CSRF token is returned by `POST /auth/login`, `POST /auth/mfa/verify` and
+`GET /auth/me` (field `csrf_token`; `null` for API-token callers).
+
+Account-security operations need an interactive session. API-token callers get
+**403 `session_required`** on `POST /auth/password`, `POST /auth/mfa/setup`,
+`POST /auth/mfa/enable`, `POST /auth/mfa/disable` and `POST /auth/tokens`.
+
+MFA: after a password login with MFA enabled the cookie holds a *pending*
+session (5 minutes). Any route that needs authentication answers
+**401 `mfa_required`** until `POST /auth/mfa/verify` succeeds; the verified
+session gets a new token.
+
+**Restricted sessions.** With a cookie session:
+
+* if the user has `must_change_password`, every route except `/auth/me`,
+  `/auth/logout` and `/auth/password` answers **403 `password_change_required`**;
+* if the setting `security.require_mfa_for_admins` is on and an administrator
+  has no MFA, every route except those three plus `/auth/mfa/setup` and
+  `/auth/mfa/enable` answers **403 `mfa_enrollment_required`**.
+
+Permission checks: a route guarded by `Authorized<perm::X>` answers
+**403 `forbidden`** with `details.required = "<permission>"` when the caller
+lacks the permission. In the route tables below, **—** means "any
+authenticated caller" and **public** means no authentication.
+
+### Errors
+
+Every handler error is a JSON envelope (`crates/ilios-server/src/error.rs`):
+
+```json
+{"error": {"code": "snake_case_code", "message": "human readable", "details": {}}}
+```
+
+`details` is optional. Generic codes:
+
+| Status | Code | When |
+|---|---|---|
+| 400 | `bad_request` | malformed multipart upload, invalid optional JSON body on `/incidents/{id}/analyze` |
+| 400 | `invalid_json` | body is not valid JSON |
+| 401 | `unauthenticated` | no or invalid credentials |
+| 401 | `mfa_required` | pending MFA session |
+| 403 | `forbidden` | permission missing (`details.required`) |
+| 403 | `csrf_failed` | cookie request without a valid `X-CSRF-Token` |
+| 403 | `session_required`, `password_change_required`, `mfa_enrollment_required` | see above |
+| 404 | `not_found` | a known route whose resource does not exist (`message`: "`<thing>` not found") |
+| 409 | `already_exists` | unique-key violation (also mapped from the database) |
+| 409 | `referenced` | foreign-key conflict |
+| 409 | route-specific codes | listed per route |
+| 413 | `payload_too_large` | body over the limit |
+| 415 | `unsupported_media_type` | JSON route called without `Content-Type: application/json` |
+| 422 | `validation_failed` | invalid field, query or path value |
+| 423 | `account_locked` | login lockout |
+| 429 | `rate_limited` | per-IP rate limit (with `Retry-After`) |
+| 500 | `internal_error` | logged server-side; `details.error_id` correlates with the log |
+| 501 | `not_implemented` | defined in `error.rs`; no current route returns it |
+| 503 | route-specific (`unavailable`, `ai_unavailable`, `queue_full`) | a background service is not running or is full |
+
+**Validation errors** are 422 `validation_failed` with
+`details.fields = {"<field>": "<message>"}`. This also covers query-string and
+path deserialization errors (field `path` for malformed path ids) and JSON
+bodies that parse but do not match the expected shape (field name taken from
+the serde message, else `body`). Bodies of most write routes are strict:
+unknown fields are rejected (`deny_unknown_fields`).
+
+**Rule diagnostics** (`/rules`, `/rules/{id}`, `/rules/test`) add
+`details.errors = [{"line": n|null, "column": n|null, "message": "..."}]`
+next to `details.fields.yaml`. The OSV import uses `details.errors` for its
+per-advisory errors.
+
+**Unknown routes.** A path under `/api/*` that matches no route answers a
+**bare 404 with an empty body** (no envelope). A matched route whose resource
+is missing answers 404 *with* the envelope. Clients use this to tell "not
+available on this server" from "not found". The same bare 404 applies to any
+path starting with `/api` or `/health` outside the routes (e.g. `/apix`,
+`/healthz`, `/health/readyz`): such paths never fall back to the web UI's
+`index.html`.
+
+### Pagination
+
+Offset pagination (`crates/ilios-server/src/api/common.rs`):
+`?limit=&offset=`, default `limit` 50, clamped to `1..=500`; negative offsets
+become 0. Response:
+
+```json
+{"items": [...], "total": 123, "limit": 50, "offset": 0}
+```
+
+Some lists are computed in memory and paginated afterwards (`/agents`,
+`/module-configs`, `/agent-policies`); some full lists use the same envelope
+with `limit = total` (`/auth/sessions`, `/auth/tokens`, `/module-catalog`,
+`/remediation/policies`). A few routes return a **bare JSON array** (noted per
+route): `/events/top`, `/ai/providers`, `/ai/models`, `/ai/routes`,
+`/ai/provider-kinds`, `/incidents/{id}/analyses`, `/notifications/channels`,
+`/notifications/policies`, `/notifications/channel-kinds`, `/modules`,
+`/modules/signers`, `/remediation/catalog`, `/users/assignable`.
+
+`GET /events` uses **keyset pagination**: `?limit=` (default **100**, range
+`1..=1000`, out of range → 422) and `?cursor=` (opaque; from the previous
+`next_cursor`). Response `{"items": [...], "next_cursor": "..."|null, "from", "to"}`,
+newest first.
+
+### Time windows and buckets
+
+* `range` takes a duration: `15m`, `1h`, `6h`, `24h`, `7d`, `30d` are the
+  documented values; any `<n>s|m|h|d|w` or a bare number of seconds is
+  accepted.
+* `from` / `to` (RFC 3339) are accepted wherever `range` is and take
+  precedence. The window is half-open **`[from, to)`**. `to` defaults to now,
+  `from` to `to - range` or `to - <route default>`.
+* `from` must be before `to`; the window may not exceed 400 days (422).
+* `bucket` (dashboard time series, event histogram, agent metrics) takes the
+  same duration syntax or bare seconds. Without `bucket` the server picks
+  about 48 buckets (steps 1 m … 7 d). At most 2000 buckets (422). Buckets are
+  aligned to the Unix epoch; responses carry `bucket_secs`.
+
+Route defaults: `/events*` → setting `events.default_range_hours` (24);
+`/dashboard/*` → 24 h; `/agents/{id}/metrics` → 1 h; `/incidents` and
+`/incidents/stats` → 30 d (the list applies a window only when one of
+`range`/`from`/`to` is given); `/detections` → 24 h when a window is given;
+`/rules/test` → 24 h; reports → 7 d (`compliance_audit`: 30 d).
+
+### Limits, rate limiting and lockout
+
+* Request body: `http.max_body_bytes` (default 2 MiB) → 413
+  `payload_too_large`. Uploads: `/agent-updates` up to
+  `http.max_upload_bytes` (default 512 MiB); `/modules/install` up to 33 MiB
+  (32 MiB package + 1 MiB; 413 code `too_large`).
+* Request timeout: `http.request_timeout_secs` (default 30 s) → 408. The
+  timeout layer's 408 carries no JSON envelope. `/ws` and `/agent-updates`
+  are not subject to it.
+* Rate limiting (`crates/ilios-server/src/auth/ratelimit.rs`): token bucket per
+  client IP. Every `/api/v1` request counts against
+  `security.rate_limit_per_minute` (default 600). Login, `/setup`,
+  `/auth/mfa/verify`, `/auth/password`, `/auth/mfa/disable` and gRPC
+  enrollment also count against `security.auth_rate_limit_per_minute`
+  (default 20). Excess → **429 `rate_limited`** with a `Retry-After` header
+  (seconds). The client IP comes from `X-Forwarded-For` only when the peer is
+  in `http.trusted_proxies`.
+* Login lockout: after `security.login_max_failures` (default 5) failed
+  password or second-factor checks the account is locked for
+  `security.login_lockout_minutes` (default 15). Login then answers
+  **423 `account_locked`** with `Retry-After` and
+  `details.retry_after_secs`. `/auth/mfa/verify` answers 423 `account_locked`
+  (without `Retry-After`) when the account is locked or disabled.
+
+### Response headers
+
+On every response: `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`,
+`Referrer-Policy: no-referrer`, `Content-Security-Policy` (same-origin SPA:
+`default-src 'self'; ... frame-ancestors 'none'`),
+`Cross-Origin-Opener-Policy: same-origin`,
+`Cross-Origin-Resource-Policy: same-origin`, `Permissions-Policy`, and
+`Strict-Transport-Security: max-age=31536000; includeSubDomains` when the
+listener uses TLS. API responses get `Cache-Control: no-store` unless the
+handler sets one. There is no CORS layer (same-origin only).
+
+### Audit
+
+Handlers audit their own state changes. Any other non-GET call that reaches a
+matched route (validation failure, permission denial, ...) is recorded by a
+middleware as `http.<method> <route>` with `details.status` and `details.path`.
+Unauthenticated 401/429 answers are not recorded.
+
+---
+
+## Permissions
+
+Permission strings (`crates/ilios-core/src/rbac.rs`) and the built-in roles
+holding them. Admin holds every permission.
+
+| Permission | admin | operator | analyst | viewer |
+|---|:-:|:-:|:-:|:-:|
+| `dashboard:read` | x | x | x | x |
+| `systems:read` | x | x | x | x |
+| `systems:write` | x | x | | |
+| `agents:read` | x | x | x | x |
+| `agents:write` | x | x | | |
+| `agents:enroll` | x | x | | |
+| `events:read` | x | x | x | x |
+| `incidents:read` | x | x | x | x |
+| `incidents:write` | x | x | x | |
+| `rules:read` | x | x | x | x |
+| `rules:write` | x | x | | |
+| `ai:read` | x | x | x | x |
+| `ai:write` | x | x | | |
+| `ai:analyze` | x | x | x | |
+| `integrations:read` | x | x | x | x |
+| `integrations:write` | x | x | | |
+| `modules:read` | x | x | x | x |
+| `modules:write` | x | x | | |
+| `reports:read` | x | x | x | x |
+| `reports:write` | x | x | x | |
+| `remediation:read` | x | x | x | x |
+| `remediation:propose` | x | x | x | |
+| `remediation:approve` | x | | | |
+| `audit:read` | x | | | |
+| `users:manage` | x | | | |
+| `settings:read` | x | | | |
+| `settings:write` | x | | | |
+| `pki:manage` | x | | | |
+
+---
+
+## Examples
+
+`GET /api/v1/pki/ca` returns the internal CA (`ca_pem`,
+`fingerprint_sha256`). With `http.tls = "internal"` the HTTPS certificate is
+issued by this CA, so it can be used as the trust anchor. Compare the
+fingerprint with the one shown in the console before trusting it.
+
+Linux shell (needs `jq`):
+
+```sh
+BASE=https://ilios.example.org:8443/api/v1
+# 1. trust anchor (first fetch unverified; check fingerprint_sha256 out of band)
+curl -sk "$BASE/pki/ca" | jq -r .ca_pem > ilios-ca.pem
+
+# 2. log in (stores the session cookie) and keep the CSRF token
+CSRF=$(curl -sS --cacert ilios-ca.pem -c cookies.txt -H 'Content-Type: application/json' \
+  -d '{"username":"alice","password":"<password>"}' "$BASE/auth/login" | jq -r .csrf_token)
+
+# 3. read, then write (writes need X-CSRF-Token)
+curl -sS --cacert ilios-ca.pem -b cookies.txt "$BASE/incidents?status=live&limit=20"
+curl -sS --cacert ilios-ca.pem -b cookies.txt -H "X-CSRF-Token: $CSRF" \
+  -H 'Content-Type: application/json' -d '{"text":"checked with the host owner"}' \
+  "$BASE/incidents/INC-000042/comments"
+
+# API token instead of a session
+curl -sS --cacert ilios-ca.pem -H "Authorization: Bearer ilios_pat_..." "$BASE/agents"
+```
+
+Windows PowerShell (`curl.exe`, not the `curl` alias):
+
+```powershell
+$Base = "https://ilios.example.org:8443/api/v1"
+(curl.exe -sk "$Base/pki/ca" | ConvertFrom-Json).ca_pem | Set-Content -Encoding ascii ilios-ca.pem
+
+'{"username":"alice","password":"<password>"}' | Set-Content -Encoding ascii login.json
+$login = curl.exe -sS --cacert ilios-ca.pem -c cookies.txt -H "Content-Type: application/json" `
+  --data "@login.json" "$Base/auth/login" | ConvertFrom-Json
+Remove-Item login.json
+$csrf = $login.csrf_token
+
+curl.exe -sS --cacert ilios-ca.pem -b cookies.txt "$Base/agents?online=true"
+curl.exe -sS --cacert ilios-ca.pem -b cookies.txt -X POST -H "X-CSRF-Token: $csrf" "$Base/auth/logout"
+```
+
+Note: `curl.exe` on Windows uses Schannel by default; if `--cacert` is not
+honoured by your build, import `ilios-ca.pem` into the Windows certificate
+store instead (not verified here).
+
+---
+
+## Routes
+
+All paths are relative to `/api/v1`. "Perm" is the permission checked.
+Errors listed are the route-specific ones in addition to the generic ones
+(401/403/422/404 for a missing path resource).
+
+### Health, setup, PKI (`api/health.rs`)
+
+| Method | Path | Perm | Request | Response / errors |
+|---|---|---|---|---|
+| GET | `/health` | public | — | `{status:"ok", version}` |
+| GET | `/health/ready` | public | — | 200 `{status:"ok", database, migrated}`; 503 `{status:"unavailable", ...}` when the DB is unreachable or not migrated |
+| GET | `/setup/status` | public | — | `{needs_setup}` (true while no user exists) |
+| POST | `/setup` | public (auth rate limit) | `{username, password, email?, display_name?}` | 201 `{user}` (role admin); 409 `setup_completed` once any user exists |
+| GET | `/pki/ca` | public | — | `{ca_pem, fingerprint_sha256, grpc_url}` (`grpc_url` = `server.public_grpc_url`) |
+
+**Root probes.** `GET /health` and `GET /health/ready` are also served at the
+server root (outside `/api/v1`) with the same handlers and answers, including
+503 + JSON from `/health/ready` when the database is unreachable or not
+migrated. These are the paths the container `HEALTHCHECK` and the install and
+upgrade scripts probe (`https://127.0.0.1:<port>/health/ready`). The root probes
+need no session, are not rate limited, write no audit entries and carry
+`Cache-Control: no-store`; other methods answer 405.
+
+Passwords: at least 10 characters, at most 1024 bytes, must not contain the
+username, not a single repeated character. Usernames: 3–64 characters of
+`A–Z a–z 0–9 . _ - @`.
+
+### Authentication (`api/auth.rs`)
+
+| Method | Path | Perm | Request | Response / errors |
+|---|---|---|---|---|
+| POST | `/auth/login` | public (auth rate limit) | `{username, password}` | Sets the cookie. `{mfa_required:true}` or `{mfa_required:false, user, permissions[], csrf_token, mfa_enrollment_required}`. 401 `invalid_credentials` (also for unknown users), 423 `account_locked`, 403 `account_disabled` |
+| POST | `/auth/mfa/verify` | pending session cookie (auth rate limit) | `{code}` (TOTP or recovery code) | New cookie; `{user, permissions, csrf_token, mfa_enrollment_required:false}`. 401 `unauthenticated` (no/expired pending login), 401 `invalid_code`, 423 `account_locked` |
+| POST | `/auth/logout` | session cookie | — | 204, clears the cookie. CSRF is checked for a verified session (403 `csrf_failed`); 401 without a cookie |
+| GET | `/auth/me` | — | — | `{user, permissions[], csrf_token (null for tokens), mfa_enabled, mfa_enrollment_required, auth_method:"session"\|"api_token"}` |
+| POST | `/auth/password` | — (session only, auth rate limit) | `{current_password, new_password}` | `{ok, other_sessions_revoked}`; 401 `invalid_credentials` (wrong current password); 422 on policy |
+| POST | `/auth/mfa/setup` | — (session only) | — | `{secret, otpauth_url}` (pending until enabled); 409 `mfa_already_enabled` |
+| POST | `/auth/mfa/enable` | — (session only) | `{code}` | `{recovery_codes[]}`; 409 `mfa_already_enabled`, 409 `mfa_setup_required`, 401 `invalid_code` |
+| POST | `/auth/mfa/disable` | — (session only, auth rate limit) | `{password, code}` | `{ok}`; 401 `invalid_credentials` |
+| GET | `/auth/sessions` | — | — | own MFA-complete sessions `{items:[{id, ip, user_agent, created_at, last_seen_at, expires_at, current}], total, limit, offset}` |
+| DELETE | `/auth/sessions/{id}` | — | — | 204; 404 if not the caller's active session |
+| GET | `/auth/tokens` | — | — | own tokens `{items:[{id, name, token_prefix, scopes, created_at, expires_at, last_used_at, revoked_at}], ...}` |
+| POST | `/auth/tokens` | — (session only) | `{name, scopes?: [perm], expires_at?}` | 201 `{token, record}` — `token` is shown only here. 422 for unknown scopes, scopes the role lacks, or a past `expires_at` |
+| DELETE | `/auth/tokens/{id}` | — | — | 204 |
+| POST | `/auth/ws-ticket` | — | — | `{ticket, expires_in_secs:30}` (single use) |
+
+`user` object: `{id, username, email, display_name, role, mfa_enabled, disabled, must_change_password, last_login_at, created_at}`.
+TOTP replay protection is per server process (in memory).
+
+### Users (`api/users.rs`) — all `users:manage`, except `/users/assignable`
+
+| Method | Path | Request | Response / errors |
+|---|---|---|---|
+| GET | `/users/assignable` | — (perm `incidents:write`, the permission that allows changing an incident's assignee) | **bare array** `[{id, username, display_name}]` of the enabled users whose role may be assigned incidents (roles with `incidents:write`: admin, operator, analyst), ordered by username. No e-mail, role or MFA state. `PATCH /incidents/{id} {assignee_id}` accepts exactly these users |
+| GET | `/users?q=&role=` | `q` matches username/email/display name | paginated `user` objects |
+| POST | `/users` | `{username, password, role, email?, display_name?, must_change_password?}` | 201 `user`; 409 `username_taken` |
+| GET | `/users/{id}` | — | `user` |
+| PATCH | `/users/{id}` | `{role?, email?, display_name?, disabled?, must_change_password?}` | `user`; disabling revokes the user's sessions. 409 `last_admin` (last active admin demoted or disabled) |
+| DELETE | `/users/{id}` | — | 204; 409 `last_admin` |
+| POST | `/users/{id}/reset-password` | `{new_password}` | `{ok, sessions_revoked}`; clears lockout; sets `must_change_password` unless resetting oneself |
+| POST | `/users/{id}/reset-mfa` | — | `{ok}` |
+
+### Dashboard (`api/dashboard.rs`) — `dashboard:read`
+
+| Method | Path | Response |
+|---|---|---|
+| GET | `/dashboard/overview?system_id=&range=\|from=&to=` | `{from, to, systems, agents:{total, online, offline, by_os:{windows:{total,online,offline}, linux:{...}}}, incidents:{open, by_severity, by_status}, events:{total, by_category}, detections:{total}, top_rules:[{rule_id, rule_name, count}], top_hosts:[{agent_id, host, os_family, events, incidents}], recent_incidents:[...10]}`. `detections.total` excludes suppressed detections; revoked agents are not counted |
+| GET | `/dashboard/timeseries?metric=events\|incidents\|detections&group_by=none\|category\|severity\|system\|os&range=&from=&to=&bucket=&system_id=` | `{buckets:[ts], series:[{key, values:[n]}], bucket_secs, from, to}`. Defaults `metric=events`, `group_by=none`. Keys: system name for `system`, agent OS or `unknown` for `os` |
+
+### Systems (`api/systems.rs`)
+
+| Method | Path | Perm | Request | Response / errors |
+|---|---|---|---|---|
+| GET | `/systems?q=&environment=` | `systems:read` | | paginated `{id, name, description, environment, criticality (0..4), owner, tags, created_at, updated_at, agent_count, online_count, open_incidents}` |
+| POST | `/systems` | `systems:write` | `{name, description?, environment?, criticality?, owner?, tags?}` | 201 system; 409 `name_taken` |
+| GET | `/systems/{id}` | `systems:read` | | system |
+| PATCH | `/systems/{id}` | `systems:write` | same fields, all optional | system; 409 `name_taken` |
+| DELETE | `/systems/{id}` | `systems:write` | | 204; 409 `system_in_use` (`details.agents`, `details.incidents`) |
+
+### Agents (`api/agents.rs`)
+
+| Method | Path | Perm | Request | Response / errors |
+|---|---|---|---|---|
+| GET | `/agents?system_id=&os=&status=&online=&q=` | `agents:read` | `q` matches name, hostname, IPs | paginated agent summaries (`online` is filtered after the query, so `total` counts filtered items) |
+| GET | `/agents/{id}` | `agents:read` | | summary + `host_info`, `modules` (reports), `health`, `certificates:[{serial, fingerprint, not_before, not_after, issued_at, revoked_at, revoke_reason}]` |
+| PATCH | `/agents/{id}` | `agents:write` | `{name?, system_id?}` | summary; moving to another system bumps the agent's `config_version` |
+| POST | `/agents/{id}/disable` | `agents:write` | | summary; 409 `agent_revoked` |
+| POST | `/agents/{id}/enable` | `agents:write` | | summary; 409 `agent_revoked` |
+| POST | `/agents/{id}/revoke` | `agents:write` | | summary; revokes all its certificates (permanent); 409 `agent_revoked` if already revoked |
+| DELETE | `/agents/{id}` | `agents:write` | | 204; 409 `agent_not_revoked` |
+| GET | `/agents/{id}/config` | `agents:read` | | `{config (AgentRuntimeConfig), source_scope:{module_id:"global"\|"system"\|"agent"\|"default"}, policy_scopes[], applied_version}` |
+| GET | `/agents/{id}/software?q=` | `agents:read` | | paginated `{name, version, vendor, source, arch, first_seen, last_seen}` |
+| GET | `/agents/{id}/metrics?names=a,b&range=&from=&to=&bucket=` | `agents:read` | at most 50 names | `{from, to, bucket_secs, series:[{name, labels, points:[[ts, avg]]}], truncated}` (at most 200 series) |
+
+Agent summary: `{id, system_id, system_name, name, hostname, os_family, os_name, os_version, kernel, arch, machine_id, ip_addresses, agent_version, status (active|disabled|revoked), online, privilege_level, privilege_separated, config_version, applied_config_version, remote_addr, enrolled_at, last_seen_at, last_hello_at, last_event_at, created_at, updated_at}`.
+`online` = status `active` and last contact within setting
+`agents.offline_after_secs` (0 = 3 × the agent's heartbeat interval).
+
+### Enrollment tokens (`api/enrollment.rs`) — `agents:enroll`
+
+| Method | Path | Request | Response / errors |
+|---|---|---|---|
+| GET | `/enrollment-tokens?system_id=` | | paginated `{id, name, token_prefix, system_id, system_name, max_uses, uses, expires_at, created_by, created_at, revoked_at, status: active\|used\|expired\|revoked}` (never the secret) |
+| POST | `/enrollment-tokens` | `{system_id, name?, max_uses? (1..10000, default 1), expires_in_hours? (1..8760, default setting enrollment.default_expiry_hours = 24)}` | 201 `{record, bundle, install:{windows, linux}}`. `bundle` (`ILIOS1.…`) is shown only here (never in the audit log or server log); `install.*` are newline-separated commands embedding it for an agent installed from the packages: the bundle is piped into `enroll --bundle-stdin` so it does not appear in process listings. Windows (elevated PowerShell): `'…' \| & "$env:ProgramFiles\ILIOS\ilios-agent.exe" enroll --bundle-stdin`, then `icacls "$env:ProgramData\ILIOS\agent\state\*" /reset /T /C /Q`, then `& "$env:ProgramFiles\ILIOS\ilios-agent.exe" service start`; Linux: `printf '%s\n' '…' \| sudo runuser -u ilios-agent -- ilios-agent enroll --bundle-stdin`, then `sudo systemctl enable --now ilios-agent-helper ilios-agent` |
+| DELETE | `/enrollment-tokens/{id}` | | 204 |
+
+### Agent updates (`api/agent_updates.rs`)
+
+| Method | Path | Perm | Request | Response / errors |
+|---|---|---|---|---|
+| GET | `/agent-updates` | `agents:read` | | paginated `{id, version, os, arch, package, file_name, size_bytes, sha256, signature, release_notes, enabled, published_by, published_at}` |
+| POST | `/agent-updates` | `agents:write` | multipart: `version`, `os` (`windows` \| `linux`), `arch`, `package` (`msi` \| `deb` \| `rpm` \| `binary`), `release_notes?`, `file` | 201 record; the server computes SHA-256 and signs it (Ed25519). 409 `already_exists` (same version/os/arch/package), 413 `payload_too_large`, 400 `bad_request` (multipart) |
+| DELETE | `/agent-updates/{id}` | `agents:write` | | 204 |
+
+### Agent module configuration and policies (`api/module_config.rs`)
+
+| Method | Path | Perm | Request | Response / errors |
+|---|---|---|---|---|
+| GET | `/module-catalog?os=` | `modules:read` | | `{items:[{manifest, agents_reporting, capability_summary:{os:{capability:{status:n}}}}], total, limit, offset}` — built from agent reports |
+| GET | `/module-configs?scope_type=&scope_id=&module_id=` | `modules:read` | | paginated `{id, scope_type, scope_id, module_id, enabled, settings, updated_by, updated_at}` |
+| PUT | `/module-configs` | `modules:write` | `{scope_type: global\|system\|agent, scope_id (null for global), module_id, enabled, settings?}` | upserted row + `validated`, `agents_affected`. Settings are merged over the module's `default_settings` and checked against its `config_schema` (422 `details.fields.settings`); a module unknown to the server is stored with `validated:false` |
+| DELETE | `/module-configs/{id}` | `modules:write` | | 204 |
+| GET | `/agent-policies?scope_type=&scope_id=` | `modules:read` | | paginated `{id, scope_type, scope_id, policy, updated_by, updated_at}` |
+| PUT | `/agent-policies` | `modules:write` | `{scope_type, scope_id, policy}`; `policy` keys: `heartbeat_interval_secs` (5..3600), `batch_max_events` (1..10000), `batch_max_delay_ms` (100..600000), `buffer_max_mb` (16..65536), `privacy` | upserted row + `agents_affected` |
+| DELETE | `/agent-policies/{id}` | `modules:write` | | 204 |
+
+Every change bumps `config_version` of the affected agents; they fetch the new
+configuration on their next heartbeat (see AGENT_PROTOCOL.md).
+
+### Events (`api/events.rs`) — `events:read`
+
+Shared filters for `/events`, `/events/top`, `/events/histogram`:
+`system_id, agent_id, os (windows|linux), category, action, module, outcome`
+(comma lists, at most 50 values), `severity_min`, `host`, `user`, `process`
+(case-insensitive exact match), `ip` (source or destination), `path`
+(substring of the file path), `q` (substring of message, process name or file
+path), `range|from|to`.
+
+| Method | Path | Extra query | Response |
+|---|---|---|---|
+| GET | `/events` | `limit` (1..1000, default 100), `cursor` | `{items, next_cursor, from, to}`, newest first. Row: `{id, ts, received_at, agent_id, agent_name, system_id, system_name, os, host, module, category, action, outcome, severity, message, actor_user, process_name, process_pid, file_path, src_ip, dst_ip, dst_port, data}` (`data` = full event) |
+| GET | `/events/{id}?ts=` | `ts` optional (speeds up the lookup) | one row; 404 |
+| GET | `/events/top` | `field` = `process_name\|dst_ip\|src_ip\|file_path\|actor_user\|action\|module\|host\|category\|outcome\|os`, `limit` 1..100 (default 10) | bare array `[{value, count}]` |
+| GET | `/events/histogram` | `bucket`, `group_by` = `category` (default) `\|severity\|os\|module\|outcome\|system\|agent\|none` | `{buckets, series:[{key, values}], bucket_secs, from, to}` |
+
+Event schema: [EVENT_VOCABULARY.md](../architecture/EVENT_VOCABULARY.md).
+Metric samples are not event rows; read them with `/agents/{id}/metrics`.
+
+### Incidents and detections (`api/incidents.rs`, `api/ai.rs`)
+
+`{id}` accepts the UUID, `INC-000042` or `42` on every `/incidents/{id}...`
+route, including `/incidents/{id}/analyses` and `/incidents/{id}/analyze`
+(unknown → 404 `not_found`, malformed → 422). Statuses: `open, investigating,
+contained, resolved, closed, false_positive` (`live` = the first three).
+
+**Merged incidents are final.** After `POST /incidents/{id}/merge` the source
+is `closed` with resolution `Merged into INC-…` and stays so: changing its
+`status` or `resolution`, merging it again and merging another incident into it
+are refused with 409. Comments, decisions and other fields (severity, tags,
+assignee, …) stay allowed. Codes: `already_merged` (second merge of the same
+source) and `incident_merged` (status/resolution change, or merge into a merged
+target); both carry `details: {into_id, into_ref}` naming the incident it was
+merged into, and the message names it too.
+
+| Method | Path | Perm | Request | Response / errors |
+|---|---|---|---|---|
+| GET | `/incidents` | `incidents:read` | `status` (comma list, `live`), `severity_min`, `system_id`, `agent_id`, `assignee_id`, `category` (comma list), `source`, `rule_id`, `q` (title/description/host/rule/number), `range\|from\|to` (activity overlap), `sort` = `number\|severity\|title\|status\|confidence\|event_count\|last_event_at\|created_at` (default `last_event_at`), `order` = `asc\|desc` (default `desc`) | paginated summaries `{id, number, ref, title, status, severity, confidence, category, system_id, system_name, agent_id, agent_name, host, os_family, source, rule_id, event_count, detection_count, first_event_at, last_event_at, created_at, updated_at, assignee_id, assignee_name, ai_status, mitre, tags, resolved_at, closed_at}` |
+| POST | `/incidents` | `incidents:write` | `{title, severity, system_id, description?, agent_id?, category?, event_ids? (≤1000), tags?}` | 201 detail; 422 for unknown system/agent/events or an agent of another system |
+| GET | `/incidents/stats?range=&from=&to=&system_id=` | `incidents:read` | | `{from, to, total, open_now, by_status, by_severity, by_category, by_system:[{system_id, system_name, count}], mtta_secs:{avg, median, samples}, mttr_secs:{...}}` |
+| GET | `/incidents/{id}` | `incidents:read` | | summary + `description, group_key, potential_impact, recommended_response, ai_summary, resolution, rule{...}\|null, latest_analysis\|null, counters{events_linked, detections, comments, analyses, remediations, remediations_open}` |
+| PATCH | `/incidents/{id}` | `incidents:write` | `{status?, severity?, assignee_id? (null clears), title?, description?, tags?, resolution?, category?}` | detail; each change is a timeline entry. 409 `live_incident_exists` (`details.incident_id`) when reopening while another live incident has the same group key; 409 `incident_merged` (`details.into_id`, `details.into_ref`) for a status or resolution change of a merged incident; 422 `assignee_id` when the user is unknown, disabled or has a role that cannot be assigned incidents (see `/users/assignable`) |
+| GET | `/incidents/{id}/events` | `incidents:read` | | paginated linked-event snapshots, oldest first |
+| GET | `/incidents/{id}/detections` | `incidents:read` | | paginated detections |
+| GET | `/incidents/{id}/timeline?kind=a,b&limit=&offset=` | `incidents:read` | | `{items:[{id, ts, kind, actor_type, actor_id, actor_name, summary, data}], total, limit, offset}`, oldest first, default limit 1000, max 5000. Comments in `data.text`, decisions in `data.decision` / `data.note` |
+| POST | `/incidents/{id}/comments` | `incidents:write` | `{text}` | 201 timeline entry |
+| POST | `/incidents/{id}/decisions` | `incidents:write` | `{decision: true_positive\|false_positive\|benign\|accepted_risk\|escalate, note?}` | 201 timeline entry |
+| POST | `/incidents/{id}/merge` | `incidents:write` | `{into_id}` (UUID or ref) | detail of the target; the source is closed. 409 `already_merged` (source already merged), 409 `incident_merged` (target was merged), both with `details.into_id`/`into_ref`; 422 merging into itself or unknown target |
+| GET | `/incidents/{id}/remediations` | `remediation:read` | | paginated remediation rows |
+| POST | `/incidents/{id}/remediations` | `remediation:propose` | `{action_type, agent_id?, params?, rationale?}` | 201 remediation row (`status` `proposed` or `blocked_by_policy`); 422 for unknown action, bad params, missing agent |
+| GET | `/incidents/{id}/analyses` | `incidents:read` | | **bare array** of analyses (newest 200) |
+| POST | `/incidents/{id}/analyze` | `ai:analyze` | optional `{task?, model_id?}`; `task` = `investigation\|classification\|verification\|explanation\|recommendation` | 202 `{analysis_id, task, status:"queued"}`. 409 `ai_disabled`, 409 `no_route`, 503 `queue_full`, 503 `ai_unavailable`, 400 `bad_request` (invalid JSON) |
+| GET | `/detections` | `incidents:read` | `rule_id, system_id, agent_id, incident_id, suppressed, source, severity_min, range\|from\|to` | paginated `{id, ts, rule_id, rule_name, source, severity, confidence, system_id, system_name, agent_id, agent_name, host, group_key, title, summary, event_ids, context, incident_id, incident_ref, suppressed, suppression_id}` |
+
+### Detection rules (`api/rules.rs`)
+
+| Method | Path | Perm | Request | Response / errors |
+|---|---|---|---|---|
+| GET | `/rules?enabled=&source=&os=&category=&severity_min=&q=` | `rules:read` | | paginated `{id, name, description, severity, category, enabled, source, os, mitre, tags, kind, version, hit_count, last_hit_at, overridden, created_by, created_at, updated_at, load_errors}` |
+| POST | `/rules` | `rules:write` | `{yaml}` (≤ 1 MiB) | 201 rule; 422 with `details.errors` (syntax, semantics, failing embedded `tests:`); 409 `already_exists` |
+| GET | `/rules/{id}` | `rules:read` | | rule + `yaml`, `definition`, `builtin_yaml` (built-in rules) |
+| PUT | `/rules/{id}` | `rules:write` | `{yaml}`; the YAML id must equal `{id}` | rule; editing a built-in rule marks it `overridden`; the stored `enabled` flag is kept |
+| DELETE | `/rules/{id}` | `rules:write` | | 204; 409 `builtin_rule` |
+| POST | `/rules/{id}/enable` · `/rules/{id}/disable` | `rules:write` | | rule |
+| POST | `/rules/{id}/reset` | `rules:write` | | rule restored from the built-in pack; 409 `not_builtin` |
+| POST | `/rules/validate` | `rules:read` | `{yaml}` | `{valid, rule\|null, errors:[{line, column, message}]}` (always 200) |
+| POST | `/rules/test` | `rules:read` | `{yaml \| rule_id, range\|from\|to, system_id?, agent_id?, limit?}` | dry run over stored events, writes nothing: `{events_scanned, events_unreadable, truncated, limit, from, to, duration_ms, detection_count, detections[≤1000]}`. Window ≤ setting `rules.test_max_range_days`, events ≤ `rules.test_max_events`; 408 `timeout` after 60 s |
+| GET | `/pipeline/stats` | `rules:read` | | pipeline counters (queue, shedding, lag, engine timings); 503 `unavailable` when the pipeline is not running |
+
+Note: with the default `http.request_timeout_secs = 30`, a dry run longer than
+30 s is cut by the generic 408 before the 60 s handler timeout (inferred from
+the layering, not tested).
+
+### Suppressions and threat indicators (`api/suppressions.rs`, `api/threat_intel.rs`)
+
+| Method | Path | Perm | Request | Response / errors |
+|---|---|---|---|---|
+| GET | `/suppressions?enabled=&rule_id=&system_id=&agent_id=&q=` | `rules:read` | | paginated `{id, name, reason, enabled, rule_id, system_id, agent_id, conditions, expires_at, expired, hit_count, last_hit_at, created_by, created_at}` |
+| POST | `/suppressions` | `rules:write` | `{name, reason?, enabled?, rule_id?, system_id?, agent_id?, conditions? ({field: value}, ≤ 50), expires_at?}` — at least one scope or condition | 201 |
+| GET | `/suppressions/{id}` | `rules:read` | | suppression |
+| PATCH | `/suppressions/{id}` | `rules:write` | same fields; `null` clears `rule_id`/`system_id`/`agent_id`/`expires_at` | suppression |
+| DELETE | `/suppressions/{id}` | `rules:write` | | 204 |
+| GET | `/threat-indicators?kind=&source=&enabled=&q=` | `rules:read` | | paginated `{id, kind, value, severity, source, description, enabled, expires_at, expired, hit_count, last_hit_at, created_by, created_at}` |
+| POST | `/threat-indicators` | `rules:write` | `{kind: ip\|cidr\|domain\|url\|sha256\|process_name\|file_path, value, severity?, source? (default "manual"), description?, expires_at?, enabled?}` | 201; 409 `already_exists` (kind+value+source) |
+| POST | `/threat-indicators/import` | `rules:write` | `{kind, source, values (one per line; blank and # lines skipped; ≤ 100000), severity? (default high), description?, expires_at?}` | `{kind, source, total, imported, duplicates, invalid, skipped, results:[{line, value, status: imported\|duplicate\|invalid, message?, id?}], results_truncated}` |
+| GET / PATCH / DELETE | `/threat-indicators/{id}` | read: `rules:read`; write: `rules:write` | PATCH `{severity?, description?, enabled?, expires_at? (null clears)}` | indicator / 204 |
+
+### Vulnerabilities (`api/vulnerabilities.rs`)
+
+| Method | Path | Perm | Request | Response / errors |
+|---|---|---|---|---|
+| GET | `/vulnerabilities/findings?agent_id=&system_id=&status=&severity_min=&advisory_id=&q=` | `events:read` | `status` comma list of `open\|accepted\|fixed` | paginated findings with advisory severity, summary, fixed version, agent and system names |
+| PATCH | `/vulnerabilities/findings/{id}` | `incidents:write` | `{status: open\|accepted\|fixed}` | finding |
+| GET | `/vulnerabilities/advisories?q=&severity_min=` | `events:read` | | paginated advisories with `open_findings` |
+| POST | `/vulnerabilities/advisories/import` | `rules:write` | OSV JSON: one advisory object or an array | `{imported, findings_created, errors}`; 422 when no advisory is valid (`details.errors`) |
+
+### Remediation (`api/remediation.rs`)
+
+| Method | Path | Perm | Request | Response / errors |
+|---|---|---|---|---|
+| GET | `/remediations?status=&incident_id=&agent_id=&action_type=` | `remediation:read` | statuses: `proposed, approved, rejected, executing, succeeded, failed, expired, blocked_by_policy` | paginated rows `{id, incident_id, incident_ref, action_type, label, executor, risk, agent_id, agent_name, os_family, params, rationale, status, policy_decision, proposed_by, proposed_by_type, decided_by, decided_by_name, decision_note, decided_at, result, expires_at, created_at, updated_at}` |
+| GET | `/remediations/{id}` | `remediation:read` | | row |
+| POST | `/remediations/{id}/approve` | `remediation:approve` | optional `{note?}` (empty body allowed) | row; server actions run, manual actions become `approved` with `result.instructions`. 409 `invalid_state`, `expired`, `unknown_action`, `blocked_by_policy` |
+| POST | `/remediations/{id}/reject` | `remediation:approve` | optional `{note?}` | row; 409 `invalid_state`, `expired` |
+| POST | `/remediations/{id}/result` | `remediation:propose` | `{status: succeeded\|failed, note?}` | row; manual actions only: 409 `not_manual`, `invalid_state` |
+| GET | `/remediation/catalog` | `remediation:read` | | bare array of 13 actions `{action_type, label, description, params_schema, os, risk, executor: server\|manual, requires_agent, requires_incident}` |
+| GET | `/remediation/policies` | `remediation:read` | | `{items:[{action_type, enabled, require_approval, allow_ai_proposal, max_auto_severity, label, executor, risk, in_catalog, updated_by, updated_at}], ...}` |
+| GET | `/remediation/policies/{action_type}` | `remediation:read` | | policy |
+| PUT | `/remediation/policies/{action_type}` | `settings:write` | `{enabled?, allow_ai_proposal?, require_approval?, max_auto_severity?}` | policy. 422 if `require_approval:false` or a non-null `max_auto_severity` (automatic remediation is not supported) |
+
+Server-executed actions: `disable_agent`, `revoke_agent`, `create_suppression`,
+`add_threat_indicator`, `mark_false_positive`. Manual (tracked operator task):
+`isolate_host`, `kill_process`, `disable_user_account`, `block_ip`,
+`stop_service`, and others listed by `/remediation/catalog`. ILIOS has no
+remote command channel to agents.
+
+### AI (`api/ai.rs`)
+
+| Method | Path | Perm | Request | Response / errors |
+|---|---|---|---|---|
+| GET | `/ai/status` | `ai:read` | | `{enabled, local_only, service_running, providers:{total, enabled, local}, routes_configured, routed_tasks, analyses_24h:{ok, error, blocked_by_policy, invalid_output}, tokens_24h, budget:{daily_limit, used_today}, queue:{automatic_pending, capacity, concurrency}, breakers}` |
+| GET | `/ai/provider-kinds` | `ai:read` | | bare array `[{kind, label, default_base_url, needs_api_key, is_local_default, notes}]`; kinds `openai, anthropic, openrouter, gemini, ollama, lmstudio, vllm, localai, openai_compatible, custom` |
+| GET | `/ai/providers` | `ai:read` | | bare array of providers |
+| POST | `/ai/providers` | `ai:write` | `{name, kind, base_url?, api_key?, is_local?, enabled?, timeout_secs? (1..600), max_retries? (0..10), extra_headers? (≤ 20), settings? (object ≤ 16 KiB)}` | 201 provider; 409 `name_taken` |
+| GET | `/ai/providers/{id}` | `ai:read` | | `{id, name, kind, base_url, effective_base_url, is_local, enabled, timeout_secs, max_retries, settings, has_api_key, has_extra_headers, extra_header_names, last_test_at, last_test_ok, last_test_detail, model_count, created_at, updated_at}` — secrets are never returned |
+| PATCH | `/ai/providers/{id}` | `ai:write` | same fields; `kind` cannot change. Omit `api_key` to keep it, `""` to remove it | provider; 409 `name_taken` |
+| DELETE | `/ai/providers/{id}` | `ai:write` | | 204 |
+| POST | `/ai/providers/{id}/test` | `ai:write` | | `{ok, detail, latency_ms, models_found, error_kind}`; 409 `local_only_mode` for a non-local provider in local-only mode |
+| POST | `/ai/providers/{id}/refresh-models` | `ai:write` | | `{found, added, marked_unavailable, models}`; 502 `provider_error`; 409 `local_only_mode` |
+| GET | `/ai/models?provider_id=` | `ai:read` | | bare array `{id, provider_id, provider_name, provider_kind, is_local, model, display_name, context_tokens, max_output_tokens, enabled, available, ...}` |
+| POST | `/ai/models` | `ai:write` | `{provider_id, model, display_name?, context_tokens?, max_output_tokens?, enabled?}` | 201 model; 409 `already_exists` |
+| PATCH / DELETE | `/ai/models/{id}` | `ai:write` | PATCH: `display_name`, `context_tokens`, `max_output_tokens` (null clears), `enabled` | model / 204 |
+| GET | `/ai/routes` | `ai:read` | | bare array, one entry per task: `{task, configured, enabled, model_id, model, provider_id, provider_name, is_local, fallback_model_ids, temperature, max_output_tokens, updated_at, usable}` |
+| PUT | `/ai/routes/{task}` | `ai:write` | `{enabled?, model_id? (null clears), fallback_model_ids? (≤ 5, no repeats), temperature? (0..2), max_output_tokens? (1..100000)}` | route; 404 for an unknown task |
+| GET | `/ai/policy` | `ai:read` | | `{enabled, local_only, auto_analyze_min_severity, verify_min_severity, verify_with_different_model, max_events_per_prompt, daily_token_budget, external:{allow_cmdline, allow_usernames, allow_ips, allow_hostnames, allow_file_paths, allow_raw}, local:{...}}` |
+| PUT | `/ai/policy` | `ai:write` | partial patch of the same shape; `null` thresholds mean "never", `daily_token_budget: null` = unlimited | policy |
+| GET | `/ai/analyses?incident_id=&status=&task=` | `ai:read` | comma lists | paginated analyses |
+| GET | `/ai/analyses/{id}` | `ai:read` | | analysis `{id, incident_id, task, provider_id, provider_name, model, status, result, verdict, severity, confidence, injection_suspected, request_meta, error, prompt_tokens, completion_tokens, duration_ms, requested_by, requested_by_name, automatic, advisory:true, created_at}` |
+
+Tasks: `classification, investigation, verification, correlation,
+risk_assessment, false_positive, explanation, recommendation, report`.
+All AI output is advisory; `result` and `request_meta` are returned already
+de-pseudonymised. Real cloud providers were only tested against
+protocol-level mocks.
+
+### Notifications (`api/notifications.rs`)
+
+| Method | Path | Perm | Request | Response / errors |
+|---|---|---|---|---|
+| GET | `/notifications/channel-kinds` | `integrations:read` | | bare array `[{kind, label, description, config_schema}]`; kinds `telegram, discord, slack, matrix, smtp, gotify, ntfy, webhook` |
+| GET | `/notifications/channels` | `integrations:read` | | bare array `{id, name, kind, enabled, config (secrets masked "********"), last_test_at, last_test_ok, last_test_detail, last_sent_at, last_delivery_status, created_at, ...}` |
+| POST | `/notifications/channels` | `integrations:write` | `{name, kind, enabled?, config (object ≤ 32 KiB)}` | 201 channel; 409 `name_taken` |
+| GET | `/notifications/channels/{id}` | `integrations:read` | | channel |
+| PATCH | `/notifications/channels/{id}` | `integrations:write` | `{name?, enabled?, config?}`; secret fields omitted, masked or `""` keep the stored value, `null` removes a field; `kind` cannot change | channel |
+| DELETE | `/notifications/channels/{id}` | `integrations:write` | | 204 (removed from policies) |
+| POST | `/notifications/channels/{id}/test` | `integrations:write` | | `{ok, detail, attempts, error_code, delivery_id}` (a `test` delivery row is written) |
+| GET | `/notifications/policies` | `integrations:read` | | bare array `{id, name, enabled, triggers, min_severity, system_ids, categories, channel_ids, throttle_window_secs, throttle_max, dedup_window_secs, created_at, updated_at}` |
+| POST | `/notifications/policies` | `integrations:write` | same fields; `triggers` ≥ 1 of `incident_created, incident_escalated, incident_status_changed, incident_ai_analyzed, agent_offline, agent_online, remediation_pending` (`system_health` is refused); `channel_ids` ≥ 1 (≤ 50); `system_ids` ≤ 500; `categories` ≤ 50 | 201 policy |
+| GET / PATCH / DELETE | `/notifications/policies/{id}` | read / write | | policy / 204 |
+| GET | `/notifications/deliveries?status=&channel_id=&incident_id=&trigger=&from=&to=` | `integrations:read` | | paginated `{id, ts, policy_id, policy_name, channel_id, channel_name, channel_kind, incident_id, incident_ref, trigger, status, attempts, subject, error, sent_at}`; statuses `sent, failed, throttled, deduplicated, test`; the digest uses trigger `throttle_digest` |
+
+Only protocol-level mocks of the third-party chat services were tested.
+
+### Server modules and plugins (`api/modules.rs`)
+
+| Method | Path | Perm | Request | Response / errors |
+|---|---|---|---|---|
+| GET | `/modules?kind=&source=` | `modules:read` | | bare array `{id, name, version, kind, description, source: builtin\|plugin, enabled, settings, signature_status, signer_id, signer_name, sha256, health, running, plugin, settings_supported, toggle_supported, installed_at, ...}`. `toggle_supported` is true exactly when `PATCH /modules/{id} {enabled}` accepts a change (both come from one rule): false only for `core.server`, `core.incidents` and `core.remediation`; true for the `detect.*`, `ai.*`, `notify.*` built-ins and for plugins (a plugin switch can still fail on dependencies or its signature). `settings_supported`: plugins and `ai.analysis` |
+| GET | `/modules/{id}` | `modules:read` | | module (with manifest) |
+| PATCH | `/modules/{id}` | `modules:write` | `{enabled?, settings?}` | module. 409 `cannot_disable` (`core.server`), `toggle_not_supported` (`core.incidents`, `core.remediation`; the `detect.*` modules can be switched without restart), `settings_not_supported`, `dependencies_disabled` (`details.missing`), `required_by_enabled` (`details.required_by`), `dependency_error`, `signature_not_verified`, `plugin_kind_unsupported` (only `detection` plugins run), `plugin_load_failed`, `plugin_init_failed` |
+| DELETE | `/modules/{id}` | `modules:write` | | 204 (plugins only); 409 `builtin_module`, `required_by_enabled` |
+| POST | `/modules/install` | `modules:write` | multipart field `file` (plugin package, ≤ 32 MiB) | 201 module + `signature`; always installed **disabled**. 409 `id_reserved`, `already_installed`; 413 `too_large`; 422 invalid package |
+| GET | `/modules/signers` | `modules:read` | | bare array of trusted signers |
+| POST | `/modules/signers` | `pki:manage` | `{name, public_key}` (base64 Ed25519) | 201 signer + `plugins:[{id, signature_status}]` (all plugins re-verified); 409 `already_exists` |
+| DELETE | `/modules/signers/{id}` | `pki:manage` | | `{id, name, revoked:true, disabled_plugins}` |
+
+`ai.analysis` settings are the AI policy (`/ai/policy`). See
+[PLUGIN_DEVELOPMENT.md](../modules/PLUGIN_DEVELOPMENT.md) for packages.
+
+### Reports (`api/reports.rs`)
+
+| Method | Path | Perm | Request | Response / errors |
+|---|---|---|---|---|
+| GET | `/reports?kind=` | `reports:read` | | paginated `{id, kind, title, params, format:"markdown", ai_generated, ai_model, created_by, created_by_name, created_at, size}` |
+| POST | `/reports` | `reports:write` | `{kind: incident\|system_summary\|security_overview\|compliance_audit, title?, params:{incident_id?, system_id?, range?, from?, to?}, use_ai?, audience?}`; `incident` needs `params.incident_id`, `system_summary` needs `params.system_id`; period ≤ 366 days | 201 report + `content` (Markdown). Generated synchronously; the AI narrative (if allowed) is a separate, marked section |
+| GET | `/reports/{id}?download=1` | `reports:read` | | report + `content`; with `download=1\|true` the raw Markdown as an attachment (`text/markdown`) |
+| DELETE | `/reports/{id}` | `reports:write` | | 204 |
+
+### Audit and settings (`api/audit.rs`, `api/settings.rs`)
+
+| Method | Path | Perm | Request | Response / errors |
+|---|---|---|---|---|
+| GET | `/audit?actor=&actor_type=&action=&target_type=&target_id=&outcome=&range=&from=&to=` | `audit:read` | `actor` matches the name (case-insensitive) or id; `action` exact or prefix (`auth` → `auth.*`); `outcome` `success\|failure\|denied` | paginated `{id, ts, actor_type, actor_id, actor_name, action, target_type, target_id, outcome, ip, details, prev_hash, hash}` (hex hashes), newest first |
+| GET | `/audit/verify` | `audit:read` | | `{ok, entries, first_broken_id?}` — recomputes the hash chain |
+| GET | `/settings` | `settings:read` | | `{key: {value, default, description, schema}}` |
+| GET | `/settings/{key}` | `settings:read` | | one entry |
+| PUT | `/settings/{key}` | `settings:write` | `{value}` | updated entry; 404 unknown key; 422 invalid value |
+
+Settings registered by the server core (`crates/ilios-server/src/settings.rs`):
+`retention.events_days`, `retention.metrics_days`,
+`security.require_mfa_for_admins`, `agents.offline_after_secs`,
+`agents.certificate_days`, `enrollment.default_expiry_hours`,
+`events.default_range_hours`, `ingest.max_event_bytes`,
+`ingest.max_future_skew_secs`, `ingest.max_batch_events`, `ui.instance_name`.
+The pipeline, AI and notification services register more at start
+(e.g. `pipeline.max_queue_events`, `rules.test_max_events`,
+`rules.test_max_range_days`, `remediation.proposal_expiry_hours`, AI policy
+keys); `GET /settings` lists the complete set with types and ranges.
+
+---
+
+## WebSocket
+
+`GET /api/v1/ws` (`crates/ilios-server/src/realtime.rs`). Authentication:
+
+* `?ticket=<t>` from `POST /auth/ws-ticket` — single use, valid 30 s; or
+* the session cookie. A cookie upgrade with an `Origin` header whose host
+  differs from `Host` is refused (403 `forbidden`). Requests without `Origin`
+  (non-browser clients) are accepted.
+
+Frames are JSON text messages `{"type", "ts", "data"}`. Client messages are
+ignored; maximum message size 64 KiB.
+
+| `type` | `data` | Sent to callers with |
+|---|---|---|
+| `hello` | `{user_id}` | everyone, once after connect |
+| `ping` | — (no `data`) | everyone, every 30 s |
+| `lagged` | `{missed}` | everyone, when the client fell behind; re-fetch state |
+| `events_ingested` | `{system_id, agent_id, count, max_severity}` | `events:read` |
+| `agent_online` / `agent_offline` / `agent_enrolled` / `agent_updated` | `{agent_id}` | `agents:read` |
+| `incident_created` | `{incident_id}` | `incidents:read` |
+| `incident_updated` | `{incident_id, change: status_changed\|escalated\|detection_added\|assigned\|commented\|edited}` | `incidents:read` |
+| `ai_analysis_completed` | `{incident_id, analysis_id}` | `ai:read` |
+| `remediation_proposed` | `{remediation_id, incident_id\|null}` | `remediation:read` |
+| `remediation_decided` | `{remediation_id}` | `remediation:read` |
+| `notification_delivery` | `{delivery_id}` | `integrations:read` |
+
+The session or token is re-checked every 30 s; when it is no longer valid the
+server closes the socket with close code **4401** ("session ended"). Frames
+carry ids only: clients re-fetch the resource through REST.

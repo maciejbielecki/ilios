@@ -1,0 +1,82 @@
+[
+  {
+    "kind": "openai",
+    "label": "OpenAI",
+    "default_base_url": "https://api.openai.com/v1",
+    "needs_api_key": true,
+    "is_local_default": false,
+    "notes": "Chat Completions API (POST /chat/completions) with JSON mode; models via GET /models."
+  },
+  {
+    "kind": "anthropic",
+    "label": "Anthropic (Claude)",
+    "default_base_url": "https://api.anthropic.com/v1",
+    "needs_api_key": true,
+    "is_local_default": false,
+    "notes": "Messages API (POST /messages, anthropic-version 2026-10-21); models via GET /models."
+  },
+  {
+    "kind": "openrouter",
+    "label": "OpenRouter",
+    "default_base_url": "https://openrouter.ai/api/v1",
+    "needs_api_key": true,
+    "is_local_default": false,
+    "notes": "OpenAI-compatible; optional settings http_referer / app_title for app attribution."
+  },
+  {
+    "kind": "gemini",
+    "label": "Google Gemini",
+    "default_base_url": "https://generativelanguage.googleapis.com/v1beta",
+    "needs_api_key": true,
+    "is_local_default": false,
+    "notes": "generateContent API; key sent in the x-goog-api-key header (never in the URL)."
+  },
+  {
+    "kind": "ollama",
+    "label": "Ollama",
+    "default_base_url": "http://receiver.example.test:11434",
+    "needs_api_key": false,
+    "is_local_default": true,
+    "notes": "Native API: POST /api/chat (format=json), models via GET /api/tags."
+  },
+  {
+    "kind": "lmstudio",
+    "label": "LM Studio",
+    "default_base_url": "http://receiver.example.test:1234/v1",
+    "needs_api_key": false,
+    "is_local_default": true,
+    "notes": "OpenAI-compatible local server. JSON mode is off by default (LM Studio documents json_schema only)."
+  },
+  {
+    "kind": "vllm",
+    "label": "vLLM",
+    "default_base_url": "http://receiver.example.test:8000/v1",
+    "needs_api_key": false,
+    "is_local_default": true,
+    "notes": "OpenAI-compatible server; API key only if the server was started with --api-key."
+  },
+  {
+    "kind": "localai",
+    "label": "LocalAI",
+    "default_base_url": "http://receiver.example.test:8080/v1",
+    "needs_api_key": false,
+    "is_local_default": true,
+    "notes": "OpenAI-compatible server; API key optional."
+  },
+  {
+    "kind": "openai_compatible",
+    "label": "OpenAI-compatible (generic)",
+    "default_base_url": "",
+    "needs_api_key": false,
+    "is_local_default": false,
+    "notes": "Any server speaking the OpenAI Chat Completions protocol; base URL required (…/v1). Models via GET /models."
+  },
+  {
+    "kind": "custom",
+    "label": "Custom adapter",
+    "default_base_url": "",
+    "needs_api_key": false,
+    "is_local_default": false,
+    "notes": "Admin-defined: endpoint URL, headers, JSON request template with {{model}} {{system}} {{prompt}} {{temperature}} {{max_tokens}} placeholders, JSON pointers for answer text and token usage."
+  }
+]

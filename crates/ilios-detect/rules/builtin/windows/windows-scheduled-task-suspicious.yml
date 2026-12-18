@@ -1,0 +1,49 @@
+id: windows-scheduled-task-suspicious
+name: Suspicious scheduled task created
+description: >-
+  A scheduled task was created (event 4698 / Task Scheduler 106, or
+  schtasks /create) whose action runs a script host, PowerShell, cmd or a
+  binary from a user-writable location. Scheduled tasks are a favourite
+  persistence and lateral-movement mechanism.
+severity: high
+category: persistence
+os: windows
+mitre: [T1053.005]
+tags: [scheduled_task]
+confidence: 0.65
+title: "Suspicious scheduled task {{fields.task_name}} on {{host}}"
+summary: "Task {{fields.task_name}} runs {{fields.task_command}} {{fields.task_arguments}} {{process.cmdline}}"
+potential_impact: >-
+  Code runs repeatedly, often as SYSTEM, surviving reboots and password
+  changes.
+recommended_response: >-
+  Export the task definition (schtasks /query /tn NAME /xml), inspect the
+  referenced file or script, delete the task if unauthorized, and identify
+  the account that created it.
+false_positives:
+  - Software updaters and management tools that schedule PowerShell maintenance scripts.
+group_by: [fields.task_name]
+detect:
+  match:
+    any:
+      - category: scheduled_task
+        action: task_create
+        any:
+          - tags: suspicious_task_action
+          - fields.task_command|regex: '\\(temp|tmp|appdata|users\\public|perflogs|downloads)\\|\b(powershell|pwsh|cmd|mshta|wscript|cscript|rundll32|regsvr32|certutil|bitsadmin)(\.exe)?\b'
+          - fields.task_arguments|regex: '\s[-/]e(nc|ncodedcommand)?\s|downloadstring|iex|https?://'
+      - category: process
+        action: process_start
+        process.name|basename: schtasks.exe
+        process.cmdline|regex: '/create\b.*/tr\s+["'']?.*(\\(temp|appdata|users\\public|programdata)\\|powershell|pwsh|cmd(\.exe)?\s+/c|mshta|wscript|cscript|rundll32|regsvr32|https?://)'
+tests:
+  - name: task event and schtasks command
+    expect: 2
+    events:
+      - {category: scheduled_task, action: task_create, fields: {task_name: '\Microsoft\Windows\Updater', task_command: 'C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe', task_arguments: '-w hidden -enc SQBFAFgA'}}
+      - {category: process, action: process_start, process: {name: schtasks.exe, cmdline: 'schtasks /create /sc onlogon /tn upd /tr "C:\Users\Public\upd.exe" /ru SYSTEM'}}
+  - name: vendor tasks
+    expect: 0
+    events:
+      - {category: scheduled_task, action: task_create, fields: {task_name: '\GoogleUpdateTaskMachineUA', task_command: 'C:\Program Files (x86)\Google\Update\GoogleUpdate.exe', task_arguments: '/ua /installsource scheduler'}}
+      - {category: process, action: process_start, process: {name: schtasks.exe, cmdline: 'schtasks /query /fo LIST'}}

@@ -1,0 +1,85 @@
+[workspace]
+resolver = "3"
+members = ["crates/*"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "AGPL-3.0-or-later"
+rust-version = "1.88"
+authors = ["ILIOS contributors"]
+
+# ---------------------------------------------------------------------------
+# Shared dependency versions. Only the MASTER edits this table.
+# Crates may add crate-local dependencies in their own Cargo.toml.
+#
+# TLS policy for the whole workspace: rustls + ring ONLY.
+# No aws-lc-rs, no native-tls, no OpenSSL (must build on windows-gnu and Linux
+# without cmake/nasm/system libraries).
+# ---------------------------------------------------------------------------
+[workspace.dependencies]
+ilios-core = { path = "crates/ilios-core" }
+ilios-proto = { path = "crates/ilios-proto" }
+ilios-pki = { path = "crates/ilios-pki" }
+ilios-detect = { path = "crates/ilios-detect" }
+ilios-ai = { path = "crates/ilios-ai" }
+ilios-notify = { path = "crates/ilios-notify" }
+ilios-plugin = { path = "crates/ilios-plugin" }
+ilios-collectors = { path = "crates/ilios-collectors" }
+ilios-platform-windows = { path = "crates/ilios-platform-windows" }
+ilios-platform-linux = { path = "crates/ilios-platform-linux" }
+
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time", "net", "io-util", "fs", "process", "signal"] }
+tokio-util = { version = "0.7", features = ["rt"] }
+tokio-stream = "0.1"
+futures = "0.3"
+async-trait = "0.1"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+uuid = { version = "1", features = ["v4", "v7", "serde"] }
+chrono = { version = "0.4", default-features = false, features = ["std", "clock", "serde"] }
+thiserror = "2"
+anyhow = "1"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter", "json"] }
+clap = { version = "4", features = ["derive", "env"] }
+toml = "0.9"
+sha2 = "0.10"
+hex = "0.4"
+base64 = "0.22"
+rand = "0.9"
+
+tonic = { version = "0.14", default-features = false, features = ["transport", "router", "codegen", "tls-ring", "gzip"] }
+tonic-prost = "0.14"
+prost = "0.14"
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "logging", "tls12"] }
+reqwest = { version = "0.13", default-features = false, features = ["json", "rustls-no-provider", "http2", "charset", "stream"] }
+axum = { version = "0.8", features = ["ws", "macros"] }
+tower = "0.5"
+tower-http = { version = "0.6", features = ["fs", "trace", "cors", "compression-gzip", "limit", "set-header", "timeout"] }
+sqlx = { version = "0.9", default-features = false, features = ["runtime-tokio", "tls-rustls-ring-webpki", "postgres", "uuid", "chrono", "json", "migrate", "macros"] }
+# rusqlite is held at the newest release whose libsqlite3-sys range overlaps sqlx 0.9's
+# (both link the native sqlite3 library, so the lockfile needs one shared version).
+rusqlite = { version = "0.39", features = ["bundled"] }
+rcgen = { version = "0.14", default-features = false, features = ["ring", "pem", "x509-parser"] }
+regex = "1"
+
+[profile.dev]
+debug = false          # GNU ld on Windows is very slow with debug info
+incremental = true
+
+[profile.dev.package."*"]
+opt-level = 1
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 4
+strip = true
+# unwind (the default) is required: the agent isolates panicking collectors with catch_unwind.
+
+# Crates opt in with `[lints] workspace = true`.
+[workspace.lints.cargo]
+unused_workspace_dependencies = "allow"
+unused_dependencies = "allow"
+

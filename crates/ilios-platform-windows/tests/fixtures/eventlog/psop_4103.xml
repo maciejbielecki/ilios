@@ -1,0 +1,39 @@
+<Event xmlns='http://schemas.microsoft.com/win/2004/08/events/event'><System><Provider Name='Microsoft-Windows-PowerShell' Guid='{a0c1853b-5c40-4b15-8766-3cf1c58f985a}'/><EventID>4103</EventID><Version>1</Version><Level>4</Level><Task>106</Task><Opcode>20</Opcode><Keywords>0x0</Keywords><TimeCreated SystemTime='2026-12-17T07:56:58.5965408Z'/><EventRecordID>10378</EventRecordID><Correlation ActivityID='{1231d62e-8dfc-0000-7860-3212fc8ddd01}'/><Execution ProcessID='16148' ThreadID='10616'/><Channel>Microsoft-Windows-PowerShell/Operational</Channel><Computer>WIN-TEST01</Computer><Security UserID='S-1-5-21-1111111111-2222222222-3333333333-1001'/></System><EventData><Data Name='ContextInfo'>        Severity = Informational
+        Host Name = ConsoleHost
+        Host Version = 5.1.19041.7940
+        Host ID = 31fd0643-284e-4c6f-a81a-85f36e86bba8
+        Host Application = C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe -NoProfile -ExecutionPolicy Bypass -File C:\Users\alice\AppData\Local\Programs\QuakeTerminal\quake-start.ps1
+        Engine Version = 5.1.19041.7940
+        Runspace ID = f683adcd-04e8-4005-9b66-bb74b0efebe5
+        Pipeline ID = 1
+        Command Name = Add-Type
+        Command Type = Cmdlet
+        Script Name = C:\Users\alice\AppData\Local\Programs\QuakeTerminal\quake-start.ps1
+        Command Path = 
+        Sequence Number = 24
+        User = WIN-TEST01\alice
+        Connected User = 
+        Shell ID = Microsoft.PowerShell
+</Data><Data Name='UserData'></Data><Data Name='Payload'>CommandInvocation(Add-Type): "Add-Type"
+ParameterBinding(Add-Type): name="TypeDefinition"; value="using System;
+using System.Runtime.InteropServices;
+using System.Text;
+public static class QuakeWin {
+    public delegate bool EnumProc(IntPtr h, IntPtr l);
+    [DllImport("user32.dll")] static extern bool EnumWindows(EnumProc f, IntPtr l);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int GetClassName(IntPtr h, StringBuilder s, int n);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int GetWindowText(IntPtr h, StringBuilder s, int n);
+    [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr h);
+    [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr h, int cmd);
+    public static IntPtr Find() {
+        IntPtr found = IntPtr.Zero;
+        EnumWindows((h, l) =&gt; {
+            var c = new StringBuilder(64);
+            GetClassName(h, c, 64);
+            if (c.ToString() == "CASCADIA_HOSTING_WINDOW_CLASS" &amp;&amp; IsWindowVisible(h)) { found = h; return false; }
+            return true;
+        }, IntPtr.Zero);
+        return found;
+    }
+}"
+</Data></EventData></Event>

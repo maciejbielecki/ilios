@@ -1,0 +1,39 @@
+{
+  "items": [
+    {
+      "affected": [
+        {
+          "ecosystem": "Windows",
+          "name": "balenaEtcher",
+          "ranges": [
+            {
+              "events": [
+                {
+                  "introduced": "0"
+                },
+                {
+                  "fixed": "2.1.9"
+                }
+              ],
+              "type": "ECOSYSTEM"
+            }
+          ],
+          "versions": []
+        }
+      ],
+      "ecosystem": "Windows",
+      "fixed_version": "2.1.9",
+      "id": "FI-B-TEST-0001",
+      "imported_at": "2026-12-17T19:20:58.474892Z",
+      "open_findings": 1,
+      "package": "balenaEtcher",
+      "published_at": "2026-12-01T00:00:00Z",
+      "reference": "https://example.invalid/fi-b-test-0001",
+      "severity": "medium",
+      "summary": "fi-b synthetic advisory: balenaEtcher before 2.1.9 (integration test, not a real vulnerability)"
+    }
+  ],
+  "total": 1,
+  "limit": 50,
+  "offset": 0
+}

@@ -1,0 +1,333 @@
+# ILIOS threat model
+
+This threat model covers ILIOS as it is built today: `ilios-server`, the
+native `ilios-agent` (Windows and Linux), the React UI, the PostgreSQL
+database, the LLM and notification integrations and the plugin sandbox. The
+mechanisms it refers to are described, with file references, in
+[SECURITY.md](SECURITY.md). Verification status comes from
+[docs/status](../status/).
+
+ILIOS is a monitoring system. It reports what happens on a host; it does not
+prevent it. Several residual risks below follow from that.
+
+## 1. Assets
+
+| Asset | Where it lives | Why it matters |
+|---|---|---|
+| Master key | `ILIOS_MASTER_KEY` or `<data_dir>/master.key` | Decrypts every secret at rest, including the CA and update-signing keys. |
+| Agent CA private key | `pki_authorities.private_enc` (sealed) | Issues agent client certificates and the server certificate. |
+| Update-signing key (Ed25519) | `pki_authorities.private_enc` (sealed) | Agents install any binary signed with it. |
+| Server TLS key | `<data_dir>/tls/server.key.enc` (sealed) | Impersonating the server towards agents and browsers. |
+| Agent identities | `agent.key` / `agent.crt` in the agent state directory; `agent_certificates` | Authenticate telemetry to the server. |
+| Telemetry and events | agent `buffer.db`; server `events`, `metric_samples`, `software_inventory` | Sensitive host data (command lines, users, IPs, paths); also the evidence base for detection. |
+| Stored credentials and secrets | TOTP secrets, LLM API keys, notification channel configs (sealed); password, session, token, recovery-code hashes | Account takeover, abuse of third-party accounts. |
+| Audit log | `audit_log` (hash chain) | Accountability for every administrative action. |
+| Incident data | incidents, detections, timeline, AI analyses, reports | Reveals what was detected and how it is handled. |
+| Admin sessions and API tokens | browser cookie, automation secrets | Full control of the platform. |
+| Detection configuration | rules, suppressions, threat intel, module configs, privacy policy | Silencing detection or collection is an attacker goal. |
+
+## 2. Actors
+
+| Actor | Capabilities assumed |
+|---|---|
+| External network attacker | Reaches ports 8443/8444, can observe or tamper with traffic on the path, no credentials. |
+| Malicious or compromised monitored host (incl. root / Administrator) | Full control of one host and its agent, its key and its state directory. |
+| Malicious insider, per role | `viewer`, `analyst`, `operator` or `admin` account (see the permissions in `crates/ilios-core/src/rbac.rs`). |
+| Compromised LLM provider or malicious model output | Sees what the data policy lets through; returns arbitrary text. |
+| Attacker who controls telemetry content | Can make events contain chosen text (log lines, file names, command lines) without owning the host. |
+| Malicious plugin author | Can produce `.ilpkg` packages, possibly with a stolen or trusted signing key. |
+| Attacker who reads database backups | Read access to a PostgreSQL dump, not to the master key. |
+| Attacker with database write access | Can modify rows, not the server host. |
+| Attacker with server OS access | Reads `data_dir`, process memory and environment, or runs as the service account. |
+
+## 3. Trust boundaries
+
+```
+ browser ──HTTPS 8443──► ilios-server ──► PostgreSQL
+                         │   │   │
+          agent main ◄─gRPC 8444 (TLS / mTLS)
+             │                 │   └──► notification services (HTTP / SMTP)
+          IPC (socket/pipe)    └──────► LLM providers (HTTP)
+             │
+          agent helper ──► OS sources (journal, event log, /proc, files …)
+
+ plugin sandbox (wasmi) inside ilios-server
+ admin ──► CLI / filesystem on the server host
+```
+
+## 4. STRIDE analysis per boundary
+
+Legend: S spoofing, T tampering, R repudiation, I information disclosure,
+D denial of service, E elevation of privilege.
+
+### 4.1 Browser ⇄ server (HTTPS, REST, WebSocket)
+
+| | Threat | Implemented mitigation | Residual risk |
+|---|---|---|---|
+| S | Credential guessing | Argon2id (`auth/password.rs`), lockout with 423 after `login_max_failures`, strict per-IP rate limit (`auth/ratelimit.rs`), constant-time handling of unknown users | Lockout can be used to lock out a known user (DoS by design). Rate limits are per IP, in memory, per process. |
+| S | Session theft | Opaque token, only SHA-256 stored (`auth/session.rs`), `HttpOnly; SameSite=Strict; Secure`, idle + absolute expiry, revocation | With `http.tls = off` the cookie has no `Secure` flag and no HSTS is sent; the proxy must add them. |
+| S | Second factor bypass | TOTP + recovery codes, replay protection, `require_mfa_for_admins` (`api/auth.rs`) | MFA is optional by default. TOTP replay protection is per process and lost on restart. |
+| S | Unclaimed fresh install | `POST /setup` works only while no user exists (advisory lock) | Until setup is done, the first client to reach 8443 becomes admin. |
+| T | CSRF | `X-CSRF-Token` on cookie-authenticated mutations, `SameSite=Strict`, no CORS | — |
+| T | Cross-site WebSocket hijacking | Ticket (30 s, single use) or cookie + same-origin `Origin` (`realtime.rs`) | Ticket travels in the query string and may appear in proxy logs for its 30 s lifetime. |
+| T | XSS / clickjacking | CSP without inline scripts, `X-Frame-Options: DENY`, `frame-ancestors 'none'`, `nosniff`; AI report Markdown treated as untrusted, HTML reports in a `sandbox=""` iframe (frontend.md) | CSP allows `'unsafe-inline'` styles. UI pages were not verified against a live server by the frontend team. |
+| R | Denying an action | Hash-chained audit log; generic `http.<method> <route>` entries for calls handlers do not audit (`audit.rs`, `http/mod.rs`) | Tail truncation is not detected; see 4.5. |
+| I | Eavesdropping | TLS 1.2/1.3 via rustls + ring; HSTS | Browsers must trust the internal CA; operators who click through warnings lose the protection. |
+| I | Secrets in API responses | Write-only LLM keys (`has_api_key`), masked channel secrets (`********`) | — |
+| D | Request floods | Per-IP token buckets, body limit, 30 s request timeout, 256 concurrent TLS handshakes, 10 s handshake timeout | Without `trusted_proxies`, all clients behind a proxy share one bucket. In-memory buckets do not survive restarts. |
+| E | Privilege escalation via API | Permission guard on every route (`permission_matrix_per_role`), scopes ∩ role for tokens, `session_required` for account-security operations | See the insider table in 4.10. |
+
+### 4.2 Agent ⇄ server (gRPC, port 8444)
+
+| | Threat | Implemented mitigation | Residual risk |
+|---|---|---|---|
+| S | Fake server during enrollment | CA pinned by SHA-256 fingerprint; leaf must verify against the pinned CA alone (`ilios-pki/src/tls.rs`) | An attacker who gets the bundle and the CA key can impersonate the server; the bundle is a secret until used. |
+| S | Rogue agent enrollment | One-time token (hash at rest, atomic use, expiry, revocation), strict rate limit, audited (`grpc/enroll.rs`) | Anyone holding an unused token can enroll an agent into that system until it expires or is used up. |
+| S | Agent impersonation | mTLS against the agent CA; identity only from the verified certificate; serial + fingerprint lookup (`grpc/link.rs`) | An attacker who copies `agent.key` from a host impersonates that agent until it is revoked or the certificate expires. |
+| T | Spoofed ids in events | `agent_id`, `system_id`, `os`, `host` overwritten from the agent record (`ingest/mod.rs`) | An agent can still send arbitrary event *content* for its own system (any module, category, action). |
+| T | Timestamp games | Future timestamps clamped and tagged; events older than retention rejected | Back-dated events inside the retention window are accepted and can confuse ordering. |
+| T | Malicious update | SHA-256 + Ed25519 with key pinned at enrollment, context tag, rejected artifacts deleted (`ilios-agent/src/update.rs`) | The server signs whatever an `agents:write` user uploads (4.10). |
+| R | Agent denies sending | Events stored with the authenticated agent id; enroll and renew audited | — |
+| I | Traffic interception | TLS 1.2/1.3, mutual authentication | — |
+| D | Flooding by an agent | Batch limit (`ingest.max_batch_events`), event size limit, bounded pipeline queue with shedding (server-pipeline.md) | A compromised agent can still fill storage within those limits; shed batches are stored but not evaluated by detection. |
+| D | Revocation lag | Serial lookup on every call, 30 s identity cache, invalidated on revoke/disable | No CRL/OCSP. The previous certificate stays valid after renewal until it expires. |
+| E | CSR asks for CA or server rights | Subject and extensions ignored; only the public key used | — |
+
+### 4.3 Agent main ⇄ helper (IPC)
+
+| | Threat | Implemented mitigation | Residual risk |
+|---|---|---|---|
+| S | Another local user poses as main or helper | Linux: socket 0600 + `SO_PEERCRED` uid check both ways. Windows: protected DACL, `first_pipe_instance`, remote clients rejected, client SID check (`ipc/transport.rs`) | Windows two-account setup (LocalSystem helper, `NT SERVICE\ilios-agent` main) not verified; main may log `sid=unverifiable` for the helper. |
+| T | Forged events from the helper | Only an authorised peer can connect | Events from the helper are trusted by main. |
+| E | Compromised main escalates through the helper | Helper accepts a fixed command set; `InstallPackage` is re-verified against the pinned update key | The helper reads the pinned key from `identity.json` in the state directory that the main account owns, and installs from a path main supplies. A compromised main process could replace that key and have the helper install its own package as root/LocalSystem. The `allow_package_updates` flag is checked in main only. (Code reading; not tested.) |
+| D | Oversized frames | 16 MiB frame cap, cancel-safe reader | Killing the helper stops privileged collectors; main reports `module_failed`. |
+
+### 4.4 Collectors ⇄ monitored OS
+
+| | Threat | Implemented mitigation | Residual risk |
+|---|---|---|---|
+| S/T | Root / Administrator forges or suppresses telemetry | None possible on the host itself. Absence and `agent-stopped-not-restarted` rules notice a silent agent; agent self-events `agent_stop`, `module_failed` | Full control of that host's telemetry. |
+| T | Attacker-controlled text in logs/paths | Normalization; data treated as untrusted downstream (detection, AI) | Detection rules can be evaded by attackers who know them. |
+| I | Collection of secrets | Privacy stage (redaction, cmdline/raw switches, salted user pseudonyms); secret scanner emits fingerprints only; shadow hashes never stored | Redaction is regex-based. |
+| D | Short-lived activity missed | Real-time sources where implemented (inotify, ReadDirectoryChangesW, netlink proc connector, event log) | Polling collectors (network, services, scheduled tasks, security config, …) miss changes that revert between polls. `windows.etw` is not implemented. |
+| D | Collector crash | Per-module supervision with panic isolation (`runtime.rs`) | Isolation verified in dev/test builds only (see section 5). |
+
+### 4.5 Server ⇄ PostgreSQL
+
+| | Threat | Implemented mitigation | Residual risk |
+|---|---|---|---|
+| T | SQL injection | Bound parameters everywhere; `sqlf!` only for structure | — |
+| T | Tampering with rows | Audit hash chain detects edits and deletions in the middle | Unkeyed hash: a DB writer can recompute the chain. Tail truncation undetected. Role, status and settings columns are not integrity-protected. |
+| I | Reading backups | Secrets sealed with the master key and bound to their row (AAD) | Telemetry, incidents, AI results, the audit log and masked channel configs are plaintext. Recovery codes are unsalted SHA-256 of about 50-bit values. |
+| I | Eavesdropping on the DB link | sqlx built with rustls/ring | TLS to PostgreSQL is not verified; the default URL uses `127.0.0.1`. |
+
+### 4.6 Server ⇄ LLM provider
+
+| | Threat | Implemented mitigation | Residual risk |
+|---|---|---|---|
+| I | Telemetry leaves the network | Data policy per class, pseudonymization, secrets always redacted, local-only mode (`ilios-ai/src/privacy.rs`, `ai_service/policy.rs`) | "Local" is a per-provider flag set by an `ai:write` user, not checked against the address. Redaction is heuristic. |
+| T | Prompt injection via telemetry | Fixed system part, random 128-bit boundary, neutralization and character stripping, injection heuristic, strict JSON validation | Heuristics reduce, not remove, the risk; a model can still be steered within the allowed output schema. |
+| T | Malicious model output | Strict schema, one repair retry then `invalid_output`, confidence bounded ±0.15, never changes status, remediation proposals only within policy, approval always required | Wrong but well-formed advice is possible; it is labelled as AI and advisory. |
+| E | Model gets capabilities | No tools / function calling / shell / SQL / network | — |
+| I | API key leakage | Keys sealed, never in URLs/logs/errors, redirects not followed | Adapters were verified against mocks only. |
+
+### 4.7 Server ⇄ notification services
+
+| | Threat | Implemented mitigation | Residual risk |
+|---|---|---|---|
+| I | Secrets in errors/logs | Redaction in every error and receipt | — |
+| E/I | SSRF via channel URLs | Only http/https, no credentials in URL, redirects not followed | The server always allows private destinations; `allow_private_addresses = false` exists only in the library and is not exposed by the server. An `integrations:write` user can make the server send requests to internal addresses. With the library policy, DNS rebinding would remain. |
+| S/T | Forged webhooks at the receiver | HMAC-SHA256 `X-Ilios-Signature` + `X-Ilios-Timestamp` | Replay protection depends on the receiver. |
+| I | SMTP downgrade | STARTTLS mandatory when configured; insecure AUTH needs `allow_insecure_auth` | — |
+| D | Alert storms | Throttle with digest, dedup | State in memory, lost on restart; a restart can re-send alerts. |
+
+### 4.8 Plugin sandbox ⇄ host
+
+| | Threat | Implemented mitigation | Residual risk |
+|---|---|---|---|
+| S/T | Unsigned or modified package | Ed25519 over manifest + wasm against `trusted_signers`; unsigned never enabled; signer revoke disables | README is not signed. A stolen signer key signs anything until the signer is revoked. |
+| E | Escape from the sandbox | wasmi interpreter, no WASI, only `ilios.log` imported, no imported memory/table/global | Depends on the correctness of wasmi. |
+| D | Resource exhaustion | Fuel 100 M per call, 64 MiB memory, I/O size caps, trap isolation, auto-disable after 5 failures | No wall-clock timeout in addition to fuel; an interpreter is slower than a JIT. Auto-disable not verified in the server. |
+| T | Malicious archive | In-memory parsing with size/entry limits, traversal/symlink/zip-bomb rejection | — |
+| T | Plugin output abuse | Strict ABI validation, detection vs enrichment separation | A trusted plugin can create or hide its own detections. |
+
+### 4.9 Administrator ⇄ CLI / filesystem on the server host
+
+| | Threat | Implemented mitigation | Residual risk |
+|---|---|---|---|
+| E | Local access bypasses the API | `admin create-user` / `reset-password` audit as `system`/`cli`; key files owner-only; systemd unit runs as `ilios` with hardening | Anyone who can read the config and the master key, or run as the service account, controls the platform. |
+| I | Key files readable | `secure_fs` owner-only files (Unix 0600, Windows protected DACL) | Permissions of an existing `master.key` are not re-checked at load. |
+
+### 4.10 Malicious insider by role
+
+| Role | Can do (by permission) | Notable abuse potential |
+|---|---|---|
+| `viewer` | Read dashboards, systems, agents, events, incidents, rules, AI, integrations (masked), modules, reports, remediation | Reads all telemetry, including command lines if collected. |
+| `analyst` | Viewer + edit incidents, request AI analysis, write reports, propose remediation | Close or mark incidents false positive; trigger AI analyses that send (policy-filtered) data to configured providers. |
+| `operator` | Analyst + write systems, agents, enrollment, rules, AI config and policy, integrations, modules | **Upload an agent update that the server signs and agents with `update.enabled = true` (default) install**, which is code execution on monitored hosts (as root/LocalSystem through the helper in separated mode). Install and enable plugins signed by an already trusted signer. Change the AI policy, mark an external provider `is_local`, switch local-only off. Disable or edit detection rules and suppressions. Point notification channels at internal addresses. |
+| `admin` | Everything, including `users:manage`, `settings:write`, `pki:manage`, `remediation:approve`, `audit:read` | Everything an operator can, plus trusted signers, remediation policies and approvals (no check that approver ≠ proposer), users and roles. Cannot rewrite the audit chain through the API. |
+
+## 5. Residual risks and gaps
+
+Each item states the risk plainly and what an operator can do about it.
+
+1. **Root / Administrator on a monitored host owns that host's telemetry.**
+   They can forge or suppress events, stop or kill the agent and read
+   `agent.key` to impersonate the agent from elsewhere. Only absence and
+   `agent-stopped-not-restarted` / agent self-event rules notice a silenced
+   agent.
+   *Operator:* alert on `agent_offline` and the agent-health rules; revoke the
+   agent of a host you believe compromised and re-enroll after rebuilding;
+   correlate with sources that host's root does not control.
+
+2. **Compromise of the server host or of the master key exposes every
+   secret.** With the master key and database an attacker decrypts the CA and
+   update-signing keys, issues agent certificates, **signs agent updates that
+   every agent installs**, and reads TOTP secrets, LLM keys and channel
+   credentials.
+   *Operator:* keep the server on a dedicated, patched host; restrict shell
+   access; store `ILIOS_MASTER_KEY` outside the data directory backup;
+   consider `update.enabled = false` on critical agents and update them
+   manually.
+
+3. **Database compromise without the master key.** Telemetry, incidents, AI
+   results, audit log, users and roles are readable; with write access, roles,
+   agent status, settings, rules and trusted signers can be changed, and the
+   audit chain can be recomputed. Sealed secrets stay protected.
+   *Operator:* keep PostgreSQL local or on a private network with its own
+   authentication; encrypt and access-control backups; export the audit log
+   to external storage.
+
+4. **Audit tail truncation is undetectable**, and the unkeyed hash chain can
+   be rebuilt by anyone with database write access.
+   *Operator:* export `GET /api/v1/audit` regularly to write-once storage and
+   compare the last exported hash with the live chain.
+
+5. **No CRL/OCSP.** Revocation is a serial lookup on the ILIOS server only.
+   Browsers and other TLS clients cannot learn that a certificate was
+   revoked; the previous agent certificate stays valid after renewal until it
+   expires.
+   *Operator:* revoke agents promptly; shorten `agents.certificate_days` if
+   needed.
+
+6. **TOTP replay protection is per process.** Running several server
+   processes or restarting the server allows a captured code to be reused
+   within its time window.
+   *Operator:* run a single server process per database; combine MFA with
+   TLS so codes cannot be captured in transit.
+
+7. **Throttle, dedup, circuit-breaker, rate-limit, WebSocket-ticket and
+   TOTP-replay state is in memory.** A restart re-sends throttled alerts,
+   resets rate limits and breaker state. Detection engine state (threshold
+   windows, sequences) is also in memory; behaviour baselines are saved every
+   5 minutes.
+   *Operator:* expect duplicate notifications after a restart; avoid
+   unnecessary restarts during incidents.
+
+8. **Panic behaviour in release builds.** `docs/status/agent-core.md` recorded
+   `panic = "abort"` in the release profile, which let one collector
+   panic stop the whole agent. The root `Cargo.toml` `[profile.release]` no
+   longer sets `panic` (default `unwind`, with a comment requiring it), so
+   panic isolation holds in release builds: the agent's runtime tests,
+   including a panicking collector, pass with `cargo test --release` on
+   Windows (2026-12-18; not repeated on Linux).
+   *Operator:* watch for `agent_stop` and `module_failed` events; the service
+   manager restarts the agent (`Restart=always`).
+
+9. **Helper placement relies on free-text manifest permissions.** A module can
+   end up in the privileged helper (or not) based on word matching.
+   *Operator:* check `ilios-agent modules` output for where each module runs;
+   use `helper_modules` deliberately.
+
+10. **Helper trusts files owned by the unprivileged main account.** In
+    separated mode the helper re-verifies packages against the update key in
+    `identity.json` inside a state directory the main account can write, and
+    `allow_package_updates` is enforced only in main. A compromised main
+    process could therefore obtain root/LocalSystem code execution. (Found by
+    code reading, not tested.)
+    *Operator:* treat the agent account as security-relevant; keep
+    `allow_package_updates = false`; note that binary updates also go through
+    the helper when main cannot write its executable.
+
+11. **Agent updates are signed automatically for any `agents:write` user.**
+    Operators can push code to every agent of a platform.
+    *Operator:* give `operator` only to trusted staff; monitor
+    `agent_update.*` audit entries; set `update.enabled = false` where updates
+    are rolled out manually.
+
+12. **Notification SSRF.** The server always permits private destinations;
+    the library's `allow_private_addresses = false` is not reachable from the
+    server. Even with it, DNS rebinding between lookup and connection remains.
+    *Operator:* restrict `integrations:write`; apply egress filtering on the
+    server host.
+
+13. **Secret redaction and injection detection are heuristic.** Unknown
+    secret formats in free text can reach an LLM or a notification; injection
+    markers can be missed.
+    *Operator:* prefer local-only AI; keep `collect_cmdline` and `collect_raw`
+    off where they are not needed; add `redact_patterns` for your own secret
+    formats.
+
+14. **LLM output may be wrong.** It is advisory only: it cannot change status,
+    approve or execute anything, and confidence moves at most ±0.15.
+    *Operator:* treat AI text as a hint; rely on deterministic detections and
+    human decisions.
+
+15. **"Local" LLM providers are declared, not checked.** Local-only mode
+    trusts the `is_local` flag of each provider.
+    *Operator:* review providers marked local; restrict `ai:write`.
+
+16. **Plugins:** the sandbox is the wasmi interpreter (correctness of wasmi is
+    part of the boundary), there is no wall-clock timeout in addition to fuel,
+    and the package README is not signed.
+    *Operator:* trust signers sparingly; render READMEs as untrusted text;
+    watch plugin health and `module.auto_disable` audit entries.
+
+17. **Windows Administrator-only paths are unverified:** the Windows services
+    (server and agent), the Security event log mapping (verified only against
+    documented samples), and the LocalSystem / `NT SERVICE\ilios-agent`
+    two-account helper split. `windows.etw` is not implemented.
+    *Operator:* test these on a staging host before relying on them; enable
+    Sysmon or other sources the agent can read.
+
+18. **Polling collectors miss short-lived changes** (network connections,
+    services, scheduled tasks, security configuration, packages, systemd unit
+    state). Process monitoring polls too: `windows.process` every 2 s by
+    default, and `linux.process` every 2 s when the agent runs outside the
+    initial PID namespace (containers, WSL2), where the netlink proc connector
+    is unusable. Very short-lived processes can be missed there.
+    *Operator:* do not rely on polling modules alone for short-lived
+    activity; combine with real-time sources where they exist.
+
+19. **Unverified server features:** `http.tls = "files"`, the retention job,
+    JSON logging, the CLI `migrate` and `admin` commands, TLS to PostgreSQL.
+    The systemd unit (`Type=notify`, hardening score 1.1) was verified by
+    DEVOPS in WSL2 only. The CI workflows have never run on GitHub.
+    *Operator:* verify them in your environment before production use.
+
+20. **Linux agent → Windows server through the WSL NAT is unverified.**
+    *Operator:* test connectivity and enrollment for that topology yourself.
+
+21. **Real LLM providers and real chat/notification services are
+    unverified.** Only protocol-level mocks were used; the AI path was
+    exercised end to end only against an OpenAI-compatible stand-in server,
+    not a real model, so prompt-injection resistance of a real model is
+    untested.
+    *Operator:* send test notifications and run `POST /ai/providers/{id}/test`
+    (`ai:write`) before relying on them.
+
+22. **No telemetry, so no vendor-side detection.** ILIOS sends nothing to its
+    developers. Nobody outside your organization will notice that your ILIOS
+    instance was compromised.
+    *Operator:* monitor the ILIOS server host itself (for example with an
+    agent enrolled into a separate ILIOS instance or another monitoring
+    system), and verify the audit chain on a schedule.
+
+23. **Fresh installs can be claimed.** Until the first administrator exists,
+    `POST /api/v1/setup` is open to anyone who reaches port 8443.
+    *Operator:* complete setup immediately, or create the first user with
+    `ilios-server admin create-user` before opening the port.
+
+24. **Reverse-proxy mode weakens browser protections.** With
+    `http.tls = "off"` there is no HSTS and no `Secure` cookie flag.
+    *Operator:* prefer `internal` or `files`; otherwise add both at the proxy.

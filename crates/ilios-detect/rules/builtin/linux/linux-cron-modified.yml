@@ -1,0 +1,50 @@
+id: linux-cron-modified
+name: Cron configuration modified
+description: >-
+  A crontab or cron directory was created or changed (/etc/crontab,
+  /etc/cron.d, /etc/cron.{hourly,daily,weekly,monthly}, /var/spool/cron), or
+  a crontab was installed from a file or stdin. Cron jobs are a standard
+  Linux persistence mechanism.
+severity: medium
+category: persistence
+os: linux
+mitre: [T1053.003]
+tags: [cron, fim]
+confidence: 0.5
+title: "Cron configuration changed on {{host}}: {{file.path}}"
+summary: "{{action}} {{file.path}} {{process.cmdline}} (by {{process.user}})"
+potential_impact: >-
+  A malicious job re-runs attacker code periodically and survives reboots.
+recommended_response: >-
+  Review the changed crontab (crontab -l -u USER, cat the file) for unknown
+  entries, especially ones that download or run code from /tmp, /dev/shm or
+  the network. Remove unauthorized jobs and find who added them.
+false_positives:
+  - Package installation and configuration management deploying cron jobs.
+group_by: [file.path]
+detect:
+  match:
+    any:
+      - category: file
+        action: [file_create, file_modify, file_rename, integrity_violation]
+        any:
+          - file.path|regex: '^/etc/(crontab|anacrontab)$|^/etc/cron\.(d|hourly|daily|weekly|monthly)/'
+          - file.path|startswith: [/var/spool/cron/, /var/spool/cron/crontabs/]
+      - category: process
+        action: process_start
+        process.name|basename: crontab
+        not:
+          process.cmdline|regex: '\scrontab(\s+-u\s+\S+)?\s+-l\b|^\s*crontab\s+-l\b|\s-l\s*$'
+tests:
+  - name: file changes and crontab install
+    expect: 3
+    events:
+      - {category: file, action: file_create, file: {path: /etc/cron.d/sysupdate}}
+      - {category: file, action: integrity_violation, file: {path: /var/spool/cron/crontabs/root}}
+      - {category: process, action: process_start, process: {name: crontab, cmdline: "crontab /tmp/.c"}}
+  - name: listing and unrelated files
+    expect: 0
+    events:
+      - {category: process, action: process_start, process: {name: crontab, cmdline: "crontab -l"}}
+      - {category: file, action: file_modify, file: {path: /etc/hosts}}
+      - {category: file, action: file_modify, file: {path: /etc/cronjob-notes.txt}}

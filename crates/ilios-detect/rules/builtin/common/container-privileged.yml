@@ -1,0 +1,48 @@
+id: container-privileged
+name: Privileged container or host namespace started
+description: >-
+  A container was started with --privileged, host PID/network namespaces,
+  dangerous capabilities (SYS_ADMIN, ALL) or a host root mount. Such
+  containers can trivially escape to the host. Matches docker/podman/nerdctl
+  command lines and container events with fields.privileged.
+severity: high
+category: privilege_escalation
+mitre: [T1610, T1611]
+tags: [container]
+confidence: 0.6
+title: "Privileged container started on {{host}}"
+summary: "{{process.user}}: {{process.cmdline}} {{message}}"
+potential_impact: >-
+  Whoever controls the container controls the host kernel, devices and
+  filesystems.
+recommended_response: >-
+  Confirm that the workload genuinely needs privileged access. Otherwise stop
+  the container, review its image and command, and enforce policies that
+  block privileged containers (Docker authz plugin, Kubernetes Pod Security
+  admission).
+false_positives:
+  - Monitoring agents, CNI plugins and CI runners (docker-in-docker) that require privileged mode.
+detect:
+  match:
+    any:
+      - category: container
+        action: [container_start, container_create]
+        any:
+          - fields.privileged: true
+          - fields.host_pid: true
+          - fields.cap_add: [SYS_ADMIN, ALL]
+      - category: process
+        action: process_start
+        process.name|basename: [docker, podman, nerdctl, ctr]
+        process.cmdline|regex: '\s(run|create)\s.*(--privileged\b|--pid[= ]host\b|--cap-add[= ](sys_admin|all)\b|-v\s*/:/|--volume[= ]/:/)'
+tests:
+  - name: docker run privileged and container event
+    expect: 2
+    events:
+      - {category: process, action: process_start, process: {name: docker, cmdline: "docker run --rm -it --privileged --pid=host alpine nsenter -t 1 -m -u -n -i sh"}}
+      - {category: container, action: container_start, fields: {privileged: true, image: "alpine:3"}}
+  - name: ordinary containers
+    expect: 0
+    events:
+      - {category: process, action: process_start, process: {name: docker, cmdline: "docker run -d -p 8080:80 nginx"}}
+      - {category: container, action: container_start, fields: {privileged: false, image: nginx}}

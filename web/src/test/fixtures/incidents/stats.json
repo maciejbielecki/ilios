@@ -1,0 +1,12 @@
+{
+  "by_category": { "execution": 2, "test": 2 },
+  "by_severity": { "critical": 0, "high": 1, "info": 0, "low": 1, "medium": 2 },
+  "by_status": { "closed": 1, "contained": 0, "false_positive": 1, "investigating": 0, "open": 2, "resolved": 0 },
+  "by_system": [{ "count": 4, "system_id": "01a2853c-1e3a-7141-83a5-caea4332d9f8", "system_name": "e2e" }],
+  "from": "2026-11-17T19:20:19.527676200Z",
+  "mtta_secs": { "avg": 59.0, "median": 59.0, "samples": 2 },
+  "mttr_secs": { "avg": 104.0, "median": 104.0, "samples": 2 },
+  "open_now": 2,
+  "to": "2026-12-17T19:20:19.527676200Z",
+  "total": 4
+}

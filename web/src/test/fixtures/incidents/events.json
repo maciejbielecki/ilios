@@ -1,0 +1,43 @@
+{
+  "items": [
+    {
+      "action": "process_start",
+      "added_at": "2026-12-17T19:08:01.893917Z",
+      "agent_id": "01a2853c-4929-709c-878c-700a9f5295d9",
+      "category": "process",
+      "data": {
+        "action": "process_start",
+        "agent_id": "01a2853c-4929-709c-878c-700a9f5295d9",
+        "category": "process",
+        "fields": { "session_id": 1 },
+        "host": "WIN-HOST-01",
+        "id": "01a28567-7da5-7321-8b3b-7e6bbfdf92ea",
+        "message": "Process started: powershell.exe (pid 24708)",
+        "module": "windows.process",
+        "observed_at": "2026-12-17T19:08:01.829541600Z",
+        "os": "windows",
+        "outcome": "unknown",
+        "process": {
+          "cmdline": "powershell.exe -NoProfile -EncodedCommand VwByAGkAdABlAC0ATwB1AHQA",
+          "exe": "C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe",
+          "name": "powershell.exe",
+          "pid": 24708
+        },
+        "severity": "info",
+        "ts": "2026-12-17T19:08:01.230022Z"
+      },
+      "host": "WIN-HOST-01",
+      "id": "01a28567-7da5-7321-8b3b-7e6bbfdf92ea",
+      "message": "Process started: powershell.exe (pid 24708)",
+      "module": "windows.process",
+      "os": "windows",
+      "outcome": "unknown",
+      "severity": "info",
+      "system_id": "01a2853c-1e3a-7141-83a5-caea4332d9f8",
+      "ts": "2026-12-17T19:08:01.230022Z"
+    }
+  ],
+  "total": 8,
+  "limit": 500,
+  "offset": 0
+}

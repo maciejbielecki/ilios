@@ -1,0 +1,49 @@
+[package]
+name = "ilios-plugin"
+description = "ILIOS module registry logic, signed plugin packages and the WebAssembly plugin sandbox"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+
+[lints]
+workspace = true
+
+[lib]
+path = "src/lib.rs"
+
+[[bin]]
+name = "ilios-plugin"
+path = "src/bin/ilios-plugin.rs"
+
+[dependencies]
+ilios-core.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+sha2.workspace = true
+hex.workspace = true
+base64.workspace = true
+uuid.workspace = true
+chrono.workspace = true
+tracing.workspace = true
+rand.workspace = true
+clap.workspace = true
+anyhow.workspace = true
+tracing-subscriber.workspace = true
+
+semver = "1"
+# JSON Schema (draft 2020-12) validator, pure Rust.
+boon = "0.6"
+# Pure-Rust WebAssembly interpreter. `wat` and `memory64` are deliberately off:
+# plugins are binary wasm with 32-bit memories only.
+wasmi = { version = "2", default-features = false, features = ["std", "stable", "validate", "auto-dispatch"] }
+ed25519-dalek = "2"
+# .ilpkg = tar.gz; flate2's default backend is the pure-Rust miniz_oxide.
+flate2 = "1"
+tar = { version = "0.4", default-features = false }
+
+[dev-dependencies]
+wat = "1"
+tempfile = "3"

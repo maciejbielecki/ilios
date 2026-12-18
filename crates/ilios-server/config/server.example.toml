@@ -1,0 +1,91 @@
+# ILIOS management server configuration (server.toml)
+#
+# Default locations:
+#   Windows: %ProgramData%\ILIOS\server\server.toml
+#   Linux:   /etc/ilios/server.toml
+#
+# Every key can be overridden with an environment variable
+#   ILIOS_<SECTION>__<KEY>        e.g. ILIOS_DATABASE__URL, ILIOS_HTTP__TLS=off
+# List values accept TOML syntax or a comma-separated string:
+#   ILIOS_SERVER__HOSTNAMES="ilios.example.com,10.0.0.5"
+#
+# The master key that encrypts secrets at rest is read from ILIOS_MASTER_KEY
+# (base64, 32 bytes) or <data_dir>/master.key (created on first start with
+# owner-only permissions). BACK IT UP: without it, stored secrets (CA key,
+# update-signing key, TOTP secrets, provider credentials) cannot be decrypted.
+#
+# Check a file with:  ilios-server config check --config server.toml
+
+[server]
+# master.key, tls/, updates/ and plugins/ live here.
+# Windows default: %ProgramData%\ILIOS\server\data   Linux default: /var/lib/ilios
+# data_dir = "/var/lib/ilios"
+# DNS names / IP addresses agents and browsers use to reach this server.
+# They become the SANs of the server certificate issued by the internal CA;
+# the certificate is re-issued automatically when this list changes.
+hostnames = ["localhost"]
+# URL embedded in enrollment bundles (what agents connect to).
+public_grpc_url = "https://localhost:8444"
+
+[database]
+url = "postgres://ilios:change-me@127.0.0.1:5432/ilios"
+max_connections = 20
+connect_timeout_secs = 10
+
+[http]
+# REST API, WebSocket and the web UI.
+bind = "0.0.0.0:8443"
+# internal: certificate from the ILIOS CA (browsers must trust the CA, see GET /api/v1/pki/ca)
+# files:    cert_file / key_file (PEM; the chain file may contain intermediates)
+# off:      plain HTTP (only behind a TLS-terminating reverse proxy, or for development)
+tls = "internal"
+cert_file = ""
+key_file = ""
+# The built web UI (web/dist). When missing, "/" shows a notice; the API keeps working.
+static_dir = "web/dist"
+# Reverse proxies whose X-Forwarded-For header is trusted (IPs or CIDRs).
+# Empty (default): X-Forwarded-For is ignored and the TCP peer is the client.
+trusted_proxies = []
+# Maximum JSON request body and agent-update upload sizes, request timeout.
+max_body_bytes = 2097152
+max_upload_bytes = 536870912
+request_timeout_secs = 30
+
+[grpc]
+# Agent port: Enrollment (TLS + one-time token) and AgentLink (mutual TLS).
+bind = "0.0.0.0:8444"
+
+[security]
+session_idle_minutes = 30
+session_absolute_hours = 12
+login_max_failures = 5
+login_lockout_minutes = 15
+# Administrators without MFA can only enrol MFA (and log out) until they do.
+require_mfa_for_admins = false
+# Requests per minute and client IP: API in general / login, setup, MFA, enrollment.
+rate_limit_per_minute = 600
+auth_rate_limit_per_minute = 20
+
+[retention]
+# Defaults for the runtime settings retention.events_days / retention.metrics_days
+# (changeable later through the UI / PUT /api/v1/settings/{key}).
+events_days = 30
+metrics_days = 14
+
+[telemetry]
+# OpenTelemetry export is not implemented in this version; must stay empty.
+otlp_endpoint = ""
+
+[logging]
+# tracing filter directive; RUST_LOG overrides it.
+level = "info"
+# text | json
+format = "text"
+# Optional log file, written in addition to stdout (needed when running as a
+# Windows service, where stdout is discarded). Empty = stdout only. The parent
+# directory is created; lines carry no colour codes. Rotated by size: at 10 MiB
+# the file becomes <file>.1 (older ones shift to .2 ... .5, the oldest is
+# deleted). Colour codes are never written to stdout when it is not a terminal.
+#   Windows: file = 'C:\ProgramData\ILIOS\server\logs\ilios-server.log'
+#   Linux:   file = "/var/log/ilios/ilios-server.log"
+file = ""

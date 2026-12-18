@@ -1,0 +1,34 @@
+id: db-bulk-read
+name: Bulk data export from a database
+description: >-
+  Large-scale data extraction from a database: COPY ... TO, SELECT ... INTO
+  OUTFILE, dump tools (pg_dump, mysqldump) run by unexpected applications,
+  or queries returning very many rows from sensitive tables.
+severity: medium
+category: collection
+mitre: [T1213, T1005]
+tags: [database, exfiltration]
+confidence: 0.5
+title: "Bulk read from {{fields.db.database}} on {{host}} by {{fields.db.user}}"
+summary: "{{message}} Rows: {{fields.db.rows}}. Client: {{fields.db.client}} ({{fields.db.application}})."
+potential_impact: >-
+  Theft of customer or business data.
+recommended_response: >-
+  Confirm whether a scheduled backup or report explains the read. If not,
+  disable the account, block the client and determine where the data went.
+false_positives:
+  - Scheduled backups and reporting / BI exports (configure their application names in the collector's dump_applications).
+group_by: [fields.db.user, fields.db.database]
+detect:
+  match:
+    category: database
+    action: db_bulk_read
+tests:
+  - name: outfile export
+    expect: 1
+    events:
+      - {category: database, action: db_bulk_read, message: "mysql: SELECT INTO OUTFILE by web on shop", fields: {db.user: web, db.database: shop, db.rows: 250000}}
+  - name: regular queries
+    expect: 0
+    events:
+      - {category: database, action: db_query, fields: {db.user: web, db.rows: 10}}

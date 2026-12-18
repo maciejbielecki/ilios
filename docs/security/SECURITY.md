@@ -1,0 +1,936 @@
+# ILIOS security architecture (as built)
+
+This document describes the security mechanisms that exist in the code today,
+where they are implemented, and how they were verified. It does not describe
+plans. Where a mechanism is implemented but was not exercised, it says so.
+
+The threat model, including the residual risks that remain with these
+mechanisms in place, is in [THREAT_MODEL.md](THREAT_MODEL.md). The design
+contract is [ARCHITECTURE.md](../architecture/ARCHITECTURE.md); the
+per-team evidence is in [docs/status](../status/).
+
+Status words used below:
+
+* **verified**: exercised by an automated test or a recorded manual run (the
+  status file is cited).
+* **implemented, not verified**: the code exists, but no test or run exercised it.
+
+## Contents
+
+1. [TLS and the HTTPS/gRPC listeners](#1-tls-and-the-httpsgrpc-listeners)
+2. [Agent identity](#2-agent-identity)
+3. [Users, sessions, tokens, MFA and RBAC](#3-users-sessions-tokens-mfa-and-rbac)
+4. [Secrets at rest](#4-secrets-at-rest)
+5. [Signed agent updates](#5-signed-agent-updates)
+6. [Plugins](#6-plugins)
+7. [Audit log](#7-audit-log)
+8. [Agent privilege separation and service hardening](#8-agent-privilege-separation-and-service-hardening)
+9. [Agent privacy stage](#9-agent-privacy-stage)
+10. [Input validation](#10-input-validation)
+11. [Notifications](#11-notifications)
+12. [AI safety](#12-ai-safety)
+13. [Remediation](#13-remediation)
+14. [No telemetry to the developers](#14-no-telemetry-to-the-developers)
+15. [Hardening checklist](#15-hardening-checklist)
+16. [Reporting a vulnerability](#16-reporting-a-vulnerability)
+
+---
+
+## 1. TLS and the HTTPS/gRPC listeners
+
+### TLS library policy
+
+* All TLS uses **rustls with the `ring` crypto provider**. No OpenSSL,
+  `aws-lc-rs` or `native-tls` is in the dependency tree. Every TLS config in
+  `crates/ilios-pki/src/tls.rs` is built with `builder_with_provider(provider())`,
+  so no process-wide default is needed for ILIOS' own listeners and clients.
+  Libraries that build their own config (tonic, reqwest, sqlx) get ring through
+  `ilios_pki::tls::install_default_provider()`.
+* On Linux, `cargo tree` shows `openssl-probe`. It is a pure-Rust helper that
+  locates CA bundle paths. It links no OpenSSL. It is pulled in through
+  `reqwest → rustls-platform-verifier → rustls-native-certs`.
+* Workspace features (root `Cargo.toml`): `tonic` with `tls-ring`, `reqwest`
+  with `rustls-no-provider`, `sqlx` with `tls-rustls-ring-webpki`.
+* Protocol versions: TLS 1.3 and TLS 1.2 (`VERSIONS` in `tls.rs`); rustls
+  negotiates 1.3 when the peer supports it.
+* rustls 0.23.48 deprecated the ring provider constructor because ring has no
+  post-quantum key exchange. The project keeps ring and accepts the
+  deprecation in one place (`tls::provider()`).
+* Verified: `cargo tree … -e normal` for `ilios-pki`, `ilios-server`,
+  `ilios-agent`, `ilios-ai`, `ilios-notify`, `ilios-collectors` lists none of
+  the forbidden crates (status files `pki.md`, `server-foundation.md`,
+  `agent-core.md`, `ai.md`, `notify.md`, `collectors.md`).
+
+### HTTPS modes (`http.tls`)
+
+Defined in `crates/ilios-server/src/config.rs` (`HttpTls`):
+
+| Value | Behaviour | Status |
+|---|---|---|
+| `internal` (default) | Server certificate issued by the ILIOS internal CA for `server.hostnames`. Browsers must trust the CA (`GET /api/v1/pki/ca` returns its PEM and SHA-256 fingerprint; the fingerprint is also in the start-up log). | verified |
+| `files` | PEM `http.cert_file` / `http.key_file` (the chain file may contain intermediates). Validation refuses missing files. The key file is read as-is; it is not encrypted by ILIOS. | implemented, not verified |
+| `off` | Plain HTTP. Intended only behind a TLS-terminating reverse proxy or for development. | verified |
+
+The gRPC listener (`grpc.bind`, default `0.0.0.0:8444`) always uses TLS with
+the internal CA's server certificate. `server.public_grpc_url` must start with
+`https://` (validated).
+
+### Internal agent CA
+
+`crates/ilios-pki/src/ca.rs`, loaded or created by
+`crates/ilios-server/src/pki/mod.rs`:
+
+* ECDSA P-256, `basicConstraints CA:TRUE, pathlen:0` (critical), key usage
+  `keyCertSign` + `cRLSign`, random 128-bit serial, validity 20 years
+  (`CA_VALIDITY_DAYS = 7300`), `notBefore` back-dated 5 minutes for clock skew.
+* The private key is stored in `pki_authorities.private_enc`, sealed with the
+  master key (see [section 4](#4-secrets-at-rest)). Bootstrap is serialized
+  with a PostgreSQL advisory lock, so two server processes on one database
+  cannot create two CAs.
+* Verified: `ca::tests::ca_generate_properties` (pki.md).
+
+### Server certificate
+
+* Issued by the internal CA for every entry of `server.hostnames` (DNS or IP
+  SANs; first name is also the CN; EKU `serverAuth`), valid 365 days
+  (`SERVER_CERT_DAYS`). DNS names must be ASCII (use punycode).
+* Stored in `<data_dir>/tls/`: `server.crt` (leaf + CA), `server.key.enc`
+  (sealed with the master key, AAD bound to the certificate fingerprint),
+  `server.json` (metadata). All written owner-only.
+* Re-issued at start and by the daily housekeeping task (`db/mod.rs`) when the
+  hostname set changes or less than 30 days remain (`SERVER_CERT_RENEW_DAYS`).
+  New connections get the new certificate; open connections keep the old one.
+* Verified: unit tests `pki::tests::*`; manual run (server-foundation.md).
+
+### HTTP security controls
+
+Implemented in `crates/ilios-server/src/http/mod.rs`; verified by
+`https_internal_tls_and_security_headers` (server-foundation.md).
+
+| Control | Value |
+|---|---|
+| `Strict-Transport-Security` | `max-age=31536000; includeSubDomains`, sent only when the server itself terminates TLS (`internal` or `files`) |
+| `Content-Security-Policy` | `default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'` |
+| Other headers | `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`, `Referrer-Policy: no-referrer`, `Cross-Origin-Opener-Policy: same-origin`, `Cross-Origin-Resource-Policy: same-origin`, `Permissions-Policy: camera=(), microphone=(), geolocation=(), payment=()` |
+| API caching | `Cache-Control: no-store` on `/api/v1` responses |
+| CORS | None. There is deliberately no CORS layer; no `Access-Control-Allow-Origin` is ever sent. The UI is same-origin. |
+| Body limit | `http.max_body_bytes` (default 2 MiB) → 413. Agent-update uploads: `http.max_upload_bytes` (default 512 MiB). Plugin uploads: 32 MiB. |
+| Request timeout | `http.request_timeout_secs` (default 30 s) → 408. Uploads and the WebSocket are excluded. |
+| TLS handshakes | At most 256 concurrent handshakes, 10 s handshake timeout (`grpc/mod.rs` `MAX_HANDSHAKES`, `HANDSHAKE_TIMEOUT`), for both listeners. |
+| Unknown `/api/*` routes | Bare 404 with an empty body. |
+
+### Client IP and trusted proxies
+
+`crates/ilios-server/src/auth/clientip.rs`. The TCP peer address is the client
+address unless the peer is inside `http.trusted_proxies` (IPs or CIDRs). Only
+then is `X-Forwarded-For` walked from the right, skipping trusted hops. An
+unparsable entry makes the peer address win. With the default empty list,
+`X-Forwarded-For` is ignored. The resolved IP feeds rate limiting and the audit
+log. Verified by unit tests in `clientip`.
+
+---
+
+## 2. Agent identity
+
+### Enrollment
+
+Server side: `crates/ilios-server/src/grpc/enroll.rs`; token API:
+`crates/ilios-server/src/api/enrollment.rs`; agent side:
+`crates/ilios-agent/src/enroll.rs`.
+
+* A user with `agents:enroll` creates a token for a system. The token is 32
+  random bytes (`random_token(32)`); **only its SHA-256 is stored**
+  (`enrollment_tokens.token_hash`). `max_uses` defaults to 1 (1–10 000);
+  expiry defaults to the setting `enrollment.default_expiry_hours` (24 h,
+  range 1–8760). Tokens can be revoked.
+* The API returns an enrollment bundle
+  `ILIOS1.<base64url(JSON {"u": grpc url, "f": CA SHA-256, "t": token})>`.
+  The bundle's `Debug` output redacts the token (`crates/ilios-pki/src/bundle.rs`).
+* The agent reads the bundle from a file (`enroll --bundle-file`) or standard
+  input (`--bundle-stdin`), so it need not appear in process listings or shell
+  history; the server-generated commands pipe it into `--bundle-stdin`.
+  `--bundle <value>` still exists, and the install scripts still use it
+  internally after reading the file.
+* `Enroll` is rate limited per client IP in the strict class. The token is
+  consumed with one atomic statement
+  (`UPDATE … SET uses = uses + 1 WHERE token_hash = $1 AND revoked_at IS NULL AND expires_at > now() AND uses < max_uses`).
+  If the CSR is then rejected, the transaction is rolled back and the use is
+  not consumed. Every attempt, successful or not, is audited (`agent.enroll`).
+* The response carries the client certificate, the CA PEM and the Ed25519
+  **update public key**, which the agent pins in `identity.json`.
+* Verified: `full_agent_path` (single use), `enrollment_pinning_and_errors`
+  (server-foundation.md, agent-core.md).
+
+### CA pinning during enrollment
+
+`crates/ilios-pki/src/tls.rs`, `PinnedCaVerifier`. The agent accepts the
+server only if:
+
+1. the presented chain contains a certificate whose SHA-256 equals the pinned
+   fingerprint (compared in constant time),
+2. that certificate is a CA (`basicConstraints CA:TRUE`), and
+3. the leaf verifies against that CA **alone** as trust anchor, with normal
+   WebPKI rules (signature, validity, EKU `serverAuth`, server name).
+
+Rejected (verified over real TLS in `pki.md`): wrong pin; the leaf pinned
+instead of the CA; the pinned CA presented as the end-entity; the pinned CA
+merely appended to a chain issued by a different CA; a chain without the CA;
+an expired leaf; a wrong server name; a clientAuth-only certificate. On a
+failed pin nothing is stored on the agent (agent-core.md).
+
+Alternatives: `--ca-file ca.pem` trusts the given CA file instead of a pin.
+
+### CSR handling and the client certificate
+
+`CertificateAuthority::issue_agent_cert` (`crates/ilios-pki/src/ca.rs`):
+
+* The CSR must be `ecdsa-with-SHA256` from a P-256 key; its signature is
+  verified (proof of possession). Other key types are refused.
+* **Only the public key is used.** The requested subject, SANs and extensions
+  are ignored. Verified by
+  `agent_cert_from_csr_ignores_requested_subject_and_extensions` (the CSR asks
+  for `CA:TRUE`, `serverAuth`, a DNS SAN and another CN; none appears).
+* The certificate has `CN=<agent uuid>`, `O=ILIOS Agent`, SAN URI
+  `urn:ilios:agent:<uuid>`, EKU `clientAuth`, a random serial, `notBefore`
+  back-dated 5 minutes.
+* **Lifetime:** the runtime setting `agents.certificate_days`, default **90
+  days**, clamped to 1–825 (`settings.rs`, `grpc/enroll.rs`).
+* Serial, fingerprint and validity are recorded in `agent_certificates`.
+
+### AgentLink (mutual TLS)
+
+* The gRPC server uses `tls::server_config(chain, key, agent CA, client_auth_optional = true)`.
+  A client without a certificate may connect (needed for `Enroll` on the same
+  port); a client that presents one must chain to the agent CA, otherwise the
+  handshake fails.
+* Every `AgentLink` call goes through `identify()` (`crates/ilios-server/src/grpc/link.rs`).
+  The agent id comes **only** from the verified peer certificate. The serial
+  is looked up in `agent_certificates`; the row must belong to the same agent
+  and have the same fingerprint (constant-time compare).
+
+| Condition | gRPC status |
+|---|---|
+| No client certificate, unreadable certificate, no agent id, unknown serial | `UNAUTHENTICATED` |
+| Certificate/registered identity mismatch | `PERMISSION_DENIED` |
+| Certificate revoked (`revoked_at` set) | `PERMISSION_DENIED` |
+| Agent status not `active` (disabled, revoked) | `PERMISSION_DENIED` (`agent is <status>`) |
+| Certificate from another CA | TLS handshake refused |
+
+* Verified identities are cached per serial for 30 s (`IDENTITY_TTL`); the
+  cache is invalidated when an agent is revoked, disabled, moved or deleted.
+* **Revocation** is a database lookup by serial. There is **no CRL and no
+  OCSP**. Revoking an agent sets `revoked_at` on all its certificates.
+* The OS, host name, `agent_id` and `system_id` of ingested events are taken
+  from the verified agent record, never from the wire (see [section 10](#10-input-validation)).
+* Verified: `full_agent_path` (server-foundation.md); real run where an
+  approved `disable_agent` remediation made the running agent fail with
+  `PermissionDenied: agent is disabled` (server-pipeline.md).
+
+### Certificate rotation
+
+* The heartbeat response sets `renew_certificate` when less than a third of
+  the lifetime remains (`should_renew` in `grpc/link.rs`). The agent also
+  renews on its own by the same rule (`identity::renewal_due`).
+* `RenewCertificate` issues a new certificate from a new CSR (same rules as
+  enrollment), records it and audits `agent.certificate_renew`. The agent
+  swaps the identity files atomically and reconnects.
+* The previous certificate is **not** revoked on renewal; it stays valid until
+  it expires.
+* Verified: renewal on the server flag (agent-core.md lifecycle test). The
+  1/3-lifetime trigger is unit-tested only.
+
+### Key files on the agent
+
+`crates/ilios-pki/src/secure_fs.rs`, used by `crates/ilios-agent/src/identity.rs`
+and by the server for `master.key` and `tls/`:
+
+* Unix: files created `0600` at creation time, directories `0700`, atomic
+  write via temp file + rename. Verified in WSL Ubuntu.
+* Windows: protected DACL (`D:P`) granting full control only to the current
+  user, `SYSTEM` and `Administrators`; directories inherit owner-only.
+  Verified with `icacls` / SDDL in a non-elevated session. There is a short
+  window in which the freshly created, still empty temp file has the inherited
+  ACL.
+* `ilios-agent service install` on Windows restricts the state directory to
+  `SYSTEM`, `Administrators` and the agent account (implemented, not verified;
+  needs Administrator). On Linux it creates `/var/lib/ilios-agent` mode 0700
+  owned by the `ilios-agent` user (verified in WSL, agent-core.md).
+
+State directory contents: `agent.key`, `agent.crt`, `ca.crt`, `identity.json`
+(includes the pinned update key), `buffer.db`, `config.json`, `privacy.salt`,
+`status.json`, `modules/`, `updates/`.
+
+---
+
+## 3. Users, sessions, tokens, MFA and RBAC
+
+### Passwords
+
+`crates/ilios-server/src/auth/password.rs`:
+
+* **Argon2id**, version 0x13, `m = 19 MiB (19456 KiB), t = 2, p = 1`, 16-byte
+  random salt, PHC string at rest.
+* Policy: at least 10 characters, at most 1024 bytes, must not contain the
+  username (case-insensitive), must not be one repeated character.
+* Unknown usernames are verified against a dummy hash so they take as long as
+  real ones, and get the same `401 invalid_credentials`.
+* Lockout: after `security.login_max_failures` (default 5) failed checks the
+  account is locked for `security.login_lockout_minutes` (default 15).
+  A locked account gets **`423 account_locked`** with `Retry-After`. Failed
+  second-factor checks count too.
+* The first administrator is created by `POST /api/v1/setup` (only while no
+  user exists, serialized by an advisory lock; a second call returns 409) or by
+  `ilios-server admin create-user` (password from stdin).
+* Verified: `setup_login_csrf_and_lockout` (server-foundation.md).
+
+### Sessions
+
+`crates/ilios-server/src/auth/session.rs`:
+
+* Opaque 32-byte random token in the `ilios_session` cookie; **only its
+  SHA-256 is stored**.
+* Cookie flags: `HttpOnly; SameSite=Strict; Path=/`, plus `Secure` when the
+  server itself terminates TLS (`http.tls` = `internal` or `files`). With
+  `http.tls = "off"` the cookie has no `Secure` flag, even behind an HTTPS proxy.
+* Idle expiry `security.session_idle_minutes` (default 30, sliding) and
+  absolute expiry `security.session_absolute_hours` (default 12). A session
+  that still waits for MFA lives 5 minutes.
+* Server-side revocation: logout, `DELETE /auth/sessions/{id}`; a password
+  change or admin reset revokes the user's other sessions. Disabled users'
+  sessions stop working immediately.
+* Verified: `session_expiry_revocation_and_password_change`; manual run showed
+  `HttpOnly; SameSite=Strict; Secure` (server-foundation.md).
+
+### CSRF
+
+Cookie-authenticated requests other than `GET`/`HEAD`/`OPTIONS` must carry
+`X-CSRF-Token` equal to the session's CSRF token (constant-time compare,
+`auth/mod.rs`), otherwise `403 csrf_failed`. The token is returned by login,
+MFA verify and `/auth/me`. Bearer-token requests do not need it. Verified:
+`setup_login_csrf_and_lockout`.
+
+### API tokens
+
+`crates/ilios-server/src/auth/tokens.rs`:
+
+* Format `ilios_pat_<random>`; **only the SHA-256 is stored**, plus an
+  8-character display prefix.
+* Effective permissions = role permissions ∩ scopes (no scopes = the role's
+  permissions). Optional expiry; revocable; disabled owners' tokens stop
+  working.
+* Account-security operations require an interactive session: bearer callers
+  get **`403 session_required`** on `/auth/password`, `/auth/mfa/*` and
+  `POST /auth/tokens`.
+* Verified: `api_tokens_scopes_and_revocation`.
+
+### MFA
+
+`crates/ilios-server/src/auth/mfa.rs`, `crates/ilios-server/src/api/auth.rs`:
+
+* TOTP (RFC 6238, HMAC-SHA1, 6 digits, 30 s step, ±1 step drift), 160-bit
+  secrets. The secret is sealed with the master key (`users.mfa_secret_enc`,
+  `users.mfa_pending_secret_enc` during enrolment).
+* 10 one-time recovery codes; only their SHA-256 is stored and a used code is
+  removed atomically.
+* Replay protection: a TOTP time step cannot be used twice for a user. The
+  last accepted step is kept **in process memory** (not shared between server
+  processes, lost on restart).
+* `require_mfa_for_admins`: the runtime setting
+  `security.require_mfa_for_admins` (its default comes from
+  `[security] require_mfa_for_admins`). When on, an admin without MFA gets a
+  restricted session (`403 mfa_enrollment_required` except `/auth/me`,
+  `/auth/logout`, `/auth/mfa/setup|enable`).
+* The UI shows the TOTP secret and the `otpauth://` URI as text; no QR service
+  is contacted (frontend.md).
+* Verified: `mfa_enrollment_login_and_recovery`,
+  `require_mfa_for_admins_restricts_session`.
+
+### RBAC
+
+* Roles and permissions are defined in `crates/ilios-core/src/rbac.rs`:
+  `admin`, `operator`, `analyst`, `viewer`; 28 permissions such as
+  `incidents:write`, `remediation:approve`, `pki:manage`.
+* Only `admin` holds `users:manage`, `settings:read|write`, `audit:read`,
+  `pki:manage` and `remediation:approve`.
+* `operator` holds, among others, `agents:write` (includes uploading agent
+  updates, see [section 5](#5-signed-agent-updates)), `modules:write`
+  (installing/enabling plugins), `ai:write` (LLM providers and the AI policy,
+  including local-only mode) and `integrations:write`.
+* Every protected route declares its permission through the
+  `Authorized<perm::X>` extractor or `ctx.require(...)`. Verified:
+  `permission_matrix_per_role` (4 roles × 20 routes) and
+  `rbac_on_ai_notify_routes`.
+
+### WebSocket
+
+`crates/ilios-server/src/realtime.rs`. `GET /api/v1/ws` accepts either a
+**single-use ticket** (`POST /auth/ws-ticket`, valid 30 s, only its hash kept,
+in memory) or the session cookie **with a same-origin `Origin` header**
+(cross-site WebSocket hijacking check). Frames are filtered by the
+`required_permission()` of each domain event. The socket is closed with code
+4401 when the credential becomes invalid. Verified:
+`websocket_ticket_cookie_and_permission_filter`.
+
+### Rate limiting
+
+`crates/ilios-server/src/auth/ratelimit.rs`: per-client-IP token buckets, in
+memory.
+
+* General class: every `/api/v1` request, `security.rate_limit_per_minute`
+  (default 600).
+* Strict class: `security.auth_rate_limit_per_minute` (default 20) for login,
+  setup, MFA verify, password change, MFA disable and gRPC `Enroll`.
+* Rejections are `429` with `Retry-After`; gRPC `Enroll` returns
+  `RESOURCE_EXHAUSTED`. Verified: `rate_limits`.
+
+---
+
+## 4. Secrets at rest
+
+### Master key
+
+`crates/ilios-server/src/crypto.rs`:
+
+* 32 bytes, from `ILIOS_MASTER_KEY` (base64, standard or URL-safe) if set,
+  otherwise `<data_dir>/master.key`. If the file does not exist it is generated
+  and written owner-only (`secure_fs`). The key is zeroized on drop and never
+  printed (`Debug` shows `<redacted>`).
+* The file's permissions are not re-checked when an existing file is loaded.
+* Default `data_dir`: Linux `/var/lib/ilios`, Windows
+  `%ProgramData%\ILIOS\server\data`.
+* The systemd unit `deploy/systemd/ilios-server.service` reads an optional
+  `EnvironmentFile=-/etc/ilios/server.env` (comment: `root:ilios 0640`) where
+  `ILIOS_MASTER_KEY` can be kept.
+
+### SecretBox
+
+* XChaCha20-Poly1305 with a sub-key derived from the master key
+  (SHA-256 based, purpose `secret-box`).
+* Format `0x01 || nonce(24) || ciphertext || tag(16)`; the first byte is a
+  format version.
+* Associated data `ilios:secretbox:v1:<table>.<column>:<row_id>`: a ciphertext
+  copied to another row or column does not decrypt.
+* Verified: unit tests (round trip, wrong AAD, tamper, version).
+
+### What is encrypted (verified in code by the `seal_str` call sites)
+
+| Secret | Location | AAD (table.column) |
+|---|---|---|
+| Agent CA private key, update-signing private key | `pki_authorities.private_enc` | `pki_authorities.private_enc` |
+| Server TLS private key (`http.tls = internal`, gRPC) | `<data_dir>/tls/server.key.enc` | `file.tls/server.key`, row id = certificate fingerprint |
+| TOTP secrets | `users.mfa_secret_enc`, `users.mfa_pending_secret_enc` | same |
+| LLM provider API keys and extra headers | `llm_providers.api_key_enc`, `llm_providers.extra_headers_enc` | same |
+| Notification channel configuration (full, including secrets) | `notification_channels.config_enc` | same |
+
+Not encrypted with the master key (stored as hashes): passwords (Argon2id),
+session tokens, API tokens, enrollment tokens, recovery codes (SHA-256).
+Not encrypted at all: telemetry events, incidents, AI analyses, audit log,
+and the masked public copy of notification channel configs. The `http.tls =
+files` key file is read from disk as provided.
+
+### Write-only secrets in the API
+
+* LLM providers: responses carry `has_api_key`, `has_extra_headers`,
+  `extra_header_names`, never the values. Omitting `api_key` keeps it,
+  `api_key: ""` clears it.
+* Notification channels: secret fields come back as `"********"`. On `PATCH`,
+  `"********"` keeps the stored value and `null` removes it
+  (`ilios_notify::{mask_secrets, merge_secrets}`).
+* Verified: `provider_crud_secrets_test_and_models`,
+  `channel_crud_masks_and_preserves_secrets`; in the manual run the webhook
+  secret did not appear in the server log, API responses or audit log
+  (server-ai-notify.md).
+
+### Secrets in logs and errors
+
+* `ilios-ai`: `api_key` is a `SecretString` (zeroized, `***` in Debug, not
+  serializable); transport errors drop the URL; header values are marked
+  sensitive. Test `auth_error_never_contains_key` uses a provider that echoes
+  the key (ai.md).
+* `ilios-notify`: every error, receipt and log line passes through redaction
+  (raw, form-encoded and percent-encoded forms, Telegram token, Slack webhook
+  path, Discord webhook token). Test `no_provider_error_contains_its_secret`
+  covers every HTTP provider (notify.md).
+* Server internal errors are logged with a random error id; the client gets
+  only the id.
+
+### Losing the master key
+
+Without the master key the server cannot decrypt the agent CA key, the
+update-signing key, the server TLS key, TOTP secrets, LLM keys or channel
+configurations. Start-up fails with
+`agent CA private key (is the master key the one this database was created with?)`.
+In practice that means: every agent must be re-enrolled against a new CA,
+every agent must be re-enrolled to pin a new update key, MFA must be re-enrolled
+by every user, and all provider and channel credentials must be entered again.
+**Back up the master key separately from the database backup.**
+
+---
+
+## 5. Signed agent updates
+
+Server: `crates/ilios-server/src/api/agent_updates.rs`, `pki/mod.rs`,
+`grpc/link.rs`. Agent: `crates/ilios-agent/src/update.rs`, `helper.rs`.
+Signature primitives: `crates/ilios-pki/src/signing.rs`.
+
+* The server generates an **Ed25519 update-signing key** on first start and
+  stores it sealed in `pki_authorities`. Its public key is returned at
+  enrollment and pinned by the agent in `identity.json`.
+* `POST /api/v1/agent-updates` (permission **`agents:write`**) stores the
+  upload in `<data_dir>/updates`, computes SHA-256 and signs
+  `"ILIOS-UPDATE-V1" || 0x00 || sha256` with the update key. The context tag
+  prevents a plugin signature (`ILIOS-PLUGIN-V1`) from being accepted as an
+  update signature and vice versa. A new update is enabled immediately.
+* Agents learn about updates from the heartbeat (`update_available`) and
+  `CheckUpdate`; the OS is taken from the agent record, not from the request.
+  `DownloadUpdate` is resumable.
+* Before anything is applied, the agent checks the SHA-256 and verifies the
+  Ed25519 signature against the **pinned** key. A failing artifact is deleted,
+  not re-downloaded, and an `update_rejected` event is emitted. Verified:
+  lifecycle test with a tampered artifact and a wrong-key signature
+  (agent-core.md).
+* Agent policy (`agent.toml` `[update]`): `enabled = true` by default.
+  `package = "binary"` updates replace the executable atomically and exit with
+  code 75 so the service manager restarts the agent. `deb`/`rpm`/`msi` updates
+  are installed only with `allow_package_updates = true` (default `false`),
+  through the privileged helper, which re-verifies hash and signature itself.
+  Without the flag health reports that a manual installation is required.
+* Status: binary apply verified against a temporary target only; live service
+  restart and package installs are implemented, not verified.
+
+---
+
+## 6. Plugins
+
+Library: `crates/ilios-plugin`; server integration:
+`crates/ilios-server/src/plugins/`, `crates/ilios-server/src/api/modules.rs`.
+Plugin authors: see [PLUGIN_DEVELOPMENT.md](../modules/PLUGIN_DEVELOPMENT.md)
+and [MODULE_CONTRACT.md](../modules/MODULE_CONTRACT.md).
+
+* **Signatures:** Ed25519 (`ed25519-dalek`, `verify_strict`) over
+  `"ILIOS-PLUGIN-V1" || 0x00 || sha256(manifest.json) || sha256(wasm)`,
+  checked against `trusted_signers`. Adding or revoking a signer requires
+  `pki:manage`. Revoking a signer disables its plugins.
+* **Install** (`POST /modules/install`, `modules:write`, max 32 MiB): the
+  package is always stored **disabled**. Enabling requires a verified signature
+  (`409 signature_not_verified` otherwise) and resolvable dependencies. The
+  server loads plugins with `SignaturePolicy::RequireVerified`; unsigned,
+  untrusted, revoked or invalid packages are never instantiated. The
+  `--danger-allow-unsigned` switch exists only in the `ilios-plugin` CLI.
+* **`.ilpkg` parsing** (`package.rs`): parsed in memory with limits (32 MiB
+  package, 4 entries, 40 MiB uncompressed, 16 MiB wasm, 256 KiB README).
+  Path traversal, absolute and backslash names, symlinks, hard links,
+  directories, PAX entries, duplicates and unknown entries are rejected.
+  Zip-bomb style inputs and 400 random garbage inputs are tested.
+* **Sandbox** (`host.rs`, wasmi 2.0 interpreter): no WASI and no ambient
+  authority (no filesystem, network, clock or environment). The only import
+  allowed is `ilios.log`; imported memories, tables and globals are refused.
+  Limits per plugin (`Limits::default()`, used by the server): fuel 100 million
+  per call, linear memory 64 MiB, input 1 MiB, output 256 KiB, 10 000 table
+  elements, call depth 1 000, 16 log messages of at most 1 KiB per call. A trap
+  is isolated and the instance is re-created. After 5 consecutive failures the
+  plugin is auto-disabled (`module.auto_disable` audited; implemented, not
+  verified in the server).
+* Only `detection` plugins run in the server; `enrichment` plugins are refused.
+* The `README.md` inside a package is **not** covered by the signature. It is
+  never executed; display it as untrusted text.
+* Verified: `tests/sandbox.rs` (14 tests), signature matrix, e2e
+  (plugin.md); server install/verify/enable/detect/revoke and
+  `unsigned_plugin_is_never_enabled` (server-ai-notify.md).
+
+---
+
+## 7. Audit log
+
+`crates/ilios-server/src/audit.rs`:
+
+* `hash = sha256(prev_hash || canonical_json(row))`, where the canonical JSON
+  covers `ts, actor_type, actor_id, actor_name, action, target_type,
+  target_id, outcome, ip, details` with sorted keys.
+* Appends are serialized by a transaction-scoped PostgreSQL advisory lock, so
+  the chain cannot fork, even with several server processes. Most handlers
+  append inside the same transaction as the change.
+* State-changing calls that a handler did not audit itself (validation
+  failures, permission denials) are recorded by middleware as
+  `http.<method> <route>` with `details.status` (`http/mod.rs`).
+* `GET /api/v1/audit/verify` (`audit:read`) walks the chain and recomputes
+  every hash. Editing or deleting a row in the middle is detected (verified:
+  `audit_chain_verifies_and_detects_tampering`).
+* **Not detected:** deleting the newest entries (tail truncation). The hash is
+  an unkeyed SHA-256, so anyone with write access to the database can also
+  recompute a consistent chain. Detection of either requires an external copy
+  (see the hardening checklist).
+
+---
+
+## 8. Agent privilege separation and service hardening
+
+### Two processes
+
+`crates/ilios-agent/src/helper.rs`, `helper_link.rs`, `ipc/`. In
+`privilege_mode = "separated"` (the default in `agent.toml` is `single`; the
+shipped service definitions start the main process with
+`--privilege-mode separated`):
+
+* **Main process**: unprivileged (`ilios-agent` user on Linux,
+  `NT SERVICE\ilios-agent` on Windows). Owns identity, buffer and the network
+  connection.
+* **Helper**: root / LocalSystem. Runs only the collectors that need elevation
+  and streams their events to main. It opens no network connection and holds
+  no identity material. On Linux the unit enforces `PrivateNetwork=yes` and
+  `IPAddressDeny=any`; on Windows there is no OS-level network restriction for
+  the helper service.
+* Which modules run in the helper is derived from the free-text `permissions`
+  of the module manifests (word matching on `root`, `Administrator`, `CAP_*`,
+  …); operators can add modules with `helper_modules`.
+
+### IPC
+
+`crates/ilios-agent/src/ipc/transport.rs`:
+
+* Linux: Unix socket (default `/run/ilios-agent/helper.sock`), mode 0600,
+  owned by the agent account. Every accepted peer's uid (`SO_PEERCRED`) must
+  be root, the helper's own uid or the agent account. Main checks that the
+  helper is root or itself.
+* Windows: named pipe (default `\\.\pipe\ilios-agent-helper`) created with
+  `first_pipe_instance`, remote clients rejected, a protected DACL that grants
+  access only to `SYSTEM`, the helper's own account and the agent account, and
+  a check of the connecting client's token SID against the same set. Main
+  checks that the server is `SYSTEM` or itself when it can query the token;
+  otherwise it logs `sid=unverifiable`.
+* Framing: length-delimited JSON, frames above 16 MiB refused, cancel-safe
+  reader.
+* Commands main can send: `Hello`, `Configure`, `Probe`, `InstallPackage`
+  (the helper re-verifies SHA-256 and signature), `Stop`.
+
+### What was verified
+
+* Linux: a real run with the helper as root and main as a temporary
+  unprivileged user. `nobody` was refused by the socket mode, and with the
+  socket deliberately set to 0666 it was refused by the `SO_PEERCRED` check.
+  Killing the helper leaves main running (agent-core.md).
+* Windows: two console processes **as the same user** only. The
+  LocalSystem helper with `NT SERVICE\ilios-agent` main is **not verified**
+  (needs Administrator).
+
+### systemd units
+
+* `crates/ilios-agent/dist/ilios-agent.service` (main): `User=ilios-agent`,
+  `NoNewPrivileges`, `ProtectSystem=strict` with `ReadWritePaths=/var/lib/ilios-agent`,
+  `ProtectHome`, `PrivateTmp`, `PrivateDevices`, kernel/cgroup/clock protection,
+  `ProtectProc=invisible`, `MemoryDenyWriteExecute`, `SystemCallFilter=@system-service`
+  minus privileged groups, empty `CapabilityBoundingSet`,
+  `RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6`, `UMask=0077`,
+  `WatchdogSec=90`.
+* `crates/ilios-agent/dist/ilios-agent-helper.service`: `User=root`,
+  `PrivateNetwork=yes`, `IPAddressDeny=any`,
+  `RestrictAddressFamilies=AF_UNIX AF_NETLINK`, `ProtectHome=read-only`,
+  `PrivateTmp`. No `ProtectSystem`, because it must read system telemetry and
+  install verified packages.
+* `systemd-analyze security` in WSL: main **1.4 OK**, helper **7.0 MEDIUM**
+  (agent-core.md).
+* `deploy/systemd/ilios-server.service`: `User=ilios`, `Type=notify`,
+  `StateDirectory=ilios` mode 0700, `UMask=0077`, `NoNewPrivileges`,
+  `ProtectSystem=strict`, `PrivateUsers`, `MemoryDenyWriteExecute`,
+  `SystemCallFilter=@system-service` minus privileged groups, empty capability
+  set, `RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6`. Running the server
+  under systemd was **not verified** (server-foundation.md).
+
+---
+
+## 9. Agent privacy stage
+
+`crates/ilios-agent/src/privacy.rs`, policy type `ilios_core::PrivacyPolicy`
+(`crates/ilios-core/src/agent.rs`). Applied to every event between the
+collectors and the on-disk buffer, whether or not the collector honoured the
+policy:
+
+* `collect_cmdline` (default true): when false, `process.cmdline`,
+  `process.parent_cmdline` and `auth.command` are removed.
+* `collect_raw` (default **false**): when false, `raw` is removed.
+* `redact_patterns`: case-insensitive regexes; matches become `[REDACTED]` in
+  the message, command lines, raw record and every string inside `fields`.
+  Defaults cover `password|secret|token|api_key|…` assignments, URL
+  credentials and bearer tokens.
+* `max_field_len` (default 8192) truncates those strings.
+* `collect_usernames` (default true): when false, user fields become
+  `anon:<16 hex>`, a SHA-256 over a random per-agent salt (`privacy.salt`,
+  0600) and the lower-cased name. Stable on one agent, not joinable across
+  agents.
+* `agent.secrets` reports the secret type, line and a salted fingerprint, never
+  the secret (the test asserts this). The database collector always redacts
+  password clauses and masks literals by default. `linux.security_config`
+  never stores or emits shadow password hashes (unit-tested).
+* Verified: unit tests `privacy::*` and the lifecycle test (agent-core.md).
+
+---
+
+## 10. Input validation
+
+* **Ingestion** (`crates/ilios-server/src/ingest/mod.rs`, `grpc/link.rs`):
+  batches above `ingest.max_batch_events` (default 5000) → `INVALID_ARGUMENT`;
+  events above `ingest.max_event_bytes` (default 256 KiB), invalid JSON,
+  envelope/event id mismatch, nil ids, invalid module/action ids, non-finite
+  metrics are rejected per event. Timestamps more than
+  `ingest.max_future_skew_secs` (default 300) in the future are clamped to the
+  server time and tagged `ilios:ts_clamped` with `fields.ilios_original_ts`.
+  Events older than the retention window are rejected. `agent_id`,
+  `system_id`, `os` and `host` are overwritten from the verified agent record
+  (spoofed ids verified overwritten in `full_agent_path`).
+* **Enrollment input**: token ≤ 256 bytes, CSR ≤ 16 KiB, host info ≤ 256 KiB;
+  stored strings are clipped and stripped of control characters.
+* **Module settings**: validated against the module's JSON Schema with the
+  pure-Rust validator `boon`; external `$ref` is never loaded
+  (server-foundation.md, plugin.md).
+* **Detection rules** (`crates/ilios-detect`): strict YAML parser with limits
+  of 1 MiB input, depth 64, 200 000 nodes; anchors/aliases, tags, multiple
+  documents and duplicate keys rejected; regex size limit 2 MiB, DFA 4 MiB,
+  nesting 64. Fuzzed with random and mutated input (detect.md).
+* **SQL**: sqlx with runtime-checked queries and bound parameters. Dynamic SQL
+  (`sqlf!`) is used only for structure; values are always bound.
+* **Rule dry-run** is bounded by `rules.test_max_range_days` (7),
+  `rules.test_max_events` (50 000) and a 60 s timeout (server-pipeline.md).
+
+---
+
+## 11. Notifications
+
+`crates/ilios-notify`, `crates/ilios-server/src/notify_service/`:
+
+* Secrets are redacted from every error, receipt and log (see section 4).
+* URL rules: `http`/`https` only, no embedded credentials, no fragment.
+* **Redirects are never followed** (a 3xx is a `Rejected` error).
+* **SSRF:** the library has an `AddressPolicy` with
+  `allow_private_addresses` (default `true`, for self-hosted LANs). With
+  `false`, loopback, RFC 1918, link-local (incl. `169.254.169.254`), CGNAT,
+  ULA etc. are refused after DNS resolution. **The server builds every channel
+  with the default policy, so in a running server private destinations are
+  always allowed; there is no server or channel setting to change this.**
+  Residual risk with the policy enabled: DNS rebinding between ILIOS' lookup
+  and the HTTP client's own lookup.
+* **Webhook signing:** HMAC-SHA256 over the body in
+  `X-Ilios-Signature: sha256=<hex>`, plus `X-Ilios-Timestamp`.
+  `ilios_notify::verify_signature()` (constant time) is exported for
+  receivers. Replay protection is the receiver's job (timestamp and the body's
+  `id`/`ts`). The webhook `url` is not a secret field.
+* **SMTP**: own client; STARTTLS is mandatory when configured (no downgrade,
+  data received before the handshake is rejected); AUTH over
+  `security = none` requires `allow_insecure_auth`. With `tls_ca_pem` only that
+  CA is trusted.
+* Throttle and dedup state is in memory and lost on restart.
+* All providers were verified against in-process mocks only (notify.md).
+
+---
+
+## 12. AI safety
+
+`crates/ilios-ai/src/{prompt,output,privacy,router,secret}.rs`,
+`crates/ilios-ai/src/provider/`, `crates/ilios-server/src/ai_service/{mod,policy,worker}.rs`.
+
+* AI is **off by default** (setting `ai.enabled = false`).
+* **Telemetry is untrusted input.** Prompts have a fixed system part. Event
+  data goes into a block delimited by a random 128-bit boundary
+  (`ILIOS-DATA-<hex>`) announced in the system part. Boundary-like strings in
+  the data are neutralized; control, bidi-override and zero-width characters
+  are stripped; a reminder follows the data block.
+* An injection heuristic records `meta.injection.suspected` and marker names.
+  It does not alter the data and does not block the analysis.
+* **Strict output:** a single JSON object with required fields, enums, ranges,
+  MITRE id format and a remediation allow-list. Ambiguous answers are
+  rejected. One repair retry, then `invalid_output`; an invalid result leaves
+  the incident untouched (`invalid_output_leaves_incident_untouched`).
+* **No tools:** `ChatRequest` has no tools / function-calling field; models
+  get no shell, SQL or network access (every provider shape test asserts the
+  absence of `tools`/`tool_choice`/`functions`).
+* **Data policy** per provider class: settings `ai.local.allow_*` and
+  `ai.external.allow_*` for `cmdline`, `usernames`, `ips`, `hostnames`,
+  `file_paths`, `raw`. Defaults: local = everything except raw records,
+  external = nothing (values are pseudonymized as `user_1`, `host_2`,
+  `ip_3 (private)`, `path_4`, … or withheld). Secrets are **always** redacted,
+  even when everything is allowed. The pseudonym map stays on the server.
+* **Local-only mode** (`ai.local_only`): non-local providers are never
+  contacted (the external mock received 0 requests); runs are stored as
+  `blocked_by_policy`. Whether a provider is "local" is the `is_local` flag on
+  the provider record, which a user with `ai:write` sets; it is not derived
+  from the provider's address.
+* **Advisory only:** AI never changes incident status, never closes, approves
+  or executes anything. Confidence moves at most ±0.15 around the
+  deterministic value (`MAX_CONFIDENCE_DELTA`, `worker.rs`). Impact and
+  response text are filled only when empty or still the previous AI text.
+* **Remediation proposals** are accepted only for actions whose policy has
+  `enabled AND allow_ai_proposal`. Approval by a user with
+  `remediation:approve` is always required.
+* **Provider credentials:** never in URLs (Gemini uses the `x-goog-api-key`
+  header), logs or errors; redirects are not followed.
+* Status: all adapters verified **against mocks only**; no real hosted or
+  local LLM was tested (ai.md).
+
+---
+
+## 13. Remediation
+
+`crates/ilios-server/src/pipeline/remediation.rs`, `api/remediation.rs`:
+
+* A fixed, typed catalog of 13 actions. `executor = "server"` actions
+  (`disable_agent`, `revoke_agent`, `create_suppression`,
+  `add_threat_indicator`, `mark_false_positive`) are carried out by the server
+  itself after approval. `executor = "manual"` actions act on a monitored host
+  and become operator tasks with per-OS instructions.
+* **ILIOS has no remote command channel to agents.** No proposal, approval or
+  AI output can execute anything on a monitored host.
+* One policy per action (`remediation_policies`). Seeded with
+  `require_approval = true` and `allow_ai_proposal = true` for every action;
+  server actions start disabled, manual actions enabled. Changing a policy
+  requires `settings:write`. `require_approval: false` is refused with 422:
+  automatic remediation is not supported.
+* Proposals need `remediation:propose`; approve/reject needs
+  `remediation:approve` (admin only). The code does not check that the
+  approver is different from the proposer.
+* Verified: `remediation_policy_approval_execution_and_manual_tasks`, real run
+  (server-pipeline.md); `remediation_proposals_follow_policy`
+  (server-ai-notify.md).
+
+---
+
+## 14. No telemetry to the developers
+
+A search of all non-test Rust sources for hard-coded outbound URLs finds only:
+
+* default base URLs of LLM provider kinds (`crates/ilios-ai/src/config.rs`),
+  used only when an administrator creates such a provider;
+* default API endpoints of notification kinds (Telegram, Slack, ntfy) in
+  `crates/ilios-notify/src/providers/`, used only when an administrator
+  creates such a channel;
+* documentation links and XML/JSON-Schema namespace identifiers, which are
+  never fetched.
+
+The outbound connections ILIOS makes are therefore:
+
+| From | To | When |
+|---|---|---|
+| Server | LLM providers | only if configured and AI is enabled |
+| Server | notification services | only if a channel is configured |
+| Server | PostgreSQL | always (`database.url`) |
+| Agent | its own server (`server_url`) | always, after enrollment |
+| Agent (`agent.healthcheck`) | the HTTP/TCP targets an administrator configured | only if that module is configured |
+
+`telemetry.otlp_endpoint` must stay empty; a non-empty value is rejected at
+start. The built web UI contains no third-party request URLs and loads its
+fonts from the bundle (frontend.md).
+
+---
+
+## 15. Hardening checklist
+
+Each item uses settings that exist in the code.
+
+**Network**
+
+* [ ] Expose only `8443/tcp` (HTTPS) to administrators and `8444/tcp` (gRPC) to
+  monitored hosts; keep PostgreSQL unreachable from other hosts.
+  ```bash
+  sudo ufw allow from 192.0.2.0/24 to any port 8444 proto tcp
+  sudo ufw allow from 192.0.2.10 to any port 8443 proto tcp
+  ```
+  ```powershell
+  New-NetFirewallRule -DisplayName "ILIOS agents" -Direction Inbound -Protocol TCP -LocalPort 8444 -RemoteAddress 192.0.2.0/24 -Action Allow
+  New-NetFirewallRule -DisplayName "ILIOS UI" -Direction Inbound -Protocol TCP -LocalPort 8443 -RemoteAddress 192.0.2.10 -Action Allow
+  ```
+* [ ] Set `server.hostnames` to exactly the names and IPs agents and browsers
+  use.
+* [ ] Keep `http.tls = "internal"` (or `files`). If you must use `off` behind a
+  reverse proxy: bind `http.bind` to `127.0.0.1`, set `http.trusted_proxies`
+  to the proxy address only, and add HSTS and a `Secure` cookie attribute at
+  the proxy, because ILIOS does not set them in that mode.
+* [ ] Leave `http.trusted_proxies` empty unless a proxy really sits in front.
+* [ ] Keep PostgreSQL on the same host or a private network. TLS to
+  PostgreSQL through `sslmode` in `database.url` is compiled in (sqlx with
+  rustls/ring, webpki roots) but was not verified.
+
+**Accounts**
+
+* [ ] Run `POST /api/v1/setup` (or `ilios-server admin create-user`)
+  immediately after the first start; until then anyone who reaches 8443 can
+  create the first administrator.
+* [ ] Turn on `security.require_mfa_for_admins` (config `[security]` or
+  `PUT /api/v1/settings/security.require_mfa_for_admins`).
+* [ ] Keep the number of `admin` users small: only admins hold `pki:manage`,
+  `remediation:approve`, `users:manage`, `settings:write`, `audit:read`.
+* [ ] Treat `operator` as a powerful role: it can upload agent updates
+  (`agents:write`) that the server signs and agents install, install plugins
+  (`modules:write`), and change the AI policy including local-only mode
+  (`ai:write`). Give it only to people you would trust with code execution on
+  monitored hosts.
+* [ ] Use scoped API tokens with an expiry for automation.
+
+**Secrets**
+
+* [ ] Back up the master key (`<data_dir>/master.key` or `ILIOS_MASTER_KEY`)
+  separately from database backups, and protect both. On Linux the systemd
+  unit can take `ILIOS_MASTER_KEY` from `/etc/ilios/server.env`
+  (`root:ilios`, 0640).
+* [ ] Check that `master.key` and `<data_dir>/tls` are owner-only
+  (`ls -l /var/lib/ilios` / `icacls "$env:ProgramData\ILIOS\server\data"`);
+  ILIOS does not re-check them when loading.
+
+**Agents**
+
+* [ ] Run agents as services in `separated` mode (the shipped units and
+  `ilios-agent service install` do this).
+* [ ] Keep `update.allow_package_updates = false` unless you need automatic
+  package installs.
+* [ ] Shorten `agents.certificate_days` if you want faster natural expiry of
+  certificates (there is no CRL/OCSP).
+* [ ] Revoke agents of decommissioned hosts (`POST /api/v1/agents/{id}/revoke`
+  via the UI), and enrollment tokens you no longer need.
+* [ ] Review the privacy policy (`collect_cmdline`, `collect_usernames`,
+  `redact_patterns`) per system.
+
+**AI and notifications**
+
+* [ ] Use local-only AI (`ai.local_only = true`) if telemetry must not leave
+  the network, and check that every provider marked `is_local` really is
+  local.
+* [ ] Keep the external data policy (`ai.external.allow_*`) at its strict
+  defaults.
+* [ ] Point notification channels only at destinations you control; the
+  server does not block private addresses (see section 11).
+* [ ] Set a webhook `secret` and verify `X-Ilios-Signature` and
+  `X-Ilios-Timestamp` in the receiver.
+
+**Plugins and remediation**
+
+* [ ] Add trusted signers only for keys whose owners you know; revoke signers
+  you no longer trust.
+* [ ] Review `allow_ai_proposal` per remediation action; it is `true` for
+  every action after seeding.
+
+**Audit**
+
+* [ ] Run `GET /api/v1/audit/verify` regularly and export the audit log
+  (`GET /api/v1/audit`) to storage outside the ILIOS database. Compare the
+  newest exported hash with the live chain to detect tail truncation or a
+  recomputed chain.
+
+---
+
+## 16. Reporting a vulnerability
+
+Please report suspected vulnerabilities **privately** to the maintainers:
+
+* Use the private vulnerability-reporting / security-advisory feature of the
+  project's source repository, or another private channel the maintainers
+  name there.
+* **Do not** open a public issue, pull request or discussion for a security
+  problem before a fix is available.
+
+Include:
+
+* the affected component (server, agent, UI, plugin host, a library crate) and
+  version (`ilios-server version`, `ilios-agent version`);
+* operating system and deployment mode (native, Docker, `http.tls` mode,
+  `privilege_mode`);
+* a description of the impact and the attacker position you assume (network,
+  authenticated role, monitored host, database access …);
+* steps or a proof of concept to reproduce it, with secrets removed;
+* whether you want to be credited.

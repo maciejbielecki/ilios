@@ -1,0 +1,209 @@
+{
+  "proposedManual": {
+    "action_type": "block_ip",
+    "agent_id": "01a2853c-4929-709c-878c-700a9f5295d9",
+    "agent_name": "win-e2e",
+    "created_at": "2026-12-17T19:19:37.457096Z",
+    "decided_at": null,
+    "decided_by": null,
+    "decided_by_name": null,
+    "decision_note": "",
+    "executor": "manual",
+    "expires_at": "2026-12-20T19:19:37.457096Z",
+    "id": "01a28572-1b0e-733d-98f3-15539b545b2d",
+    "incident_id": "01a28567-7def-7484-a8ac-4641108b3256",
+    "incident_ref": "INC-000001",
+    "label": "Block IP address",
+    "os_family": "windows",
+    "params": { "direction": "inbound", "ip": "198.51.100.77" },
+    "policy_decision": {
+      "allowed": true,
+      "evaluated_at": "2026-12-17T19:19:37.486528700Z",
+      "policy": { "action_type": "block_ip", "allow_ai_proposal": true, "enabled": true, "max_auto_severity": null, "require_approval": true },
+      "reason": "allowed; approval by a user with remediation:approve is required",
+      "requires_approval": true
+    },
+    "proposed_by": "01a2853b-f0b0-70ac-82d4-31d3d389a891",
+    "proposed_by_type": "user",
+    "rationale": "fi-a manual test",
+    "result": {},
+    "risk": "medium",
+    "status": "proposed",
+    "updated_at": "2026-12-17T19:19:37.457096Z"
+  },
+  "approvedManual": {
+    "action_type": "block_ip",
+    "agent_id": "01a2853c-4929-709c-878c-700a9f5295d9",
+    "agent_name": "win-e2e",
+    "created_at": "2026-12-17T19:19:37.457096Z",
+    "decided_at": "2026-12-17T19:19:53.430208Z",
+    "decided_by": "01a2853b-f0b0-70ac-82d4-31d3d389a891",
+    "decided_by_name": "admin",
+    "decision_note": "fi-a ok",
+    "executor": "manual",
+    "expires_at": null,
+    "id": "01a28572-1b0e-733d-98f3-15539b545b2d",
+    "incident_id": "01a28567-7def-7484-a8ac-4641108b3256",
+    "incident_ref": "INC-000001",
+    "label": "Block IP address",
+    "os_family": "windows",
+    "params": { "direction": "inbound", "ip": "198.51.100.77" },
+    "policy_decision": {
+      "allowed": true,
+      "evaluated_at": "2026-12-17T19:19:53.436144700Z",
+      "policy": { "action_type": "block_ip", "allow_ai_proposal": true, "enabled": true, "max_auto_severity": null, "require_approval": true },
+      "reason": "allowed; approval by a user with remediation:approve is required",
+      "requires_approval": true
+    },
+    "proposed_by": "01a2853b-f0b0-70ac-82d4-31d3d389a891",
+    "proposed_by_type": "user",
+    "rationale": "fi-a manual test",
+    "result": {
+      "executed_by_system": false,
+      "executor": "manual",
+      "instructions": {
+        "windows": [
+          "Target host: WIN-HOST-01 (windows). Perform these steps yourself; ILIOS does not execute them.",
+          "Elevated PowerShell: New-NetFirewallRule -DisplayName 'ILIOS block 198.51.100.77 in' -Direction Inbound -Action Block -RemoteAddress 198.51.100.77",
+          "Consider blocking at the perimeter firewall as well.",
+          "Record the outcome in ILIOS: POST /api/v1/remediations/{id}/result {status: succeeded|failed, note}."
+        ]
+      },
+      "task_status": "pending"
+    },
+    "risk": "medium",
+    "status": "approved",
+    "updated_at": "2026-12-17T19:19:53.430208Z"
+  },
+  "blocked": {
+    "action_type": "add_threat_indicator",
+    "agent_id": null,
+    "agent_name": null,
+    "created_at": "2026-12-17T19:19:39.482660Z",
+    "decided_at": null,
+    "decided_by": null,
+    "decided_by_name": null,
+    "decision_note": "",
+    "executor": "server",
+    "expires_at": null,
+    "id": "01a28572-22e4-70bb-9cb3-c447c9375971",
+    "incident_id": "01a28567-7def-7484-a8ac-4641108b3256",
+    "incident_ref": "INC-000001",
+    "label": "Add threat indicator",
+    "os_family": null,
+    "params": { "kind": "ip", "value": "198.51.100.78" },
+    "policy_decision": {
+      "allowed": false,
+      "evaluated_at": "2026-12-17T19:19:39.492670200Z",
+      "policy": { "action_type": "add_threat_indicator", "allow_ai_proposal": true, "enabled": false, "max_auto_severity": null, "require_approval": true },
+      "reason": "the action is disabled by policy",
+      "requires_approval": true
+    },
+    "proposed_by": "01a2853b-f0b0-70ac-82d4-31d3d389a891",
+    "proposed_by_type": "user",
+    "rationale": "fi-a blocked test",
+    "result": {},
+    "risk": "low",
+    "status": "blocked_by_policy",
+    "updated_at": "2026-12-17T19:19:39.482660Z"
+  },
+  "serverSucceeded": {
+    "action_type": "mark_false_positive",
+    "agent_id": null,
+    "agent_name": null,
+    "created_at": "2026-12-17T19:20:09.021990Z",
+    "decided_at": "2026-12-17T19:20:11.443378Z",
+    "decided_by": "01a2853b-f0b0-70ac-82d4-31d3d389a891",
+    "decided_by_name": "admin",
+    "decision_note": "",
+    "executor": "server",
+    "expires_at": null,
+    "id": "01a28572-963e-73b2-9fd8-f06d2210f1b6",
+    "incident_id": "01a28571-1bf7-732b-86d3-89c29b3fbf76",
+    "incident_ref": "INC-000003",
+    "label": "Mark incident as false positive",
+    "os_family": null,
+    "params": { "note": "fi-a server test" },
+    "policy_decision": {
+      "allowed": true,
+      "evaluated_at": "2026-12-17T19:20:11.441083200Z",
+      "policy": { "action_type": "mark_false_positive", "allow_ai_proposal": true, "enabled": true, "max_auto_severity": null, "require_approval": true },
+      "reason": "allowed; approval by a user with remediation:approve is required",
+      "requires_approval": true
+    },
+    "proposed_by": "01a2853b-f0b0-70ac-82d4-31d3d389a891",
+    "proposed_by_type": "user",
+    "rationale": "fi-a server action",
+    "result": {
+      "executed_by_system": true,
+      "executor": "server",
+      "finished_at": "2026-12-17T19:20:11.455840800Z",
+      "ok": true,
+      "output": { "incident_id": "01a28571-1bf7-732b-86d3-89c29b3fbf76", "status": "false_positive" }
+    },
+    "risk": "low",
+    "status": "succeeded",
+    "updated_at": "2026-12-17T19:20:11.460190Z"
+  },
+  "catalog": [
+    {
+      "action_type": "add_threat_indicator",
+      "description": "Add an indicator of compromise to threat intelligence.",
+      "executor": "server",
+      "label": "Add threat indicator",
+      "os": ["windows", "linux"],
+      "params_schema": {
+        "additionalProperties": false,
+        "properties": {
+          "kind": { "enum": ["ip", "cidr", "domain", "url", "sha256", "process_name", "file_path"], "type": "string" },
+          "value": { "maxLength": 2048, "minLength": 1, "type": "string" }
+        },
+        "required": ["kind", "value"],
+        "type": "object"
+      },
+      "requires_agent": false,
+      "requires_incident": false,
+      "risk": "low"
+    },
+    {
+      "action_type": "mark_false_positive",
+      "description": "Close the incident as a false positive and record the decision.",
+      "executor": "server",
+      "label": "Mark incident as false positive",
+      "os": ["windows", "linux"],
+      "params_schema": { "additionalProperties": false, "properties": { "note": { "maxLength": 4000, "type": "string" } }, "required": [], "type": "object" },
+      "requires_agent": false,
+      "requires_incident": true,
+      "risk": "low"
+    },
+    {
+      "action_type": "block_ip",
+      "description": "Block traffic to/from an IP address on the host firewall.",
+      "executor": "manual",
+      "label": "Block IP address",
+      "os": ["windows", "linux"],
+      "params_schema": {
+        "additionalProperties": false,
+        "properties": {
+          "direction": { "enum": ["inbound", "outbound", "both"], "type": "string" },
+          "ip": { "maxLength": 64, "minLength": 1, "type": "string" }
+        },
+        "required": ["ip"],
+        "type": "object"
+      },
+      "requires_agent": true,
+      "requires_incident": false,
+      "risk": "medium"
+    }
+  ],
+  "policies": {
+    "items": [
+      { "action_type": "add_threat_indicator", "allow_ai_proposal": true, "enabled": false, "executor": "server", "in_catalog": true, "label": "Add threat indicator", "max_auto_severity": null, "require_approval": true, "risk": "low", "updated_at": "2026-12-17T19:07:41.941680Z", "updated_by": null },
+      { "action_type": "block_ip", "allow_ai_proposal": true, "enabled": true, "executor": "manual", "in_catalog": true, "label": "Block IP address", "max_auto_severity": null, "require_approval": true, "risk": "medium", "updated_at": "2026-12-17T19:07:41.953758Z", "updated_by": null },
+      { "action_type": "mark_false_positive", "allow_ai_proposal": true, "enabled": false, "executor": "server", "in_catalog": true, "label": "Mark incident as false positive", "max_auto_severity": null, "require_approval": true, "risk": "low", "updated_at": "2026-12-17T19:20:12.000000Z", "updated_by": "01a2853b-f0b0-70ac-82d4-31d3d389a891" }
+    ],
+    "total": 3,
+    "limit": 500,
+    "offset": 0
+  }
+}

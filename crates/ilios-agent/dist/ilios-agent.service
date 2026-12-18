@@ -1,0 +1,50 @@
+# ILIOS agent — unprivileged main process (identity, buffer, network).
+# Shipped by the packages and written by `ilios-agent service install`.
+[Unit]
+Description=ILIOS monitoring agent
+After=network-online.target ilios-agent-helper.service
+Wants=network-online.target ilios-agent-helper.service
+
+[Service]
+Type=notify
+NotifyAccess=main
+ExecStart=/usr/bin/ilios-agent run --service --privilege-mode separated
+User=ilios-agent
+Group=ilios-agent
+Restart=always
+RestartSec=5
+WatchdogSec=90
+TimeoutStopSec=30
+StateDirectory=ilios-agent
+StateDirectoryMode=0700
+UMask=0077
+
+# Hardening
+NoNewPrivileges=yes
+ProtectSystem=strict
+ReadWritePaths=/var/lib/ilios-agent
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+ProtectProc=invisible
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+RemoveIPC=yes
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallFilter=~@privileged @mount @swap @reboot @debug @cpu-emulation @obsolete
+CapabilityBoundingSet=
+AmbientCapabilities=
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+
+[Install]
+WantedBy=multi-user.target

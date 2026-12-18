@@ -1,0 +1,40 @@
+id: linux-history-tampering
+name: Shell history tampering
+description: >-
+  A command disabled or erased shell history: unset HISTFILE, HISTFILE or
+  HISTSIZE set to empty/zero, history -c, or the history file deleted,
+  truncated or linked to /dev/null.
+severity: medium
+category: defense_evasion
+os: linux
+mitre: [T1070.003]
+tags: [anti_forensics]
+confidence: 0.7
+title: "Shell history tampering by {{process.user}} on {{host}}"
+summary: "{{process.cmdline}}"
+potential_impact: >-
+  The commands an intruder ran are no longer recoverable from the host.
+recommended_response: >-
+  Review process events from the same session (they are collected
+  independently of shell history) and check the account for compromise.
+false_positives:
+  - Privacy-conscious administrators disabling history for sessions that handle secrets.
+detect:
+  match:
+    category: process
+    action: process_start
+    any:
+      - process.cmdline|regex: '\bunset\s+histfile\b|\bhist(file|size|filesize)=(0|/dev/null|\s|$|"")|\bset\s+\+o\s+history\b|\bhistory\s+-c\b'
+      - process.cmdline|regex: '(\brm\s+(-\S+\s+)*|\bshred\s+(-\S+\s+)*|>\s*|truncate\s+-s\s*0\s+|ln\s+-sf?\s+/dev/null\s+)\S*\.(bash|zsh|sh)_history\b'
+tests:
+  - name: tampering commands
+    expect: 3
+    events:
+      - {category: process, action: process_start, process: {name: bash, cmdline: "bash -c 'unset HISTFILE; id'"}}
+      - {category: process, action: process_start, process: {name: ln, cmdline: "ln -sf /dev/null /root/.bash_history"}}
+      - {category: process, action: process_start, process: {name: rm, cmdline: "rm -f /home/bob/.bash_history"}}
+  - name: reading history
+    expect: 0
+    events:
+      - {category: process, action: process_start, process: {name: cat, cmdline: "cat /root/.bash_history"}}
+      - {category: process, action: process_start, process: {name: bash, cmdline: "bash -c 'export HISTSIZE=5000'"}}

@@ -1,0 +1,21 @@
+# Build context for deploy/docker/Dockerfile (context = repository root).
+# Keep secrets, local state and build output out of the image context.
+.git
+.github
+**/target
+**/node_modules
+web/dist
+dist
+data
+run
+**/*.log
+**/.env
+**/.env.*
+**/*.key
+**/*.pem
+!crates/**/tests/fixtures/**/*.pem
+**/*.sqlite*
+**/*.db
+deploy/docker/.env
+.idea
+.vscode

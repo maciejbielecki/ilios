@@ -1,0 +1,44 @@
+id: app-restart-loop
+name: Application or service restart loop
+description: >-
+  An application or service crashed / restarted at least five times within
+  fifteen minutes (app_restart, service_failed events; Windows 7031/7034,
+  systemd unit failures).
+severity: medium
+category: availability
+mitre: [T1499.004]
+tags: [application, availability]
+confidence: 0.7
+title: "Restart loop of {{service.name}}{{fields.app}} on {{host}}"
+summary: "{{count}} crashes/restarts within {{window}}; last: {{message}}"
+potential_impact: >-
+  The service is unstable or unavailable. Crash loops can also indicate
+  exploitation attempts (memory corruption) or a tampered binary or
+  configuration.
+recommended_response: >-
+  Read the service's logs and exit codes around the crashes, check recent
+  updates and configuration changes, and roll back if a change caused it.
+false_positives:
+  - Developers iterating on a service under a process supervisor.
+detect:
+  threshold:
+    where:
+      any:
+        - category: application
+          action: app_restart
+        - category: service
+          action: service_failed
+    group_by: [service.name, fields.app]
+    count: 5
+    window: 15m
+    cooldown: 1h
+tests:
+  - name: unit failing repeatedly
+    expect: 1
+    events:
+      - {category: service, action: service_failed, message: "nginx.service: Main process exited, status=1/FAILURE", service: {name: nginx.service}, repeat: 6, every: 30s}
+  - name: occasional restarts of different apps
+    expect: 0
+    events:
+      - {category: application, action: app_restart, fields: {app: worker}, repeat: 4, every: 2m}
+      - {category: service, action: service_failed, service: {name: cups.service}, repeat: 3, every: 1h}

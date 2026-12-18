@@ -1,0 +1,48 @@
+id: linux-new-suid-binary
+name: SUID/SGID bit set on a file
+description: >-
+  A file gained the setuid or setgid bit (FIM permission change with mode
+  4xxx/2xxx, or chmod u+s / chmod 4755). A SUID copy of a shell is a classic
+  root backdoor.
+severity: high
+category: privilege_escalation
+os: linux
+mitre: [T1548.001]
+tags: [suid, fim]
+confidence: 0.7
+title: "SUID/SGID bit set on {{file.path}} on {{host}}"
+summary: "{{file.path}} mode {{file.old_mode}} -> {{file.mode}} {{process.cmdline}}"
+potential_impact: >-
+  Any local user can run the file as its owner (usually root), giving
+  instant privilege escalation.
+recommended_response: >-
+  Verify that the file belongs to an installed package (dpkg -S / rpm -qf)
+  and that its hash matches. Remove the bit (chmod u-s,g-s) from unexpected
+  files and investigate who set it.
+false_positives:
+  - Package installation and upgrades of programs such as passwd, sudo, ping.
+group_by: [file.path]
+detect:
+  match:
+    any:
+      - category: file
+        action: [file_permission_change, file_create, integrity_violation]
+        file.mode|regex: '^0?[2-7][0-7]{3}$'
+        not:
+          file.old_mode|regex: '^0?[2-7][0-7]{3}$'
+      - category: process
+        action: process_start
+        process.name|basename: chmod
+        process.cmdline|regex: '\s([ugoa]*\+[rwxt]*s[rwxt]*|0?[2-7][0-7]{3})\s'
+tests:
+  - name: fim mode change and chmod
+    expect: 2
+    events:
+      - {category: file, action: file_permission_change, file: {path: /tmp/.x/bash, old_mode: "0755", mode: "4755"}}
+      - {category: process, action: process_start, process: {name: chmod, cmdline: "chmod u+s /var/tmp/sh"}}
+  - name: normal permission changes
+    expect: 0
+    events:
+      - {category: file, action: file_permission_change, file: {path: /opt/app/run.sh, old_mode: "0644", mode: "0755"}}
+      - {category: file, action: file_permission_change, file: {path: /usr/bin/passwd, old_mode: "4755", mode: "4755"}}
+      - {category: process, action: process_start, process: {name: chmod, cmdline: "chmod 0755 /opt/app/run.sh"}}

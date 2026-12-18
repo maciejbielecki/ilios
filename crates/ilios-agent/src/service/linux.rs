@@ -1,0 +1,175 @@
+//! systemd integration without libsystemd.
+
+use std::os::unix::net::UnixDatagram;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+use anyhow::{Context, Result, bail};
+
+use super::{HELPER_SERVICE, HELPER_UNIT, MAIN_SERVICE, MAIN_UNIT};
+
+/// Send one `sd_notify` message. Silently does nothing outside systemd.
+pub fn sd_notify(msg: &str) {
+    let Some(path) = std::env::var_os("NOTIFY_SOCKET") else { return };
+    if let Err(e) = send(&path.to_string_lossy(), msg) {
+        tracing::debug!(error = %e, "sd_notify failed");
+    }
+}
+
+fn send(path: &str, msg: &str) -> std::io::Result<()> {
+    let sock = UnixDatagram::unbound()?;
+    if let Some(name) = path.strip_prefix('@') {
+        // Abstract namespace socket.
+        use std::os::linux::net::SocketAddrExt;
+        let addr = std::os::unix::net::SocketAddr::from_abstract_name(name.as_bytes())?;
+        sock.send_to_addr(msg.as_bytes(), &addr)?;
+    } else {
+        sock.send_to(msg.as_bytes(), path)?;
+    }
+    Ok(())
+}
+
+const UNIT_DIR: &str = "/etc/systemd/system";
+const BIN_PATH: &str = "/usr/bin/ilios-agent";
+
+fn run(cmd: &str, args: &[&str]) -> Result<String> {
+    let out = Command::new(cmd).args(args).output().with_context(|| format!("cannot run {cmd}"))?;
+    if !out.status.success() {
+        bail!("{cmd} {} failed ({}): {}", args.join(" "), out.status, String::from_utf8_lossy(&out.stderr).trim());
+    }
+    Ok(String::from_utf8_lossy(&out.stdout).into_owned())
+}
+
+fn require_root() -> Result<()> {
+    if crate::platform::effective_uid() != Some(0) {
+        bail!("this command must be run as root (try: sudo ilios-agent service ...)");
+    }
+    Ok(())
+}
+
+/// Install the binary to /usr/bin, create the `ilios-agent` system user and
+/// directories, write both units and enable them.
+pub fn install(agent_user: &str, state_dir: &Path) -> Result<Vec<String>> {
+    require_root()?;
+    let mut done = Vec::new();
+    // 1. binary
+    let me = std::env::current_exe().context("cannot locate own executable")?;
+    let target = PathBuf::from(BIN_PATH);
+    if std::fs::canonicalize(&me).ok() != std::fs::canonicalize(&target).ok() {
+        let tmp = target.with_extension("install-tmp");
+        std::fs::copy(&me, &tmp).with_context(|| format!("cannot copy {} to {}", me.display(), tmp.display()))?;
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o755))?;
+        std::fs::rename(&tmp, &target)?;
+        done.push(format!("installed binary {BIN_PATH}"));
+    }
+    // 2. service account
+    if crate::platform::lookup_user(agent_user).is_none() {
+        let nologin = if Path::new("/usr/sbin/nologin").exists() { "/usr/sbin/nologin" } else { "/sbin/nologin" };
+        run("useradd", &["--system", "--no-create-home", "--home-dir", "/nonexistent", "--shell", nologin, agent_user])?;
+        done.push(format!("created system user {agent_user}"));
+    }
+    let (uid, gid) = crate::platform::lookup_user(agent_user).context("service account missing after useradd")?;
+    // 3. directories
+    std::fs::create_dir_all("/etc/ilios")?;
+    let cfg = Path::new("/etc/ilios/agent.toml");
+    if !cfg.exists() {
+        std::fs::write(cfg, crate::config::AgentConfig::example_toml())?;
+        done.push("wrote /etc/ilios/agent.toml".into());
+    }
+    std::fs::create_dir_all(state_dir)?;
+    std::os::unix::fs::chown(state_dir, Some(uid), Some(gid))?;
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(state_dir, std::fs::Permissions::from_mode(0o700))?;
+    }
+    chown_recursive(state_dir, uid, gid)?;
+    done.push(format!("state directory {} owned by {agent_user}", state_dir.display()));
+    // 4. units
+    let main =
+        MAIN_UNIT.replace("User=ilios-agent", &format!("User={agent_user}")).replace("Group=ilios-agent", &format!("Group={agent_user}"));
+    std::fs::write(Path::new(UNIT_DIR).join(format!("{MAIN_SERVICE}.service")), main)?;
+    std::fs::write(Path::new(UNIT_DIR).join(format!("{HELPER_SERVICE}.service")), HELPER_UNIT)?;
+    run("systemctl", &["daemon-reload"])?;
+    run("systemctl", &["enable", &format!("{HELPER_SERVICE}.service"), &format!("{MAIN_SERVICE}.service")])?;
+    done.push(format!("installed and enabled {MAIN_SERVICE}.service and {HELPER_SERVICE}.service"));
+    Ok(done)
+}
+
+fn chown_recursive(dir: &Path, uid: u32, gid: u32) -> Result<()> {
+    for entry in std::fs::read_dir(dir)? {
+        let entry = entry?;
+        let p = entry.path();
+        // The helper's private module state stays root-owned.
+        if p.file_name().is_some_and(|n| n == "helper-modules") {
+            continue;
+        }
+        std::os::unix::fs::lchown(&p, Some(uid), Some(gid))?;
+        if entry.file_type()?.is_dir() {
+            chown_recursive(&p, uid, gid)?;
+        }
+    }
+    Ok(())
+}
+
+/// Stop, disable and remove both units (binary, user and state are kept).
+pub fn uninstall() -> Result<Vec<String>> {
+    require_root()?;
+    let mut done = Vec::new();
+    let units = [format!("{MAIN_SERVICE}.service"), format!("{HELPER_SERVICE}.service")];
+    let _ = run("systemctl", &["disable", "--now", &units[0], &units[1]]);
+    for u in &units {
+        let p = Path::new(UNIT_DIR).join(u);
+        if p.exists() {
+            std::fs::remove_file(&p)?;
+            done.push(format!("removed {}", p.display()));
+        }
+    }
+    run("systemctl", &["daemon-reload"])?;
+    done.push("state directory, configuration, binary and service account were kept".into());
+    Ok(done)
+}
+
+pub fn start() -> Result<()> {
+    run("systemctl", &["start", &format!("{HELPER_SERVICE}.service"), &format!("{MAIN_SERVICE}.service")])?;
+    Ok(())
+}
+
+pub fn stop() -> Result<()> {
+    run("systemctl", &["stop", &format!("{MAIN_SERVICE}.service"), &format!("{HELPER_SERVICE}.service")])?;
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn notify_reaches_socket() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("notify.sock");
+        let rx = UnixDatagram::bind(&p).unwrap();
+        send(p.to_str().unwrap(), "READY=1").unwrap();
+        let mut buf = [0u8; 64];
+        let n = rx.recv(&mut buf).unwrap();
+        assert_eq!(&buf[..n], b"READY=1");
+        // abstract socket
+        use std::os::linux::net::SocketAddrExt;
+        let name = format!("ilios-test-{}", std::process::id());
+        let addr = std::os::unix::net::SocketAddr::from_abstract_name(name.as_bytes()).unwrap();
+        let rx = UnixDatagram::bind_addr(&addr).unwrap();
+        send(&format!("@{name}"), "WATCHDOG=1").unwrap();
+        let n = rx.recv(&mut buf).unwrap();
+        assert_eq!(&buf[..n], b"WATCHDOG=1");
+    }
+
+    #[test]
+    fn units_are_hardened() {
+        for k in ["NoNewPrivileges=yes", "ProtectSystem=strict", "User=ilios-agent", "Type=notify", "CapabilityBoundingSet="] {
+            assert!(MAIN_UNIT.contains(k), "{k}");
+        }
+        for k in ["PrivateNetwork=yes", "User=root", "helper --service"] {
+            assert!(HELPER_UNIT.contains(k), "{k}");
+        }
+    }
+}

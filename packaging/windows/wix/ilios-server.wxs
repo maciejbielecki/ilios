@@ -1,0 +1,121 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  ILIOS server MSI (WiX v5 + WixToolset.Firewall.wixext + WixToolset.Util.wixext). Built by
+  packaging/windows/build-msi.ps1, which passes:
+    Version     product version (x.y.z)
+    SourceDir   release folder containing ilios-server.exe and web\
+    ExampleToml server.example.toml (static_dir already pointing at %ProgramFiles%\ILIOS\web)
+    LicenseFile LICENSE
+    NoticesFile THIRD-PARTY-NOTICES.md
+
+  Installs:
+    %ProgramFiles%\ILIOS\ilios-server.exe and %ProgramFiles%\ILIOS\web\
+    service ilios-server (LocalSystem, auto start):
+      ilios-server.exe (double-dash)config "%ProgramData%\ILIOS\server\server.toml" service run
+    %ProgramData%\ILIOS\server\ and \data\: SYSTEM + Administrators only
+    %ProgramData%\ILIOS\server\server.example.toml ([logging] file already set to the logs folder below:
+      the service manager discards stdout, so keep that line in server.toml)
+    %ProgramData%\ILIOS\server\logs\: SYSTEM + Administrators only (ilios-server.log, rotated at 10 MiB, 5 kept)
+    firewall rule "ILIOS Server" (TCP 8443, 8444 for ilios-server.exe; domain + private profiles)
+  The service is started by the MSI only if server.toml already exists (upgrades).
+  First install: create server.toml from the example (database URL, hostnames),
+  then: Start-Service ilios-server. Or use install\install-server.ps1 instead of the MSI.
+-->
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs"
+     xmlns:fw="http://wixtoolset.org/schemas/v4/wxs/firewall"
+     xmlns:util="http://wixtoolset.org/schemas/v4/wxs/util">
+  <Package Name="ILIOS Server" Manufacturer="ILIOS contributors" Version="$(var.Version)"
+           UpgradeCode="1BA66199-D22D-4174-BBF1-5C219F5243C5" Scope="perMachine" InstallerVersion="500"
+           Language="1033">
+    <SummaryInformation Description="ILIOS infrastructure security monitoring - management server" />
+    <MajorUpgrade DowngradeErrorMessage="A newer version of [ProductName] is already installed." />
+    <MediaTemplate EmbedCab="yes" CompressionLevel="high" />
+    <Property Id="ARPCOMMENTS" Value="AGPL-3.0-or-later" />
+
+    <Property Id="SERVER_CONFIGURED">
+      <DirectorySearch Id="SearchServerDir" Path="[CommonAppDataFolder]ILIOS\server" Depth="0">
+        <FileSearch Id="SearchServerToml" Name="server.toml" />
+      </DirectorySearch>
+    </Property>
+
+    <StandardDirectory Id="ProgramFiles64Folder">
+      <Directory Id="INSTALLFOLDER" Name="ILIOS">
+        <Component Id="ServerExe" Bitness="always64">
+          <File Id="ServerExeFile" Source="$(var.SourceDir)\ilios-server.exe" KeyPath="yes">
+            <fw:FirewallException Id="ServerPorts" Name="ILIOS Server (HTTPS 8443, agent gRPC 8444)"
+                                  Protocol="tcp" Scope="any" Profile="domain" Port="8443,8444" IgnoreFailure="no" />
+            <fw:FirewallException Id="ServerPortsPrivate" Name="ILIOS Server (HTTPS 8443, agent gRPC 8444) private"
+                                  Protocol="tcp" Scope="any" Profile="private" Port="8443,8444" IgnoreFailure="no" />
+          </File>
+          <ServiceInstall Id="ServerService" Name="ilios-server" DisplayName="ILIOS Management Server"
+                          Description="ILIOS infrastructure security monitoring - management server"
+                          Type="ownProcess" Start="auto" ErrorControl="normal" Account="LocalSystem"
+                          Arguments="--config &quot;[CommonAppDataFolder]ILIOS\server\server.toml&quot; service run"
+                          Vital="yes">
+            <util:ServiceConfig FirstFailureActionType="restart" SecondFailureActionType="restart" ThirdFailureActionType="restart" RestartServiceDelayInSeconds="10" ResetPeriodInDays="1" />
+          </ServiceInstall>
+          <ServiceControl Id="StopRemoveServer" Name="ilios-server" Stop="both" Remove="uninstall" Wait="yes" />
+        </Component>
+
+        <Component Id="ServerLicense" Bitness="always64">
+          <File Id="ServerLicenseFile" Name="LICENSE-ilios-server.txt" Source="$(var.LicenseFile)" KeyPath="yes" />
+        </Component>
+
+        <Component Id="ServerNotices" Bitness="always64">
+          <File Id="ServerNoticesFile" Name="THIRD-PARTY-NOTICES-ilios-server.md" Source="$(var.NoticesFile)" KeyPath="yes" />
+        </Component>
+
+        <Component Id="StartWhenConfigured" Condition="SERVER_CONFIGURED" Bitness="always64">
+          <RegistryValue Root="HKLM" Key="SOFTWARE\ILIOS\Server" Name="StartOnInstall" Type="integer" Value="1" KeyPath="yes" />
+          <ServiceControl Id="StartServer" Name="ilios-server" Start="install" Wait="no" />
+        </Component>
+
+        <Directory Id="WebDir" Name="web" />
+      </Directory>
+    </StandardDirectory>
+
+    <StandardDirectory Id="CommonAppDataFolder">
+      <Directory Id="IliosData" Name="ILIOS">
+        <Directory Id="ServerConfigDir" Name="server">
+          <Component Id="ServerExample" Bitness="always64">
+            <CreateFolder>
+              <PermissionEx Sddl="D:PAI(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)" />
+            </CreateFolder>
+            <File Id="ServerExampleToml" Name="server.example.toml" Source="$(var.ExampleToml)" KeyPath="yes" />
+          </Component>
+          <Directory Id="ServerDataDir" Name="data">
+            <Component Id="ServerDataFolder" Permanent="yes" Bitness="always64" Guid="9D2A7C61-0B7E-4C35-8E61-3F0A2B9C4D01">
+              <CreateFolder>
+                <PermissionEx Sddl="D:PAI(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)" />
+              </CreateFolder>
+            </Component>
+          </Directory>
+          <Directory Id="ServerLogDir" Name="logs">
+            <Component Id="ServerLogFolder" Permanent="yes" Bitness="always64" Guid="9D2A7C61-0B7E-4C35-8E61-3F0A2B9C4D02">
+              <CreateFolder>
+                <PermissionEx Sddl="D:PAI(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)" />
+              </CreateFolder>
+            </Component>
+          </Directory>
+        </Directory>
+      </Directory>
+    </StandardDirectory>
+
+    <Feature Id="Server" Title="ILIOS Server" Level="1">
+      <ComponentRef Id="ServerExe" />
+      <ComponentRef Id="ServerLicense" />
+      <ComponentRef Id="ServerNotices" />
+      <ComponentRef Id="StartWhenConfigured" />
+      <ComponentGroupRef Id="WebFiles" />
+      <ComponentRef Id="ServerExample" />
+      <ComponentRef Id="ServerDataFolder" />
+      <ComponentRef Id="ServerLogFolder" />
+    </Feature>
+  </Package>
+
+  <Fragment>
+    <ComponentGroup Id="WebFiles" Directory="WebDir">
+      <Files Include="$(var.SourceDir)\web\**" />
+    </ComponentGroup>
+  </Fragment>
+</Wix>

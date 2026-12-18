@@ -1,0 +1,36 @@
+id: auth-account-lockout-burst
+name: Multiple account lockouts on one host
+description: >-
+  Three or more account lockouts on the same host within 15 minutes, usually
+  caused by brute forcing or password spraying against several accounts.
+severity: medium
+category: credential_access
+mitre: [T1110]
+tags: [authentication, lockout]
+confidence: 0.6
+title: "{{count}} account lockouts on {{host}}"
+summary: >-
+  {{count}} accounts were locked out on {{host}} within {{window}}; last
+  locked account {{auth.user}}.
+potential_impact: >-
+  Ongoing password guessing; legitimate users are denied access.
+recommended_response: >-
+  Identify the source of the failed logins (rules auth-bruteforce-source and
+  auth-password-spray), block it, and unlock affected accounts after
+  verifying them with their owners.
+false_positives:
+  - A misconfigured application using several service accounts with outdated passwords.
+detect:
+  threshold:
+    where: {category: authentication, action: account_locked}
+    count: 3
+    window: 15m
+tests:
+  - name: three lockouts
+    expect: 1
+    events:
+      - {os: windows, category: authentication, action: account_locked, auth: {user: u}, repeat: 3, every: 60s, increment: [auth.user]}
+  - name: single lockouts hours apart
+    expect: 0
+    events:
+      - {os: windows, category: authentication, action: account_locked, auth: {user: u}, repeat: 3, every: 1h}

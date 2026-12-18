@@ -1,0 +1,213 @@
+{
+  "description": "Advisory LLM analysis of incidents: classification, investigation, verification, correlation, risk, false-positive, explanation, recommendation, reports.",
+  "enabled": true,
+  "health": {
+    "detail": "analysis route configured",
+    "errors": 0,
+    "events_dropped": 0,
+    "events_emitted": 0,
+    "restarts": 0,
+    "state": "healthy"
+  },
+  "id": "ai.analysis",
+  "installed_at": "2026-12-17T19:07:42.081256Z",
+  "kind": "ai",
+  "manifest": {
+    "capabilities": [
+      "ai.task.classification",
+      "ai.task.investigation",
+      "ai.task.verification",
+      "ai.task.correlation",
+      "ai.task.risk_assessment",
+      "ai.task.false_positive",
+      "ai.task.explanation",
+      "ai.task.recommendation",
+      "ai.task.report"
+    ],
+    "config_schema": {
+      "additionalProperties": false,
+      "properties": {
+        "auto_analyze_min_severity": {
+          "default": "high",
+          "enum": [
+            "info",
+            "low",
+            "medium",
+            "high",
+            "critical"
+          ],
+          "type": "string"
+        },
+        "daily_token_budget": {
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "enabled": {
+          "default": false,
+          "type": "boolean"
+        },
+        "external": {
+          "additionalProperties": false,
+          "properties": {
+            "allow_cmdline": {
+              "default": false,
+              "type": "boolean"
+            },
+            "allow_file_paths": {
+              "default": false,
+              "type": "boolean"
+            },
+            "allow_hostnames": {
+              "default": false,
+              "type": "boolean"
+            },
+            "allow_ips": {
+              "default": false,
+              "type": "boolean"
+            },
+            "allow_raw": {
+              "default": false,
+              "type": "boolean"
+            },
+            "allow_usernames": {
+              "default": false,
+              "type": "boolean"
+            }
+          },
+          "type": "object"
+        },
+        "local": {
+          "additionalProperties": false,
+          "properties": {
+            "allow_cmdline": {
+              "default": false,
+              "type": "boolean"
+            },
+            "allow_file_paths": {
+              "default": false,
+              "type": "boolean"
+            },
+            "allow_hostnames": {
+              "default": false,
+              "type": "boolean"
+            },
+            "allow_ips": {
+              "default": false,
+              "type": "boolean"
+            },
+            "allow_raw": {
+              "default": false,
+              "type": "boolean"
+            },
+            "allow_usernames": {
+              "default": false,
+              "type": "boolean"
+            }
+          },
+          "type": "object"
+        },
+        "local_only": {
+          "default": false,
+          "type": "boolean"
+        },
+        "max_events_per_prompt": {
+          "default": 50,
+          "maximum": 500,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "verify_min_severity": {
+          "default": "high",
+          "enum": [
+            "info",
+            "low",
+            "medium",
+            "high",
+            "critical"
+          ],
+          "type": "string"
+        },
+        "verify_with_different_model": {
+          "default": true,
+          "type": "boolean"
+        }
+      },
+      "type": "object"
+    },
+    "default_settings": {
+      "auto_analyze_min_severity": "high",
+      "daily_token_budget": null,
+      "enabled": false,
+      "external": {
+        "allow_cmdline": false,
+        "allow_file_paths": false,
+        "allow_hostnames": false,
+        "allow_ips": false,
+        "allow_raw": false,
+        "allow_usernames": false
+      },
+      "local": {
+        "allow_cmdline": true,
+        "allow_file_paths": true,
+        "allow_hostnames": true,
+        "allow_ips": true,
+        "allow_raw": false,
+        "allow_usernames": true
+      },
+      "local_only": false,
+      "max_events_per_prompt": 50,
+      "verify_min_severity": "high",
+      "verify_with_different_model": true
+    },
+    "dependencies": [],
+    "description": "Advisory LLM analysis of incidents: classification, investigation, verification, correlation, risk, false-positive, explanation, recommendation, reports.",
+    "docs": "LLM output is advisory metadata: it never changes incident status and never executes anything. Evidence is sanitized per data policy, fenced in a random-boundary data block, and the answer must be a single schema-validated JSON object (otherwise `invalid_output`). No tools are offered to models.",
+    "enabled_by_default": false,
+    "id": "ai.analysis",
+    "kind": "ai",
+    "name": "AI incident analysis",
+    "permissions": [],
+    "platforms": [],
+    "version": "0.1.0"
+  },
+  "name": "AI incident analysis",
+  "plugin": null,
+  "running": false,
+  "settings": {
+    "auto_analyze_min_severity": "high",
+    "daily_token_budget": null,
+    "enabled": true,
+    "external": {
+      "allow_cmdline": false,
+      "allow_file_paths": false,
+      "allow_hostnames": false,
+      "allow_ips": false,
+      "allow_raw": false,
+      "allow_usernames": false
+    },
+    "local": {
+      "allow_cmdline": true,
+      "allow_file_paths": true,
+      "allow_hostnames": true,
+      "allow_ips": true,
+      "allow_raw": false,
+      "allow_usernames": true
+    },
+    "local_only": false,
+    "max_events_per_prompt": 50,
+    "verify_min_severity": "medium",
+    "verify_with_different_model": true
+  },
+  "settings_supported": true,
+  "sha256": null,
+  "signature_status": "builtin",
+  "signer_id": null,
+  "signer_name": null,
+  "source": "builtin",
+  "toggle_supported": true,
+  "updated_at": "2026-12-17T19:33:52.81641Z",
+  "version": "0.1.0"
+}

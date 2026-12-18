@@ -1,0 +1,39 @@
+id: agent-tamper-command
+name: Command to stop or remove the ILIOS agent
+description: >-
+  A command attempted to stop, disable, kill or uninstall the ILIOS agent
+  (systemctl stop/disable/mask ilios-agent, sc stop/delete, taskkill,
+  pkill/killall, Stop-Service). Malware routinely kills security agents.
+severity: high
+category: defense_evasion
+mitre: [T1562.001, T1489]
+tags: [agent, tamper]
+confidence: 0.7
+title: "Attempt to stop the ILIOS agent on {{host}}"
+summary: "{{process.user}}: {{process.cmdline}}"
+potential_impact: >-
+  Monitoring of the host is switched off and later attacker activity goes
+  unrecorded.
+recommended_response: >-
+  Confirm with administrators whether maintenance was planned. If not,
+  restart the agent, investigate the account and parent process, and treat
+  the host as potentially compromised.
+false_positives:
+  - Administrators upgrading or troubleshooting the agent.
+detect:
+  match:
+    category: process
+    action: process_start
+    process.cmdline|regex: '\b((systemctl|service)\s+(stop|disable|mask|kill)\s+ilios|sc(\.exe)?\s+(stop|delete|config)\s+"?ilios|taskkill(\.exe)?\s.*ilios|(pkill|killall)\s+(-\S+\s+)*ilios|stop-service\s+.*ilios|remove-service\s+.*ilios|(apt(-get)?|yum|dnf|zypper)\s+(remove|purge|erase)\s+(-\S+\s+)*ilios|rm\s+-r?f?\s+/(opt|usr/(local/)?bin|etc)/ilios)'
+tests:
+  - name: linux and windows stop commands
+    expect: 3
+    events:
+      - {category: process, action: process_start, process: {name: systemctl, cmdline: "systemctl stop ilios-agent"}}
+      - {os: windows, category: process, action: process_start, process: {name: sc.exe, cmdline: "sc.exe stop ilios-agent"}}
+      - {os: windows, category: process, action: process_start, process: {name: taskkill.exe, cmdline: "taskkill /F /IM ilios-agent.exe"}}
+  - name: status queries
+    expect: 0
+    events:
+      - {category: process, action: process_start, process: {name: systemctl, cmdline: "systemctl status ilios-agent"}}
+      - {category: process, action: process_start, process: {name: systemctl, cmdline: "systemctl restart nginx"}}

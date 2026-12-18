@@ -1,0 +1,26 @@
+{
+  "items": [
+    {
+      "agent_id": null,
+      "conditions": {
+        "detection.host": "WIN-HOST-*",
+        "process.name": "pwsh*.exe"
+      },
+      "created_at": "2026-12-17T19:19:53.783837Z",
+      "created_by": "01a2853b-f0b0-70ac-82d4-31d3d389a891",
+      "enabled": true,
+      "expired": false,
+      "expires_at": "2027-01-31T00:00:00Z",
+      "hit_count": 0,
+      "id": "01a28572-5ab7-7790-82af-7efa0cbf16c9",
+      "last_hit_at": null,
+      "name": "fi-b pwsh on test host",
+      "reason": "frontend integration test",
+      "rule_id": "fi-b-powershell-start",
+      "system_id": null
+    }
+  ],
+  "total": 1,
+  "limit": 50,
+  "offset": 0
+}

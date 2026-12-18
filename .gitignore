@@ -1,0 +1,23 @@
+/target/
+**/node_modules/
+/web/dist/
+/dist/
+*.log
+*.pdb
+.env
+.env.*
+!.env.example
+# local runtime state / secrets — never commit
+/data/
+/run/
+*.key
+*.pem
+!crates/**/tests/fixtures/**/*.pem
+*.sqlite
+*.sqlite-wal
+*.sqlite-shm
+*.db
+.idea/
+.vscode/
+.DS_Store
+Thumbs.db

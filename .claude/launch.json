@@ -1,0 +1,15 @@
+{
+  "version": "0.0.1",
+  "configurations": [
+    {
+      "name": "ilios-web-dev",
+      "runtimeExecutable": "pwsh",
+      "runtimeArgs": [
+        "-NoProfile",
+        "-Command",
+        "Set-Location F:/projects/ilios/web; $env:ILIOS_API_URL='https://localhost:9443'; $env:ILIOS_WEB_PORT='5173'; npm run dev"
+      ],
+      "port": 5173
+    }
+  ]
+}

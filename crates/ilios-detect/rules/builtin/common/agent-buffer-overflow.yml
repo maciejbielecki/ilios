@@ -1,0 +1,36 @@
+id: agent-buffer-overflow
+name: Agent event buffer overflow
+description: >-
+  The agent's local buffer filled up and the oldest low-severity events were
+  discarded — usually because the server was unreachable for a long time or
+  the host produces an unexpected flood of events (which can itself be an
+  attempt to hide activity).
+severity: medium
+category: defense_evasion
+mitre: [T1562.006]
+tags: [agent, health]
+confidence: 0.6
+title: "Agent on {{host}} dropped {{fields.dropped_events}} events"
+summary: "{{message}} (buffer limit {{fields.buffer_max_mb}} MB)"
+potential_impact: >-
+  Gaps in the event history make investigation of this period incomplete.
+recommended_response: >-
+  Check connectivity between the agent and the server, look for the source
+  of the event flood (noisy module or log), and increase the buffer size or
+  tune collection if appropriate.
+false_positives:
+  - Long planned network outages.
+detect:
+  match:
+    category: agent
+    action: buffer_overflow
+tests:
+  - name: overflow event
+    expect: 1
+    events:
+      - {category: agent, action: buffer_overflow, module: agent, message: "local event buffer full: 5000 oldest low-severity events discarded", fields: {dropped_events: 5000, buffer_max_mb: 256}}
+  - name: other agent events
+    expect: 0
+    events:
+      - {category: agent, action: agent_start, module: agent}
+      - {category: agent, action: config_applied, module: agent}

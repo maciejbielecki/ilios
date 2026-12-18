@@ -1,0 +1,62 @@
+id: account-privileged-group-add
+name: Member added to a privileged group
+description: >-
+  An account was added to an administrative group — Administrators, Domain/
+  Enterprise Admins, Remote Desktop Users, Backup Operators on Windows;
+  root, sudo, wheel, adm, docker, lxd, disk, shadow on Linux. Collectors
+  also tag well-known privileged group SIDs with privileged_group.
+severity: high
+category: privilege_escalation
+mitre: [T1098, T1078.003]
+tags: [account, privileged_group]
+confidence: 0.75
+title: "Account added to privileged group {{fields.group}} on {{host}}"
+summary: "{{message}} (changed by {{actor.user}})."
+potential_impact: >-
+  The added account gains administrative control of the host or domain.
+recommended_response: >-
+  Confirm the change with the responsible administrator. Remove unexpected
+  members immediately, investigate the account that made the change, and
+  review recent activity of the added account.
+false_positives:
+  - Planned administrative changes; installers adding service accounts to groups such as docker.
+group_by: [fields.group, fields.member_name, fields.target_user]
+detect:
+  match:
+    category: account
+    action: group_member_add
+    any:
+      - tags: privileged_group
+      - fields.group:
+          - administrators
+          - domain admins
+          - enterprise admins
+          - schema admins
+          - remote desktop users
+          - backup operators
+          - account operators
+          - server operators
+          - hyper-v administrators
+          - dnsadmins
+          - root
+          - sudo
+          - wheel
+          - admin
+          - adm
+          - docker
+          - lxd
+          - disk
+          - shadow
+          - libvirt
+tests:
+  - name: windows administrators and linux sudo
+    expect: 2
+    events:
+      - {os: windows, category: account, action: group_member_add, message: "CN=eve added to group Administrators", fields: {group: Administrators, member_name: "CN=eve"}}
+      - {os: linux, category: account, action: group_member_add, message: "user eve added to group sudo", fields: {group: sudo, target_user: eve}}
+  - name: unprivileged groups
+    expect: 0
+    events:
+      - {os: windows, category: account, action: group_member_add, fields: {group: Users, member_name: "CN=eve"}}
+      - {os: linux, category: account, action: group_member_add, fields: {group: developers, target_user: eve}}
+      - {os: linux, category: account, action: group_member_remove, fields: {group: sudo, target_user: eve}}

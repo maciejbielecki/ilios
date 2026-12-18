@@ -1,0 +1,44 @@
+id: windows-amsi-bypass
+name: AMSI bypass attempt
+description: >-
+  A PowerShell command or script block references the internals of the
+  Antimalware Scan Interface (AmsiUtils, amsiInitFailed, AmsiScanBuffer) —
+  code that disables AMSI so that subsequent malicious scripts are not
+  scanned.
+severity: high
+category: defense_evasion
+os: windows
+mitre: [T1562.001]
+tags: [powershell, amsi]
+confidence: 0.85
+title: "AMSI bypass attempt on {{host}}"
+summary: "{{process.user}}: {{process.cmdline}} {{fields.script_text}}"
+potential_impact: >-
+  Script-based malware runs without inspection by Defender or other AMSI
+  providers.
+recommended_response: >-
+  Review the full script block (event 4104) and following script activity,
+  identify the parent process and entry vector, and isolate the host. Treat
+  the user account as compromised.
+false_positives:
+  - Security research and red-team exercises.
+detect:
+  match:
+    any:
+      - category: process
+        action: script_execution
+        tags: amsi_bypass
+      - category: process
+        action: process_start
+        process.cmdline|contains_any: [amsiutils, amsiinitfailed, amsiscanbuffer, amsicontext]
+tests:
+  - name: script block and command line
+    expect: 2
+    events:
+      - {category: process, action: script_execution, tags: [powershell, amsi_bypass], fields: {script_text: "[Ref].Assembly.GetType('System.Management.Automation.AmsiUtils')"}}
+      - {category: process, action: process_start, process: {name: powershell.exe, cmdline: "powershell [Ref].Assembly.GetType('System.Management.Automation.AmsiUtils').GetField('amsiInitFailed','NonPublic,Static').SetValue($null,$true)"}}
+  - name: unrelated scripts
+    expect: 0
+    events:
+      - {category: process, action: script_execution, tags: [powershell], fields: {script_text: "Get-Service"}}
+      - {category: process, action: process_start, process: {name: powershell.exe, cmdline: "powershell Get-MpComputerStatus"}}

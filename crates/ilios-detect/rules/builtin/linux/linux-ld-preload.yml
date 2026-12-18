@@ -1,0 +1,43 @@
+id: linux-ld-preload
+name: Dynamic linker preload configured
+description: >-
+  /etc/ld.so.preload was written or a process was started with LD_PRELOAD
+  pointing to a library in a temporary location. Userland rootkits
+  (Jynx, Azazel, libprocesshider) hook every process this way.
+severity: high
+category: defense_evasion
+os: linux
+mitre: [T1574.006]
+tags: [rootkit, fim]
+confidence: 0.8
+title: "Linker preload hijack on {{host}}"
+summary: "{{action}} {{file.path}} {{process.cmdline}}"
+potential_impact: >-
+  Every dynamically linked program loads attacker code, which can hide
+  processes, files and network connections and steal credentials.
+recommended_response: >-
+  Inspect /etc/ld.so.preload and the referenced library, remove it (from a
+  trusted boot medium if tools look tampered), and treat the host as fully
+  compromised.
+false_positives:
+  - Rare; some performance or memory-debugging tools (e.g. jemalloc, libfaketime) are preloaded deliberately.
+detect:
+  match:
+    any:
+      - category: file
+        action: [file_create, file_modify, file_rename, integrity_violation]
+        file.path: /etc/ld.so.preload
+      - category: process
+        action: process_start
+        process.cmdline|regex: '>>?\s*/etc/ld\.so\.preload|\bLD_PRELOAD=\S*(/tmp/|/dev/shm/|/var/tmp/|/\.)'
+tests:
+  - name: preload file and env
+    expect: 2
+    events:
+      - {category: file, action: file_create, file: {path: /etc/ld.so.preload}}
+      - {category: process, action: process_start, process: {name: bash, cmdline: "bash -c 'echo /usr/lib/x.so > /etc/ld.so.preload'"}}
+  - name: linker cache update
+    expect: 0
+    events:
+      - {category: file, action: file_modify, file: {path: /etc/ld.so.cache}}
+      - {category: process, action: process_start, process: {name: ldconfig, cmdline: "ldconfig"}}

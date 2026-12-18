@@ -1,0 +1,41 @@
+# ILIOS server configuration (installed by the ilios-server package).
+#
+# Before the first start:
+#   1. database: run `sudo ilios-server-setup-db` (local PostgreSQL: creates a
+#      role + database with a random password and writes the URL below), or set
+#      [database] url yourself (or ILIOS_DATABASE__URL in /etc/ilios/server.env).
+#   2. hostnames / public_grpc_url: the names agents and browsers use.
+#   3. sudo systemctl enable --now ilios-server
+#
+# Every key can be overridden with ILIOS_<SECTION>__<KEY> (e.g. in
+# /etc/ilios/server.env, 0640 root:ilios). Full reference: `ilios-server config example`.
+# Check: sudo -u ilios ilios-server --config /etc/ilios/server.toml config check
+#
+# The master key (/var/lib/ilios/master.key, created on first start) decrypts
+# every secret in the database. Back up /var/lib/ilios together with the database.
+
+[server]
+data_dir = "/var/lib/ilios"
+hostnames = ["localhost"]
+public_grpc_url = "https://localhost:8444"
+
+[database]
+# Not configured yet: the server refuses to start until this points at a real database.
+url = "postgres://ilios:NOT-CONFIGURED@127.0.0.1:5432/ilios"
+max_connections = 20
+
+[http]
+bind = "0.0.0.0:8443"
+tls = "internal"
+static_dir = "/usr/share/ilios/web"
+
+[grpc]
+bind = "0.0.0.0:8444"
+
+[logging]
+level = "info"
+format = "text"
+# journald already captures stdout (journalctl -u ilios-server). Optional extra file
+# (no colour codes, rotated at 10 MiB, 5 kept). ProtectSystem=strict makes /var/log read-only for the
+# service: add LogsDirectory=ilios under [Service] with `systemctl edit ilios-server` first.
+#file = "/var/log/ilios/ilios-server.log"

@@ -1,0 +1,207 @@
+// ILIOS agent <-> management server protocol, version 1.
+//
+// Transport: gRPC over TLS 1.3 (rustls) on the server's agent port.
+//
+//  * `Enrollment` is the only service callable WITHOUT a client certificate.
+//    It is authenticated by a one-time enrollment token and is rate limited.
+//  * `AgentLink` requires mutual TLS. The server derives the agent identity
+//    exclusively from the verified client certificate (subject CN = agent
+//    UUID, issued by the ILIOS internal CA, serial known and not revoked).
+//    Identity fields are never accepted from message bodies.
+//
+// Rich payloads (`*_json` fields) are UTF-8 JSON documents whose schema is
+// defined by the Rust types in the `ilios-core` crate. This keeps a single
+// source of truth for the event model across the agent buffer, the wire, the
+// database and the API.
+syntax = "proto3";
+
+package ilios.agent.v1;
+
+// ---------------------------------------------------------------------------
+// Enrollment (TLS, server-authenticated only)
+// ---------------------------------------------------------------------------
+
+service Enrollment {
+  // Exchange a one-time enrollment token and a PKCS#10 CSR for an agent
+  // identity certificate. The server ignores the CSR subject and issues the
+  // certificate for the agent id it allocates.
+  rpc Enroll(EnrollRequest) returns (EnrollResponse);
+}
+
+message EnrollRequest {
+  // One-time enrollment token created by an administrator.
+  string token = 1;
+  // PEM encoded PKCS#10 certificate signing request (ECDSA P-256).
+  string csr_pem = 2;
+  // JSON: ilios_core::HostInfo
+  bytes host_info_json = 3;
+  string agent_version = 4;
+  // Optional friendly name; defaults to the hostname.
+  string agent_name = 5;
+}
+
+message EnrollResponse {
+  // UUID allocated for this agent.
+  string agent_id = 1;
+  // UUID of the system the agent was enrolled into.
+  string system_id = 2;
+  // PEM: the issued client certificate (leaf only).
+  string certificate_pem = 3;
+  // PEM: the CA certificate chain the agent must trust for the server.
+  string ca_chain_pem = 4;
+  // Certificate expiry, unix seconds.
+  int64 not_after_unix = 5;
+  // Base64 (standard) Ed25519 public key used to verify signed agent updates.
+  string update_public_key = 6;
+}
+
+// ---------------------------------------------------------------------------
+// AgentLink (mutual TLS)
+// ---------------------------------------------------------------------------
+
+service AgentLink {
+  // Sent after every (re)connect: host facts, module manifests, capabilities.
+  rpc Hello(HelloRequest) returns (HelloResponse);
+
+  // Periodic liveness + health. The response tells the agent whether its
+  // configuration is stale, whether its certificate should be renewed and
+  // whether an update is available.
+  rpc Heartbeat(HeartbeatRequest) returns (HeartbeatResponse);
+
+  // Deliver a batch of events. At-least-once: the agent deletes a batch from
+  // its local buffer only after a successful ack. The server deduplicates on
+  // the event id, so retries are safe.
+  rpc SendEvents(EventBatch) returns (BatchAck);
+
+  // Fetch the effective runtime configuration for this agent.
+  rpc GetConfig(GetConfigRequest) returns (ConfigResponse);
+
+  // Rotate the client certificate (same key or new key via a new CSR).
+  rpc RenewCertificate(RenewCertificateRequest) returns (RenewCertificateResponse);
+
+  // Ask whether a newer signed agent build is available for this platform.
+  rpc CheckUpdate(UpdateCheckRequest) returns (UpdateCheckResponse);
+
+  // Download a signed update artifact in chunks.
+  rpc DownloadUpdate(UpdateDownloadRequest) returns (stream UpdateChunk);
+}
+
+message HelloRequest {
+  // JSON: ilios_core::AgentHello
+  bytes hello_json = 1;
+}
+
+message HelloResponse {
+  // Server wall clock, unix milliseconds (for clock-skew detection).
+  int64 server_time_unix_ms = 1;
+  // Current configuration version for this agent.
+  int64 config_version = 2;
+  string server_version = 3;
+  // Contract version the server speaks (ilios_core::CONTRACT_VERSION).
+  uint32 contract_version = 4;
+}
+
+message HeartbeatRequest {
+  // JSON: ilios_core::AgentHealth
+  bytes health_json = 1;
+  // Agent wall clock, unix milliseconds.
+  int64 agent_time_unix_ms = 2;
+}
+
+message HeartbeatResponse {
+  int64 server_time_unix_ms = 1;
+  // When this differs from the applied version the agent calls GetConfig.
+  int64 config_version = 2;
+  // True when the certificate is close to expiry and should be renewed now.
+  bool renew_certificate = 3;
+  // True when CheckUpdate would return a newer version.
+  bool update_available = 4;
+  // True when the server wants a fresh Hello (e.g. after a server restart).
+  bool resend_hello = 5;
+}
+
+message EventEnvelope {
+  // Event UUID (must equal the `id` inside the JSON document).
+  string id = 1;
+  // JSON: ilios_core::Event
+  bytes event_json = 2;
+}
+
+message EventBatch {
+  // Monotonic per-agent batch sequence number (diagnostics only).
+  uint64 seq = 1;
+  repeated EventEnvelope events = 2;
+}
+
+message RejectedEvent {
+  string id = 1;
+  string reason = 2;
+}
+
+message BatchAck {
+  uint64 seq = 1;
+  // Events stored (new) by this call.
+  uint32 accepted = 2;
+  // Events already known (deduplicated). Also safe to delete locally.
+  uint32 duplicates = 3;
+  // Events that are permanently invalid. The agent must drop them, not retry.
+  repeated RejectedEvent rejected = 4;
+}
+
+message GetConfigRequest {
+  // Version the agent currently has applied (0 = none).
+  int64 current_version = 1;
+}
+
+message ConfigResponse {
+  int64 version = 1;
+  // JSON: ilios_core::AgentRuntimeConfig
+  bytes config_json = 2;
+}
+
+message RenewCertificateRequest {
+  // PEM PKCS#10 CSR for the (possibly new) key pair.
+  string csr_pem = 1;
+}
+
+message RenewCertificateResponse {
+  string certificate_pem = 1;
+  string ca_chain_pem = 2;
+  int64 not_after_unix = 3;
+}
+
+message UpdateCheckRequest {
+  string current_version = 1;
+  // "windows" | "linux"
+  string os = 2;
+  // "x86_64" | "aarch64"
+  string arch = 3;
+  // Package flavour installed on the host: "msi", "deb", "rpm", "binary".
+  string package = 4;
+}
+
+message UpdateCheckResponse {
+  bool available = 1;
+  string version = 2;
+  // Opaque id to pass to DownloadUpdate.
+  string artifact_id = 3;
+  uint64 size_bytes = 4;
+  // Lowercase hex SHA-256 of the artifact.
+  string sha256 = 5;
+  // Base64 Ed25519 signature over the 48-byte message
+  // "ILIOS-UPDATE-V1" || 0x00 || sha256(artifact bytes)  (see ilios-pki::signing).
+  string signature = 6;
+  string file_name = 7;
+  string release_notes = 8;
+}
+
+message UpdateDownloadRequest {
+  string artifact_id = 1;
+  // Resume offset in bytes.
+  uint64 offset = 2;
+}
+
+message UpdateChunk {
+  uint64 offset = 1;
+  bytes data = 2;
+}

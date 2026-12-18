@@ -1,0 +1,43 @@
+[package]
+name = "ilios-pki"
+description = "ILIOS PKI primitives: internal CA, agent certificates, pinned-CA verification, update signing, enrollment bundles"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+# TLS / X.509 — rustls + ring only (see CONTRIBUTING.md, rule 1).
+rcgen = { workspace = true, features = ["zeroize"] }
+rustls.workspace = true
+ring = "0.17"
+x509-parser = "0.18"
+time = { version = "0.3", default-features = false }
+zeroize = "1"
+
+sha2.workspace = true
+hex.workspace = true
+base64.workspace = true
+rand.workspace = true
+uuid.workspace = true
+chrono.workspace = true
+thiserror.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = [
+    "Win32_Foundation",
+    "Win32_Security",
+    "Win32_Security_Authorization",
+    "Win32_System_Threading",
+] }
+
+[dev-dependencies]
+tokio.workspace = true
+tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12", "logging"] }
+tempfile = "3"

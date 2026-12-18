@@ -1,0 +1,44 @@
+id: linux-authorized-keys-modified
+name: SSH authorized_keys modified
+description: >-
+  An SSH authorized_keys file was created or changed, or a command appended
+  a key to one. Adding a key is the simplest way to keep password-less SSH
+  access to an account.
+severity: medium
+category: persistence
+os: linux
+mitre: [T1098.004]
+tags: [ssh, fim]
+confidence: 0.55
+title: "authorized_keys changed on {{host}}: {{file.path}}"
+summary: "{{action}} {{file.path}} {{process.cmdline}}"
+potential_impact: >-
+  Whoever holds the added key can log in as that account, bypassing password
+  changes.
+recommended_response: >-
+  Review the keys in the file, remove unknown ones, and check SSH logins
+  that used them (auth.method publickey). Consider managing keys centrally
+  (AuthorizedKeysCommand or configuration management).
+false_positives:
+  - Users adding their own keys; provisioning tools and cloud-init.
+group_by: [file.path]
+detect:
+  match:
+    any:
+      - category: file
+        action: [file_create, file_modify, file_rename, integrity_violation]
+        file.path|regex: '/\.ssh/authorized_keys2?$'
+      - category: process
+        action: process_start
+        process.cmdline|regex: '>>?\s*\S*\.ssh/authorized_keys2?\b|\btee\s+(-a\s+)?\S*\.ssh/authorized_keys'
+tests:
+  - name: root key added
+    expect: 2
+    events:
+      - {category: file, action: file_modify, file: {path: /root/.ssh/authorized_keys}}
+      - {category: process, action: process_start, process: {name: sh, cmdline: "sh -c 'echo ssh-ed25519 AAAA... >> /home/bob/.ssh/authorized_keys'"}}
+  - name: known_hosts and reading
+    expect: 0
+    events:
+      - {category: file, action: file_modify, file: {path: /home/bob/.ssh/known_hosts}}
+      - {category: process, action: process_start, process: {name: cat, cmdline: "cat /root/.ssh/authorized_keys"}}

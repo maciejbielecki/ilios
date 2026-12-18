@@ -1,0 +1,22 @@
+{
+  "items": [
+    {
+      "arch": "x86_64",
+      "enabled": true,
+      "file_name": "fi-b-test.bin",
+      "id": "01a28574-8113-7481-b25b-98b34f512f7d",
+      "os": "windows",
+      "package": "binary",
+      "published_at": "2026-12-17T19:22:14.680256Z",
+      "published_by": "01a2853b-f0b0-70ac-82d4-31d3d389a891",
+      "release_notes": "fi-b integration test upload",
+      "sha256": "c36652e744cc1ac2042ad278cadef92432c5d6045467f5926169b6893fdc32cc",
+      "signature": "oTfYKthPSNvpcggOTMDCPUUT+xOv4nf58eXH8yHG2LK4mhAGW6jgMhYIskV30C0Ud9dVxp8DrjHQBl+/exsYDA==",
+      "size_bytes": 23,
+      "version": "0.0.0-fib.1"
+    }
+  ],
+  "total": 1,
+  "limit": 200,
+  "offset": 0
+}

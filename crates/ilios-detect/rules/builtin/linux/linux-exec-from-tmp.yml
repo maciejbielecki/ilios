@@ -1,0 +1,42 @@
+id: linux-exec-from-tmp
+name: Program executed from a world-writable directory
+description: >-
+  A process was started from /tmp, /var/tmp, /dev/shm or a hidden directory
+  inside them. Dropped malware, exploits and cryptominers usually run from
+  these locations.
+severity: medium
+category: execution
+os: linux
+mitre: [T1059, T1204.002]
+tags: [tmp_exec]
+confidence: 0.5
+title: "{{process.exe}} executed from a temp directory on {{host}}"
+summary: "{{process.user}}: {{process.cmdline}} (parent {{process.parent_name}})"
+potential_impact: >-
+  Untrusted code is running; temp directories are writable by every user and
+  by compromised services.
+recommended_response: >-
+  Hash the binary and check its reputation, inspect its network connections
+  and parent process, and remove it if malicious. Mount /tmp, /var/tmp and
+  /dev/shm with noexec where possible.
+false_positives:
+  - Installers, build systems and self-extracting archives that run helpers from /tmp.
+group_by: [process.exe]
+detect:
+  match:
+    category: process
+    action: process_start
+    process.exe|regex: '^/(tmp|var/tmp|dev/shm|run/shm)/'
+    not:
+      process.exe|regex: '^/tmp/(\.mount_|go-build|rustc|cargo-install|pip-|snap-private-tmp/|systemd-private-)'
+tests:
+  - name: miner from dev shm
+    expect: 2
+    events:
+      - {category: process, action: process_start, process: {name: kdevtmpfsi, exe: /dev/shm/kdevtmpfsi, cmdline: /dev/shm/kdevtmpfsi}}
+      - {category: process, action: process_start, process: {name: x, exe: /tmp/.ICE-unix/.x/x, cmdline: ./x}}
+  - name: regular locations and build tools
+    expect: 0
+    events:
+      - {category: process, action: process_start, process: {name: bash, exe: /usr/bin/bash, cmdline: "bash /tmp/script.sh"}}
+      - {category: process, action: process_start, process: {name: main, exe: /tmp/go-build123/b001/exe/main}}

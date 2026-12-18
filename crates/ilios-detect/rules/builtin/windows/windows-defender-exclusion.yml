@@ -1,0 +1,44 @@
+id: windows-defender-exclusion
+name: Microsoft Defender exclusion added
+description: >-
+  A path, process or extension was excluded from Microsoft Defender scanning
+  (Defender configuration event 5007 touching \Exclusions\, or
+  Add-MpPreference -Exclusion*). Malware commonly excludes its own folder.
+severity: high
+category: defense_evasion
+os: windows
+mitre: [T1562.001]
+tags: [defender, tamper]
+confidence: 0.7
+title: "Defender exclusion added on {{host}}"
+summary: "{{message}} {{fields.new_value}} {{process.cmdline}}"
+potential_impact: >-
+  Files in the excluded location are never scanned, giving malware a safe
+  place to run from.
+recommended_response: >-
+  Review the exclusion list (Get-MpPreference | Select Exclusion*), remove
+  unjustified entries, scan the excluded location with Defender offline and
+  identify who added it.
+false_positives:
+  - Exclusions required by backup, database or developer tools, normally deployed through Group Policy.
+detect:
+  match:
+    any:
+      - category: configuration
+        any:
+          - tags: defender_exclusion
+          - fields.new_value|contains: '\exclusions\'
+      - category: process
+        action: process_start
+        process.cmdline|regex: '(add|set)-mppreference\b.*-exclusion(path|process|extension|ipaddress)\b'
+tests:
+  - name: config event and powershell
+    expect: 2
+    events:
+      - {category: configuration, action: config_change, tags: [defender, defender_exclusion], fields: {new_value: 'HKLM\SOFTWARE\Microsoft\Windows Defender\Exclusions\Paths\C:\Users\Public = 0x0'}}
+      - {category: process, action: process_start, process: {name: powershell.exe, cmdline: 'powershell -c Add-MpPreference -ExclusionPath C:\ProgramData\x'}}
+  - name: other configuration changes
+    expect: 0
+    events:
+      - {category: configuration, action: config_change, tags: [defender], fields: {new_value: 'HKLM\SOFTWARE\Microsoft\Windows Defender\Signature Updates\x = 0x1'}}
+      - {category: process, action: process_start, process: {name: powershell.exe, cmdline: "powershell Get-MpPreference"}}

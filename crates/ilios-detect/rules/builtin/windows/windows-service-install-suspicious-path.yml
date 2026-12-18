@@ -1,0 +1,44 @@
+id: windows-service-install-suspicious-path
+name: Service installed from a suspicious location
+description: >-
+  A new Windows service (events 4697/7045) points to an executable in a
+  temporary or user-writable folder, or runs a command interpreter /
+  PowerShell directly. This is how PsExec-style lateral movement and many
+  persistence mechanisms install themselves.
+severity: high
+category: persistence
+os: windows
+mitre: [T1543.003, T1569.002]
+tags: [service]
+confidence: 0.75
+title: "Suspicious service {{service.name}} installed on {{host}}"
+summary: "Service {{service.name}} -> {{service.exe}} (start {{service.start_type}}, account {{service.account}})."
+potential_impact: >-
+  Code runs as SYSTEM at every boot; frequently used for lateral movement and
+  ransomware deployment.
+recommended_response: >-
+  Inspect the binary (hash, signature), stop and delete the service if it is
+  unauthorized (sc stop / sc delete), and find the account and source host
+  that created it.
+false_positives:
+  - Some installers and remote support tools register services from %TEMP% for a short time.
+group_by: [service.name]
+detect:
+  match:
+    category: service
+    action: service_install
+    any:
+      - tags: suspicious_service_path
+      - service.exe|regex: '\\(temp|tmp|appdata|users\\public|programdata\\[^\\]+\.exe|perflogs|windows\\temp|downloads)\\|%temp%|\\\\[0-9a-z.-]+\\admin\$'
+      - service.exe|regex: '\b(cmd(\.exe)?\s+/c|powershell(\.exe)?|pwsh(\.exe)?|mshta|rundll32|regsvr32|wscript|cscript)\b'
+tests:
+  - name: temp path and cmd service
+    expect: 2
+    events:
+      - {category: service, action: service_install, service: {name: updsvc, exe: "C:\\Windows\\Temp\\upd.exe", start_type: auto, account: LocalSystem}}
+      - {category: service, action: service_install, service: {name: BTOBTO, exe: "%COMSPEC% /C echo whoami > \\\\127.0.0.1\\C$\\x.txt & cmd.exe /c x.bat"}}
+  - name: program files service
+    expect: 0
+    events:
+      - {category: service, action: service_install, service: {name: VendorSvc, exe: "\"C:\\Program Files\\Vendor\\svc.exe\" -service", start_type: auto}}
+      - {category: service, action: service_start, service: {name: updsvc, exe: "C:\\Windows\\Temp\\upd.exe"}}

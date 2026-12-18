@@ -1,0 +1,38 @@
+[package]
+name = "ilios-ai"
+description = "ILIOS provider-independent LLM abstraction and AI analysis tasks"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+ilios-core.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+uuid.workspace = true
+chrono.workspace = true
+thiserror.workspace = true
+async-trait.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+rand.workspace = true
+regex.workspace = true
+hex.workspace = true
+reqwest.workspace = true
+# Only used to install the ring crypto provider for reqwest (CONTRIBUTING rule 1).
+rustls.workspace = true
+url = "2"
+zeroize = "1"
+
+[dev-dependencies]
+axum.workspace = true
+tokio = { workspace = true, features = ["test-util"] }
+
+[[example]]
+name = "llm_check"
+path = "examples/llm_check.rs"

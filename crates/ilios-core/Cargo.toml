@@ -1,0 +1,24 @@
+[package]
+name = "ilios-core"
+description = "ILIOS shared domain model and cross-platform contracts (events, modules, platform traits, RBAC)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+uuid.workspace = true
+chrono.workspace = true
+thiserror.workspace = true
+async-trait.workspace = true
+tokio = { version = "1", features = ["sync"] }
+tokio-util = { version = "0.7" }
+
+[dev-dependencies]
+tokio = { version = "1", features = ["rt", "macros", "sync"] }
+
+[lints]
+workspace = true

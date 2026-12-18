@@ -1,0 +1,49 @@
+# ILIOS agent local configuration.
+#
+# Default location: /etc/ilios/agent.toml (Linux),
+#                   %ProgramData%\ILIOS\agent\agent.toml (Windows).
+# Every key can be overridden with an environment variable ILIOS_AGENT_<KEY>,
+# e.g. ILIOS_AGENT_LOG_LEVEL=debug. Modules, privacy, batching and the buffer
+# size are managed centrally by the ILIOS server and are NOT configured here.
+
+# gRPC URL of the ILIOS server. Normally taken from the enrollment bundle and
+# stored in identity.json; set it only to override that value.
+# server_url = "https://ilios.example.org:8444"
+
+# Identity, event buffer and module state.
+# Linux default: /var/lib/ilios-agent   Windows default: %ProgramData%\ILIOS\agent\state
+# state_dir = "/var/lib/ilios-agent"
+
+# error | warn | info | debug | trace (or a tracing filter such as "info,ilios_agent=debug")
+log_level = "info"
+# text | json
+log_format = "text"
+
+# single    = one process runs every module (simple setups, development)
+# separated = unprivileged main process + privileged collector helper
+privilege_mode = "single"
+
+# Helper IPC endpoint: Unix socket (Linux) or named pipe (Windows).
+# ipc_endpoint = "/run/ilios-agent/helper.sock"
+# ipc_endpoint = '\\.\pipe\ilios-agent-helper'
+
+# Account of the unprivileged main process (the helper only accepts it).
+agent_user = "ilios-agent"
+
+# Module ids that must run in the helper in addition to those whose manifest
+# permissions require elevation.
+helper_modules = []
+
+# Seconds modules get to stop on shutdown.
+shutdown_timeout_secs = 10
+
+# gzip on the gRPC channel.
+compression = true
+
+[update]
+# Download, verify (SHA-256 + Ed25519) and apply updates announced by the server.
+enabled = true
+# Allow deb/rpm/msi package installation through the privileged helper.
+allow_package_updates = false
+# binary | deb | rpm | msi — how this agent was installed.
+package = "binary"

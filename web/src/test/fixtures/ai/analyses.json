@@ -1,0 +1,67 @@
+{
+  "items": [
+    {
+      "advisory": true,
+      "automatic": false,
+      "completion_tokens": 80,
+      "confidence": null,
+      "created_at": "2026-12-17T19:21:44.30001Z",
+      "duration_ms": 2,
+      "error": "",
+      "id": "01a28574-0a68-7345-833f-9ebbd80fbdc0",
+      "incident_id": null,
+      "injection_suspected": false,
+      "model": "mock-small",
+      "prompt_tokens": 120,
+      "provider_id": "01a28570-56d3-76fe-9788-1ce0fa44cbde",
+      "provider_name": "fi-c-mock",
+      "request_meta": {
+        "note": "trimmed"
+      },
+      "requested_by": "01a2853b-f0b0-70ac-82d4-31d3d389a891",
+      "requested_by_name": "e2e-admin",
+      "result": {
+        "verdict": null,
+        "summary": "Mock analysis summary.",
+        "confidence": null
+      },
+      "severity": null,
+      "status": "ok",
+      "task": "report",
+      "verdict": null
+    },
+    {
+      "advisory": true,
+      "automatic": false,
+      "completion_tokens": 80,
+      "confidence": null,
+      "created_at": "2026-12-17T19:21:40.95039Z",
+      "duration_ms": 4,
+      "error": "",
+      "id": "01a28573-fd52-70f1-81cd-49254393aff5",
+      "incident_id": null,
+      "injection_suspected": false,
+      "model": "mock-small",
+      "prompt_tokens": 120,
+      "provider_id": "01a28570-56d3-76fe-9788-1ce0fa44cbde",
+      "provider_name": "fi-c-mock",
+      "request_meta": {
+        "note": "trimmed"
+      },
+      "requested_by": "01a2853b-f0b0-70ac-82d4-31d3d389a891",
+      "requested_by_name": "e2e-admin",
+      "result": {
+        "verdict": null,
+        "summary": "Mock analysis summary.",
+        "confidence": null
+      },
+      "severity": null,
+      "status": "ok",
+      "task": "report",
+      "verdict": null
+    }
+  ],
+  "total": 4,
+  "limit": 2,
+  "offset": 0
+}
