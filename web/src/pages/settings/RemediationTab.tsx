@@ -8,20 +8,28 @@
 // as always required and is not editable.
 
 import { useState, type ReactNode } from 'react';
-import { Check, ClipboardCheck, Lock, X } from 'lucide-react';
+import { ClipboardCheck, Lock } from 'lucide-react';
 import { api, asItems, errorMessage } from '../../api/client';
 import { useApiMutation, useApiQuery } from '../../api/hooks';
-import type { ListResponse, RemediationAction, RemediationCatalogEntry, RemediationPolicy } from '../../api/types';
+import {
+  REMEDIATION_DISTINCT_APPROVER_KEY,
+  type ListResponse,
+  type RemediationAction,
+  type RemediationCatalogEntry,
+  type RemediationPolicy,
+} from '../../api/types';
 import { useAuth } from '../../auth/AuthContext';
 import { OsBadge, Time } from '../../components/badges';
 import { DataTable, type Column } from '../../components/DataTable';
 import { QueryState } from '../../components/QueryState';
 import { AgentRef, IncidentRef } from '../../components/refs';
 import { useToast } from '../../components/Toasts';
-import { Badge, Button, Modal, Panel, Switch } from '../../components/ui';
+import { Badge, Button, InlineError, Modal, Panel, Switch } from '../../components/ui';
 import { humanize } from '../../lib/format';
 import {
   DecideModal,
+  DecisionControls,
+  useRemediationSettings,
   RecordOutcomeModal,
   RemediationDetail,
   RemediationStatus,
@@ -169,7 +177,7 @@ function RemediationTable({
     { id: 'agent', header: 'Agent', hideBelow: 'md', cell: (a) => <AgentRef id={a.agent_id} name={a.agent_name} os={a.os_family} /> },
     { id: 'status', header: 'Status', width: 120, hideBelow: 'sm', cell: (a) => <RemediationStatus r={a} /> },
     { id: 'exp', header: 'Expires', width: 100, hideBelow: 'md', cell: (a) => <Time value={a.expires_at} /> },
-    { id: 'decide', header: '', width: 190, cell: (a) => <span onClick={(e) => e.stopPropagation()}>{action(a, setModal)}</span> },
+    { id: 'decide', header: '', width: 240, cell: (a) => <span onClick={(e) => e.stopPropagation()}>{action(a, setModal)}</span> },
   ];
   return (
     <Panel flush title={title}>
@@ -197,14 +205,7 @@ function PendingApprovals() {
       empty="No remediation proposals are waiting for a decision."
       action={(a, open) =>
         canApprove ? (
-          <span className="row" style={{ flexWrap: 'nowrap' }}>
-            <Button size="sm" variant="primary" icon={<Check size={13} />} onClick={() => open({ action: a, kind: 'approve' })}>
-              Approve
-            </Button>
-            <Button size="sm" variant="danger" icon={<X size={13} />} onClick={() => open({ action: a, kind: 'reject' })}>
-              Reject
-            </Button>
-          </span>
+          <DecisionControls r={a} onDecide={(kind) => open({ action: a, kind })} />
         ) : (
           <span className="faint small">Needs remediation:approve</span>
         )
@@ -234,9 +235,94 @@ function OpenManualTasks() {
   );
 }
 
+/**
+ * The four-eyes rule (`remediation.require_distinct_approver`). Read through
+ * `GET /remediation/settings` (remediation:read); switched with the generic
+ * `PUT /settings/{key} {value}` (settings:write, admin only).
+ */
+function FourEyesRule() {
+  const { can } = useAuth();
+  const toast = useToast();
+  const canWrite = can('settings:write');
+  const q = useRemediationSettings();
+  const [confirm, setConfirm] = useState<boolean | null>(null);
+  const put = useApiMutation(
+    (value: boolean) => api.put(`/settings/${encodeURIComponent(REMEDIATION_DISTINCT_APPROVER_KEY)}`, { value }),
+    {
+      invalidate: ['/remediation/settings', '/settings'],
+      onSuccess: (_r, v) => {
+        toast.success(v ? 'Four-eyes rule turned on' : 'Four-eyes rule turned off');
+        setConfirm(null);
+      },
+    },
+  );
+  return (
+    <Panel title="Approval rule">
+      <QueryState query={q}>
+        {(s) => (
+          <div className="stack-sm">
+            <div className="row" style={{ gap: 8 }}>
+              <Switch
+                checked={s.require_distinct_approver}
+                disabled={!canWrite || put.isPending}
+                onChange={(v) => {
+                  put.reset();
+                  setConfirm(v);
+                }}
+                label="Require a different approver (four-eyes rule)"
+                hint={
+                  s.require_distinct_approver
+                    ? 'On: a user cannot approve a remediation they proposed themselves; they can still withdraw it. AI and rule proposals are unaffected.'
+                    : 'Off: the user who proposed a remediation may also approve it.'
+                }
+              />
+              <Badge tone={s.require_distinct_approver ? 'good' : 'warn'}>{s.require_distinct_approver ? 'On' : 'Off'}</Badge>
+            </div>
+            <div className="small muted">
+              Proposals expire after {s.proposal_expiry_hours} h without a decision.{' '}
+              {canWrite ? null : 'Changing this rule requires settings:write (administrators).'}
+            </div>
+          </div>
+        )}
+      </QueryState>
+      <Modal
+        open={confirm !== null}
+        onOpenChange={(o) => !o && setConfirm(null)}
+        title={confirm ? 'Turn the four-eyes rule on?' : 'Turn the four-eyes rule off?'}
+        footer={
+          <>
+            <Button variant="ghost" onClick={() => setConfirm(null)}>
+              Cancel
+            </Button>
+            <Button variant={confirm ? 'primary' : 'danger'} loading={put.isPending} onClick={() => confirm !== null && put.mutate(confirm)}>
+              {confirm ? 'Turn on' : 'Turn off'}
+            </Button>
+          </>
+        }
+      >
+        <div className="stack-sm">
+          {confirm ? (
+            <p style={{ margin: 0 }}>Every user proposal will need approval by a different user with remediation:approve.</p>
+          ) : (
+            <p style={{ margin: 0 }}>
+              A single person will be able to propose <strong>and</strong> approve a remediation — including server-executed actions such as disabling
+              or revoking an agent — with no second person checking it. Only do this when there is just one administrator.
+            </p>
+          )}
+          <p className="small muted" style={{ margin: 0 }}>
+            The change is recorded in the audit log (setting <span className="mono">{REMEDIATION_DISTINCT_APPROVER_KEY}</span>).
+          </p>
+          {put.error ? <InlineError error={put.error} /> : null}
+        </div>
+      </Modal>
+    </Panel>
+  );
+}
+
 export function RemediationTab() {
   return (
     <div className="stack">
+      <FourEyesRule />
       <PendingApprovals />
       <OpenManualTasks />
       <Policies />

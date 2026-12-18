@@ -19,6 +19,9 @@ while [ $# -gt 0 ]; do
   esac
 done
 REL="$(cd "$REL" && pwd)"
+for f in LICENSE THIRD-PARTY-NOTICES.md THIRD-PARTY-LICENSES.txt; do
+  [ -f "$REL/$f" ] || { echo "$REL/$f missing: build the release tree with scripts/build/build-release.sh" >&2; exit 1; }
+done
 mkdir -p "$OUT"; OUT="$(cd "$OUT" && pwd)"
 command -v rpmbuild >/dev/null || { echo "rpmbuild is required" >&2; exit 1; }
 VERSION="$("$REL/bin/ilios-server" version | awk '{print $2}')"

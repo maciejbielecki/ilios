@@ -341,6 +341,116 @@ async fn local_only_never_contacts_external_provider() {
     srv.stop().await;
 }
 
+/// `is_local` needs an address inside the operator's network (checked on
+/// save and before every request); `trusted_endpoint` and the egress parts of
+/// the AI policy are admin-only (`ai:egress`).
+#[tokio::test]
+async fn provider_locality_is_checked_and_egress_is_admin_only() {
+    let Some(srv) = server!() else { return };
+    let admin = srv.admin().await;
+    let op = srv.user(&admin, "olaf", "operator").await;
+    let llm = MockLlm::start(&["model-a"], standard("true_positive", true)).await;
+    let public = "http://203.0.113.5:8000/v1";
+    let create = |name: &str, extra: Value| {
+        let mut b = json!({ "name": name, "kind": "openai_compatible", "max_retries": 0, "timeout_secs": 5 });
+        b.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+        b
+    };
+
+    // address check for everyone (an admin without trusted_endpoint as well)
+    for c in [&op, &admin] {
+        let (s, b) = c.post("/ai/providers", create("pub", json!({ "base_url": public, "is_local": true }))).await;
+        assert_eq!(s, StatusCode::UNPROCESSABLE_ENTITY, "{b}");
+        assert!(b["error"]["details"]["fields"]["is_local"].as_str().unwrap().contains("203.0.113.5"), "{b}");
+    }
+    let (s, b) = op.post("/ai/providers", json!({ "name": "oai", "kind": "openai", "is_local": true })).await;
+    assert_eq!(s, StatusCode::UNPROCESSABLE_ENTITY, "hosted default endpoint is never local: {b}");
+    let (s, b) = admin.post("/ai/providers", json!({ "name": "oai", "kind": "openai", "is_local": true, "trusted_endpoint": true })).await;
+    assert_eq!(s, StatusCode::UNPROCESSABLE_ENTITY, "not even trusted: {b}");
+    let (s, p) = op.post("/ai/providers", create("ext", json!({ "base_url": public, "is_local": false }))).await;
+    assert_eq!((s, p["is_local"].clone(), p["trusted_endpoint"].clone()), (StatusCode::CREATED, json!(false), json!(false)), "{p}");
+    let (s, p) = op.post("/ai/providers", create("loopback", json!({ "base_url": llm.url, "is_local": true }))).await;
+    assert_eq!((s, p["is_local"].clone()), (StatusCode::CREATED, json!(true)), "{p}");
+    let loopback = p["id"].as_str().unwrap().to_string();
+    let (s, b) = op.patch(&format!("/ai/providers/{loopback}"), json!({ "base_url": public })).await;
+    assert_eq!(s, StatusCode::UNPROCESSABLE_ENTITY, "moving a local provider to a public address: {b}");
+
+    // trusted_endpoint: admin only, audited, shown in the provider JSON
+    let (s, b) = op.post("/ai/providers", create("t1", json!({ "base_url": public, "is_local": true, "trusted_endpoint": true }))).await;
+    assert_eq!((s, b["error"]["details"]["required"].clone()), (StatusCode::FORBIDDEN, json!("ai:egress")), "{b}");
+    let (s, p) =
+        admin.post("/ai/providers", create("trusted", json!({ "base_url": public, "is_local": true, "trusted_endpoint": true }))).await;
+    assert_eq!((s, p["trusted_endpoint"].clone(), p["is_local"].clone()), (StatusCode::CREATED, json!(true), json!(true)), "{p}");
+    let tid = p["id"].as_str().unwrap().to_string();
+    let (s, b) = op.patch(&format!("/ai/providers/{tid}"), json!({ "trusted_endpoint": false })).await;
+    assert_eq!(s, StatusCode::FORBIDDEN, "{b}");
+    // unrelated edits by an operator keep the override
+    let (s, p) = op.patch(&format!("/ai/providers/{tid}"), json!({ "timeout_secs": 7 })).await;
+    assert_eq!((s, p["trusted_endpoint"].clone()), (StatusCode::OK, json!(true)), "{p}");
+    // a new base URL from an operator resets the override (and is then checked)
+    let (s, b) = op.patch(&format!("/ai/providers/{tid}"), json!({ "base_url": "http://203.0.113.6:8000/v1" })).await;
+    assert_eq!(s, StatusCode::UNPROCESSABLE_ENTITY, "{b}");
+    let (s, p) = op.patch(&format!("/ai/providers/{tid}"), json!({ "base_url": llm.url })).await;
+    assert_eq!((s, p["trusted_endpoint"].clone(), p["is_local"].clone()), (StatusCode::OK, json!(false), json!(true)), "{p}");
+    // an admin keeps it across a URL change
+    let (s, p) = admin.patch(&format!("/ai/providers/{tid}"), json!({ "trusted_endpoint": true })).await;
+    assert_eq!((s, p["trusted_endpoint"].clone()), (StatusCode::OK, json!(true)), "{p}");
+    let (s, p) = admin.patch(&format!("/ai/providers/{tid}"), json!({ "base_url": public })).await;
+    assert_eq!((s, p["trusted_endpoint"].clone()), (StatusCode::OK, json!(true)), "{p}");
+    let audit = audit_text(&srv).await;
+    assert!(audit.contains("\"trusted_endpoint_reset\": true") || audit.contains("\"trusted_endpoint_reset\":true"), "{audit}");
+    assert!(audit.contains("\"to\": true") || audit.contains("\"to\":true"));
+
+    // egress parts of the AI policy: ai:egress; the rest: ai:write
+    for body in [json!({ "local_only": true }), json!({ "external": { "allow_ips": true } }), json!({ "local": { "allow_raw": true } })] {
+        let (s, b) = op.put("/ai/policy", body.clone()).await;
+        assert_eq!((s, b["error"]["details"]["required"].clone()), (StatusCode::FORBIDDEN, json!("ai:egress")), "{body}: {b}");
+        let (s, b) = op.patch("/modules/ai.analysis", json!({ "settings": body.clone() })).await;
+        assert_eq!(s, StatusCode::FORBIDDEN, "{body} via modules: {b}");
+    }
+    let (s, b) = op.put("/ai/policy", json!({ "enabled": true, "daily_token_budget": 1000, "local_only": false })).await;
+    assert_eq!((s, b["daily_token_budget"].clone()), (StatusCode::OK, json!(1000)), "unchanged egress fields are fine: {b}");
+    assert_eq!(admin.get("/ai/policy").await.1["local_only"], false);
+    let (s, b) = admin.put("/ai/policy", json!({ "external": { "allow_ips": true } })).await;
+    assert_eq!((s, b["external"]["allow_ips"].clone()), (StatusCode::OK, json!(true)), "{b}");
+    srv.stop().await;
+}
+
+/// A provider stored as local whose address is not inside the network (an
+/// upgraded row, or a name that now resolves elsewhere) is never contacted:
+/// the request is recorded as `blocked_by_policy` with the reason.
+#[tokio::test]
+async fn local_provider_with_public_address_is_blocked_at_send_time() {
+    let Some(srv) = server!() else { return };
+    let admin = srv.admin().await;
+    let llm = MockLlm::start(&["model-a"], standard("true_positive", true)).await;
+    let p = add_provider(&admin, "was-local", &llm.url, true).await;
+    let m = add_model(&admin, &p, "model-a").await;
+    set_route(&admin, "investigation", &m, &[]).await;
+    set_policy(&admin, json!({ "enabled": true, "auto_analyze_min_severity": "low", "verify_min_severity": null })).await;
+    // the stored row now points at a public address (as an upgrade may leave it)
+    sqlx::query("UPDATE llm_providers SET base_url = 'http://203.0.113.5:9/v1', updated_at = now() WHERE id = $1")
+        .bind(uuid(&json!(p)))
+        .execute(&srv.state.db)
+        .await
+        .unwrap();
+    let (s, _) = admin.patch(&format!("/ai/models/{m}"), json!({ "enabled": true })).await;
+    assert_eq!(s, StatusCode::OK, "rebuilds the router");
+
+    let (_, inc) = run_auto(&srv, 3, &["Failed password for alice"]).await;
+    let an = wait(20, "analysis row", || async {
+        let a = analyses(&srv, inc).await;
+        (!a.is_empty()).then_some(a)
+    })
+    .await;
+    assert_eq!(an[0]["status"], "blocked_by_policy", "{an:?}");
+    assert!(an[0]["error"].as_str().unwrap().contains("203.0.113.5"), "{an:?}");
+    let (s, t) = admin.post(&format!("/ai/providers/{p}/test"), json!({})).await;
+    assert_eq!((s, t["ok"].clone(), t["error_kind"].clone()), (StatusCode::OK, json!(false), json!("blocked_by_policy")), "{t}");
+    assert_eq!(llm.count(), 0);
+    srv.stop().await;
+}
+
 #[tokio::test]
 async fn prompt_injection_does_not_change_behaviour() {
     let Some(srv) = server!() else { return };

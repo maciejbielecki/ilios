@@ -7,6 +7,7 @@
     ExampleToml server.example.toml (static_dir already pointing at %ProgramFiles%\ILIOS\web)
     LicenseFile LICENSE
     NoticesFile THIRD-PARTY-NOTICES.md
+    LicensesFile THIRD-PARTY-LICENSES.txt (verbatim third-party licence texts)
 
   Installs:
     %ProgramFiles%\ILIOS\ilios-server.exe and %ProgramFiles%\ILIOS\web\
@@ -65,6 +66,10 @@
           <File Id="ServerNoticesFile" Name="THIRD-PARTY-NOTICES-ilios-server.md" Source="$(var.NoticesFile)" KeyPath="yes" />
         </Component>
 
+        <Component Id="ServerLicenses" Bitness="always64">
+          <File Id="ServerLicensesFile" Name="THIRD-PARTY-LICENSES-ilios-server.txt" Source="$(var.LicensesFile)" KeyPath="yes" />
+        </Component>
+
         <Component Id="StartWhenConfigured" Condition="SERVER_CONFIGURED" Bitness="always64">
           <RegistryValue Root="HKLM" Key="SOFTWARE\ILIOS\Server" Name="StartOnInstall" Type="integer" Value="1" KeyPath="yes" />
           <ServiceControl Id="StartServer" Name="ilios-server" Start="install" Wait="no" />
@@ -105,6 +110,7 @@
       <ComponentRef Id="ServerExe" />
       <ComponentRef Id="ServerLicense" />
       <ComponentRef Id="ServerNotices" />
+      <ComponentRef Id="ServerLicenses" />
       <ComponentRef Id="StartWhenConfigured" />
       <ComponentGroupRef Id="WebFiles" />
       <ComponentRef Id="ServerExample" />

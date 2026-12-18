@@ -39,15 +39,18 @@ done
 if command -v dpkg >/dev/null && dpkg -S /usr/bin/ilios-server >/dev/null 2>&1; then die "package-managed install: use apt (see --help)"; fi
 if command -v rpm >/dev/null && rpm -qf /usr/bin/ilios-server >/dev/null 2>&1; then die "package-managed install: use dnf (see --help)"; fi
 step() { echo "==> $*"; }
-port="$(sed -n 's/^bind = "[^"]*:\([0-9]*\)"/\1/p' "$CONFIG" | head -1)"; port="${port:-8443}"
 
+
+# Readiness = `ilios-server healthcheck` of the binary now in place (GET /health/ready on the
+# configured bind address, trusting exactly the server's own certificate): exit 0 only on
+# 200 {"status":"ok"}, i.e. the database is reachable and every migration of that binary is applied.
 wait_ready() {
-  local body=""
-  # 200 + {"status":"ok",...} only when the database is reachable and migrated (503 otherwise).
+  local why=""
   for _ in $(seq 1 60); do
-    body="$(curl -skf "https://127.0.0.1:$port/health/ready" || true)"
-    case "$body" in *'"status":"ok"'*) return 0 ;; esac; sleep 1
+    why="$(runuser -u ilios -- /usr/bin/ilios-server --config "$CONFIG" healthcheck --timeout-secs 3 2>&1)" && return 0
+    sleep 1
   done
+  echo "not ready within 60 s: ${why##*$'\n'}" >&2
   return 1
 }
 

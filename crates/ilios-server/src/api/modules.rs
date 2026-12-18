@@ -339,6 +339,7 @@ async fn update_builtin(
         let old = AiPolicy::load(&st.settings);
         let mut new = old.clone();
         patch.apply(&mut new).map_err(|(f, m)| ApiError::validation(f, m))?;
+        super::ai::require_egress_for(auth, &old, &new)?;
         if let Err(e) = new.store(&st.settings, &mut tx, Some(auth.user_id)).await {
             drop(tx);
             let _ = st.settings.reload(&st.db).await;

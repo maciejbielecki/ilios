@@ -1,0 +1,15 @@
+[package]
+name = "ilios-winres"
+description = "Build-time helper: embeds a Windows VERSIONINFO resource into the ILIOS executables without external tools"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+publish = false
+
+# No dependencies on purpose: used from build scripts on every host.
+[dependencies]
+
+[lints]
+workspace = true

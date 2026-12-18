@@ -15,6 +15,8 @@ import {
 import { RemediationPanel } from './RemediationPanel';
 
 const UUID = incidentDetail.id;
+/** The harness user's id (see test/harness.tsx). */
+const ME = '00000000-0000-0000-0000-0000000000aa';
 
 describe('RemediationPanel', () => {
   afterEach(() => vi.unstubAllGlobals());
@@ -81,6 +83,68 @@ describe('RemediationPanel', () => {
     const dialog = await screen.findByRole('dialog');
     await userEvent.click(within(dialog).getByRole('button', { name: 'Approve' }));
     expect(await within(dialog).findByRole('alert')).toHaveTextContent('the proposal has expired');
+  });
+
+  it('four-eyes: the proposer cannot approve their own proposal and may withdraw it', async () => {
+    const own = { ...remProposedManual, proposed_by_type: 'user', proposed_by: ME };
+    const { calls } = mockServer(
+      [
+        { path: '/remediation/settings', body: { require_distinct_approver: true, proposal_expiry_hours: 72 } },
+        { path: `/incidents/${UUID}/remediations`, body: page([own]) },
+        { method: 'POST', path: `/remediations/${own.id}/reject`, body: { ...own, status: 'rejected' } },
+      ],
+      { role: 'admin' },
+    );
+    renderPage(<RemediationPanel incident={incidentDetail} />);
+    const approve = await screen.findByRole('button', { name: 'Approve' });
+    await vi.waitFor(() => expect(approve).toBeDisabled());
+    expect(screen.getByText(/You proposed this\. Another approver is needed/)).toBeVisible();
+    expect(approve).toHaveAccessibleDescription(/Another approver is needed/);
+    await userEvent.click(screen.getByRole('button', { name: 'Withdraw' }));
+    const dialog = await screen.findByRole('dialog');
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Withdraw' }));
+    const post = calls.find((c) => c.method === 'POST')!;
+    expect(post.path).toBe(`/remediations/${own.id}/reject`);
+  });
+
+  it('four-eyes off: the proposer may approve their own proposal', async () => {
+    const own = { ...remProposedManual, proposed_by_type: 'user', proposed_by: ME };
+    mockServer(
+      [
+        { path: '/remediation/settings', body: { require_distinct_approver: false, proposal_expiry_hours: 72 } },
+        { path: `/incidents/${UUID}/remediations`, body: page([own]) },
+      ],
+      { role: 'admin' },
+    );
+    renderPage(<RemediationPanel incident={incidentDetail} />);
+    expect(await screen.findByRole('button', { name: 'Approve' })).toBeEnabled();
+    expect(screen.getByRole('button', { name: 'Reject' })).toBeInTheDocument();
+    expect(screen.queryByText(/You proposed this/)).not.toBeInTheDocument();
+  });
+
+  it('shows the 409 self_approval_forbidden refusal with the setting name', async () => {
+    mockServer(
+      [
+        { path: `/incidents/${UUID}/remediations`, body: page([remProposedManual]) },
+        {
+          method: 'POST',
+          path: `/remediations/${remProposedManual.id}/approve`,
+          status: 409,
+          body: apiError('self_approval_forbidden', 'you proposed this action; another user must approve it', {
+            setting: 'remediation.require_distinct_approver',
+          }),
+        },
+      ],
+      { role: 'admin' },
+    );
+    renderPage(<RemediationPanel incident={incidentDetail} />);
+    await userEvent.click(await screen.findByRole('button', { name: 'Approve' }));
+    const dialog = await screen.findByRole('dialog');
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Approve' }));
+    const alert = await within(dialog).findByRole('alert');
+    expect(alert).toHaveTextContent('Another approver is needed.');
+    expect(alert).toHaveTextContent('remediation.require_distinct_approver');
+    expect(within(dialog).getByRole('button', { name: 'Approve' })).toBeDisabled();
   });
 
   it('offers only actions allowed by policy and sends agent_id only for agent actions', async () => {

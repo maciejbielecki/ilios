@@ -38,6 +38,14 @@ enum Cmd {
     Admin(AdminCmd),
     /// Print the version.
     Version,
+    /// Probe this server's `/health/ready` at the configured HTTP listen
+    /// address, trusting only its configured certificate. Exit 0 = ready;
+    /// otherwise one line with the reason on stderr and exit 1.
+    Healthcheck {
+        /// Give up after this many seconds.
+        #[arg(long, default_value_t = 5)]
+        timeout_secs: u64,
+    },
     /// Operating-system service management.
     #[command(subcommand)]
     Service(ServiceCmd),
@@ -146,6 +154,18 @@ fn real_main(cli: Cli) -> anyhow::Result<()> {
         Cmd::Admin(cmd) => {
             let cfg = load_config(&cli.config)?;
             runtime()?.block_on(admin(cfg, cmd))
+        }
+        Cmd::Healthcheck { timeout_secs } => {
+            let cfg = load_config(&cli.config)?;
+            let rt = tokio::runtime::Builder::new_current_thread().enable_all().build()?;
+            let timeout = std::time::Duration::from_secs(timeout_secs.max(1));
+            match rt.block_on(ilios_server::healthcheck::check(&cfg, timeout)) {
+                Ok(()) => {
+                    println!("ready");
+                    Ok(())
+                }
+                Err(reason) => anyhow::bail!("healthcheck: {reason}"),
+            }
         }
         Cmd::Service(cmd) => service(cli.config, cmd),
     }

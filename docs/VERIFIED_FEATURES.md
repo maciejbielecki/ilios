@@ -31,7 +31,9 @@ was observed, is in [MASTER verification](#master-verification) at the end of th
   talk mTLS and deliver native telemetry; one server holds agents of both operating systems.
 * Detection rule → incident → AI analysis → notification works on both servers with real telemetry.
 * The web UI shows real data on every page; health probes, RBAC-guarded API and audit log work.
-* 641 (Windows) and 656 (Linux) automated tests pass; `cargo fmt --check` and `cargo clippy -D warnings` are
+* The authorization controls added on 2026-12-18 hold on a live server: four-eyes approval of remediation,
+  administrator-only agent updates and AI egress, and the address check for "local" LLM providers.
+* 656 (Windows) and 671 (Linux) automated tests pass; `cargo fmt --check` and `cargo clippy -D warnings` are
   clean on both.
 
 Not verified anywhere:
@@ -222,6 +224,7 @@ Source: [agent-core](status/agent-core.md), [server-foundation](status/server-fo
 | D. API tokens (scopes ∩ role, expiry, revocation, hash only) | both | verified | `api_tokens_scopes_and_revocation` |
 | D. TOTP MFA + recovery codes, pending sessions, `require_mfa_for_admins` | both | verified | `mfa_enrollment_login_and_recovery`, `require_mfa_for_admins_restricts_session` |
 | D. Permission guard on every protected route (RBAC matrix) | both | verified | `permission_matrix_per_role` (4 roles × 20 routes) |
+| Admin-only `updates:manage` and `ai:egress`, not obtainable through token scopes | both | verified (tests) | unit tests in `ilios-core/src/rbac.rs` and `auth/tokens.rs`; `agent_updates_need_admin_only_permission`, `provider_locality_is_checked_and_egress_is_admin_only` |
 | D. Per-IP rate limiting (general + strict auth class) | both | verified | `rate_limits` |
 | D. Hash-chained audit log, serialized appends, `/audit/verify` | both | verified | `audit_chain_verifies_and_detects_tampering` |
 | D. Security headers, body limit, timeouts, no CORS, trusted proxies | both | verified | `https_internal_tls_and_security_headers`; `clientip` unit tests |
@@ -236,6 +239,8 @@ Source: [agent-core](status/agent-core.md), [server-foundation](status/server-fo
 | H. Effective config layering global→system→agent, version bump, JSON Schema validation | both | verified | `full_agent_path` |
 | H. Liveness online/offline + bus events | both | verified | `liveness_goes_offline` |
 | H. Signed agent updates (upload → SHA-256 → Ed25519 → `<data_dir>/updates`) | both | verified | `full_agent_path` |
+| Agent update upload/delete need `updates:manage` (admin only); listing `agents:read` | both | verified (tests) | `agent_updates_need_admin_only_permission` |
+| `ilios-server healthcheck [--timeout-secs N]` (trusts only the configured server certificate) | both | verified (tests) | `healthcheck_subcommand` (against a live test server) |
 | I. REST sections (Health, Auth, Users, Dashboard, Systems, Agents/enrollment/updates, Module configuration, Events, Audit/settings) | both (manual curl run: Windows only) | verified | integration tests + manual curl run |
 | J. Domain bus + WebSocket hub (ticket or cookie + same origin, permission-filtered frames, ping) | both | verified | `websocket_ticket_cookie_and_permission_filter` |
 | K. UI hosting (SPA fallback, cache headers, "UI not built" page) | both | verified | `ui_hosting_and_spa_fallback`; manual run served `web/dist` |
@@ -295,11 +300,12 @@ Source: [server-pipeline](status/server-pipeline.md).
 | Incident API (list/filters/sort, stats, create, detail, PATCH, events, detections, timeline, comments, decisions, merge) (see D2) | both | verified | `incident_api_filters_patch_comments_decisions_merge_rbac`, real run |
 | Rules API (CRUD from YAML, diagnostics, enable/disable, validate, dry-run, reset) | both | verified | `rules_crud_validation_hot_reload_and_dry_run`, real run |
 | Remediation catalog, policies, propose/approve/reject, server execution, manual tasks, AI rows, expiry | both | verified | `remediation_policy_approval_execution_and_manual_tasks`, real run (`disable_agent` refused the running agent) |
+| Four-eyes rule `remediation.require_distinct_approver` (default true): 409 `self_approval_forbidden`, audited as denied; own rejection allowed; AI/rule proposals unaffected | both | verified (tests) | `remediation_self_approval_is_refused` |
 | WebSocket frame for a new incident; bus events | both | verified | flow test (cookie WS `incident_created`) |
 | `module_manifests()` | both | verified | used by `/modules` (AI-NOTIFY registry) |
 | Module switches `detect.rules` / `detect.threat_intel` via `PATCH /modules/{id}` (no restart) (see D10) | both | verified | `detection_module_switches_apply_without_restart` |
-| Module switches `detect.behavior` / `detect.vuln` | both | implemented, not verified | — |
 | `core.incidents`, `core.remediation` switches | both | not supported (by design) | `PATCH /modules/core.incidents` → 409 `toggle_not_supported` |
+| Module switches `detect.behavior` / `detect.vuln` (server-pipeline.md: implemented, not verified); now also surviving a full server restart | both | verified (tests) | `behavior_and_vuln_switches_apply_and_survive_restart` |
 
 ## AI layer (`crates/ilios-ai`)
 
@@ -359,6 +365,7 @@ Source: [server-ai-notify](status/server-ai-notify.md).
 | Verification by a different model, verified/disputed | both | verified | `auto_analysis_verified_by_second_model`, `verification_disagreement_marks_disputed` |
 | `invalid_output` handling | both | verified | `invalid_output_leaves_incident_untouched` |
 | Local-only mode never contacts non-local providers | both | verified | `local_only_never_contacts_external_provider` |
+| `is_local` checked against the address (private ranges only, never a hosted default endpoint) at save and before every request; filtering resolver, no proxy; `trusted_endpoint` and egress policy fields need `ai:egress` | both | verified (tests) | `provider_locality_is_checked_and_egress_is_admin_only`, `local_provider_with_public_address_is_blocked_at_send_time` |
 | Prompt-injection resistance | both | verified | `prompt_injection_does_not_change_behaviour` |
 | AI remediation proposals restricted to `remediation_policies` | both | verified | `remediation_proposals_follow_policy` |
 | `POST /incidents/{id}/analyze`, `GET /incidents/{id}/analyses` | both | verified | `on_demand_analysis_rules` |
@@ -493,7 +500,7 @@ Source: [devops](status/devops.md). Linux runs: WSL2 Ubuntu 26.04 with systemd; 
 | `install-server.sh` / `uninstall-server.sh` | Linux | verified (WSL) | install with `--create-local-db`; `--purge --drop-db` removes everything |
 | `install-agent.sh` / `uninstall-agent.sh` | Linux | verified (WSL) | agent connected, main as `ilios-agent`, helper root, `agent.key` 0600; `--purge` clean |
 | `.deb` packages | Linux | verified (WSL) | install, setup-db, enable, enroll, connected; re-install restarts services, keeps conffiles; purge clean |
-| `.rpm` packages | Linux | verified (container, no systemd) | AlmaLinux 9.9: `dnf install`, `rpm -V`, `config check`, agent runs, `dnf remove` clean; unit start not exercised |
+| `.rpm` packages | AlmaLinux 9 container with systemd | verified by DEVOPS on the final code (2026-12-18) | `packaging/rpm/test-rpm-systemd.sh`: both rpms installed with PostgreSQL 16.16, `setup-db` reports the EL9 `ident` rejection with the line to add and passes after it, units enabled and started, healthcheck `ready`, 503 / exit 1 with PostgreSQL stopped and recovery, agent enrolled and online, `dnf remove` leaves nothing of the packages. Not repeated by MASTER |
 | Windows install/uninstall scripts | Windows | built, not verified (needs Administrator) | parse OK; `-WhatIf` plans; unelevated run refuses |
 | WiX MSIs | Windows | built, not verified (needs Administrator) | ICE validation exit 0; unsigned |
 | Portable zip | Windows | verified (build) | contents listed |
@@ -512,6 +519,14 @@ the AI incident routes, merged incidents final (409 `incident_merged`), `GET /us
 non-assignable assignees (`api/incidents.rs`, `api/users.rs`); `[logging] file` with size rotation
 (`logfile.rs`); server-generated enrollment commands using `--bundle-stdin` (`api/enrollment.rs`);
 `windows.process` / `windows.network` limitation texts naming Security 4688/5156 and Sysmon 1/3.
+
+Rows marked `verified (tests)` in the tables above (admin-only `updates:manage` / `ai:egress`, the
+four-eyes rule, provider locality, `ilios-server healthcheck`, the behaviour/vulnerability switches across a
+restart) come from test names in the code, reported by MASTER on 2026-12-18; no status file records them yet.
+Also new and not yet in a status file: `crates/ilios-winres` (Windows `VERSIONINFO` in both executables;
+reported verified on `windows-gnu` only, MSVC link not run, no icon) and
+`scripts/build/gen-third-party-licenses.mjs` (`THIRD-PARTY-LICENSES.txt` generated at release time; current
+coverage in [legal/LICENSE_REVIEW.md](legal/LICENSE_REVIEW.md)).
 
 ## Disagreements between status files
 
@@ -590,6 +605,10 @@ inventory upsert, JSON logging, CLI `migrate`, systemd notify and the Windows se
 behaviour baselines saved every 5 min only; merged incidents get no alias; no remote command channel to
 agents (manual remediation = operator task); automatic remediation not supported; threshold extensions fire
 at doubling milestones; only `detection` plugins run; `system_health` notification trigger not offered.
+Residual risks of the closed authorization gaps: the four-eyes rule does not stop one person with two
+accounts or an administrator who disables it (audited); agent updates are offered to every matching agent
+at once, and the database plus the master key suffice to sign builds; the provider locality pre-check and
+the connection resolve names separately, and `trusted_endpoint` is an administrator's assertion.
 
 **Detection** ([detect](status/detect.md)): one active sequence run per key; global absence watermark;
 engine window state in memory only; OSV `GIT` ranges ignored, CVSS v4 not scored, non-dpkg/RPM ecosystems
@@ -619,7 +638,7 @@ Checked by MASTER on 2026-12-17 and 2026-12-18 with real processes, not mocks, u
 "Windows server" = `ilios-server.exe` run as a plain process on Windows 10 with its database in PostgreSQL 18;
 "Linux server" = `ilios-server` run natively in Ubuntu 26.04 (WSL2). The final builds (after the last code
 change) were deployed to both before the last pass. The repeatable parts are scripts in `scripts/e2e/`:
-`bootstrap.ps1`, `acceptance.ps1`, `ai-check.ps1`, `linux-scenarios.sh`, `mock-llm.mjs`, `webhook-receiver.mjs`.
+`bootstrap.ps1`, `acceptance.ps1`, `security-check.ps1`, `ai-check.ps1`, `linux-scenarios.sh`, `mock-llm.mjs`, `webhook-receiver.mjs`.
 
 | Feature | OS | Result | Evidence |
 |---|---|---|---|
@@ -650,17 +669,24 @@ change) were deployed to both before the last pass. The repeatable parts are scr
 | Web UI on live data | Windows server | verified | Overview, Systems, Agents (detail, capabilities, modules, metrics, configuration), Enrollment, Incidents (list, detail, AI analysis, timeline), Network, Processes, Files, Databases, Applications, Logs, Detection Rules, AI Center, LLM Providers, Integrations, Modules, Reports, Audit, Settings: real data, honest empty states, no console errors; light and dark theme; 375 px width without horizontal overflow |
 | Live updates in the UI | Windows server | verified | a new detection changed the incident list without reload; the UI recovered by itself after a server restart |
 | Server file logging without colour codes | Windows | verified | `[logging] file` written while running; no ANSI sequences in redirected agent or server output (team run + my run of the server) |
-| Automated tests | Windows | verified | `cargo test --workspace`: 641 passed, 0 failed, 3 ignored (doc tests) |
-| Automated tests | Linux | verified | `cargo test --workspace`: 656 passed, 0 failed, 3 ignored |
-| Web tests and build | Windows | verified | typecheck, lint, 114 tests, production build |
+| Four-eyes approval of remediation | Windows server | verified | `security-check.ps1`: approving one's own proposal returns 409 `self_approval_forbidden`, the row stays `proposed`, the refusal is in the audit log, withdrawing works, a second person can approve, an operator cannot approve. Only a manual action was used; nothing was executed on a host |
+| Agent updates are administrator-only | Windows server | verified | `security-check.ps1`: an operator gets 403 on upload and delete and can still list; `updates:manage` appears only in the administrator's permissions. No real update was published or installed |
+| AI egress is administrator-only; "local" is checked by address | Windows server | verified | `security-check.ps1`: an operator gets 403 changing `local_only` (value unchanged afterwards) and can still save the other policy fields; a provider on a public address cannot be marked local (422 with the reason); a loopback provider can; `trusted_endpoint` needs an administrator; an operator cannot repoint a trusted provider. The send-time block is covered by tests, not provoked live |
+| `ilios-server healthcheck` | Windows | verified | prints `ready`, exit 0, against the running test server with its own certificate; the failure cases are covered by the integration test and by DEVOPS runs |
+| Windows version resource | Windows (GNU target) | verified | file properties of both debug binaries show product, description, version 0.1.0 and licence; MSVC link not run |
+| UI for the new controls | Windows server | verified | as administrator: Approve disabled on one's own proposal with the explanation and a Withdraw button; approval-rule switch in Settings → Remediation; agent-update page with the publish note; provider list with locality. As operator: no publish/remove on agent updates and the administrators-only note; approval rule shown read-only; in the AI Center the local-only switch and all twelve data-policy switches are disabled with the explanation, the other controls stay enabled. Overview shows "1 system monitored" and "none" for an OS without agents; the Modules OS filter stays on one row. Not looked at in a browser: the trusted-endpoint dialog (component tests only) |
+| Automated tests | Windows | verified | `cargo test --workspace` on the final tree: 656 passed, 0 failed, 3 ignored (doc tests) |
+| Automated tests | Linux | verified | `cargo test --workspace` on the final tree: 671 passed, 0 failed, 3 ignored |
+| Web tests and build | Windows | verified (team run) | typecheck, lint, 131 tests, production build; MASTER ran the suite at 117 tests before the last UI round |
 | Formatting and lints | Windows, Linux | verified | `cargo fmt --all --check` clean; `cargo clippy --workspace --all-targets -- -D warnings` clean on both |
 | Rules only match actions that collectors emit | both | verified | `scripts/dev/check-rule-vocabulary.ps1`; one alias (`kernel_module_load`) and one tag (`signed_module`) have no emitter |
 | Dependency licences | both | verified | 389 Rust crate versions and 83 bundled npm packages, all permissive; see `docs/legal/LICENSE_REVIEW.md` and `THIRD-PARTY-NOTICES.md` |
-| Native Linux install, `.deb`, systemd units | Linux (WSL2) | verified by DEVOPS on the final code | `install-server.sh` and the `.deb` on scratch ports: readiness JSON 200, then 503 while the database role was locked, then 200 again; agent enrolled with `--bundle-file` / `--bundle-stdin` and came online; purge left nothing. Not repeated by MASTER |
-| Docker Compose deployment | Docker Desktop on Windows | verified by DEVOPS on the final code | image built from the current tree (187 MiB, non-root), container `healthy` through the real probe, probe 200 → 503 (database stopped) → 200, first admin created through `/api/v1/setup`, a native Windows agent enrolled against the Compose server and showed online with events; `down -v` afterwards. Not repeated by MASTER |
+| Native Linux install, `.deb`, systemd units | Linux (WSL2) | verified by DEVOPS on the final code (2026-12-18) | `install-server.sh` and the `.deb` on scratch ports with `ilios-server healthcheck` as the readiness proof: `ready`; exit 1 with HTTP 503 while the database role was locked (systemd still `active`); `ready` again after unlocking; agent enrolled with `--bundle-file` and came online; purge left nothing. Not repeated by MASTER |
+| Docker Compose deployment | Docker Desktop on Windows | verified by DEVOPS on the final code (2026-12-18) | image built from the final tree (171 MiB, non-root, no curl), container `healthy` through `ilios-server healthcheck`; with the database container stopped: 503 from outside and healthcheck exit 1, then healthy again; first admin through `/api/v1/setup`; a native Windows release agent enrolled against the Compose server and showed online with events; licence texts inside the image; `down -v` afterwards. Not repeated by MASTER |
 | `.rpm` packages | AlmaLinux 9 container | partial | installed, verified and removed on 2026-12-17 with the previous build, without systemd; not repeated with the final build |
 | Backup and restore | Linux, Windows | verified by DEVOPS (2026-12-17 / 12-18) | restore into an empty database keeps the CA fingerprint and signing key; restore into a non-empty database is refused |
-| Windows install scripts and MSIs | Windows | built, not verified | `-WhatIf` plans and `wix msi validate` pass; real installs need Administrator |
+| Release artefacts | Windows, Linux | verified | rebuilt from the final tree on 2026-12-18; MASTER checked the zip (checksum matches, `LICENSE`, `THIRD-PARTY-NOTICES.md` and the 967 kB `THIRD-PARTY-LICENSES.txt` inside) and the version resource and `--version` of both release exes; deb, rpm, tar.gz contents checked by DEVOPS |
+| Windows install scripts and MSIs | Windows | built, not verified | `-WhatIf` plans and `wix msi validate` pass; the MSI file tables hold the versioned exes and the licence texts; real installs and upgrades need Administrator |
 | Windows services, MSI, elevated collectors | Windows | not verified | needs Administrator |
 
 Limits of this verification that are easy to miss:
@@ -670,5 +696,11 @@ Limits of this verification that are easy to miss:
   paths were never exercised end to end, and processes shorter than the polling interval can be missed. The
   same 2 s polling applies to `windows.process` and `windows.network` regardless of elevation.
 * All servers ran as plain processes or systemd units in WSL, never as a Windows service.
+* The authorization controls of 2026-12-18 were exercised live on the Windows server only; on Linux they are
+  covered by the automated tests (same 123 server tests on both systems).
+* `ilios-agent status` reads a snapshot the running agent writes every 5 s, so in the first seconds after a start
+  it can still say "not connected, sent 0" while the server already shows the agent online (observed: wrong at
+  2 s, right at 7 s). With the database down `/health/ready` can take longer than 3 s to answer 503, so a
+  healthcheck with a shorter timeout reports "no answer" instead of the 503; both mean not ready.
 * Load, long-running stability and upgrade between two released versions were not tested (only one version
   exists).

@@ -315,6 +315,77 @@ async fn root_health_probes_are_not_the_spa() {
     srv.stop().await;
 }
 
+/// Run `ilios-server --config <file> healthcheck`; `(exit code, stdout, stderr)`.
+async fn healthcheck_cli(cfg: &ilios_server::Config, dir: &std::path::Path) -> (i32, String, String) {
+    let path = dir.join("healthcheck.toml");
+    std::fs::write(&path, toml::to_string(cfg).unwrap()).unwrap();
+    let out = tokio::process::Command::new(env!("CARGO_BIN_EXE_ilios-server"))
+        .arg("--config")
+        .arg(&path)
+        .args(["healthcheck", "--timeout-secs", "5"])
+        .env_remove("ILIOS_CONFIG")
+        .output()
+        .await
+        .unwrap();
+    (out.status.code().unwrap_or(-1), String::from_utf8_lossy(&out.stdout).into_owned(), String::from_utf8_lossy(&out.stderr).into_owned())
+}
+
+/// `ilios-server healthcheck` against a live server with the internal TLS
+/// certificate: ready → 0; a different certificate, an unavailable database
+/// or nothing listening → 1 with a one-line reason on stderr.
+#[tokio::test]
+async fn healthcheck_subcommand() {
+    let Some(srv) = server!(|c| c.http.tls = ilios_server::config::HttpTls::Internal) else { return };
+    assert!(srv.tls);
+    let scratch = tempfile::tempdir().unwrap();
+    let mut cfg = crate::common::test_config(&srv.db.url, srv.dir.path());
+    cfg.http.tls = ilios_server::config::HttpTls::Internal;
+    // the server listens on 127.0.0.1:<port>; the probe maps 0.0.0.0 to loopback
+    cfg.http.bind = format!("0.0.0.0:{}", srv.http.port());
+
+    // ready
+    assert_eq!(ilios_server::healthcheck::check(&cfg, Duration::from_secs(5)).await, Ok(()));
+    let (code, out, err) = healthcheck_cli(&cfg, scratch.path()).await;
+    assert_eq!((code, out.trim()), (0, "ready"), "stderr: {err}");
+
+    // a server presenting another certificate is not trusted (no accept-any)
+    let other = ilios_pki::CertificateAuthority::generate("other", 30).unwrap();
+    let leaf = other.issue_server_cert(&["localhost".into()], 30).unwrap();
+    let pem = scratch.path().join("other.crt");
+    std::fs::write(&pem, &leaf.cert_pem).unwrap();
+    let mut wrong = cfg.clone();
+    wrong.http.tls = ilios_server::config::HttpTls::Files;
+    wrong.http.cert_file = pem.to_string_lossy().into_owned();
+    wrong.http.key_file = pem.to_string_lossy().into_owned();
+    let e = ilios_server::healthcheck::check(&wrong, Duration::from_secs(5)).await.unwrap_err();
+    assert!(e.contains("TLS handshake"), "{e}");
+    let (code, _, err) = healthcheck_cli(&wrong, scratch.path()).await;
+    assert_eq!(code, 1, "{err}");
+    assert!(err.contains("TLS handshake"), "{err}");
+
+    // database unavailable → 503 → exit 1 with the reason
+    srv.state.db.close().await;
+    let (code, out, err) = healthcheck_cli(&cfg, scratch.path()).await;
+    assert_eq!(code, 1, "stdout: {out}");
+    assert_eq!(err.trim().lines().count(), 1, "one line: {err}");
+    assert!(err.contains("HTTP 503") && err.contains("database=false"), "{err}");
+
+    // nothing listening → exit 1 (the server's data dir goes away with it:
+    // keep a copy of its certificate)
+    let addr = srv.http;
+    let crt = scratch.path().join("server.crt");
+    std::fs::copy(srv.dir.path().join("data").join("tls").join("server.crt"), &crt).unwrap();
+    let mut gone = cfg.clone();
+    gone.http.tls = ilios_server::config::HttpTls::Files;
+    gone.http.cert_file = crt.to_string_lossy().into_owned();
+    gone.http.key_file = crt.to_string_lossy().into_owned();
+    srv.stop().await;
+    let (code, _, err) = healthcheck_cli(&gone, scratch.path()).await;
+    assert_eq!(code, 1);
+    assert_eq!(err.trim().lines().count(), 1, "one line: {err}");
+    assert!(err.contains("cannot connect") && err.contains(&addr.port().to_string()), "{err}");
+}
+
 #[tokio::test]
 async fn settings_registry() {
     let Some(srv) = server!() else { return };

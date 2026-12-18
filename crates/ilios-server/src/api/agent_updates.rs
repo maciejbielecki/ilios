@@ -86,7 +86,7 @@ fn check_field(name: &str, v: &str, max: usize, ok: impl Fn(char) -> bool) -> Ap
     Ok(v.to_string())
 }
 
-async fn upload(auth: Authorized<perm::AgentsWrite>, State(st): State<AppState>, mut mp: Multipart) -> ApiResult<impl IntoResponse> {
+async fn upload(auth: Authorized<perm::UpdatesManage>, State(st): State<AppState>, mut mp: Multipart) -> ApiResult<impl IntoResponse> {
     let max = st.config.http.max_upload_bytes;
     let dir = updates_dir(&st.config);
     tokio::fs::create_dir_all(&dir).await.map_err(ApiError::internal)?;
@@ -227,7 +227,7 @@ async fn upload(auth: Authorized<perm::AgentsWrite>, State(st): State<AppState>,
     }
 }
 
-async fn remove(auth: Authorized<perm::AgentsWrite>, State(st): State<AppState>, Path(id): Path<Uuid>) -> ApiResult<impl IntoResponse> {
+async fn remove(auth: Authorized<perm::UpdatesManage>, State(st): State<AppState>, Path(id): Path<Uuid>) -> ApiResult<impl IntoResponse> {
     let mut tx = st.db.begin().await?;
     let row = sqlx::query("DELETE FROM agent_updates WHERE id = $1 RETURNING storage_path, version, os, arch, package")
         .bind(id)

@@ -96,5 +96,14 @@ mod tests {
         assert_eq!(all, Role::Viewer.permissions());
         let s = effective_permissions(Role::Viewer, &["events:read".into(), "users:manage".into()]);
         assert_eq!(s, vec![Permission::EventsRead]);
+        // admin-only permissions cannot be gained through scopes
+        for role in [Role::Operator, Role::Analyst, Role::Viewer] {
+            let all: Vec<String> = Permission::ALL.iter().map(|p| p.as_str().to_string()).collect();
+            for p in [Permission::UpdatesManage, Permission::AiEgress, Permission::RemediationApprove] {
+                assert!(!effective_permissions(role, &all).contains(&p), "{role} gained {p}");
+                assert!(!effective_permissions(role, &[]).contains(&p), "{role} holds {p}");
+            }
+        }
+        assert_eq!(effective_permissions(Role::Admin, &["updates:manage".into()]), vec![Permission::UpdatesManage]);
     }
 }

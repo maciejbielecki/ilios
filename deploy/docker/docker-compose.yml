@@ -42,6 +42,9 @@ services:
     build:
       context: ../..
       dockerfile: deploy/docker/Dockerfile
+      args:
+        # empty = cargo's default parallelism; set e.g. 2 on machines short of memory
+        BUILD_JOBS: ${ILIOS_BUILD_JOBS:-}
     image: ${ILIOS_IMAGE:-ilios-server:local}
     restart: unless-stopped
     depends_on:
@@ -64,7 +67,7 @@ services:
     security_opt:
       - no-new-privileges:true
     networks: [backend, frontend]
-    # Health check: defined in the image (GET /health/ready on loopback).
+    # Health check: defined in the image (`ilios-server healthcheck`: GET /health/ready, trusting only the server's own certificate).
 
 volumes:
   db-data:

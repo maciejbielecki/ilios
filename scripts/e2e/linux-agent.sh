@@ -14,6 +14,6 @@ compression = true
 enabled = true
 EOF
 if [ ! -f "$ROOT/agent-state/identity.json" ]; then
-  "$BIN" --config "$ROOT/agent.toml" enroll --bundle "$(tr -d '\r\n' < "$BUNDLE_FILE")" --name "$NAME"
+  "$BIN" --config "$ROOT/agent.toml" enroll --bundle-file "$BUNDLE_FILE" --name "$NAME"
 fi
 exec "$BIN" --config "$ROOT/agent.toml" run

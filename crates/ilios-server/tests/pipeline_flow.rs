@@ -487,3 +487,107 @@ async fn detection_module_switches_apply_without_restart() {
     assert!(acts.iter().any(|a| a == "module.disable") && acts.iter().any(|a| a == "module.enable"), "{acts:?}");
     srv.stop().await;
 }
+
+const FIRST_SEEN: &str = "behavior.first_seen_process";
+
+/// A process start of `exe` at `ts`.
+fn process_start(exe: &str, ts: chrono::DateTime<chrono::Utc>) -> ilios_core::Event {
+    ilios_core::Event::new("test.proc", ilios_core::EventCategory::Process, "process_start").at(ts).process(ilios_core::ProcessInfo {
+        exe: Some(exe.into()),
+        name: exe.rsplit('/').next().map(str::to_string),
+        ..Default::default()
+    })
+}
+
+/// Start the host's behaviour baseline eight days ago (past the 7-day
+/// learning period), so a new executable now is a first-seen detection.
+async fn baseline_host(a: &mut Agent) {
+    a.send(&[process_start("/usr/bin/baseline-tool", chrono::Utc::now() - chrono::Duration::days(8))]).await;
+}
+
+async fn vuln_findings(c: &Client, agent: Uuid) -> i64 {
+    let (_, f) = c.get(&format!("/vulnerabilities/findings?agent_id={agent}")).await;
+    f["total"].as_i64().unwrap()
+}
+
+/// `detect.behavior` and `detect.vuln` switch off and on through
+/// `PATCH /modules/{id}` on a running pipeline, and the switched-off state
+/// survives a server restart (it is read back from the module registry).
+#[tokio::test]
+async fn behavior_and_vuln_switches_apply_and_survive_restart() {
+    let Some(srv) = TestServer::start().await else { return };
+    let admin = srv.admin().await;
+    let mut a = enroll(&srv, &admin, None, "bv-01").await;
+    let now = chrono::Utc::now;
+
+    // on (default): a first-seen executable after the learning period is detected
+    baseline_host(&mut a).await;
+    processed(&admin, 1).await;
+    a.send(&[process_start("/opt/tools/bin/tool-one", now())]).await;
+    wait_for(20, "behaviour detection", || async { (detection_count(&srv, FIRST_SEEN).await == 1).then_some(()) }).await;
+
+    // off
+    for m in ["detect.behavior", "detect.vuln"] {
+        let (s, b) = admin.patch(&format!("/modules/{m}"), json!({ "enabled": false })).await;
+        assert_eq!((s, b["enabled"].clone(), b["health"]["state"].clone()), (StatusCode::OK, json!(false), json!("disabled")), "{b}");
+    }
+    let (_, st) = admin.get("/pipeline/stats").await;
+    assert_eq!((st["modules"]["detect.behavior"].clone(), st["modules"]["detect.vuln"].clone()), (json!(false), json!(false)), "{st}");
+    a.send(&[process_start("/opt/tools/bin/tool-two", now())]).await;
+    processed(&admin, 3).await;
+    assert_eq!(detection_count(&srv, FIRST_SEEN).await, 1, "behaviour module off: no new detection");
+    // vulnerability matching is off: inventory + advisory produce no finding
+    let inv = ilios_core::Event::new("linux.packages", ilios_core::EventCategory::Inventory, "software_inventory")
+        .field("packages", json!([{ "name": "openssl", "version": "3.0.9-1", "source": "dpkg", "arch": "amd64" }]));
+    a.send(&[inv]).await;
+    processed(&admin, 4).await;
+    wait_for(20, "inventory stored", || async {
+        let n: i64 = sqlx::query_scalar("SELECT count(*) FROM software_inventory WHERE agent_id = $1")
+            .bind(a.id)
+            .fetch_one(&srv.state.db)
+            .await
+            .unwrap();
+        (n == 1).then_some(())
+    })
+    .await;
+    let osv = json!([{
+        "id": "DSA-9998-1", "summary": "openssl: switch test", "modified": "2026-01-01T00:00:00Z",
+        "affected": [{ "package": { "ecosystem": "Debian:12", "name": "openssl" },
+            "ranges": [{ "type": "ECOSYSTEM", "events": [{ "introduced": "0" }, { "fixed": "3.0.11-1" }] }] }]
+    }]);
+    let (s, r) = admin.post("/vulnerabilities/advisories/import", osv).await;
+    assert_eq!((s, r["imported"].clone(), r["findings_created"].clone()), (StatusCode::OK, json!(1), json!(0)), "{r}");
+    assert_eq!(vuln_findings(&admin, a.id).await, 0, "vulnerability module off: no finding");
+    let agent_one = a.id;
+    drop(a);
+
+    // restart: the switches are read back from the module registry
+    let srv = srv.restart().await;
+    let admin = srv.client();
+    admin.login(common::ADMIN_USER, common::ADMIN_PASS).await;
+    for m in ["detect.behavior", "detect.vuln"] {
+        assert_eq!(module_state(&admin, m).await["enabled"], json!(false), "{m} after restart");
+        assert!(!ilios_server::pipeline::module_enabled(&srv.state, m), "{m} live switch after restart");
+    }
+    let mut b = enroll(&srv, &admin, None, "bv-02").await;
+    baseline_host(&mut b).await;
+    b.send(&[process_start("/opt/tools/bin/tool-three", now())]).await;
+    wait_for(20, "events after restart", || async {
+        let (_, s) = admin.get("/pipeline/stats").await;
+        (s["queue"]["events_processed"].as_u64().unwrap_or(0) >= 2).then_some(())
+    })
+    .await;
+    assert_eq!(detection_count(&srv, FIRST_SEEN).await, 1, "still off after the restart");
+    assert_eq!(vuln_findings(&admin, agent_one).await, 0);
+
+    // on again: detection resumes, vulnerabilities are re-matched
+    for m in ["detect.behavior", "detect.vuln"] {
+        let (s, b) = admin.patch(&format!("/modules/{m}"), json!({ "enabled": true })).await;
+        assert_eq!((s, b["enabled"].clone()), (StatusCode::OK, json!(true)), "{b}");
+        assert_ne!(module_state(&admin, m).await["health"]["state"], "disabled");
+    }
+    b.send(&[process_start("/opt/tools/bin/tool-four", now())]).await;
+    wait_for(20, "behaviour detection after re-enable", || async { (detection_count(&srv, FIRST_SEEN).await == 2).then_some(()) }).await;
+    wait_for(20, "vulnerability re-match after re-enable", || async { (vuln_findings(&admin, agent_one).await == 1).then_some(()) }).await;
+    srv.stop().await;
+}

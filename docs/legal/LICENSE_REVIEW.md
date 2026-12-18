@@ -72,8 +72,8 @@ Findings:
 Obligations that follow: keep the copyright and licence notices of the dependencies when
 distributing binaries. [`THIRD-PARTY-NOTICES.md`](../../THIRD-PARTY-NOTICES.md) in the repository
 root lists every component with its version and declared licence; it and `rust-dependencies.tsv`
-are regenerated from the dependency graph by `scripts/dev/gen-third-party-notices.ps1`. It does
-not embed the full licence texts yet (see "Open points").
+are regenerated from the dependency graph by `scripts/dev/gen-third-party-notices.ps1`. The full
+licence texts are in `THIRD-PARTY-LICENSES.txt`, generated at release time (see "Open points", 1).
 
 ## Web UI dependencies
 
@@ -109,10 +109,54 @@ supported so that AI features work without any external account.
 
 ## Open points
 
-1. Ship the full licence texts with release artifacts, e.g. with `cargo-about` and an npm
-   licence collector, and copy `THIRD-PARTY-NOTICES.md` into the release archives and packages
-   (the release build scripts do not do this yet). Today the notices file lists component,
-   version and licence identifier only.
-2. Repeat this review whenever `Cargo.lock` or `package-lock.json` changes materially; adding a
+1. Full licence texts with release artifacts — **done in the generator (2026-12-18); packaging verification pending the next release build.**
+   `scripts/build/gen-third-party-licenses.mjs` (Node, offline: `cargo tree` / `cargo metadata`
+   plus `web/package-lock.json` and the installed `node_modules`) writes
+   `THIRD-PARTY-LICENSES.txt`. It uses the same package set as this review (Rust: ilios-server,
+   ilios-agent and ilios-plugin, normal + build edges, Windows-gnu and Linux-gnu targets; npm:
+   every non-dev entry of the lock file). For every package it gives the name, version and SPDX
+   expression, plus the verbatim content of every licence or notice file it ships (LICENSE*,
+   *-LICENSE, LICENCE*, COPYING*, NOTICE*, UNLICENSE, COPYRIGHT, `LICENSES/`, Cargo
+   `license-file`). Identical texts are printed once, with every package/file they belong to;
+   texts that differ in any byte stay separate.
+
+   The release build scripts generate the file at release time. It ships next to `LICENSE` and
+   `THIRD-PARTY-NOTICES.md` in:
+   - the zip and tar.gz;
+   - `/usr/share/doc/<pkg>/` of the deb and rpm packages;
+   - both MSIs (`THIRD-PARTY-LICENSES-ilios-<x>.txt`);
+   - the Docker image (`/usr/share/doc/ilios-server/`);
+   - the GitHub release, as a standalone asset.
+
+   CI checks that it can be generated.
+
+   Current run (Windows): 389 crates and 83 npm packages, 287 distinct texts, about 0.94 MiB.
+   Build-script and proc-macro dependencies follow the build host, so a Linux-hosted run adds
+   `rustix 1.1.6` and `linux-raw-sys 0.12.1` (391 crates, 290 texts). Every other package and
+   text is identical between the two hosts.
+
+   Nine crates publish no licence file in their crates.io package. The generator covers them
+   without inventing text, and lists each one with its resolution in PART 3 of the file:
+   - (a) The licence texts of a crate from the same repository with the same licence
+     expression, marked "text taken from <crate> <version>, same repository":
+     - `asn1-rs-impl 0.2.0` uses `asn1-rs 0.7.2`;
+     - `tonic-prost 0.14.11` and `tonic-prost-build 0.14.11` use `tonic 0.14.11`;
+     - `winapi-x86_64-pc-windows-gnu 0.4.0` uses `winapi 0.3.9`.
+   - (b) Where the expression offers plain Apache-2.0 as a choice, Apache-2.0 is elected and the
+     canonical Apache License 2.0 text already in the file is referenced, with the crate's
+     manifest `authors`:
+     - `wasmi`, `wasmi_collections`, `wasmi_core` and `wasmi_ir` (2.0.6, `MIT/Apache-2.0`);
+     - `wasmparser 0.228.0` (`Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT`).
+
+     The canonical text is picked by content: the complete licence text with only the
+     `[yyyy]` placeholder and no filled-in copyright line, shipped by the most packages (94
+     today).
+   - (c) None remain uncovered.
+
+   Note for review: the (b) entries carry no copyright line of their own, because none is
+   published in those crates; the authors' names are given instead. The npm set also includes
+   three type-only packages marked `devOptional` (`@types/react`, `@types/react-dom`,
+   `csstype`). They are not in the UI bundle, but this review counts them, so the file includes
+   them too.2. Repeat this review whenever `Cargo.lock` or `package-lock.json` changes materially; adding a
    `cargo-deny` licence allow-list to CI would make that automatic.
 3. Decide on a trademark note for the name and logo.

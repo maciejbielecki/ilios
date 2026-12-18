@@ -33,6 +33,7 @@ install -D -m 0644 %{ilios_src}/systemd/ilios-agent-helper.service %{buildroot}/
 install -D -m 0640 %{ilios_agent_toml} %{buildroot}/etc/ilios/agent.toml
 install -D -m 0644 %{ilios_src}/LICENSE %{buildroot}/usr/share/licenses/ilios-agent/LICENSE
 install -D -m 0644 %{ilios_src}/THIRD-PARTY-NOTICES.md %{buildroot}/usr/share/doc/ilios-agent/THIRD-PARTY-NOTICES.md
+install -D -m 0644 %{ilios_src}/THIRD-PARTY-LICENSES.txt %{buildroot}/usr/share/doc/ilios-agent/THIRD-PARTY-LICENSES.txt
 mkdir -p %{buildroot}/var/lib/ilios-agent
 # sysusers.d: rpm >= 4.19 creates the account from it and the package provides user(ilios-agent);
 # %pre below covers older rpm (EL8/EL9).
@@ -68,8 +69,11 @@ fi
 exit 0
 
 %files
+%dir /usr/share/licenses/ilios-agent
 %license /usr/share/licenses/ilios-agent/LICENSE
+%dir /usr/share/doc/ilios-agent
 %doc /usr/share/doc/ilios-agent/THIRD-PARTY-NOTICES.md
+%doc /usr/share/doc/ilios-agent/THIRD-PARTY-LICENSES.txt
 /usr/bin/ilios-agent
 /usr/lib/systemd/system/ilios-agent.service
 /usr/lib/systemd/system/ilios-agent-helper.service

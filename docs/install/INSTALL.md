@@ -79,7 +79,7 @@ config/server.example.toml  config/agent.toml.example
 systemd/ilios-server.service  ilios-agent.service  ilios-agent-helper.service
 install/install-server.sh  install-agent.sh  uninstall-server.sh  uninstall-agent.sh
 ops/backup.sh  restore.sh  upgrade-server.sh  publish-agent-update.sh
-LICENSE  SHA256SUMS
+LICENSE  THIRD-PARTY-NOTICES.md  THIRD-PARTY-LICENSES.txt  SHA256SUMS
 ```
 
 Windows, `ilios-<version>-windows-x86_64.zip`:
@@ -90,7 +90,7 @@ web\
 config\server.example.toml  config\agent.toml.example
 install\install-server.ps1  install-agent.ps1  uninstall-server.ps1  uninstall-agent.ps1
 ops\IliosOps.psm1  backup.ps1  restore.ps1  upgrade-server.ps1  publish-agent-update.ps1
-LICENSE  SHA256SUMS
+LICENSE  THIRD-PARTY-NOTICES.md  THIRD-PARTY-LICENSES.txt  SHA256SUMS
 ```
 
 Packages: `ilios-server_<v>-1_amd64.deb`, `ilios-agent_<v>-1_amd64.deb`
@@ -98,6 +98,14 @@ Packages: `ilios-server_<v>-1_amd64.deb`, `ilios-agent_<v>-1_amd64.deb`
 `ilios-agent-<v>-1.x86_64.rpm` (`packaging/rpm/build-rpm.sh`),
 `ilios-server-<v>-x64.msi`, `ilios-agent-<v>-x64.msi`
 (`packaging/windows/build-msi.ps1`). The packages and MSIs are not signed.
+Every artefact ships `LICENSE`, `THIRD-PARTY-NOTICES.md` (component, version,
+licence) and `THIRD-PARTY-LICENSES.txt` (verbatim third-party licence texts,
+generated at release time; in the MSIs the names carry the package name, in the
+`.deb`/`.rpm` under `/usr/share/doc/<package>/`, the RPM's `LICENSE` under
+`/usr/share/licenses/<package>/`); see
+[../legal/LICENSE_REVIEW.md](../legal/LICENSE_REVIEW.md).
+The Windows executables carry a version resource (file description, product
+name, copyright; no icon).
 
 Check the archive before use:
 
@@ -659,8 +667,8 @@ in releases).
 
 Note on updates: with the defaults, an agent applies a **binary** update
 published on its server automatically after verifying the signature.
-Publishing an update needs the `agents:write` permission, which the
-`operator` role has. Set `update.enabled = false` on hosts where this is not
+Publishing an update needs the `updates:manage` permission, which only the
+`admin` role has. Set `update.enabled = false` on hosts where this is not
 wanted ([../security/THREAT_MODEL.md](../security/THREAT_MODEL.md)).
 
 ## 12. Network ports and firewalls
@@ -696,6 +704,11 @@ systemctl status ilios-server ; journalctl -u ilios-server -e
 curl.exe -sk https://127.0.0.1:8443/api/v1/health/ready
 Get-Service ilios-server
 ```
+
+On the server host, `ilios-server --config <server.toml> healthcheck` prints
+`ready` and exits 0 when the server answers `/health/ready` with status `ok`;
+it trusts only the server's own configured certificate (no `-k`). See
+[../admin/ADMIN_GUIDE.md](../admin/ADMIN_GUIDE.md#14-health-and-monitoring).
 
 Agent:
 

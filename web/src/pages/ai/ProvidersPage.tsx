@@ -15,6 +15,7 @@ import type {
 } from '../../api/types';
 import { useAuth } from '../../auth/AuthContext';
 import { BoolBadge, Time } from '../../components/badges';
+import { EgressRefusalBanner, egressRefusal } from '../../components/Egress';
 import { DataTable, type Column } from '../../components/DataTable';
 import { EmptyState } from '../../components/ui';
 import { QueryState } from '../../components/QueryState';
@@ -49,6 +50,8 @@ export interface ProviderForm {
   api_key: string;
   clear_key: boolean;
   is_local: boolean;
+  /** Admin override (ai:egress): trust `is_local` without the address check. */
+  trusted_endpoint: boolean;
   timeout_secs: string;
   max_retries: string;
   headers: { k: string; v: string }[];
@@ -65,6 +68,7 @@ export function initialForm(p: LlmProvider | null, kinds: ProviderKind[]): Provi
       api_key: '',
       clear_key: false,
       is_local: p.is_local,
+      trusted_endpoint: p.trusted_endpoint ?? false,
       timeout_secs: String(p.timeout_secs ?? 60),
       max_retries: String(p.max_retries ?? 2),
       headers: [],
@@ -80,6 +84,7 @@ export function initialForm(p: LlmProvider | null, kinds: ProviderKind[]): Provi
     api_key: '',
     clear_key: false,
     is_local: k?.is_local_default ?? false,
+    trusted_endpoint: false,
     timeout_secs: '60',
     max_retries: '2',
     headers: [],
@@ -118,6 +123,7 @@ export function providerBody(f: ProviderForm, provider: LlmProvider | null): Pro
       max_retries: retries,
     };
     if (f.base_url.trim()) body.base_url = f.base_url.trim();
+    if (f.trusted_endpoint) body.trusted_endpoint = true;
     if (f.api_key) body.api_key = f.api_key;
     if (Object.keys(headers).length) body.extra_headers = headers;
     if (Object.keys(settings).length) body.settings = settings;
@@ -127,6 +133,8 @@ export function providerBody(f: ProviderForm, provider: LlmProvider | null): Pro
   if (f.name.trim() !== provider.name) body.name = f.name.trim();
   if (f.base_url.trim() !== (provider.base_url ?? '')) body.base_url = f.base_url.trim();
   if (f.is_local !== provider.is_local) body.is_local = f.is_local;
+  // only sent when changed: a different value without ai:egress is 403
+  if (f.trusted_endpoint !== (provider.trusted_endpoint ?? false)) body.trusted_endpoint = f.trusted_endpoint;
   if (timeout !== provider.timeout_secs) body.timeout_secs = timeout;
   if (retries !== provider.max_retries) body.max_retries = retries;
   if (JSON.stringify(settings) !== JSON.stringify(provider.settings ?? {})) body.settings = settings;
@@ -148,10 +156,15 @@ function ProviderDialog({
   kinds: ProviderKind[];
 }) {
   const toast = useToast();
+  const { can } = useAuth();
+  const canEgress = can('ai:egress');
   const [f, setF] = useState<ProviderForm>(() => initialForm(provider, kinds));
   const [localErr, setLocalErr] = useState<string | null>(null);
+  const [confirmTrust, setConfirmTrust] = useState(false);
   const editing = provider !== null;
   const kind = kinds.find((k) => k.kind === f.kind);
+  // a URL change by a user without ai:egress drops the stored trust (server rule)
+  const trustWillReset = editing && provider.trusted_endpoint && !canEgress && f.base_url.trim() !== (provider.base_url ?? '');
 
   const save = useApiMutation(
     (body: ProviderWriteBody) =>
@@ -180,7 +193,8 @@ function ProviderDialog({
     save.mutate(body);
   }
 
-  const fe = save.error?.fieldErrors() ?? {};
+  const refusal = egressRefusal(save.error);
+  const fe = refusal ? {} : (save.error?.fieldErrors() ?? {});
 
   return (
     <Modal
@@ -220,6 +234,12 @@ function ProviderDialog({
         <Field label="Endpoint (base URL)" htmlFor="pf-url" className="full" error={fe.base_url} hint={kind?.default_base_url ? `Default: ${kind.default_base_url}` : 'Custom or self-hosted endpoint.'}>
           <Input id="pf-url" mono value={f.base_url} onChange={(e) => setF({ ...f, base_url: e.target.value })} placeholder={kind?.default_base_url} />
         </Field>
+        {trustWillReset ? (
+          <div className="full banner banner-warn" role="note">
+            This provider&apos;s endpoint is marked trusted by an administrator. Saving a different URL removes that trust: the new address must then pass
+            the local-address check (or an administrator must trust it again).
+          </div>
+        ) : null}
         <Field
           label="API key"
           htmlFor="pf-key"
@@ -255,13 +275,38 @@ function ProviderDialog({
         <Field label="Max retries" htmlFor="pf-retries" error={fe.max_retries}>
           <Input id="pf-retries" mono type="number" min={0} value={f.max_retries} onChange={(e) => setF({ ...f, max_retries: e.target.value })} />
         </Field>
-        <div className="full">
+        <div className="full stack-sm">
           <Switch
             checked={f.is_local}
             onChange={(v) => setF({ ...f, is_local: v })}
             label="Local provider"
-            hint="Runs inside your own infrastructure. Only local providers are used when local-only AI mode is on."
+            hint="Runs inside your own infrastructure. Accepted only for loopback or private-network addresses (checked by the server, also before every request), unless the endpoint is trusted. Only local providers are used when local-only AI mode is on."
           />
+          {fe.is_local ? (
+            <div className="field-error" role="alert">
+              {fe.is_local}
+            </div>
+          ) : null}
+        </div>
+        <div className="full stack-sm">
+          {canEgress ? (
+            <Switch
+              checked={f.trusted_endpoint}
+              onChange={(v) => (v ? setConfirmTrust(true) : setF({ ...f, trusted_endpoint: false }))}
+              label="Trusted endpoint (administrator override)"
+              hint="Treat this endpoint as local although its address is outside the private ranges, e.g. a GPU host reached through a VPN with public addressing. Not possible for a hosted service on its default endpoint."
+            />
+          ) : (
+            <p className="field-hint" style={{ margin: 0 }}>
+              Trusted endpoint: <strong>{f.trusted_endpoint ? 'yes' : 'no'}</strong>. Marking an endpoint outside the private address ranges as local
+              is reserved for administrators (ai:egress).
+            </p>
+          )}
+          {fe.trusted_endpoint ? (
+            <div className="field-error" role="alert">
+              {fe.trusted_endpoint}
+            </div>
+          ) : null}
         </div>
         <div className="full stack-sm">
           <div className="section-title">Extra HTTP headers</div>
@@ -322,9 +367,45 @@ function ProviderDialog({
           <Textarea id="pf-settings" mono rows={4} value={f.settings} onChange={(e) => setF({ ...f, settings: e.target.value })} />
         </Field>
         <div className="full">
-          <InlineError error={localErr ?? (save.error && (Object.keys(fe).length === 0 || fe.provider) ? save.error : null)} />
+          {refusal ? <EgressRefusalBanner refusal={refusal} /> : null}
+          <InlineError error={localErr ?? (save.error && !refusal && (Object.keys(fe).length === 0 || fe.provider) ? save.error : null)} />
         </div>
       </form>
+      <Modal
+        open={confirmTrust}
+        onOpenChange={setConfirmTrust}
+        title="Trust this endpoint as local?"
+        footer={
+          <>
+            <Button variant="ghost" onClick={() => setConfirmTrust(false)}>
+              Cancel
+            </Button>
+            <Button
+              variant="danger"
+              onClick={() => {
+                setF({ ...f, trusted_endpoint: true });
+                setConfirmTrust(false);
+              }}
+            >
+              Trust endpoint
+            </Button>
+          </>
+        }
+      >
+        <div className="stack-sm">
+          <p style={{ margin: 0 }}>
+            You assert that <span className="mono break">{f.base_url.trim() || kind?.default_base_url || 'this endpoint'}</span> is inside your own
+            infrastructure. The server then skips its local-address checks for this provider.
+          </p>
+          <p style={{ margin: 0 }}>
+            While it is marked local, it receives the data the policy allows for <strong>local</strong> providers (for example command lines, user names, IPs
+            and host names) and stays usable in local-only mode.
+          </p>
+          <p className="small muted" style={{ margin: 0 }}>
+            The change is audited. It takes effect when you save the provider; a later URL change by a user without ai:egress removes the trust.
+          </p>
+        </div>
+      </Modal>
     </Modal>
   );
 }
@@ -548,6 +629,11 @@ function ProviderCard({
           <span style={{ color: 'var(--text)', fontSize: 14 }}>{provider.name}</span>
           <Badge tone="neutral">{kind?.label ?? provider.kind}</Badge>
           {provider.is_local ? <Badge tone="accent">Local</Badge> : <Badge tone="info">External</Badge>}
+          {provider.trusted_endpoint ? (
+            <Badge tone="warn" title="An administrator declared this endpoint local; the server skips its local-address checks.">
+              Trusted endpoint
+            </Badge>
+          ) : null}
           {!provider.enabled ? <Badge tone="muted">Disabled</Badge> : null}
           {blocked ? (
             <Badge tone="warn" title={blockedReason}>
@@ -624,6 +710,16 @@ function ProviderCard({
                 <span className="muted">None</span>
               ),
             ],
+            [
+              'Locality',
+              !provider.is_local ? (
+                <span className="muted">External (third-party data policy applies)</span>
+              ) : provider.trusted_endpoint ? (
+                <span>Local — trusted endpoint (address check skipped by administrator override)</span>
+              ) : (
+                <span>Local — address checked by the server before every request</span>
+              ),
+            ],
             ['Timeout / retries', <span className="mono">{provider.timeout_secs}s / {provider.max_retries}</span>],
             [
               'Extra headers',
@@ -651,10 +747,11 @@ function ProviderCard({
         />
         {blocked && canWrite ? <div className="banner banner-warn">{blockedReason} Turn local-only mode off in the AI Center to test it.</div> : null}
         {result ? (
-          <div className={`banner ${result.ok ? 'banner-good' : 'banner-error'}`} role="status">
-            <strong>{result.ok ? 'Connection OK' : 'Connection failed'}</strong>
+          <div className={`banner ${result.ok ? 'banner-good' : result.error_kind === 'blocked_by_policy' ? 'banner-warn' : 'banner-error'}`} role="status">
+            <strong>{result.ok ? 'Connection OK' : result.error_kind === 'blocked_by_policy' ? 'Blocked by policy — not contacted' : 'Connection failed'}</strong>
             {result.error_kind ? <span className="mono"> · {result.error_kind}</span> : null}
-            {result.latency_ms !== null ? <span className="mono"> · {formatNumber(result.latency_ms)} ms</span> : null}
+            {/* a blocked test never contacted the provider; its latency is a placeholder 0 */}
+            {result.latency_ms !== null && result.error_kind !== 'blocked_by_policy' ? <span className="mono"> · {formatNumber(result.latency_ms)} ms</span> : null}
             {result.models_found !== null ? <span> · models found: {formatNumber(result.models_found)}</span> : null}
             {result.detail ? <div className="small break">{result.detail}</div> : null}
           </div>

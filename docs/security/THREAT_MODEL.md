@@ -86,7 +86,7 @@ D denial of service, E elevation of privilege.
 | S | Agent impersonation | mTLS against the agent CA; identity only from the verified certificate; serial + fingerprint lookup (`grpc/link.rs`) | An attacker who copies `agent.key` from a host impersonates that agent until it is revoked or the certificate expires. |
 | T | Spoofed ids in events | `agent_id`, `system_id`, `os`, `host` overwritten from the agent record (`ingest/mod.rs`) | An agent can still send arbitrary event *content* for its own system (any module, category, action). |
 | T | Timestamp games | Future timestamps clamped and tagged; events older than retention rejected | Back-dated events inside the retention window are accepted and can confuse ordering. |
-| T | Malicious update | SHA-256 + Ed25519 with key pinned at enrollment, context tag, rejected artifacts deleted (`ilios-agent/src/update.rs`) | The server signs whatever an `agents:write` user uploads (4.10). |
+| T | Malicious update | SHA-256 + Ed25519 with key pinned at enrollment, context tag, rejected artifacts deleted (`ilios-agent/src/update.rs`) | Uploading and deleting updates needs `updates:manage`, held only by `admin` and not obtainable through token scopes (`api/agent_updates.rs`, `ilios-core/src/rbac.rs`). Whoever holds the database and the master key can still sign updates; see 4.11. |
 | R | Agent denies sending | Events stored with the authenticated agent id; enroll and renew audited | — |
 | I | Traffic interception | TLS 1.2/1.3, mutual authentication | — |
 | D | Flooding by an agent | Batch limit (`ingest.max_batch_events`), event size limit, bounded pipeline queue with shedding (server-pipeline.md) | A compromised agent can still fill storage within those limits; shed batches are stored but not evaluated by detection. |
@@ -125,7 +125,7 @@ D denial of service, E elevation of privilege.
 
 | | Threat | Implemented mitigation | Residual risk |
 |---|---|---|---|
-| I | Telemetry leaves the network | Data policy per class, pseudonymization, secrets always redacted, local-only mode (`ilios-ai/src/privacy.rs`, `ai_service/policy.rs`) | "Local" is a per-provider flag set by an `ai:write` user, not checked against the address. Redaction is heuristic. |
+| I | Telemetry leaves the network | Data policy per class, pseudonymization, secrets always redacted, local-only mode (`ilios-ai/src/privacy.rs`, `ai_service/policy.rs`). `is_local` is accepted only for loopback, RFC 1918, link-local, CGNAT and IPv6 ULA/link-local addresses (host names must resolve only to such addresses), never for a hosted kind on its default endpoint, and is re-checked before every request; a failed check is `blocked_by_policy` and nothing is sent. Local providers connect only to addresses that pass the same filter and use no proxy (`ai_service/locality.rs`, `ilios-ai/src/provider/http.rs`). `trusted_endpoint` and the egress-relevant policy fields need `ai:egress` (admin only). | The save-time / pre-request check and the connection resolve the name separately (each result is filtered). An administrator can mark any non-hosted endpoint trusted. Redaction is heuristic. |
 | T | Prompt injection via telemetry | Fixed system part, random 128-bit boundary, neutralization and character stripping, injection heuristic, strict JSON validation | Heuristics reduce, not remove, the risk; a model can still be steered within the allowed output schema. |
 | T | Malicious model output | Strict schema, one repair retry then `invalid_output`, confidence bounded ±0.15, never changes status, remediation proposals only within policy, approval always required | Wrong but well-formed advice is possible; it is labelled as AI and advisory. |
 | E | Model gets capabilities | No tools / function calling / shell / SQL / network | — |
@@ -164,10 +164,45 @@ D denial of service, E elevation of privilege.
 |---|---|---|
 | `viewer` | Read dashboards, systems, agents, events, incidents, rules, AI, integrations (masked), modules, reports, remediation | Reads all telemetry, including command lines if collected. |
 | `analyst` | Viewer + edit incidents, request AI analysis, write reports, propose remediation | Close or mark incidents false positive; trigger AI analyses that send (policy-filtered) data to configured providers. |
-| `operator` | Analyst + write systems, agents, enrollment, rules, AI config and policy, integrations, modules | **Upload an agent update that the server signs and agents with `update.enabled = true` (default) install**, which is code execution on monitored hosts (as root/LocalSystem through the helper in separated mode). Install and enable plugins signed by an already trusted signer. Change the AI policy, mark an external provider `is_local`, switch local-only off. Disable or edit detection rules and suppressions. Point notification channels at internal addresses. |
-| `admin` | Everything, including `users:manage`, `settings:write`, `pki:manage`, `remediation:approve`, `audit:read` | Everything an operator can, plus trusted signers, remediation policies and approvals (no check that approver ≠ proposer), users and roles. Cannot rewrite the audit chain through the API. |
+| `operator` | Analyst + write systems, agents, enrollment, rules, AI providers and the non-egress AI policy, integrations, modules | Install and enable plugins signed by an already trusted signer. Add LLM providers and route tasks to them; mark a provider local only if its address is inside the network (no `trusted_endpoint`, no change of local-only mode or of the external/local data policies, which need `ai:egress`). Disable or edit detection rules and suppressions. Point notification channels at internal addresses. Cannot upload agent updates (`updates:manage`) or approve remediation. |
+| `admin` | Everything, including `users:manage`, `settings:write`, `pki:manage`, `remediation:approve`, `updates:manage`, `ai:egress`, `audit:read` | Everything an operator can, plus agent updates (code execution on agents with `update.enabled = true`), trusted signers, AI egress decisions, remediation policies and approvals, users and roles. Approving one's own remediation proposal is refused while `remediation.require_distinct_approver` is on (default), but an administrator can turn it off or create a second account; both are audited. Cannot rewrite the audit chain through the API. |
+
+### 4.11 Agent update trust chain
+
+1. An administrator (`updates:manage`) uploads a build with `version`, `os`,
+   `arch` and `package` (`binary`, `msi`, `deb`, `rpm`).
+2. The server computes its SHA-256 and signs `"ILIOS-UPDATE-V1" || 0x00 ||
+   digest` with the Ed25519 update-signing key (`ilios-pki/src/signing.rs`).
+   The private key is stored in `pki_authorities` (purpose `update_signing`),
+   sealed with the master key (`ILIOS_MASTER_KEY` or `<data_dir>/master.key`).
+3. Agents receive the public key at enrollment (`identity.json`) and verify
+   the digest and signature before installing (`ilios-agent/src/update.rs`).
+4. The update is offered at once to every enabled agent with the same `os`
+   and `arch` (and package type) whose version is lower; there is no staged
+   rollout (`grpc/link.rs`).
+5. On the agent, `binary` packages are installed automatically while
+   `[update] enabled = true` (default); `msi`/`deb`/`rpm` packages also need
+   `allow_package_updates = true` (default `false`).
+
+Residual risk: whoever controls the server database together with the master
+key (or the running server process) can sign any build. The agent-local
+switches `update.enabled` and `allow_package_updates` are the defence on
+hosts where that is not acceptable.
 
 ## 5. Residual risks and gaps
+
+**Remediation four-eyes: mitigated, residual risk remains.** With
+`remediation.require_distinct_approver = true` (default; changing it needs
+`settings:write`, admin only, audited) a user cannot approve a remediation
+they proposed (409 `self_approval_forbidden`, audited as denied;
+`pipeline/remediation.rs`, test `remediation_self_approval_is_refused`).
+Rejecting one's own proposal is allowed; AI and rule proposals are not
+affected. Approval is the only path to `approved`/`executing`. Not closed: one
+person with two accounts, or an administrator who creates a second account or
+turns the setting off, can still act alone; each of those steps is in the
+audit log. A site with a single administrator must create a second approver
+or turn the setting off.
+
 
 Each item states the risk plainly and what an operator can do about it.
 
@@ -249,11 +284,15 @@ Each item states the risk plainly and what an operator can do about it.
     `allow_package_updates = false`; note that binary updates also go through
     the helper when main cannot write its executable.
 
-11. **Agent updates are signed automatically for any `agents:write` user.**
-    Operators can push code to every agent of a platform.
-    *Operator:* give `operator` only to trusted staff; monitor
+11. **Agent updates: mitigated, residual risk remains.** Upload and delete
+    need `updates:manage` (admin only, not grantable through token scopes);
+    test `agent_updates_need_admin_only_permission`. An upload is offered at
+    once to every matching agent (no staged rollout), and anyone with the
+    database and the master key can sign builds (4.11).
+    *Operator:* keep the number of administrators small; monitor
     `agent_update.*` audit entries; set `update.enabled = false` where updates
-    are rolled out manually.
+    are rolled out manually; leave `allow_package_updates = false` unless
+    package updates are wanted.
 
 12. **Notification SSRF.** The server always permits private destinations;
     the library's `allow_private_addresses = false` is not reachable from the
@@ -273,9 +312,17 @@ Each item states the risk plainly and what an operator can do about it.
     *Operator:* treat AI text as a hint; rely on deterministic detections and
     human decisions.
 
-15. **"Local" LLM providers are declared, not checked.** Local-only mode
-    trusts the `is_local` flag of each provider.
-    *Operator:* review providers marked local; restrict `ai:write`.
+15. **Local LLM providers: mitigated, residual risk remains.** `is_local` is
+    checked against the address when a provider is saved and before every
+    request; the local-provider HTTP client filters the addresses it connects
+    to and uses no proxy (tests `provider_locality_is_checked_and_egress_is_admin_only`,
+    `local_provider_with_public_address_is_blocked_at_send_time`). Remaining:
+    the check and the connection resolve the name separately (both results
+    are filtered); an administrator (`ai:egress`) can mark an endpoint outside
+    the private ranges `trusted_endpoint`, and then its locality is that
+    administrator's assertion.
+    *Operator:* review providers with `trusted_endpoint`; keep `ai:egress`
+    with administrators only (the default).
 
 16. **Plugins:** the sandbox is the wasmi interpreter (correctness of wasmi is
     part of the boundary), there is no wall-clock timeout in addition to fuel,

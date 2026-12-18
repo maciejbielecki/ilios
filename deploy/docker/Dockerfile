@@ -15,22 +15,33 @@ RUN npm run build
 # ---------------------------------------------------------------- 2. server binary
 FROM rust:1-trixie AS build
 WORKDIR /src
+# Optional: --build-arg BUILD_JOBS=2 limits compile parallelism (memory); empty = cargo default.
+# Build stage only, the runtime image is unchanged.
+ARG BUILD_JOBS=
 # The whole workspace is needed for dependency resolution; .dockerignore keeps
 # target/, node_modules, data/ and dist/ out of the context.
 COPY Cargo.toml Cargo.lock ./
 COPY crates/ crates/
+# THIRD-PARTY-LICENSES.txt is generated here because the crate sources only exist in the registry
+# cache mount: `cargo fetch` (all platforms, the licence file covers the Windows and Linux builds),
+# then the same offline generator as the release scripts, run with the web stage's node and npm tree.
+COPY --from=web /usr/local/bin/node /usr/local/bin/node
+COPY --from=web /web /web
+COPY scripts/build/gen-third-party-licenses.mjs scripts/build/
 RUN --mount=type=cache,target=/usr/local/cargo/registry \
     --mount=type=cache,target=/src/target \
-    cargo build --release --locked -p ilios-server \
- && install -D -m 0755 target/release/ilios-server /out/ilios-server
+    cargo fetch --locked \
+ && cargo build --release --locked ${BUILD_JOBS:+--jobs $BUILD_JOBS} -p ilios-server \
+ && install -D -m 0755 target/release/ilios-server /out/ilios-server \
+ && node scripts/build/gen-third-party-licenses.mjs --out /out/THIRD-PARTY-LICENSES.txt --web /web
 
 # ---------------------------------------------------------------- 3. runtime
 FROM debian:trixie-slim
 ARG ILIOS_UID=10001
 # ca-certificates: outbound TLS (LLM providers, notification endpoints) via the system trust store.
-# curl: container health check only.
+# No curl: the health check is the server binary itself (`ilios-server healthcheck`).
 RUN apt-get update \
- && apt-get install -y --no-install-recommends ca-certificates curl \
+ && apt-get install -y --no-install-recommends ca-certificates \
  && rm -rf /var/lib/apt/lists/* \
  && groupadd --system --gid "$ILIOS_UID" ilios \
  && useradd --system --uid "$ILIOS_UID" --gid ilios --home-dir /var/lib/ilios --no-create-home \
@@ -39,6 +50,7 @@ RUN apt-get update \
 COPY --from=build /out/ilios-server /usr/bin/ilios-server
 COPY --from=web /web/dist /usr/share/ilios/web
 COPY LICENSE THIRD-PARTY-NOTICES.md /usr/share/doc/ilios-server/
+COPY --from=build /out/THIRD-PARTY-LICENSES.txt /usr/share/doc/ilios-server/
 
 # No config file in the image: built-in defaults + ILIOS_<SECTION>__<KEY> variables.
 # The database URL (with its password) must be supplied at run time.
@@ -53,11 +65,11 @@ WORKDIR /var/lib/ilios
 # master.key, tls/, updates/, plugins/ — key material: back this volume up with the database.
 VOLUME ["/var/lib/ilios"]
 EXPOSE 8443 8444
-# Loopback readiness probe: 200 + {"status":"ok",...} only when the database is reachable and
-# migrated (503 otherwise). -k: the internal CA is not in the container trust store; the probe
-# never leaves the container.
+# Readiness probe: `ilios-server healthcheck` asks GET /health/ready on the configured bind address
+# (0.0.0.0 -> loopback) and trusts exactly the server's own certificate (<data_dir>/tls/server.crt),
+# no accept-any mode. Exit 0 only on 200 {"status":"ok"} (database reachable and migrated).
 HEALTHCHECK --interval=15s --timeout=5s --start-period=60s --retries=4 \
-  CMD curl -fsk https://127.0.0.1:8443/health/ready | grep -q '"status":"ok"' || exit 1
+  CMD ["/usr/bin/ilios-server", "healthcheck", "--timeout-secs", "4"]
 
 LABEL org.opencontainers.image.title="ilios-server" \
       org.opencontainers.image.description="ILIOS infrastructure security monitoring - management server" \

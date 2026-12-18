@@ -13,7 +13,7 @@ import { QueryState } from '../../components/QueryState';
 import { IncidentRef, SystemRef } from '../../components/refs';
 import { useToast } from '../../components/Toasts';
 import { Button, Field, Input, Modal, PageHeader, Panel, SearchInput, Select, Stat, Textarea, Toolbar } from '../../components/ui';
-import { formatConfidence, formatDuration, formatNumber, humanize, isoToLocalInput, localInputToIso } from '../../lib/format';
+import { formatConfidence, formatCount, formatDuration, formatNumber, humanize, isoToLocalInput, localInputToIso } from '../../lib/format';
 import { normalizeSeverity, SEVERITY_LABEL } from '../../lib/severity';
 import { useUrlState } from '../../lib/urlState';
 
@@ -183,7 +183,7 @@ export default function IncidentsPage() {
         </label>
       </Toolbar>
 
-      <Panel flush title={q.data ? `${formatNumber(totalOf(q.data))} incidents` : 'Incidents'}>
+      <Panel flush title={q.data ? formatCount(totalOf(q.data), 'incident') : 'Incidents'}>
         <QueryState query={q} skeletonRows={10}>
           {(d) => (
             <>

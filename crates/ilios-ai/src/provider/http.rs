@@ -1,6 +1,7 @@
 //! Shared HTTP transport: client construction, auth headers, error
 //! classification, retries with exponential backoff + jitter.
 
+use std::net::{IpAddr, SocketAddr};
 use std::time::{Duration, Instant};
 
 use rand::Rng;
@@ -61,6 +62,30 @@ pub(crate) struct HttpCore {
     extra: HeaderMap,
 }
 
+/// DNS resolver returning only addresses accepted by `filter`: a name with
+/// any refused address does not resolve (fail closed), so the connection
+/// can only go to addresses that passed the check.
+struct FilteringResolver {
+    filter: fn(IpAddr) -> bool,
+}
+
+impl reqwest::dns::Resolve for FilteringResolver {
+    fn resolve(&self, name: reqwest::dns::Name) -> reqwest::dns::Resolving {
+        let filter = self.filter;
+        let host = name.as_str().to_string();
+        Box::pin(async move {
+            let addrs: Vec<SocketAddr> = tokio::net::lookup_host((host.as_str(), 0)).await?.collect();
+            if addrs.is_empty() {
+                return Err(format!("{host} did not resolve to any address").into());
+            }
+            if let Some(bad) = addrs.iter().find(|a| !filter(a.ip())) {
+                return Err(format!("{host} resolves to {}, which is not allowed for this provider", bad.ip()).into());
+            }
+            Ok(Box::new(addrs.into_iter()) as reqwest::dns::Addrs)
+        })
+    }
+}
+
 /// Make sure reqwest has a rustls crypto provider (ring, never aws-lc).
 ///
 /// rustls 0.23.48 deprecated `ring::default_provider` (ring has no
@@ -75,18 +100,21 @@ pub(crate) fn ensure_crypto_provider() {
 }
 
 impl HttpCore {
-    pub fn new(cfg: &ProviderConfig, retry: RetryPolicy) -> Result<Self, LlmError> {
+    pub fn new(cfg: &ProviderConfig, retry: RetryPolicy, address_filter: Option<fn(IpAddr) -> bool>) -> Result<Self, LlmError> {
         ensure_crypto_provider();
         let timeout = Duration::from_secs(cfg.timeout_secs.max(1));
-        let client = reqwest::Client::builder()
+        let mut builder = reqwest::Client::builder()
             .timeout(timeout)
             .connect_timeout(timeout.min(Duration::from_secs(10)))
             // Never follow redirects: custom auth headers (x-api-key,
             // x-goog-api-key) would otherwise be replayed to another host.
             .redirect(reqwest::redirect::Policy::none())
-            .user_agent(concat!("ilios-ai/", env!("CARGO_PKG_VERSION")))
-            .build()
-            .map_err(|e| LlmError::Config(format!("http client: {}", e.without_url())))?;
+            .user_agent(concat!("ilios-ai/", env!("CARGO_PKG_VERSION")));
+        if let Some(filter) = address_filter {
+            // a proxy would be resolved instead of the target: never use one here
+            builder = builder.no_proxy().dns_resolver(FilteringResolver { filter });
+        }
+        let client = builder.build().map_err(|e| LlmError::Config(format!("http client: {}", e.without_url())))?;
         let mut extra = HeaderMap::new();
         for (k, v) in &cfg.extra_headers {
             let name = HeaderName::from_bytes(k.as_bytes()).map_err(|_| LlmError::Config(format!("invalid header name {k:?}")))?;

@@ -102,6 +102,149 @@ describe('AI providers', () => {
     expect(within(card('fi-c-mock')).getByRole('button', { name: 'Test' })).toBeEnabled();
   });
 
+  it('shows the trusted-endpoint badge and locality on the card', async () => {
+    const trusted: LlmProvider = { ...external, is_local: true, trusted_endpoint: true };
+    mockServer(
+      [
+        { path: '/ai/providers', body: [mockWithKey, trusted] },
+        { path: '/ai/provider-kinds', body: kinds },
+        { path: '/ai/models', body: models },
+        { path: '/ai/status', body: status },
+      ],
+      { role: 'operator' },
+    );
+    renderPage(<ProvidersPage />);
+    await screen.findByText('fi-c-external', { selector: 'span' });
+    const c = card('fi-c-external');
+    expect(within(c).getByText('Trusted endpoint')).toBeInTheDocument();
+    expect(within(c).getByText(/address check skipped by administrator override/)).toBeInTheDocument();
+    expect(within(card('fi-c-mock')).queryByText('Trusted endpoint')).not.toBeInTheDocument();
+  });
+
+  it('operators (no ai:egress) get no trust toggle and are warned that a URL change drops the trust', async () => {
+    const trusted: LlmProvider = { ...external, is_local: true, trusted_endpoint: true, base_url: 'http://gpu.example.net:8000/v1' };
+    const { calls } = mockServer(
+      [
+        { path: '/ai/providers', body: [trusted] },
+        { path: '/ai/provider-kinds', body: kinds },
+        { path: '/ai/models', body: models },
+        { path: '/ai/status', body: status },
+        { method: 'PATCH', path: `/ai/providers/${trusted.id}`, body: { ...trusted, trusted_endpoint: false } },
+      ],
+      { role: 'operator' },
+    );
+    renderPage(<ProvidersPage />);
+    await screen.findByText('fi-c-external', { selector: 'span' });
+    await userEvent.click(screen.getByRole('button', { name: 'Edit provider' }));
+    const dialog = await screen.findByRole('dialog');
+    expect(within(dialog).queryByRole('switch', { name: /Trusted endpoint/ })).not.toBeInTheDocument();
+    expect(within(dialog).getByText(/reserved for administrators \(ai:egress\)/)).toBeInTheDocument();
+    expect(within(dialog).queryByText(/Saving a different URL removes that trust/)).not.toBeInTheDocument();
+    const url = within(dialog).getByLabelText(/^Endpoint/);
+    await userEvent.clear(url);
+    await userEvent.type(url, 'http://gpu2.example.net:8000/v1');
+    expect(within(dialog).getByRole('note')).toHaveTextContent('Saving a different URL removes that trust');
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Save' }));
+    const patch = await vi.waitFor(() => {
+      const p = calls.find((c) => c.method === 'PATCH');
+      if (!p) throw new Error('no PATCH yet');
+      return p;
+    });
+    expect(patch.body).toEqual({ base_url: 'http://gpu2.example.net:8000/v1' });
+  });
+
+  it('admins (ai:egress) trust an endpoint only after confirming what it asserts', async () => {
+    const { calls } = mockServer(
+      routes([{ method: 'PATCH', path: `/ai/providers/${external.id}`, body: { ...external, is_local: true, trusted_endpoint: true } }]),
+      { role: 'admin' },
+    );
+    renderPage(<ProvidersPage />);
+    await screen.findByText('fi-c-external', { selector: 'span' });
+    await userEvent.click(within(card('fi-c-external')).getByRole('button', { name: 'Edit provider' }));
+    const dialog = await screen.findByRole('dialog');
+    await userEvent.click(within(dialog).getByRole('switch', { name: 'Trusted endpoint (administrator override)' }));
+    const confirm = await screen.findByRole('dialog', { name: 'Trust this endpoint as local?' });
+    expect(confirm).toHaveTextContent(/skips its local-address checks/);
+    expect(confirm).toHaveTextContent(/receives the data the policy allows for local providers/);
+    await userEvent.click(within(confirm).getByRole('button', { name: 'Trust endpoint' }));
+    expect(within(dialog).getByRole('switch', { name: 'Trusted endpoint (administrator override)' })).toHaveAttribute('aria-checked', 'true');
+    await userEvent.click(within(dialog).getByRole('switch', { name: 'Local provider' }));
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Save' }));
+    const patch = await vi.waitFor(() => {
+      const p = calls.find((c) => c.method === 'PATCH');
+      if (!p) throw new Error('no PATCH yet');
+      return p;
+    });
+    expect(patch.body).toEqual({ is_local: true, trusted_endpoint: true });
+  });
+
+  it('shows the server reason when is_local is refused for a public address', async () => {
+    const reason =
+      'is_local is refused: api.example.com resolves to a public address; ask an administrator to mark the endpoint trusted (trusted_endpoint)';
+    mockServer(
+      routes([
+        { method: 'PATCH', path: `/ai/providers/${external.id}`, status: 422, body: apiError('validation_failed', 'invalid input', { fields: { is_local: reason } }) },
+      ]),
+      { role: 'operator' },
+    );
+    renderPage(<ProvidersPage />);
+    await screen.findByText('fi-c-external', { selector: 'span' });
+    await userEvent.click(within(card('fi-c-external')).getByRole('button', { name: 'Edit provider' }));
+    const dialog = await screen.findByRole('dialog');
+    await userEvent.click(within(dialog).getByRole('switch', { name: 'Local provider' }));
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Save' }));
+    expect(await within(dialog).findByText(reason)).toBeInTheDocument();
+  });
+
+  it('shows a 403 ai:egress refusal with the refused fields', async () => {
+    mockServer(
+      routes([
+        {
+          method: 'PATCH',
+          path: `/ai/providers/${external.id}`,
+          status: 403,
+          body: apiError('forbidden', 'changing trusted_endpoint requires the ai:egress permission', { required: 'ai:egress', fields: ['trusted_endpoint'] }),
+        },
+      ]),
+      { role: 'admin' },
+    );
+    renderPage(<ProvidersPage />);
+    await screen.findByText('fi-c-external', { selector: 'span' });
+    await userEvent.click(within(card('fi-c-external')).getByRole('button', { name: 'Edit provider' }));
+    const dialog = await screen.findByRole('dialog');
+    await userEvent.click(within(dialog).getByRole('switch', { name: 'Trusted endpoint (administrator override)' }));
+    await userEvent.click(within(await screen.findByRole('dialog', { name: 'Trust this endpoint as local?' })).getByRole('button', { name: 'Trust endpoint' }));
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Save' }));
+    const alert = await within(dialog).findByRole('alert');
+    expect(alert).toHaveTextContent('needs the ai:egress permission');
+    expect(alert).toHaveTextContent('trusted_endpoint');
+  });
+
+  it('a test blocked by policy shows its reason', async () => {
+    mockServer(
+      routes([
+        {
+          method: 'POST',
+          path: `/ai/providers/${mock.id}/test`,
+          body: {
+            ok: false,
+            error_kind: 'blocked_by_policy',
+            detail: 'endpoint 203.0.113.9 is not a loopback or private address; the provider is marked local',
+            latency_ms: null,
+            models_found: null,
+          },
+        },
+      ]),
+      { role: 'operator' },
+    );
+    renderPage(<ProvidersPage />);
+    await screen.findByText('fi-c-mock', { selector: 'span' });
+    await userEvent.click(within(card('fi-c-mock')).getByRole('button', { name: 'Test' }));
+    const st = await within(card('fi-c-mock')).findByRole('status');
+    expect(st).toHaveTextContent('Blocked by policy — not contacted');
+    expect(st).toHaveTextContent('is not a loopback or private address');
+  });
+
   it('viewers (no ai:write) get no write controls', async () => {
     mockServer(routes(), { role: 'viewer' });
     renderPage(<ProvidersPage />);

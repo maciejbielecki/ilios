@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
 import { Link } from 'react-router';
+import { EgressRefusalBanner, egressRefusal } from '../../components/Egress';
 import { ArrowDown, ArrowUp, Bot, Plus, Save, X } from 'lucide-react';
 import { api, asItems } from '../../api/client';
 import { useApiMutation, useApiQuery } from '../../api/hooks';
@@ -135,11 +136,31 @@ const SEV_OPTIONS = [
   ...SEVERITIES.map((s) => ({ value: s, label: `≥ ${SEVERITY_LABEL[s]}` })),
 ];
 
+/** The AI policy fields that need `ai:egress` to change (REST.md "Egress fields"). */
+export const EGRESS_POLICY_FIELDS = ['local_only', 'external', 'local'] as const;
+
+export type AiPolicyPatch = Omit<AiPolicy, (typeof EGRESS_POLICY_FIELDS)[number]> & Partial<Pick<AiPolicy, (typeof EGRESS_POLICY_FIELDS)[number]>>;
+
 /**
  * `PUT /ai/policy` body: only the policy fields (the server denies unknown
  * ones); a budget of 0 means unlimited and is sent as `null` (0 is rejected).
+ * Without `ai:egress` the egress fields are omitted (the PUT is a partial
+ * patch), so an ai:write user can save the other fields even if an
+ * administrator changed the egress settings in the meantime.
  */
-export function policyBody(p: AiPolicy): AiPolicy {
+export function policyBody(p: AiPolicy, canEgress = true): AiPolicyPatch {
+  const base = {
+    enabled: p.enabled,
+    auto_analyze_min_severity: p.auto_analyze_min_severity,
+    verify_min_severity: p.verify_min_severity,
+    verify_with_different_model: p.verify_with_different_model,
+    max_events_per_prompt: p.max_events_per_prompt,
+    daily_token_budget: p.daily_token_budget && p.daily_token_budget > 0 ? p.daily_token_budget : null,
+  };
+  return canEgress ? { ...base, ...egressBody(p) } : base;
+}
+
+function egressBody(p: AiPolicy): Pick<AiPolicy, (typeof EGRESS_POLICY_FIELDS)[number]> {
   const pick = (d: AiDataPolicy): AiDataPolicy => ({
     allow_cmdline: d.allow_cmdline,
     allow_usernames: d.allow_usernames,
@@ -148,20 +169,10 @@ export function policyBody(p: AiPolicy): AiPolicy {
     allow_file_paths: d.allow_file_paths,
     allow_raw: d.allow_raw,
   });
-  return {
-    enabled: p.enabled,
-    local_only: p.local_only,
-    auto_analyze_min_severity: p.auto_analyze_min_severity,
-    verify_min_severity: p.verify_min_severity,
-    verify_with_different_model: p.verify_with_different_model,
-    max_events_per_prompt: p.max_events_per_prompt,
-    daily_token_budget: p.daily_token_budget && p.daily_token_budget > 0 ? p.daily_token_budget : null,
-    external: pick(p.external),
-    local: pick(p.local),
-  };
+  return { local_only: p.local_only, external: pick(p.external), local: pick(p.local) };
 }
 
-function PolicyEditor({ policy, canWrite }: { policy: AiPolicy; canWrite: boolean }) {
+function PolicyEditor({ policy, canWrite, canEgress }: { policy: AiPolicy; canWrite: boolean; canEgress: boolean }) {
   const toast = useToast();
   const [p, setP] = useState<AiPolicy>(() => ({
     ...policy,
@@ -172,12 +183,15 @@ function PolicyEditor({ policy, canWrite }: { policy: AiPolicy; canWrite: boolea
     setP({ ...policy, external: { ...EMPTY_DATA, ...(policy.external ?? {}) }, local: { ...EMPTY_DATA, ...(policy.local ?? {}) } });
   }, [policy]);
 
-  const save = useApiMutation((body: AiPolicy) => api.put<AiPolicy>('/ai/policy', policyBody(body)), {
+  const save = useApiMutation((body: AiPolicy) => api.put<AiPolicy>('/ai/policy', policyBody(body, canEgress)), {
     invalidate: ['/ai/policy', '/ai/status', '/ai/routes', '/ai/providers'],
     onSuccess: () => toast.success('AI policy saved'),
   });
   const dis = !canWrite;
-  const fe = save.error?.fieldErrors() ?? {};
+  // local_only and the data-policy matrix need ai:egress (admin only)
+  const egressDis = !canWrite || !canEgress;
+  const refusal = egressRefusal(save.error);
+  const fe = refusal ? {} : (save.error?.fieldErrors() ?? {});
 
   return (
     <form
@@ -192,10 +206,14 @@ function PolicyEditor({ policy, canWrite }: { policy: AiPolicy; canWrite: boolea
           <Switch checked={!!p.enabled} disabled={dis} onChange={(v) => setP({ ...p, enabled: v })} label="AI analysis enabled" hint="When off, no incident data is sent to any model." />
           <Switch
             checked={!!p.local_only}
-            disabled={dis}
+            disabled={egressDis}
             onChange={(v) => setP({ ...p, local_only: v })}
             label="Local-only mode"
-            hint="Every provider not marked as local is refused, whatever the routing table says."
+            hint={
+              canWrite && !canEgress
+                ? 'Every provider not marked as local is refused. Changing this is reserved for administrators (ai:egress).'
+                : 'Every provider not marked as local is refused, whatever the routing table says.'
+            }
           />
           <Switch
             checked={!!p.verify_with_different_model}
@@ -255,6 +273,12 @@ function PolicyEditor({ policy, canWrite }: { policy: AiPolicy; canWrite: boolea
           Fields that are not allowed are redacted or pseudonymized before a prompt is sent. External providers are
           third-party services; local providers run inside your infrastructure.
         </p>
+        {canWrite && !canEgress ? (
+          <p className="small" role="note" style={{ marginTop: 0 }}>
+            Local-only mode and this data policy decide what may leave the server; changing them is reserved for administrators (ai:egress). The other
+            policy fields can still be saved.
+          </p>
+        ) : null}
         <table className="table dense" style={{ maxWidth: 560 }}>
           <thead>
             <tr>
@@ -271,7 +295,7 @@ function PolicyEditor({ policy, canWrite }: { policy: AiPolicy; canWrite: boolea
                   <td key={cls}>
                     <Switch
                       checked={!!p[cls][f.key]}
-                      disabled={dis}
+                      disabled={egressDis}
                       onChange={(v) => setP({ ...p, [cls]: { ...p[cls], [f.key]: v } })}
                       label={<span className="sr-only">{`${f.label} to ${cls} providers`}</span>}
                     />
@@ -282,7 +306,8 @@ function PolicyEditor({ policy, canWrite }: { policy: AiPolicy; canWrite: boolea
           </tbody>
         </table>
       </div>
-      {save.error && Object.keys(fe).length === 0 ? <InlineError error={save.error} /> : null}
+      {refusal ? <EgressRefusalBanner refusal={refusal} /> : null}
+      {save.error && !refusal && Object.keys(fe).length === 0 ? <InlineError error={save.error} /> : null}
       {save.error && fe.policy ? <InlineError error={fe.policy} /> : null}
       {canWrite ? (
         <div className="form-actions">
@@ -607,16 +632,21 @@ function AnalysesPanel() {
       id: 'status',
       header: 'Status',
       cell: (a) => (
-        <span className="row" style={{ gap: 4, flexWrap: 'nowrap' }}>
-          <Badge tone={ANALYSIS_STATUS_TONE[a.status] ?? 'neutral'} title={a.error || undefined}>
-            {humanize(a.status)}
-          </Badge>
-          {a.injection_suspected ? (
-            <Badge tone="warn" title="Prompt-injection markers detected in the input">
-              Injection?
-            </Badge>
+        <div style={{ minWidth: 0 }}>
+          <span className="row" style={{ gap: 4, flexWrap: 'nowrap' }}>
+            <Badge tone={ANALYSIS_STATUS_TONE[a.status] ?? 'neutral'}>{humanize(a.status)}</Badge>
+            {a.injection_suspected ? (
+              <Badge tone="warn" title="Prompt-injection markers detected in the input">
+                Injection?
+              </Badge>
+            ) : null}
+          </span>
+          {a.status !== 'ok' && a.error ? (
+            <div className="small muted truncate" style={{ maxWidth: 320 }} title={a.error}>
+              {a.error}
+            </div>
           ) : null}
-        </span>
+        </div>
       ),
       sortValue: (a) => a.status,
     },
@@ -704,7 +734,7 @@ export default function AiCenterPage() {
       />
       <StatusPanel />
       <Panel title="Policy" id="ai-policy">
-        <QueryState query={policyQ}>{(p) => <PolicyEditor policy={p} canWrite={canWrite} />}</QueryState>
+        <QueryState query={policyQ}>{(p) => <PolicyEditor policy={p} canWrite={canWrite} canEgress={can('ai:egress')} />}</QueryState>
       </Panel>
       <Panel title="Task routing" id="ai-routes" flush>
         <div style={{ padding: '10px 14px 0' }} className="small muted">

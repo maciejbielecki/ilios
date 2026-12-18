@@ -9,7 +9,7 @@ import { BUCKET_FOR_RANGE, SystemSelect, TimeRangeSelect } from '../../component
 import { QueryState } from '../../components/QueryState';
 import { AgentRef, IncidentRef, SystemRef } from '../../components/refs';
 import { PageHeader, Panel, Stat } from '../../components/ui';
-import { formatCompact, formatNumber } from '../../lib/format';
+import { formatCompact, formatCount, formatNumber } from '../../lib/format';
 import { SEVERITY_LABEL, severityRank } from '../../lib/severity';
 import { SEVERITY_COLORS, useResolvedTheme } from '../../lib/theme';
 import { useUrlState } from '../../lib/urlState';
@@ -17,6 +17,12 @@ import { useUrlState } from '../../lib/urlState';
 function osCount(v: DashboardOverview['agents']['by_os'][OsFamily]): { total?: number; online?: number; offline?: number } {
   if (typeof v === 'number') return { total: v };
   return v ?? {};
+}
+
+/** `2/3` online of total; `none` when no agent of that OS is enrolled. */
+function osOnline(c: { total?: number; online?: number }): string {
+  if (c.total === 0) return 'none';
+  return `${formatNumber(c.online ?? c.total)}${c.online !== undefined && c.total !== undefined ? `/${c.total}` : ''}`;
 }
 
 function SeverityStrip({ counts }: { counts: Partial<Record<string, number>> }) {
@@ -73,10 +79,10 @@ export default function OverviewPage() {
                   <>
                     <span>{formatNumber(o.agents?.offline)} offline</span>
                     <span className="row" style={{ gap: 4 }}>
-                      <OsBadge os="windows" /> <span className="mono">{formatNumber(win.online ?? win.total)}{win.online !== undefined && win.total !== undefined ? `/${win.total}` : ''}</span>
+                      <OsBadge os="windows" /> <span className="mono">{osOnline(win)}</span>
                     </span>
                     <span className="row" style={{ gap: 4 }}>
-                      <OsBadge os="linux" /> <span className="mono">{formatNumber(lin.online ?? lin.total)}{lin.online !== undefined && lin.total !== undefined ? `/${lin.total}` : ''}</span>
+                      <OsBadge os="linux" /> <span className="mono">{osOnline(lin)}</span>
                     </span>
                   </>
                 }
@@ -98,8 +104,8 @@ export default function OverviewPage() {
                   </div>
                 }
               />
-              <Stat label={`Events (${f.range})`} tone="accent" value={formatCompact(o.events?.total)} hint={`${formatNumber(o.events?.total)} normalized events`} />
-              <Stat label={`Detections (${f.range})`} value={formatNumber(o.detections?.total)} hint={`${formatNumber(o.systems)} systems monitored`} />
+              <Stat label={`Events (${f.range})`} tone="accent" value={formatCompact(o.events?.total)} hint={formatCount(o.events?.total, 'normalized event')} />
+              <Stat label={`Detections (${f.range})`} value={formatNumber(o.detections?.total)} hint={`${formatCount(o.systems, 'system')} monitored`} />
             </div>
           );
         }}

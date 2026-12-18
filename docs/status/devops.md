@@ -26,10 +26,10 @@ exists and was inspected, the run-time part could not be executed here (reason g
 
 | Feature | Status | Evidence | Notes |
 |---|---|---|---|
-| Windows release build `scripts/build/build-release.ps1` | verified (12-18) | exit 0 in 252 s: `ilios-server.exe` 28.6 MiB, `ilios-agent.exe` 16.7 MiB, web 1.9 MiB, `ilios-0.1.0-windows-x86_64.zip` 20.8 MiB + `.sha256`; zip top level: both exes, `LICENSE`, `THIRD-PARTY-NOTICES.md`, `SHA256SUMS` | Started only after no cargo/rustc was running and Windows had > 3 GB free (waited; dropped the WSL page cache with `echo 1 > /proc/sys/vm/drop_caches`) |
-| Linux release build `scripts/build/build-release.sh` | verified (12-18, WSL) | exit 0 (cargo 2 min 27 s): `bin/ilios-server` 26.9 MiB, `bin/ilios-agent` 17.4 MiB, web 1.9 MiB, `ilios-0.1.0-linux-x86_64.tar.gz` 19.4 MiB; tarball top level contains `LICENSE`, `THIRD-PARTY-NOTICES.md`, `SHA256SUMS` | Needs glibc >= 2.34 (see limitations) |
+| Windows release build `scripts/build/build-release.ps1` | verified (12-18, part 2b) | exit 0 in 465 s with `CARGO_BUILD_JOBS=2`: `ilios-0.1.0-windows-x86_64.zip` 21,960,487 bytes (+ `.sha256`); exes carry VERSIONINFO 0.1.0.0; zip has LICENSE, THIRD-PARTY-NOTICES.md, THIRD-PARTY-LICENSES.txt | Generates THIRD-PARTY-LICENSES.txt (runs `cargo fetch --locked` first) |
+| Linux release build `scripts/build/build-release.sh` | verified (12-18, part 2b, WSL) | exit 0 in 584 s with `CARGO_BUILD_JOBS=2`: `bin/ilios-agent` 17.4 MiB, `ilios-0.1.0-linux-x86_64.tar.gz` 19.5 MiB (`sha256sum -c` OK) with LICENSE, NOTICES, THIRD-PARTY-LICENSES.txt | Needs glibc >= 2.34 (see limitations) |
 | Dependency policy `scripts/build/check-deps.sh` | verified (12-18) | `dependency policy OK: 546 unique normal dependencies, no aws-lc / openssl / native-tls (openssl-probe present: allowed)` | |
-| Docker image `deploy/docker/Dockerfile` | verified (12-18) | built from the current tree by `smoke-test.sh`: **187.1 MiB**, user `uid=10001(ilios)`; HEALTHCHECK is now `curl -fsk https://127.0.0.1:8443/health/ready \| grep -q '"status":"ok"'` and the container became `healthy` through it (health log exit codes `0 0 0 0`); labels: title, description, licenses only (no source URL); `/usr/share/doc/ilios-server` has `LICENSE` + `THIRD-PARTY-NOTICES.md`; `docker logs` of the server contain **0** ANSI escape bytes | Health check still uses `curl -k` inside the image (an `ilios-server healthcheck` subcommand does not exist yet) |
+| Docker image `deploy/docker/Dockerfile` | verified (12-18, part 2b) | 170.9 MiB, user `uid=10001(ilios)`, no curl; HEALTHCHECK `ilios-server healthcheck --timeout-secs 4` (binary probe trusting only the server's own certificate); `THIRD-PARTY-LICENSES.txt` generated in the build stage and shipped in `/usr/share/doc/ilios-server/`; optional `--build-arg BUILD_JOBS=N` (Compose: `ILIOS_BUILD_JOBS`). Details: Part 2b, step 6 | Built for linux/amd64 only |
 | Compose `deploy/docker/docker-compose.yml` + `smoke-test.sh` | verified (12-18) | project `ilios-smoke`, ports 11443/11444, random `POSTGRES_PASSWORD`: `GET /health/ready` → `200 application/json {"database":true,"migrated":true,"status":"ok"}`; `GET /health` → `200 application/json {"status":"ok","version":"0.1.0"}`; `GET /health/nope` → `404`; **db container stopped** → `/health/ready` `503 application/json {"database":false,"migrated":false,"status":"unavailable"}`, started again → 200; setup/status `{"needs_setup":true}`; UI `200 text/html`; CA fingerprint from the API found in the server log; data volume `master.key` 0600, `tls`/`plugins` 0700, owner 10001; `SMOKE TEST PASSED` | Without `POSTGRES_PASSWORD` compose refuses (12-17) |
 | Compose end to end with a native agent | verified (12-18) | on the stack above, from Windows: `POST /api/v1/setup` → 201 (then `needs_setup:false`), login, `POST /systems`, `POST /enrollment-tokens` → bundle written to a file; the freshly built `ilios-agent.exe` (plain process, scratch `state_dir`, `privilege_mode = "single"`) ran `enroll --bundle-file` against the published gRPC port `https://localhost:11444` → `enrolled: agent 01a288b8-…`; `GET /agents` → `devops-docker-win status=active online=True`; `GET /events?agent_id=…` → **9 events ingested**; agent stdout/stderr redirected to files: 0 ANSI bytes. Then `docker compose down -v` (volumes deliberately removed: throw-away project) | Odd: `ilios-agent status` in the same run printed `connection: not connected, sent: 0 events` although the server showed the agent online with events; probably a stale status snapshot. Reported to MASTER, not investigated |
 | Ollama overlay `deploy/docker/docker-compose.ollama.yml` | built, not verified | `docker compose … -f docker-compose.ollama.yml config --quiet` OK (12-17) | Not started: needs a multi-GB model pull |
@@ -47,6 +47,46 @@ exists and was inspected, the run-time part could not be executed here (reason g
 | Upgrade/rollback `upgrade-server.sh` / `.ps1` | built, not verified | parse OK; readiness wait now requires `"status":"ok"` | Only one version exists |
 | CI `.github/workflows/ci.yml`, `release.yml` | built, not verified on GitHub | YAML parsed (12-18); actions only `actions/*`, `dtolnay/rust-toolchain`, `Swatinem/rust-cache`; the Docker job runs `smoke-test.sh` with the JSON-probe and 503 checks | **Never executed on GitHub** |
 
+## Third-party licence texts (2026-12-18, part 1: generator + wiring, no rebuild yet)
+
+| Item | Status | Evidence |
+|---|---|---|
+| Generator `scripts/build/gen-third-party-licenses.mjs` | verified (Windows + WSL) | Windows: 389 crates + 83 npm packages, 287 distinct texts, 964,415 bytes, 3 s. WSL (same `/mnt/f` tree and `web/node_modules`): 391 crates (adds `rustix 1.1.6`, `linux-raw-sys 0.12.1`, which are Linux-host build-script deps), 290 texts, 979,797 bytes. For the 472 common packages the file names and SHA-256 of every text are identical. `--check` passes against its own output. A missing `node_modules` package exits 1 with the package name; a missing crate source fails `cargo tree --offline`. In WSL the Windows-only crate sources were not in root's registry at first: `cargo fetch --locked` downloaded them, and both build scripts and CI now run `cargo fetch --locked` before the generator. The generator itself never downloads |
+| Packages without own licence file | verified (generator run, Windows + WSL) | 9 crates, all covered without invented text: (a) same-repository texts for asn1-rs-impl (asn1-rs 0.7.2), tonic-prost and tonic-prost-build (tonic 0.14.11), winapi-x86_64-pc-windows-gnu (winapi 0.3.9); (b) Apache-2.0 elected, canonical text T0006 (complete licence with only the `[yyyy]` placeholder, shipped by 94 packages), with the manifest authors, for wasmi, wasmi_collections, wasmi_core, wasmi_ir 2.0.6 and wasmparser 0.228.0; (c) none. File now 967,664 bytes (Windows) / 983,216 (WSL); `--check` passes; the 472 common packages are identical between hosts. All 83 npm packages ship their own file |
+| Release zip / tar.gz | wired, not yet rebuilt | `build-release.ps1` / `.sh` generate `dist/.work/THIRD-PARTY-LICENSES.txt` after the UI build (with the `npm ci` copy) and stage it next to `LICENSE` |
+| deb / rpm | verified with a scratch copy of the release tree plus the generated file | built in WSL: `/usr/share/doc/ilios-{server,agent}/THIRD-PARTY-LICENSES.txt` in both formats (`%doc` in rpm); without the file `build-deb.sh` stops with `…/THIRD-PARTY-LICENSES.txt missing` |
+| MSIs | verified with a scratch copy | `build-msi.ps1` exit 0, `wix msi validate` exit 0; File table holds `THIRD-PARTY-LICENSES-ilios-{agent,server}.txt` (964,415 bytes) |
+| Docker image | wired, not built (Docker not started in part 1) | build stage: `cargo fetch --locked`, then the generator (node binary copied from the web stage, `/web` tree with `node_modules`); runtime copies it to `/usr/share/doc/ilios-server/` |
+| CI / release workflow | wired, not run | `ci.yml` (rust-linux): setup-node, `cargo fetch`, `npm ci`, generate to `$RUNNER_TEMP`. `release.yml`: the build scripts generate it; the Linux job uploads `dist/THIRD-PARTY-LICENSES.txt` as a standalone release asset. YAML parsed |
+
+Decision: **generated at release time, not committed.** It is about 1 MB and changes with every
+`Cargo.lock` / `package-lock.json` update; the CI step proves it can be generated from the
+committed lock files. Output goes to `dist/.work/` (already ignored by `/dist/`).
+
+## Part 2a (2026-12-18): readiness via `ilios-server healthcheck`, rpm systemd test (no rebuild)
+
+| Item | Status | Evidence |
+|---|---|---|
+| Docker HEALTHCHECK `["/usr/bin/ilios-server","healthcheck","--timeout-secs","4"]`, curl removed from the runtime image | built, not verified (no Docker in 2a) | `smoke-test.sh` now requires `healthy`, runs the healthcheck by hand inside the container (`ready`; exit 1 while the db container is stopped), fails if curl is in the image, and still checks content type / 404 / 503 from outside |
+| `install-server.sh`, `upgrade-server.sh` (as user `ilios`), `install-server.ps1`, `upgrade-server.ps1`: wait loop on `healthcheck --timeout-secs 3` (30 s / 60 s), last reason in the error | built, not verified | `bash -n` / PowerShell parser clean. Failure paths exercised with the current debug binary: a missing certificate and a refused connection give exit 1 with one line, which the PowerShell loop captures |
+| Restore hints (`restore.sh`, `restore.ps1`) | done | now print the `healthcheck` command |
+| deb/rpm: `curl` dropped from Recommends | done | the packages ship no script that uses curl |
+| `packaging/rpm/test-rpm-systemd.sh` | prepared, not run | `bash -n` on the script and on its in-container part. AlmaLinux 9 `-init` container (`--privileged --cgroupns=private`, no published ports, unique name, label `ilios.devops.test=rpm-systemd`, `docker rm -f -v` in an EXIT trap). Inside: PostgreSQL 16, both rpms, setup-db, enable --now, healthcheck + JSON probes (503 while PostgreSQL is stopped), admin/token via the API with the CA pinned after a journal fingerprint check, `enroll --bundle-file`, agent online, `dnf remove`, then checks for leftovers |
+## Part 2b (2026-12-18, afternoon): rebuild and verification on the frozen code
+
+Memory was tight: about 0.4–1 GB free, because an unrelated user process held about 6 GB. Steps
+ran strictly one at a time with `CARGO_BUILD_JOBS=2`.
+
+| Step | Status | Evidence |
+|---|---|---|
+| 1. Windows release `build-release.ps1` | verified | Exit 0 in 465 s. `dist/ilios-0.1.0-windows-x86_64.zip` is 21,960,487 bytes; its `.sha256` matches. VERSIONINFO on both exes: FileVersion/ProductVersion `0.1.0` (`0.1.0.0`), product `ILIOS`, descriptions `ILIOS Server` / `ILIOS Agent`, copyright `ILIOS contributors; licensed under AGPL-3.0-or-later`, OriginalFilename correct, not prerelease. The zip holds `LICENSE` (34,523), `THIRD-PARTY-NOTICES.md` (19,854) and `THIRD-PARTY-LICENSES.txt` (967,664). `ilios-server version` prints `0.1.0 (agent contract 1)`; `healthcheck --help` is present |
+| 2. WSL release `build-release.sh`, deb, rpm | verified | `build-release.sh` exit 0 in 584 s; `bin/ilios-agent` is 17.4 MiB. `ilios-0.1.0-linux-x86_64.tar.gz` (19.5 MiB) passes `sha256sum -c` and contains LICENSE, THIRD-PARTY-NOTICES.md and THIRD-PARTY-LICENSES.txt (Linux-host set: 391 crates, 983,216 bytes). Packages: `ilios-server_0.1.0-1_amd64.deb` 8,831,472 bytes, `ilios-agent_0.1.0-1_amd64.deb` 5,622,432, `ilios-server-0.1.0-1.x86_64.rpm` 8,793,008, `ilios-agent-0.1.0-1.x86_64.rpm` 5,631,088. Both formats have `/usr/share/doc/<pkg>/THIRD-PARTY-LICENSES.txt` (`%doc` in rpm). deb: Depends `libc6 (>= 2.34), passwd, systemd`, server Recommends `postgresql (>= 14)`. rpm: highest GLIBC requirement `GLIBC_2.34` (weak 2.39 filtered); server Recommends `postgresql-server >= 14`, `postgresql-contrib >= 14` |
+| 3. MSIs `build-msi.ps1` | verified | Exit 0. `wix msi validate` exit 0 for both. `ilios-server-0.1.0-x64.msi` 11,014,144 bytes, `ilios-agent-0.1.0-x64.msi` 6,279,168. File table: the exes are versioned (`0.1.0.0`), plus `THIRD-PARTY-LICENSES-ilios-<x>.txt` (967,664), NOTICES and LICENSE. `RemoveExistingProducts` is at 1401, right after `InstallValidate` (1400) |
+| 4a. WSL native install (`install-server.sh` / `install-agent.sh` from `dist/linux-x86_64`) with `healthcheck` as the readiness proof | verified | `install-server.sh` exit 0 ("running and ready", its wait is the healthcheck). `ilios-server --config /etc/ilios/server.toml healthcheck` prints `ready`, exit 0, both as `ilios` and as root. `/health/ready` 200 JSON ok, `/health` 200, `/health/nope` 404. Not-ready case: role `NOLOGIN` and its sessions terminated (the shared PostgreSQL keeps running) → `healthcheck` exit 1, `not ready: HTTP 503 … (status=unavailable database=false migrated=false)`, while systemd still reports `active`; `LOGIN` again → `ready`. Admin setup 201; `install-agent.sh --bundle-file` enrolled; agent `active`, online, 22 events. Uninstall with `--purge` / `--drop-db` leaves no users, units, DB/role or ports. The script's check of the CA fingerprint in the journal did not print a match (not investigated here; the Docker step checks the same thing). The native install puts no LICENSE/notices under `/usr/share/doc` (they stay in the release tree) |
+| 4b. deb cycle with `healthcheck` | verified | `dpkg -i` leaves the server disabled/inactive. The doc dir holds THIRD-PARTY-LICENSES.txt (983,216), NOTICES and copyright. New `ilios-server-setup-db`: role, database, `pgcrypto extension present`, URL written, `test connection … ok`, exit 0. `enable --now`, then `healthcheck` → `ready`. Role NOLOGIN → exit 1 with 503 JSON `unavailable`; LOGIN → `ready`. `systemd-analyze security` 1.1 OK. Agent deb: `enroll --bundle-file` as `ilios-agent`, both units active, online, 24 events. Purge: no packages, units, users or ports left; scratch DB and role dropped |
+| 5. rpm under systemd: `packaging/rpm/test-rpm-systemd.sh` (AlmaLinux `almalinux/9-init`, systemd as PID 1) | verified after one fix | **PostgreSQL used: 16.16** (AppStream module `postgresql:16`); the project's other runs use PostgreSQL 18. The documented minimum is 14 (`0001_init.sql`, INSTALL.md), so 16 satisfies it. The migrations need the `pgcrypto` extension, which EL9 ships in `postgresql-contrib` (now a Recommends of the rpm). Results: units installed but disabled; accounts from `%pre`; `rpm -V` clean. **setup-db against the EL9 default `pg_hba.conf` (ident on 127.0.0.1) exits 1** with `Ident authentication failed` and prints the exact `host ilios ilios 127.0.0.1/32 scram-sha-256` line; after that line is added and PostgreSQL reloaded, setup-db reports `test connection … ok`. `enable --now` (Type=notify), then `healthcheck` → `ready`; exposure 1.1 OK. The CA fingerprint matches the journal; probes return 200 / 200 / 404. With PostgreSQL stopped, `/health/ready` gives 503 JSON `unavailable` and `healthcheck` exits 1 (`no answer … within 3 s`: the server's readiness answer took longer than the 3 s probe timeout while the database was down); after a restart it is `ready`. `enroll --bundle-file` as `ilios-agent`, helper and agent active, agent online (exposure 1.4 OK). `dnf remove` leaves no package files, units or open ports. Kept on purpose: `/etc/ilios` with `server.toml.rpmsave`, `/var/lib/ilios*`, both users; after their manual removal nothing is left. The container was removed (label check: 0 left). **Failure and fix:** the first run found `/usr/share/doc/ilios-server` left after removal, because the spec did not own its doc/licence directories. Fixed with `%dir` for `/usr/share/doc/ilios-<x>` and `/usr/share/licenses/ilios-<x>`; the rpms were rebuilt (server 8,793,240 bytes, agent 5,631,320; `SHA256SUMS-rpm.txt` matches) and the rerun passed. Known: `ilios-agent enroll` prints `weak version 'GLIBC_2.39' not found` on EL9 (harmless, see Limitations) |
+| 6. Docker: `smoke-test.sh` + first admin + Windows release agent | verified after one fix | Image built with `ILIOS_BUILD_JOBS=2` (new optional build argument `BUILD_JOBS`, build stage only): **170.9 MiB**, user `uid=10001(ilios)`. HEALTHCHECK is `["CMD","/usr/bin/ilios-server","healthcheck","--timeout-secs","4"]`; the container is `healthy`, the in-container `healthcheck` prints `ready`, and the image has no curl. From outside: `/health/ready` 200 JSON ok, `/health` 200, `/health/nope` 404. DB container stopped → 503 JSON `unavailable` and the in-container healthcheck exits 1 (`not ready: HTTP 503 …`); DB started → 200 and `healthy` again. `setup/status` `needs_setup:true`; UI 200 text/html; the CA fingerprint from the API matches the server log; data volume holds `master.key`, `plugins/`, `tls/` (0600/0700, 10001). `/usr/share/doc/ilios-server/` has LICENSE, NOTICES and THIRD-PARTY-LICENSES.txt (983,216). Then `POST /api/v1/setup` 201, a system and an enrollment token through the API, and `dist/windows-x86_64/ilios-agent.exe` (0.1.0, plain process, scratch state dir) `enroll --bundle-file` against `localhost:11444` → online, 10 events, 0 ANSI bytes. Finally `down -v`. **Failure and fix:** the first run failed `readiness probe is not a JSON 200 ok` with an empty body. Cause: part 2a had exported `MSYS_NO_PATHCONV=1` for the whole script, so Git Bash's native curl wrote `-o /tmp/…` to `C:\tmp`. Fixed with a `dexec` helper that disables the conversion for `docker exec` only; the stray file was not created (C:\tmp has none). A second attempt reused the kept DB volume with a new random password, so the server was correctly `unhealthy`; after `down -v` the third run passed |
+| 7. Cleanup | verified | Compose project `ilios-smoke`: containers, both volumes and both networks removed. Images removed: `ilios-server:smoke`, `postgres:18-alpine`, `almalinux/9-init` (none was present before; `postgres:18` and `rust:1.99-trixie` belong to others and were untouched). Build cache: 16 new records pruned by id (two passes), back to the 696 records present before. The rpm-test containers were removed by their trap (label check: 0). Docker Desktop stopped with `docker desktop stop`, since it was not running before; the unrelated containers it auto-started stopped with it and were not otherwise touched. WSL: no ILIOS users, units, packages, `/etc/ilios`, `/var/lib/ilios*`, `ilios_devops*` databases or roles, and ports 11443/11444 are free. Windows: the test agent process was stopped and its scratch dir deleted |
 ## Local equivalents of the CI steps
 
 | CI step | Local result |
@@ -92,9 +132,12 @@ is optional (commented `[logging] file` in `/etc/ilios/server.toml`, needs `Logs
 via `systemctl edit`). deb purge keeps `/var/lib/ilios` unless `ILIOS_PURGE_DATA=yes`; rpm erase
 always keeps it.
 
-Readiness everywhere: `curl -sk https://127.0.0.1:8443/health/ready` → `200` with
-`{"status":"ok",...}`; `503` with `"status":"unavailable"` while the database is unreachable or not
-migrated.
+Readiness everywhere: `ilios-server --config <server.toml> healthcheck [--timeout-secs N]` (Linux:
+as user `ilios`, e.g. `sudo -u ilios ilios-server --config /etc/ilios/server.toml healthcheck`). It
+asks `GET /health/ready` on the configured bind address, trusting exactly the server's own
+certificate, prints `ready` and exits 0 only on `200 {"status":"ok"}`; otherwise one line on stderr
+and exit 1. The HTTP endpoint itself answers `503` with `"status":"unavailable"` while the database
+is unreachable or not migrated.
 
 ## Windows: exact elevated commands (not verified, need Administrator)
 
@@ -127,8 +170,8 @@ msiexec /x ilios-agent-0.1.0-x64.msi /qn     # agent.toml, state\ and logs\ are 
 msiexec /x ilios-server-0.1.0-x64.msi /qn    # server.toml, data\ and logs\ are kept
 ```
 
-Check afterwards: `Get-Service ilios-*`; `curl.exe -sk https://127.0.0.1:8443/health/ready` (expect
-`"status":"ok"`); `Get-NetFirewallRule -Name ILIOS-*` (script) or the "ILIOS Server" rules (MSI);
+Check afterwards: `Get-Service ilios-*`; `& 'C:\Program Files\ILIOS\ilios-server.exe' --config "$env:ProgramData\ILIOS\server\server.toml" healthcheck`
+(expect `ready`); `Get-NetFirewallRule -Name ILIOS-*` (script) or the "ILIOS Server" rules (MSI);
 `icacls "$env:ProgramData\ILIOS\server"`; the log files above.
 
 ## Backup, restore, upgrade, rollback
@@ -147,6 +190,21 @@ Check afterwards: `Get-Service ilios-*`; `curl.exe -sk https://127.0.0.1:8443/he
 - Packages: back up, then `apt install ./ilios-server_<v>.deb` / `dnf upgrade ./…rpm` (a running
   server is restarted; verified with a same-version deb reinstall).
 - **Not verified:** the upgrade scripts (one version only).
+- Neither the upgrade nor the restore scripts assume a migration count. The server runs every
+  pending migration at start-up (0011 is the newest today), and readiness is the binary's own
+  `healthcheck`, which is ready only when that binary's migrations are applied.
+- MSI upgrades with versioned exes (VERSIONINFO since 12-18, file version = crate version `x.y.z.0`).
+  Both MSIs use `<MajorUpgrade>` with WiX's default schedule; checked in the built MSIs:
+  - `RemoveExistingProducts` runs at sequence 1401, right after `InstallValidate` (1400) and before
+    `InstallInitialize`/`InstallFiles`. The old product is therefore removed completely before the
+    new files are copied, so the file-versioning rules never compare old and new exes, and an
+    upgrade to a higher ProductVersion always installs the new binaries. `REINSTALLMODE` is not
+    set; it only matters for a repair of the same product.
+  - Downgrades are blocked (`WIX_DOWNGRADE_DETECTED`).
+  - The Upgrade table detects only lower versions (`VersionMax` exclusive). Installing a rebuilt
+    MSI with the **same** version next to an installed one therefore does not upgrade it. Bump
+    the version for every release; `build-msi.ps1` already rejects pre-release versions.
+  - Not verified by an actual upgrade (needs Administrator and two versions).
 
 ## Limitations
 
@@ -155,25 +213,32 @@ Check afterwards: `Get-Service ilios-*`; `curl.exe -sk https://127.0.0.1:8443/he
   particular not verified: that the service actually writes `logs\ilios-server.log`, that the agent
   services can write `agent\logs\`, and whether the `icacls … /reset` step is still needed after the
   `secure_state.rs` rework.
-- RPMs: last container install was on 12-17 with the older build; no systemd in the container.
+- RPMs: verified under systemd on AlmaLinux 9 (12-18, part 2b, step 5).
 - Agent binary has a weak `GLIBC_2.39` reference: runs on glibc 2.34 but prints
   `weak version 'GLIBC_2.39' not found` to stderr (seen 12-17 on AlmaLinux 9).
+- EL9 (rpm): PostgreSQL's default `pg_hba.conf` uses `ident` for 127.0.0.1, so the URL written by
+  `ilios-server-setup-db` (password over 127.0.0.1) does not authenticate until `ident` is changed to
+  `scram-sha-256` for host lines (the rpm systemd test does this). Debian's default already allows it.
 - Unsigned binaries, packages and MSIs.
 - Docker: image only built for linux/amd64; Ollama overlay not started.
 - Linux backup/restore not re-run after the restart (12-17 evidence only).
 
+- `ilios-server healthcheck` while PostgreSQL is stopped on the same host (EL9 rpm test): exit 1 with
+  `no answer … within 3 s`, because `/health/ready` itself took longer than 3 s to answer 503 there. It
+  still reports not-ready correctly. With a role locked (WSL) or the DB container stopped (Docker),
+  it answered `HTTP 503` within the timeout.
+
 ## Requests to MASTER
 
-1. `ilios-server healthcheck` subcommand, so the image needs no `curl -k`.
-2. Agent on Windows: `ilios-agent status` printed `not connected, sent 0` while the server showed the
-   same agent online with 9 events (12-18, plain process, `privilege_mode = "single"`).
-3. VERSIONINFO resource in the Windows binaries.
-4. Signing keys / certificates for deb, rpm and MSI if releases are to be signed.
-5. Confirm (elevated) whether the installers' `icacls state\* /reset /T` step is still needed.
+1. Agent on Windows: `ilios-agent status` prints `connection: not connected, sent: 0 events` while the server shows
+   the same agent online with events (seen again in part 2b with the final code: online, 10 events;
+   plain process, `privilege_mode = "single"`).
+2. Signing keys / certificates for deb, rpm and MSI if releases are to be signed.
+3. Confirm (elevated) whether the installers' `icacls state\* /reset /T` step is still needed.
 
 Done by MASTER since the last report (thanks): fmt/clippy clean, root JSON probes, `--bundle-file` /
 `--bundle-stdin`, `[logging] file`, Windows agent log dir, no ANSI on non-TTY, `.gitattributes`,
-`THIRD-PARTY-NOTICES.md`.
+`THIRD-PARTY-NOTICES.md`, `ilios-server healthcheck`, VERSIONINFO in the Windows exes, `*.mjs text eol=lf`.
 
 ## Side effects left on this machine (12-18)
 
@@ -193,3 +258,12 @@ Done by MASTER since the last report (thanks): fmt/clippy clean, root JSON probe
 - WSL: no ILIOS users, units, packages, `/etc/ilios`, `/var/lib/ilios*`, `ilios_devops*` databases
   or roles; ports 11443/11444 free. Windows: no services, firewall rules, test processes or scratch
   directories outside the session scratchpad.
+- Part 2b (12-18 afternoon):
+  - Fresh artefacts in `dist/`: zip, tar.gz, 2 debs, 2 rpms (rebuilt after the `%dir` fix), 2 MSIs,
+    and `SHA256SUMS-{deb,rpm,msi}.txt`.
+  - WSL root's cargo registry gained the Windows-target crate sources (`cargo fetch`, part 1).
+  - Docker: Desktop was not running, was started, and was stopped at the end. All `ilios-smoke`
+    containers, volumes and networks were removed, plus the images `ilios-server:smoke`,
+    `postgres:18-alpine` and `almalinux/9-init`, and the 16 new build-cache records (the cache is
+    back to its earlier 696 records).
+  - Nothing of ILIOS is left in WSL or on Windows outside `dist/` and the session scratchpad.

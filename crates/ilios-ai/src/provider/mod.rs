@@ -196,6 +196,12 @@ pub trait LlmProvider: Send + Sync {
 pub struct BuildOptions {
     /// Backoff policy; `None` = [`RetryPolicy::default`].
     pub retry: Option<RetryPolicy>,
+    /// Restrict the addresses the client may connect to. When set, host
+    /// names are resolved by a resolver that fails unless **every** resolved
+    /// address passes the filter (so the connection only ever goes to
+    /// checked addresses, also if DNS changes later), and system proxies are
+    /// not used. IP-literal hosts are not resolved: the caller checks them.
+    pub address_filter: Option<fn(std::net::IpAddr) -> bool>,
 }
 
 /// Build a provider from its configuration (validates it first).
@@ -209,7 +215,7 @@ pub fn build_provider(cfg: &ProviderConfig) -> Result<Arc<dyn LlmProvider>, LlmE
 /// [`build_provider`] with explicit options (retry timing, used by tests).
 pub fn build_provider_with(cfg: &ProviderConfig, opts: BuildOptions) -> Result<Arc<dyn LlmProvider>, LlmError> {
     cfg.validate()?;
-    let core = http::HttpCore::new(cfg, opts.retry.unwrap_or_default())?;
+    let core = http::HttpCore::new(cfg, opts.retry.unwrap_or_default(), opts.address_filter)?;
     Ok(match cfg.kind {
         ProviderKind::Anthropic => Arc::new(anthropic::AnthropicProvider::new(core)),
         ProviderKind::Gemini => Arc::new(gemini::GeminiProvider::new(core)),

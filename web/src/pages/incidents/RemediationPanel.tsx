@@ -11,13 +11,16 @@
 import { useMemo, useState } from 'react';
 import { Check, ClipboardCheck, Plus, Wrench, X } from 'lucide-react';
 import { api, asItems } from '../../api/client';
-import { useApiMutation, useApiQuery } from '../../api/hooks';
-import type {
-  Incident,
-  ListResponse,
-  RemediationAction,
-  RemediationCatalogEntry,
-  RemediationPolicy,
+import { useQueryClient } from '@tanstack/react-query';
+import { invalidatePaths, useApiMutation, useApiQuery } from '../../api/hooks';
+import {
+  REMEDIATION_DISTINCT_APPROVER_KEY,
+  type Incident,
+  type ListResponse,
+  type RemediationAction,
+  type RemediationCatalogEntry,
+  type RemediationPolicy,
+  type RemediationSettings,
 } from '../../api/types';
 import { useAuth } from '../../auth/AuthContext';
 import { OsBadge, Time } from '../../components/badges';
@@ -44,6 +47,53 @@ export function remediationStatusTone(s: string): 'good' | 'bad' | 'warn' | 'inf
 export function riskTone(risk: string | null | undefined): 'bad' | 'warn' | 'neutral' {
   const r = (risk ?? '').toLowerCase();
   return r === 'high' || r === 'critical' ? 'bad' : r === 'medium' ? 'warn' : 'neutral';
+}
+
+/** `GET /remediation/settings` — readable with remediation:read (all roles). */
+export function useRemediationSettings() {
+  return useApiQuery<RemediationSettings>('/remediation/settings', undefined, { staleTime: 60_000 });
+}
+
+/** The row is a user proposal made by `userId` (pipeline/remediation.rs `is_self_approval`). */
+export function isOwnProposal(r: RemediationAction, userId: string | null | undefined): boolean {
+  return !!userId && r.proposed_by_type === 'user' && r.proposed_by === userId;
+}
+
+/**
+ * Approve / reject controls of a proposed action (caller holds
+ * remediation:approve). Under the four-eyes rule a user's own proposal can
+ * only be withdrawn (rejected); Approve stays visible but disabled with the
+ * reason next to it. While the setting is still loading Approve is offered:
+ * a 409 `self_approval_forbidden` is explained by the dialog.
+ */
+export function DecisionControls({ r, onDecide }: { r: RemediationAction; onDecide: (kind: 'approve' | 'reject') => void }) {
+  const { user } = useAuth();
+  const settings = useRemediationSettings();
+  const blocked = isOwnProposal(r, user?.id) && settings.data?.require_distinct_approver === true;
+  return (
+    <span className="stack-sm" style={{ display: 'flex', alignItems: 'flex-end' }}>
+      <span className="row" style={{ flexWrap: 'nowrap' }}>
+        <Button
+          size="sm"
+          variant="primary"
+          icon={<Check size={13} />}
+          disabled={blocked}
+          aria-describedby={blocked ? `own-${r.id}` : undefined}
+          onClick={() => onDecide('approve')}
+        >
+          Approve
+        </Button>
+        <Button size="sm" variant="danger" icon={<X size={13} />} onClick={() => onDecide('reject')}>
+          {blocked ? 'Withdraw' : 'Reject'}
+        </Button>
+      </span>
+      {blocked ? (
+        <span id={`own-${r.id}`} className="small muted" style={{ maxWidth: 260, textAlign: 'right', whiteSpace: 'normal' }}>
+          You proposed this. Another approver is needed (four-eyes rule); an administrator can turn the rule off in Settings → Remediation.
+        </span>
+      ) : null}
+    </span>
+  );
 }
 
 /** Manual task waiting for the operator's outcome. */
@@ -99,16 +149,11 @@ export function RemediationPanel({ incident }: { incident: Incident }) {
     {
       id: 'act',
       header: '',
-      width: 180,
+      width: 240,
       cell: (r) =>
         r.status === 'proposed' && canApprove ? (
-          <span className="row" onClick={(e) => e.stopPropagation()} style={{ flexWrap: 'nowrap' }}>
-            <Button size="sm" icon={<Check size={13} />} onClick={() => setDeciding({ action: r, kind: 'approve' })}>
-              Approve
-            </Button>
-            <Button size="sm" variant="danger" icon={<X size={13} />} onClick={() => setDeciding({ action: r, kind: 'reject' })}>
-              Reject
-            </Button>
+          <span onClick={(e) => e.stopPropagation()}>
+            <DecisionControls r={r} onDecide={(kind) => setDeciding({ action: r, kind })} />
           </span>
         ) : isOpenManualTask(r) && canPropose ? (
           <span onClick={(e) => e.stopPropagation()}>
@@ -362,11 +407,19 @@ function ProposeModal({ incident, onClose }: { incident: Incident; onClose: () =
 
 export function DecideModal({ action, kind, onClose }: { action: RemediationAction; kind: 'approve' | 'reject'; onClose: () => void }) {
   const toast = useToast();
+  const { user } = useAuth();
+  const qc = useQueryClient();
+  const own = isOwnProposal(action, user?.id);
+  const verb = kind === 'approve' ? 'Approve' : own ? 'Withdraw' : 'Reject';
   const [note, setNote] = useState('');
   const m = useApiMutation(() => api.post<RemediationAction>(`/remediations/${action.id}/${kind}`, note ? { note } : {}), {
     invalidate: ['/incidents', '/remediations'],
+    // a refused self-approval means the cached four-eyes setting was stale
+    onError: (e) => {
+      if (e.code === 'self_approval_forbidden') void invalidatePaths(qc, ['/remediation/settings']);
+    },
     onSuccess: (r) => {
-      if (kind === 'reject') toast.success('Remediation rejected');
+      if (kind === 'reject') toast.success(own ? 'Proposal withdrawn' : 'Remediation rejected');
       else if (r.status === 'approved' && r.executor === 'manual') toast.success('Approved — manual task created', 'Follow the instructions and record the outcome.');
       else if (r.status === 'succeeded') toast.success('Remediation approved and executed');
       else if (r.status === 'failed') toast.error('Approved, but execution failed', r.result.error);
@@ -378,19 +431,29 @@ export function DecideModal({ action, kind, onClose }: { action: RemediationActi
     <Modal
       open
       onOpenChange={(o) => !o && onClose()}
-      title={`${kind === 'approve' ? 'Approve' : 'Reject'}: ${action.label ?? action.action_type}`}
+      title={`${verb}: ${action.label ?? action.action_type}`}
       footer={
         <>
           <Button variant="ghost" onClick={onClose}>
             Cancel
           </Button>
-          <Button variant={kind === 'approve' ? 'primary' : 'danger'} loading={m.isPending} onClick={() => m.mutate()}>
-            {kind === 'approve' ? 'Approve' : 'Reject'}
+          <Button
+            variant={kind === 'approve' ? 'primary' : 'danger'}
+            loading={m.isPending}
+            disabled={m.error?.code === 'self_approval_forbidden'}
+            onClick={() => m.mutate()}
+          >
+            {verb}
           </Button>
         </>
       }
     >
       <div className="stack">
+        {kind === 'reject' && own ? (
+          <p className="small muted" style={{ margin: 0 }}>
+            You proposed this action. Withdrawing records it as rejected; nothing is executed.
+          </p>
+        ) : null}
         {action.rationale ? <p style={{ margin: 0 }}>{action.rationale}</p> : null}
         {kind === 'approve' ? (
           <p className="small muted" style={{ margin: 0 }}>
@@ -403,7 +466,18 @@ export function DecideModal({ action, kind, onClose }: { action: RemediationActi
         <Field label="Note" htmlFor="rm-note">
           <Textarea id="rm-note" rows={3} value={note} onChange={(e) => setNote(e.target.value)} />
         </Field>
-        {m.error ? (
+        {m.error?.code === 'self_approval_forbidden' ? (
+          <div className="banner banner-warn" role="alert">
+            <div>
+              <strong>Another approver is needed.</strong> {m.error.message}
+              <div className="small">
+                The four-eyes rule (<span className="mono">{String(m.error.details?.setting ?? REMEDIATION_DISTINCT_APPROVER_KEY)}</span>) is on: a
+                different user with remediation:approve must approve it, or an administrator can turn the rule off in Settings → Remediation. You can
+                still withdraw your proposal.
+              </div>
+            </div>
+          </div>
+        ) : m.error ? (
           <div className="inline-error" role="alert">
             {m.error.message}
           </div>

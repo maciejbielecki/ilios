@@ -23,7 +23,9 @@ Version 0.1.0. Licence: AGPL-3.0-or-later.
 * Self-hosted. No mandatory cloud service, external account or external AI
   provider. AI analysis is optional and off until an administrator configures
   it; local models (Ollama, LM Studio, vLLM, LocalAI) are supported, and a
-  local-only mode refuses every non-local provider.
+  local-only mode refuses every provider whose address is not inside your
+  network (checked before every request; an administrator can explicitly
+  trust other endpoints).
 * No telemetry to the developers. The server connects only to the services an
   administrator configures (LLM providers, notification channels); agents
   connect only to their own server.

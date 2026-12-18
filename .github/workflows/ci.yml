@@ -50,6 +50,16 @@ jobs:
         run: cargo test --workspace --locked
       - name: dependency policy (rustls + ring only)
         run: bash scripts/build/check-deps.sh
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - name: THIRD-PARTY-LICENSES.txt can be generated (every shipped package's sources found)
+        run: |
+          cargo fetch --locked   # all platforms' crate sources; the generator itself never downloads
+          (cd web && npm ci --no-audit --no-fund)
+          node scripts/build/gen-third-party-licenses.mjs --out "$RUNNER_TEMP/THIRD-PARTY-LICENSES.txt"
 
   # ------------------------------------------------------------------ Windows (GNU, the project's toolchain)
   rust-windows-gnu:

@@ -28,6 +28,7 @@ ilios-plugin = { path = "crates/ilios-plugin" }
 ilios-collectors = { path = "crates/ilios-collectors" }
 ilios-platform-windows = { path = "crates/ilios-platform-windows" }
 ilios-platform-linux = { path = "crates/ilios-platform-linux" }
+ilios-winres = { path = "crates/ilios-winres" }
 
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time", "net", "io-util", "fs", "process", "signal"] }
 tokio-util = { version = "0.7", features = ["rt"] }

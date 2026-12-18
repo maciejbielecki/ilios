@@ -76,6 +76,10 @@ windows-sys = { version = "0.61", features = [
 [target.'cfg(target_os = "linux")'.dependencies]
 ilios-platform-linux = { workspace = true, optional = true }
 
+[build-dependencies]
+# Windows VERSIONINFO resource; does nothing for other targets.
+ilios-winres.workspace = true
+
 [dev-dependencies]
 tempfile = "3"
 rcgen.workspace = true

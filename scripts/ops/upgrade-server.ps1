@@ -38,18 +38,19 @@ if (-not $WhatIfPreference -and -not (Test-IliosElevated)) { throw "run this fro
 
 $exe = Join-Path $InstallDir "ilios-server.exe"
 $web = Join-Path $InstallDir "web"
-$bind = Get-IliosTomlValue $Config "http" "bind"
-$port = if ($bind -match ':(\d+)$') { $Matches[1] } else { "8443" }
 $pgArgs = @{ PgBin = $PgBin; PgWslDistro = $PgWslDistro; PgDocker = $PgDocker }
 
+# Readiness = `ilios-server healthcheck` of the binary now in place (GET /health/ready on the
+# configured bind address, trusting exactly the server's own certificate): exit 0 only on
+# 200 {"status":"ok"}, i.e. the database is reachable and every migration of that binary is applied.
 function Wait-Ready {
+    $why = ""
     for ($i = 0; $i -lt 60; $i++) {
-        # Loopback readiness probe only; -k because the internal CA is not in the Windows trust store.
-        # 200 + JSON {"status":"ok",...} only when the database is reachable and migrated (503 otherwise).
-        $body = (& curl.exe -skf "https://127.0.0.1:$port/health/ready" 2>$null) -join ""
-        if ($LASTEXITCODE -eq 0 -and $body -match '"status":"ok"') { return $true }
+        $why = (& $exe --config $Config healthcheck --timeout-secs 3 2>&1) -join " "
+        if ($LASTEXITCODE -eq 0) { return $true }
         Start-Sleep 1
     }
+    Write-Warning "not ready within 60 s: $why"
     return $false
 }
 

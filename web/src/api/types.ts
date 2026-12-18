@@ -27,8 +27,8 @@ export type Outcome = 'success' | 'failure' | 'unknown';
 
 export const PERMISSIONS = [
   'dashboard:read', 'systems:read', 'systems:write', 'agents:read', 'agents:write', 'agents:enroll',
-  'events:read', 'incidents:read', 'incidents:write', 'rules:read', 'rules:write', 'ai:read', 'ai:write',
-  'ai:analyze', 'integrations:read', 'integrations:write', 'modules:read', 'modules:write', 'reports:read',
+  'updates:manage', 'events:read', 'incidents:read', 'incidents:write', 'rules:read', 'rules:write', 'ai:read',
+  'ai:write', 'ai:analyze', 'ai:egress', 'integrations:read', 'integrations:write', 'modules:read', 'modules:write', 'reports:read',
   'reports:write', 'remediation:read', 'remediation:propose', 'remediation:approve', 'audit:read',
   'users:manage', 'settings:read', 'settings:write', 'pki:manage',
 ] as const;
@@ -772,6 +772,15 @@ export interface RemediationCatalogEntry {
 }
 
 /** Row of `GET /remediation/policies`. `require_approval` is always true; `max_auto_severity` always null. */
+/** `GET /remediation/settings` (remediation:read). */
+export interface RemediationSettings {
+  /** Four-eyes rule: a user cannot approve a remediation they proposed. Setting key `remediation.require_distinct_approver`. */
+  require_distinct_approver: boolean;
+  proposal_expiry_hours: number;
+}
+
+export const REMEDIATION_DISTINCT_APPROVER_KEY = 'remediation.require_distinct_approver';
+
 export interface RemediationPolicy {
   action_type: string;
   label: string | null;
@@ -1025,7 +1034,10 @@ export interface LlmProvider {
   base_url: string;
   effective_base_url: string;
   has_api_key: boolean;
+  /** Accepted only for loopback/private endpoints unless `trusted_endpoint` is set (REST.md "Local providers"). */
   is_local: boolean;
+  /** Admin override (ai:egress): `is_local` is trusted without the address check. Reset when someone without ai:egress changes `base_url`. */
+  trusted_endpoint: boolean;
   enabled: boolean;
   timeout_secs: number;
   max_retries: number;
@@ -1052,6 +1064,8 @@ export interface ProviderWriteBody {
   base_url?: string;
   api_key?: string;
   is_local?: boolean;
+  /** Needs ai:egress (403 `forbidden` otherwise). */
+  trusted_endpoint?: boolean;
   enabled?: boolean;
   timeout_secs?: number;
   max_retries?: number;

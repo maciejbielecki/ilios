@@ -14,6 +14,7 @@ use axum::response::IntoResponse;
 use axum::routing::{get, post, put};
 use chrono::{DateTime, Utc};
 use ilios_ai::{AiTask, ProviderConfig, ProviderKind};
+use ilios_core::Permission;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use sqlx::Row;
@@ -21,9 +22,9 @@ use uuid::Uuid;
 
 use super::common::{PageParams, Paginated, bounded, comma_list};
 use crate::ai_service::policy::{AiPolicy, PolicyPatch, double_option};
-use crate::ai_service::{self, AiService, Job};
+use crate::ai_service::{self, AiService, Job, locality};
 use crate::audit;
-use crate::auth::{Authorized, perm};
+use crate::auth::{AuthContext, Authorized, perm};
 use crate::error::{ApiError, ApiResult, Json, Path, Query};
 use crate::settings::SettingsError;
 use crate::state::AppState;
@@ -126,7 +127,8 @@ async fn provider_kinds(_a: Authorized<perm::AiRead>) -> impl IntoResponse {
 
 // ---------------------------------------------------------------- providers
 
-const PROVIDER_COLS: &str = "p.id, p.name, p.kind, p.base_url, p.is_local, p.enabled, p.timeout_secs, p.max_retries, p.settings,
+const PROVIDER_COLS: &str =
+    "p.id, p.name, p.kind, p.base_url, p.is_local, p.trusted_endpoint, p.enabled, p.timeout_secs, p.max_retries, p.settings,
     p.api_key_enc IS NOT NULL AS has_api_key, p.extra_headers_enc, p.last_test_at, p.last_test_ok, p.last_test_detail,
     p.created_at, p.updated_at, (SELECT count(*) FROM llm_models m WHERE m.provider_id = p.id) AS model_count";
 
@@ -160,6 +162,7 @@ fn provider_json(st: &AppState, r: &sqlx::postgres::PgRow) -> ApiResult<Value> {
         "base_url": base_url,
         "effective_base_url": effective,
         "is_local": r.try_get::<bool, _>("is_local")?,
+        "trusted_endpoint": r.try_get::<bool, _>("trusted_endpoint")?,
         "enabled": r.try_get::<bool, _>("enabled")?,
         "timeout_secs": r.try_get::<i32, _>("timeout_secs")?,
         "max_retries": r.try_get::<i32, _>("max_retries")?,
@@ -203,6 +206,8 @@ struct ProviderBody {
     base_url: Option<String>,
     api_key: Option<String>,
     is_local: Option<bool>,
+    /// Admin override (`ai:egress`): trust `is_local` without the address check.
+    trusted_endpoint: Option<bool>,
     enabled: Option<bool>,
     timeout_secs: Option<i64>,
     max_retries: Option<i64>,
@@ -255,6 +260,71 @@ fn apply_body(cfg: &mut ProviderConfig, b: &ProviderBody) -> ApiResult<()> {
     cfg.validate().map_err(|e| ApiError::validation("provider", provider_err(&e)))
 }
 
+/// Locality rules for a provider about to be saved (`old` = stored config and
+/// `trusted_endpoint` on update):
+///
+/// * changing `trusted_endpoint` needs the admin-only `ai:egress`;
+/// * a changed base URL resets `trusted_endpoint` unless the caller holds
+///   `ai:egress`;
+/// * a hosted kind on its public default endpoint is never local or trusted;
+/// * `is_local = true` without `trusted_endpoint` needs an address inside
+///   the operator's network ([`locality::check_local`]), checked on create
+///   and whenever `is_local`, `base_url` or `trusted_endpoint` change.
+///
+/// Returns `(trusted_endpoint, reset)`; `reset` = the override was dropped
+/// because the base URL changed.
+async fn locality_rules(
+    auth: &AuthContext,
+    cfg: &ProviderConfig,
+    old: Option<(&ProviderConfig, bool)>,
+    b: &ProviderBody,
+) -> ApiResult<(bool, bool)> {
+    let may_trust = auth.has(Permission::AiEgress);
+    let old_trusted = old.is_some_and(|(_, t)| t);
+    let url = cfg.effective_base_url();
+    let url_changed = old.is_some_and(|(o, _)| o.effective_base_url() != url);
+    let (mut trusted, mut reset) = (old_trusted, false);
+    match b.trusted_endpoint {
+        Some(t) if t != old_trusted && !may_trust => {
+            return Err(ApiError::new(
+                StatusCode::FORBIDDEN,
+                "forbidden",
+                format!("missing permission {} (needed to change trusted_endpoint)", Permission::AiEgress.as_str()),
+            )
+            .with_details(json!({ "required": Permission::AiEgress.as_str(), "fields": ["trusted_endpoint"] })));
+        }
+        Some(t) => trusted = t,
+        None if url_changed && old_trusted && !may_trust => (trusted, reset) = (false, true),
+        None => {}
+    }
+    let hosted = locality::is_hosted_default(cfg.kind, &url);
+    if trusted && hosted {
+        return Err(ApiError::validation(
+            "trusted_endpoint",
+            format!("{url} is the public endpoint of a hosted service and cannot be trusted"),
+        ));
+    }
+    let relevant = old.is_none() || b.is_local == Some(true) || b.base_url.is_some() || b.trusted_endpoint.is_some();
+    if cfg.is_local && relevant {
+        if hosted {
+            return Err(ApiError::validation(
+                "is_local",
+                format!("{url} is the public endpoint of a hosted service and can never be local"),
+            ));
+        }
+        if !trusted && let Err(reason) = locality::check_local(cfg.kind, &url).await {
+            return Err(ApiError::validation(
+                "is_local",
+                format!(
+                    "is_local is refused: {reason}. Use an address inside your network, set is_local to false, \
+                     or ask an administrator to mark the endpoint trusted (trusted_endpoint)"
+                ),
+            ));
+        }
+    }
+    Ok((trusted, reset))
+}
+
 /// Error text of a provider error without the `Debug` of the configuration.
 fn provider_err(e: &ilios_ai::LlmError) -> String {
     e.to_string().chars().take(1000).collect()
@@ -295,6 +365,7 @@ async fn create_provider(
     let mut cfg = ProviderConfig::new(kind, name);
     cfg.is_local = kind.info().is_local_default;
     apply_body(&mut cfg, &b)?;
+    let (trusted, _) = locality_rules(&auth, &cfg, None, &b).await?;
     let id = Uuid::now_v7();
     let sealed = seal(&st, id, &cfg)?;
     let mut tx = st.db.begin().await?;
@@ -304,8 +375,9 @@ async fn create_provider(
         return Err(ApiError::conflict("name_taken", "a provider with this name already exists"));
     }
     sqlx::query(
-        "INSERT INTO llm_providers (id, name, kind, base_url, api_key_enc, extra_headers_enc, is_local, enabled, timeout_secs, max_retries, settings)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)",
+        "INSERT INTO llm_providers (id, name, kind, base_url, api_key_enc, extra_headers_enc, is_local, enabled, timeout_secs, max_retries,
+            settings, trusted_endpoint)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)",
     )
     .bind(id)
     .bind(&cfg.name)
@@ -318,12 +390,13 @@ async fn create_provider(
     .bind(cfg.timeout_secs as i32)
     .bind(cfg.max_retries as i32)
     .bind(&cfg.settings)
+    .bind(trusted)
     .execute(&mut *tx)
     .await?;
     audit::append(
         &mut tx,
         &auth.audit("ai.provider.create").target("llm_provider", id).details(json!({
-            "name": cfg.name, "kind": kind.as_str(), "base_url": cfg.base_url, "is_local": cfg.is_local,
+            "name": cfg.name, "kind": kind.as_str(), "base_url": cfg.base_url, "is_local": cfg.is_local, "trusted_endpoint": trusted,
             "has_api_key": sealed.key.is_some(), "extra_header_names": cfg.extra_headers.keys().collect::<Vec<_>>(),
         })),
     )
@@ -343,8 +416,10 @@ async fn update_provider(
         return Err(ApiError::validation("kind", "the kind of a provider cannot be changed; create a new provider"));
     }
     let row = ai_service::load_provider(&st, id).await.map_err(ApiError::internal)?.ok_or_else(|| ApiError::not_found("provider"))?;
+    let old_cfg = row.config.clone();
     let mut cfg = row.config;
     apply_body(&mut cfg, &b)?;
+    let (trusted, reset) = locality_rules(&auth, &cfg, Some((&old_cfg, row.trusted_endpoint)), &b).await?;
     let sealed = seal(&st, id, &cfg)?;
     let mut tx = st.db.begin().await?;
     let taken: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM llm_providers WHERE name = $1 AND id <> $2)")
@@ -357,7 +432,8 @@ async fn update_provider(
     }
     sqlx::query(
         "UPDATE llm_providers SET name = $2, base_url = $3, api_key_enc = $4, extra_headers_enc = $5, is_local = $6,
-            enabled = COALESCE($7, enabled), timeout_secs = $8, max_retries = $9, settings = $10, updated_at = now()
+            enabled = COALESCE($7, enabled), timeout_secs = $8, max_retries = $9, settings = $10, trusted_endpoint = $11,
+            updated_at = now()
          WHERE id = $1",
     )
     .bind(id)
@@ -370,12 +446,15 @@ async fn update_provider(
     .bind(cfg.timeout_secs as i32)
     .bind(cfg.max_retries as i32)
     .bind(&cfg.settings)
+    .bind(trusted)
     .execute(&mut *tx)
     .await?;
     audit::append(
         &mut tx,
         &auth.audit("ai.provider.update").target("llm_provider", id).details(json!({
             "name": b.name, "base_url": b.base_url, "is_local": b.is_local, "enabled": b.enabled,
+            "trusted_endpoint": (trusted != row.trusted_endpoint).then(|| json!({ "from": row.trusted_endpoint, "to": trusted })),
+            "trusted_endpoint_reset": reset,
             "timeout_secs": b.timeout_secs, "max_retries": b.max_retries,
             "api_key": b.api_key.as_ref().map(|k| if k.is_empty() { "cleared" } else { "replaced" }),
             "extra_header_names": b.extra_headers.as_ref().map(|h| h.keys().collect::<Vec<_>>()),
@@ -419,7 +498,7 @@ async fn provider_for_call(st: &AppState, id: Uuid) -> ApiResult<(ProviderConfig
             "local-only AI mode is on: non-local providers are never contacted (not even for tests)",
         ));
     }
-    let client = ai_service::build(&row.config).map_err(|e| ApiError::validation("provider", provider_err(&e)))?;
+    let client = ai_service::build(&row).map_err(|e| ApiError::validation("provider", provider_err(&e)))?;
     Ok((row.config, client))
 }
 
@@ -849,6 +928,21 @@ async fn put_route(
 
 // ---------------------------------------------------------------- policy
 
+/// Changing what may leave the server (`local_only`, the data policies)
+/// needs the admin-only `ai:egress`; other policy fields need `ai:write`.
+pub fn require_egress_for(auth: &AuthContext, old: &AiPolicy, new: &AiPolicy) -> ApiResult<()> {
+    let changed = old.egress_changes(new);
+    if changed.is_empty() || auth.has(Permission::AiEgress) {
+        return Ok(());
+    }
+    Err(ApiError::new(
+        StatusCode::FORBIDDEN,
+        "forbidden",
+        format!("missing permission {} (needed to change {})", Permission::AiEgress.as_str(), changed.join(", ")),
+    )
+    .with_details(json!({ "required": Permission::AiEgress.as_str(), "fields": changed })))
+}
+
 async fn get_policy(_a: Authorized<perm::AiRead>, State(st): State<AppState>) -> ApiResult<impl IntoResponse> {
     Ok(axum::Json(AiPolicy::load(&st.settings)))
 }
@@ -861,6 +955,7 @@ async fn put_policy(
     let old = AiPolicy::load(&st.settings);
     let mut new = old.clone();
     b.apply(&mut new).map_err(|(f, m)| ApiError::validation(f, m))?;
+    require_egress_for(&auth, &old, &new)?;
     let mut tx = st.db.begin().await?;
     if let Err(e) = new.store(&st.settings, &mut tx, Some(auth.user_id)).await {
         drop(tx);

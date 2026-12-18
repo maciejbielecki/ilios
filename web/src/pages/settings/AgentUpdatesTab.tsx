@@ -40,7 +40,7 @@ function UploadDialog({ open, onOpenChange }: { open: boolean; onOpenChange: (o:
       open={open}
       onOpenChange={onOpenChange}
       title="Publish agent build"
-      description="The server computes the SHA-256 and signs the package with its update-signing key; agents verify both before installing."
+      description="The server computes the SHA-256 and signs the package with its update-signing key; agents verify both before installing. Once uploaded, the build is offered to every matching agent at once."
       footer={
         <>
           <Button variant="ghost" onClick={() => onOpenChange(false)}>
@@ -88,7 +88,8 @@ function UploadDialog({ open, onOpenChange }: { open: boolean; onOpenChange: (o:
 export function AgentUpdatesTab() {
   const { can } = useAuth();
   const toast = useToast();
-  const canWrite = can('agents:write');
+  // upload/delete: updates:manage (admin only); listing: agents:read
+  const canWrite = can('updates:manage');
   const q = useApiQuery<ListResponse<AgentUpdate>>('/agent-updates', { limit: 200 });
   const [uploading, setUploading] = useState(false);
   const del = useApiMutation((id: string) => api.del(`/agent-updates/${id}`), {
@@ -155,8 +156,13 @@ export function AgentUpdatesTab() {
       }
     >
       <p className="muted small" style={{ margin: '10px 14px 0' }}>
-        Published builds are offered to agents of the matching OS, architecture and package type. There is no switch to withdraw a build: remove it instead.
+        An uploaded build is offered at once to every agent of the matching OS, architecture and package type (at its next heartbeat). There is no switch to withdraw a build: remove it instead.
       </p>
+      {canWrite ? null : (
+        <p className="small" style={{ margin: '6px 14px 0' }} role="note">
+          Publishing and removing agent updates is reserved for administrators (permission <span className="mono">updates:manage</span>).
+        </p>
+      )}
       <QueryState query={q}>
         {(d) => <DataTable columns={columns} rows={asItems(d)} rowKey={(u) => u.id} defaultSort={{ key: 'pub', dir: 'desc' }} empty="No agent builds published." />}
       </QueryState>

@@ -11,7 +11,7 @@ import { QueryState } from '../../components/QueryState';
 import { useToast } from '../../components/Toasts';
 import { RuleStateBadges, SourceBadge } from './SourceBadge';
 import { Button, InlineError, PageHeader, Panel, SearchInput, Select, Stat, Switch, Tabs, Tags, Toolbar } from '../../components/ui';
-import { formatNumber, humanize } from '../../lib/format';
+import { formatCount, formatNumber, humanize } from '../../lib/format';
 import { severityRank } from '../../lib/severity';
 import { useUrlState } from '../../lib/urlState';
 import { IndicatorsPanel } from './IndicatorsPanel';
@@ -34,7 +34,7 @@ function PipelineStrip() {
         tone={rejected ? 'bad' : 'good'}
         hint={rejected ? `${formatNumber(rejected)} rejected by the engine` : 'none rejected'}
       />
-      <Stat label="Events evaluated" value={formatNumber(s.engine.events_processed)} hint={`${formatNumber(s.detections.total)} detections`} />
+      <Stat label="Events evaluated" value={formatNumber(s.engine.events_processed)} hint={formatCount(s.detections.total, 'detection')} />
       <Stat
         label="Pipeline lag"
         value={`${formatNumber(s.queue.lag_ms_last)} ms`}
@@ -167,7 +167,7 @@ function RulesList() {
                 caption="Detection rules"
               />
               <div className="small muted" style={{ padding: '8px 14px' }}>
-                {formatNumber(totalOf(d))} rule{totalOf(d) === 1 ? '' : 's'}
+                {formatCount(totalOf(d), 'rule')}
                 {totalOf(d) > asItems(d).length ? ` (first ${asItems(d).length} shown; refine the filters)` : ''}
               </div>
             </>

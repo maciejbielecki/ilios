@@ -10,6 +10,11 @@ import { QueryState } from '../../components/QueryState';
 import { useToast } from '../../components/Toasts';
 import { Badge, Button, Checkbox, ConfirmButton, Field, InlineError, Input, KeyValue, Modal, Panel, Select, Switch } from '../../components/ui';
 import { humanize } from '../../lib/format';
+import { ROLE_DESCRIPTIONS } from '../../lib/roles';
+
+function roleHint(role: string): string | undefined {
+  return (ROLE_DESCRIPTIONS as Record<string, string>)[role];
+}
 
 const roleOptions = ROLES.map((r) => ({ value: r, label: humanize(r) }));
 
@@ -60,7 +65,7 @@ function CreateUserDialog({ open, onOpenChange }: { open: boolean; onOpenChange:
         <Field label="Username" htmlFor="nu-user" required>
           <Input id="nu-user" autoComplete="off" value={f.username} onChange={(e) => setF({ ...f, username: e.target.value })} />
         </Field>
-        <Field label="Role" htmlFor="nu-role" required>
+        <Field label="Role" htmlFor="nu-role" required hint={roleHint(f.role)}>
           <Select id="nu-role" value={f.role} onChange={(e) => setF({ ...f, role: e.target.value })} options={roleOptions} />
         </Field>
         <Field label="Display name" htmlFor="nu-name">
@@ -144,7 +149,7 @@ function EditUserDialog({ user, onClose, isSelf }: { user: User; onClose: () => 
           ]}
         />
         <div className="form-grid">
-          <Field label="Role" htmlFor="eu-role">
+          <Field label="Role" htmlFor="eu-role" hint={roleHint(f.role)}>
             <Select id="eu-role" value={f.role} onChange={(e) => setF({ ...f, role: e.target.value })} options={roleOptions} />
           </Field>
           <Field label="Display name" htmlFor="eu-name">

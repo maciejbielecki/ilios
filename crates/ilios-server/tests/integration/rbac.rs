@@ -71,6 +71,52 @@ async fn permission_matrix_per_role() {
     srv.stop().await;
 }
 
+/// Publishing or deleting agent builds (what agents download and install)
+/// needs the admin-only `updates:manage`; `agents:write` is not enough and a
+/// scoped token cannot gain it. Listing stays on `agents:read`.
+#[tokio::test]
+async fn agent_updates_need_admin_only_permission() {
+    let Some(srv) = server!() else { return };
+    let admin = srv.admin().await;
+    let op = srv.user(&admin, "olaf", "operator").await;
+    assert!(ilios_core::Role::Operator.has(ilios_core::Permission::AgentsWrite), "precondition: operator holds agents:write");
+    let form = || {
+        reqwest::multipart::Form::new()
+            .text("version", "9.9.9")
+            .text("os", "linux")
+            .text("arch", "x86_64")
+            .text("package", "binary")
+            .part("file", reqwest::multipart::Part::bytes(b"#!/bin/sh\nexit 0\n".to_vec()).file_name("ilios-agent"))
+    };
+    let (s, b, _) = op.send(op.request(Method::POST, "/agent-updates").multipart(form())).await;
+    assert_eq!(s, StatusCode::FORBIDDEN, "{b}");
+    assert_eq!(b["error"]["details"]["required"], "updates:manage");
+    let (s, up, _) = admin.send(admin.request(Method::POST, "/agent-updates").multipart(form())).await;
+    assert_eq!(s, StatusCode::CREATED, "{up}");
+    let id = up["id"].as_str().unwrap().to_string();
+    let (s, l) = op.get("/agent-updates").await;
+    assert_eq!((s, l["total"].clone()), (StatusCode::OK, json!(1)), "listing stays on agents:read");
+    let (s, b) = op.delete(&format!("/agent-updates/{id}")).await;
+    assert_eq!((s, b["error"]["details"]["required"].clone()), (StatusCode::FORBIDDEN, json!("updates:manage")), "{b}");
+    assert_eq!(admin.get("/agent-updates").await.1["total"], json!(1), "operator delete changed nothing");
+    // an operator cannot mint a token carrying the permission
+    let (s, b) = op.post("/auth/tokens", json!({ "name": "t", "scopes": ["updates:manage"] })).await;
+    assert_eq!(s, StatusCode::UNPROCESSABLE_ENTITY, "{b}");
+    // an operator token scoped to everything still cannot publish
+    let (s, t) = op.post("/auth/tokens", json!({ "name": "t2" })).await;
+    assert_eq!(s, StatusCode::CREATED, "{t}");
+    let tc = srv.client();
+    tc.set_bearer(Some(t["token"].as_str().unwrap().to_string()));
+    let (s, _, _) = tc.send(tc.request(Method::POST, "/agent-updates").multipart(form())).await;
+    assert_eq!(s, StatusCode::FORBIDDEN);
+    assert_eq!(admin.delete(&format!("/agent-updates/{id}")).await.0, StatusCode::NO_CONTENT);
+    let me: serde_json::Value = admin.get("/auth/me").await.1;
+    assert!(me.to_string().contains("updates:manage"), "admin's permission list carries updates:manage: {me}");
+    let me: serde_json::Value = op.get("/auth/me").await.1;
+    assert!(!me.to_string().contains("updates:manage") && !me.to_string().contains("ai:egress"), "{me}");
+    srv.stop().await;
+}
+
 #[tokio::test]
 async fn unknown_routes_and_missing_resources() {
     let Some(srv) = server!() else { return };

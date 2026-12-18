@@ -13,7 +13,7 @@
   * registers the service through the binary itself
     (ilios-server.exe --config <server.toml> service install: automatic start, LocalSystem)
   * inbound firewall rule "ILIOS Server" for the HTTPS and gRPC ports, bound to the program
-  * starts the service and waits for /health/ready to answer 200 with {"status":"ok"} (unless -NoStart)
+  * starts the service and waits until `ilios-server healthcheck` reports ready (unless -NoStart)
 
   Run from the release folder (ilios-<version>-windows-x86_64\install\) or pass -From.
   PostgreSQL is not installed by this script: create a database and a role first.
@@ -152,18 +152,18 @@ if (-not $NoFirewall -and $PSCmdlet.ShouldProcess("Windows Firewall", "allow inb
 }
 
 # 6. start + readiness
-if (-not $NoStart -and $PSCmdlet.ShouldProcess("ilios-server", "start service and wait for /health/ready")) {
+if (-not $NoStart -and $PSCmdlet.ShouldProcess("ilios-server", "start service and wait until ilios-server healthcheck reports ready")) {
     Start-Service ilios-server
     $port = if ((Select-String -Path $cfg -Pattern '^bind = "[^"]*:(\d+)"' | Select-Object -First 1) -match ':(\d+)"') { $Matches[1] } else { $HttpPort }
-    $ok = $false
+    $ok = $false; $why = ""
     for ($i = 0; $i -lt 60 -and -not $ok; $i++) {
-        # Loopback readiness probe only; -k because the internal CA is not in the Windows trust store.
-        # 200 + JSON {"status":"ok",...} only when the database is reachable and migrated (503 otherwise).
-        $body = (& curl.exe -sk -f "https://127.0.0.1:$port/health/ready" 2>$null) -join ""
-        $ok = ($LASTEXITCODE -eq 0) -and ($body -match '"status":"ok"')
+        # `ilios-server healthcheck`: GET /health/ready on the configured bind address, trusting exactly
+        # the server's own certificate; exit 0 only on 200 {"status":"ok"} (database reachable and migrated).
+        $why = (& $exe --config $cfg healthcheck --timeout-secs 3 2>&1) -join " "
+        $ok = ($LASTEXITCODE -eq 0)
         if (-not $ok) { Start-Sleep 1 }
     }
-    if (-not $ok) { throw "ilios-server did not become ready on port $port (service status: $((Get-Service ilios-server).Status)); see $logDir\ilios-server.log" }
+    if (-not $ok) { throw "ilios-server did not become ready within 60 s ($why; service status: $((Get-Service ilios-server).Status)); see $logDir\ilios-server.log" }
     Write-Host "==> ilios-server is running and ready on https://localhost:$port/"
     Write-Host "    Next: GET /api/v1/pki/ca (compare the fingerprint), open the UI, create the first administrator."
     Write-Host "    BACK UP $dataDir (master key, CA, update key): ops\backup.ps1"

@@ -145,6 +145,28 @@ impl TestServer {
         }
     }
 
+    /// Stop the server and start a new one on the same database and data
+    /// directory (a service restart; new ports, in-memory state rebuilt).
+    pub async fn restart(self) -> TestServer {
+        let TestServer { cancel, handle, dir, db, tls, .. } = self;
+        cancel.cancel();
+        if let Some(h) = handle {
+            let _ = tokio::time::timeout(Duration::from_secs(20), h).await;
+        }
+        let mut cfg = test_config(&db.url, dir.path());
+        if tls {
+            cfg.http.tls = HttpTls::Internal;
+        }
+        let app = App::build(cfg).await.map_err(|e| format!("{e:#}")).unwrap();
+        let (http, grpc, tls) = (app.http_addr(), app.grpc_addr(), app.http_tls());
+        let state = app.state().clone();
+        let cancel = CancellationToken::new();
+        let c = cancel.clone();
+        let handle = tokio::spawn(app.run(async move { c.cancelled().await }));
+        let scheme = if tls { "https" } else { "http" };
+        TestServer { cancel, handle: Some(handle), state, http, grpc, base: format!("{scheme}://{http}/api/v1"), tls, dir, db }
+    }
+
     pub fn client(&self) -> Client {
         Client::new(&self.base)
     }

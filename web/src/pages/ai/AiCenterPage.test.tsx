@@ -29,8 +29,8 @@ function server(extra: MockRoute[] = []): MockRoute[] {
 describe('AI Center', () => {
   afterEach(() => vi.unstubAllGlobals());
 
-  it('saves the policy with only policy fields (local-only and data-privacy flags included)', async () => {
-    const { calls } = mockServer(server([{ method: 'PUT', path: '/ai/policy', body: { ...policy, local_only: true } }]), { role: 'operator' });
+  it('admins (ai:egress) save the policy with local-only and data-privacy flags', async () => {
+    const { calls } = mockServer(server([{ method: 'PUT', path: '/ai/policy', body: { ...policy, local_only: true } }]), { role: 'admin' });
     renderPage(<AiCenterPage />);
     await userEvent.click(await screen.findByLabelText('Local-only mode'));
     await userEvent.click(screen.getByLabelText('Host names to external providers'));
@@ -45,6 +45,52 @@ describe('AI Center', () => {
     expect(body.local_only).toBe(true);
     expect((body.external as Record<string, boolean>).allow_hostnames).toBe(true);
     expect(Object.keys(body).sort()).toEqual(Object.keys(policyBody(policy)).sort());
+  });
+
+  it('operators (ai:write, no ai:egress) see the egress controls read-only and save only the other fields', async () => {
+    const { calls } = mockServer(server([{ method: 'PUT', path: '/ai/policy', body: { ...policy, max_events_per_prompt: 80 } }]), { role: 'operator' });
+    renderPage(<AiCenterPage />);
+    expect(await screen.findByRole('switch', { name: 'Local-only mode' })).toBeDisabled();
+    expect(screen.getByRole('switch', { name: 'Host names to external providers' })).toBeDisabled();
+    expect(screen.getByRole('switch', { name: 'Command lines to local providers' })).toBeDisabled();
+    expect(screen.getByRole('switch', { name: 'AI analysis enabled' })).toBeEnabled();
+    expect(screen.getByRole('note')).toHaveTextContent('reserved for administrators (ai:egress)');
+    const max = screen.getByLabelText(/^Max events per prompt/);
+    await userEvent.clear(max);
+    await userEvent.type(max, '80');
+    await userEvent.click(screen.getByRole('button', { name: 'Save policy' }));
+    const put = await vi.waitFor(() => {
+      const p = calls.find((c) => c.method === 'PUT');
+      if (!p) throw new Error('no PUT');
+      return p;
+    });
+    const body = put.body as Record<string, unknown>;
+    expect(body.max_events_per_prompt).toBe(80);
+    expect(Object.keys(body)).not.toContain('local_only');
+    expect(Object.keys(body)).not.toContain('external');
+    expect(Object.keys(body)).not.toContain('local');
+    expect(put.body).toEqual(policyBody({ ...policy, max_events_per_prompt: 80 }, false));
+  });
+
+  it('shows a 403 ai:egress refusal with the refused fields', async () => {
+    mockServer(
+      server([
+        {
+          method: 'PUT',
+          path: '/ai/policy',
+          status: 403,
+          body: apiError('forbidden', 'changing local_only, external.allow_ips requires the ai:egress permission', {
+            required: 'ai:egress',
+            fields: ['local_only', 'external.allow_ips'],
+          }),
+        },
+      ]),
+      { role: 'admin' },
+    );
+    renderPage(<AiCenterPage />);
+    await userEvent.click(await screen.findByRole('button', { name: 'Save policy' }));
+    const alert = await screen.findByText(/needs the ai:egress permission/);
+    expect(alert.closest('[role="alert"]')).toHaveTextContent('local_only, external.allow_ips');
   });
 
   it('shows a policy field error from the server next to the field', async () => {

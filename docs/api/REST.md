@@ -211,6 +211,7 @@ holding them. Admin holds every permission.
 | `agents:read` | x | x | x | x |
 | `agents:write` | x | x | | |
 | `agents:enroll` | x | x | | |
+| `updates:manage` | x | | | |
 | `events:read` | x | x | x | x |
 | `incidents:read` | x | x | x | x |
 | `incidents:write` | x | x | x | |
@@ -219,6 +220,7 @@ holding them. Admin holds every permission.
 | `ai:read` | x | x | x | x |
 | `ai:write` | x | x | | |
 | `ai:analyze` | x | x | x | |
+| `ai:egress` | x | | | |
 | `integrations:read` | x | x | x | x |
 | `integrations:write` | x | x | | |
 | `modules:read` | x | x | x | x |
@@ -233,6 +235,14 @@ holding them. Admin holds every permission.
 | `settings:read` | x | | | |
 | `settings:write` | x | | | |
 | `pki:manage` | x | | | |
+
+`updates:manage` covers publishing and removing agent updates (an enabled
+update is offered to every matching agent at its next heartbeat).
+`ai:egress` covers what may leave the server towards an AI provider: the
+provider `trusted_endpoint` override and the egress fields of the AI policy
+(see the AI section). Both are admin-only; a scoped API token carries a
+permission only if its owner's role holds it (role ∩ scopes), so no operator,
+analyst or viewer token can obtain them.
 
 ---
 
@@ -309,6 +319,16 @@ migrated. These are the paths the container `HEALTHCHECK` and the install and
 upgrade scripts probe (`https://127.0.0.1:<port>/health/ready`). The root probes
 need no session, are not rate limited, write no audit entries and carry
 `Cache-Control: no-store`; other methods answer 405.
+
+**`ilios-server healthcheck [--timeout-secs N]`** (default 5) probes
+`/health/ready` of the local server for health checks without curl. It reads
+the same configuration as `run` (`--config` / `ILIOS_CONFIG`), connects to
+`http.bind` (an unspecified `0.0.0.0` / `::` becomes `127.0.0.1` / `::1`) and,
+with TLS, trusts exactly the configured server certificate
+(`<data_dir>/tls/server.crt` for `http.tls = "internal"`, `http.cert_file` for
+`"files"`; leaf compared byte for byte, validity period checked); it never
+accepts an arbitrary certificate. Exit 0 and `ready` on stdout only for HTTP
+200 with `status: "ok"`; otherwise one line on stderr and exit 1.
 
 Passwords: at least 10 characters, at most 1024 bytes, must not contain the
 username, not a single repeated character. Usernames: 3–64 characters of
@@ -398,8 +418,17 @@ Agent summary: `{id, system_id, system_name, name, hostname, os_family, os_name,
 | Method | Path | Perm | Request | Response / errors |
 |---|---|---|---|---|
 | GET | `/agent-updates` | `agents:read` | | paginated `{id, version, os, arch, package, file_name, size_bytes, sha256, signature, release_notes, enabled, published_by, published_at}` |
-| POST | `/agent-updates` | `agents:write` | multipart: `version`, `os` (`windows` \| `linux`), `arch`, `package` (`msi` \| `deb` \| `rpm` \| `binary`), `release_notes?`, `file` | 201 record; the server computes SHA-256 and signs it (Ed25519). 409 `already_exists` (same version/os/arch/package), 413 `payload_too_large`, 400 `bad_request` (multipart) |
-| DELETE | `/agent-updates/{id}` | `agents:write` | | 204 |
+| POST | `/agent-updates` | `updates:manage` | multipart: `version`, `os` (`windows` \| `linux`), `arch`, `package` (`msi` \| `deb` \| `rpm` \| `binary`), `release_notes?`, `file` | 201 record; the server computes SHA-256 and signs it (Ed25519). 409 `already_exists` (same version/os/arch/package), 413 `payload_too_large`, 400 `bad_request` (multipart) |
+| DELETE | `/agent-updates/{id}` | `updates:manage` | | 204 |
+
+An uploaded update is enabled at once and offered to every agent of that
+OS/architecture whose version is older (heartbeat `update_available`); there is
+no separate rollout switch. Agents verify the Ed25519 signature over the
+artifact's SHA-256 (context `ILIOS-UPDATE-V1`) with the server's update-signing
+public key received at enrollment; the private key is stored in the database
+sealed with the server master key. Whether an agent installs it is decided by
+the agent's own configuration (`binary` packages by default, OS packages only
+with `allow_package_updates`).
 
 ### Agent module configuration and policies (`api/module_config.rs`)
 
@@ -518,13 +547,29 @@ the layering, not tested).
 |---|---|---|---|---|
 | GET | `/remediations?status=&incident_id=&agent_id=&action_type=` | `remediation:read` | statuses: `proposed, approved, rejected, executing, succeeded, failed, expired, blocked_by_policy` | paginated rows `{id, incident_id, incident_ref, action_type, label, executor, risk, agent_id, agent_name, os_family, params, rationale, status, policy_decision, proposed_by, proposed_by_type, decided_by, decided_by_name, decision_note, decided_at, result, expires_at, created_at, updated_at}` |
 | GET | `/remediations/{id}` | `remediation:read` | | row |
-| POST | `/remediations/{id}/approve` | `remediation:approve` | optional `{note?}` (empty body allowed) | row; server actions run, manual actions become `approved` with `result.instructions`. 409 `invalid_state`, `expired`, `unknown_action`, `blocked_by_policy` |
+| POST | `/remediations/{id}/approve` | `remediation:approve` | optional `{note?}` (empty body allowed) | row; server actions run, manual actions become `approved` with `result.instructions`. 409 `invalid_state`, `expired`, `unknown_action`, `blocked_by_policy`, `self_approval_forbidden` (see below) |
 | POST | `/remediations/{id}/reject` | `remediation:approve` | optional `{note?}` | row; 409 `invalid_state`, `expired` |
 | POST | `/remediations/{id}/result` | `remediation:propose` | `{status: succeeded\|failed, note?}` | row; manual actions only: 409 `not_manual`, `invalid_state` |
 | GET | `/remediation/catalog` | `remediation:read` | | bare array of 13 actions `{action_type, label, description, params_schema, os, risk, executor: server\|manual, requires_agent, requires_incident}` |
 | GET | `/remediation/policies` | `remediation:read` | | `{items:[{action_type, enabled, require_approval, allow_ai_proposal, max_auto_severity, label, executor, risk, in_catalog, updated_by, updated_at}], ...}` |
 | GET | `/remediation/policies/{action_type}` | `remediation:read` | | policy |
 | PUT | `/remediation/policies/{action_type}` | `settings:write` | `{enabled?, allow_ai_proposal?, require_approval?, max_auto_severity?}` | policy. 422 if `require_approval:false` or a non-null `max_auto_severity` (automatic remediation is not supported) |
+| GET | `/remediation/settings` | `remediation:read` | | `{require_distinct_approver, proposal_expiry_hours}` — the remediation settings the UI needs, readable without `settings:read` |
+
+**Four-eyes approval.** While the setting
+`remediation.require_distinct_approver` is true (the default; boolean, changed
+with `PUT /settings/remediation.require_distinct_approver`, `settings:write`,
+audited as `settings.update`), a user cannot approve a remediation they
+proposed themselves (`proposed_by_type: "user"` and `proposed_by` = the
+caller's id): `POST /remediations/{id}/approve` answers 409
+`self_approval_forbidden` with `details.setting` =
+`"remediation.require_distinct_approver"`, the row is unchanged and the attempt
+is audited as `remediation.approve` with outcome `denied`. Rejecting one's own
+proposal stays allowed; proposals by the AI (`ai`) or by rules are approved as
+before. The UI should hide or disable Approve when
+`proposed_by_type == "user"`, `proposed_by` is the current user and
+`require_distinct_approver` is true. Approval is the only way into `approved` /
+`executing`: there is no automatic approval and no bulk endpoint.
 
 Server-executed actions: `disable_agent`, `revoke_agent`, `create_suppression`,
 `add_threat_indicator`, `mark_false_positive`. Manual (tracked operator task):
@@ -539,9 +584,9 @@ remote command channel to agents.
 | GET | `/ai/status` | `ai:read` | | `{enabled, local_only, service_running, providers:{total, enabled, local}, routes_configured, routed_tasks, analyses_24h:{ok, error, blocked_by_policy, invalid_output}, tokens_24h, budget:{daily_limit, used_today}, queue:{automatic_pending, capacity, concurrency}, breakers}` |
 | GET | `/ai/provider-kinds` | `ai:read` | | bare array `[{kind, label, default_base_url, needs_api_key, is_local_default, notes}]`; kinds `openai, anthropic, openrouter, gemini, ollama, lmstudio, vllm, localai, openai_compatible, custom` |
 | GET | `/ai/providers` | `ai:read` | | bare array of providers |
-| POST | `/ai/providers` | `ai:write` | `{name, kind, base_url?, api_key?, is_local?, enabled?, timeout_secs? (1..600), max_retries? (0..10), extra_headers? (≤ 20), settings? (object ≤ 16 KiB)}` | 201 provider; 409 `name_taken` |
-| GET | `/ai/providers/{id}` | `ai:read` | | `{id, name, kind, base_url, effective_base_url, is_local, enabled, timeout_secs, max_retries, settings, has_api_key, has_extra_headers, extra_header_names, last_test_at, last_test_ok, last_test_detail, model_count, created_at, updated_at}` — secrets are never returned |
-| PATCH | `/ai/providers/{id}` | `ai:write` | same fields; `kind` cannot change. Omit `api_key` to keep it, `""` to remove it | provider; 409 `name_taken` |
+| POST | `/ai/providers` | `ai:write` | `{name, kind, base_url?, api_key?, is_local?, trusted_endpoint? (needs ai:egress), enabled?, timeout_secs? (1..600), max_retries? (0..10), extra_headers? (≤ 20), settings? (object ≤ 16 KiB)}` | 201 provider; 409 `name_taken`; 422 `is_local` / `trusted_endpoint` (locality rules below); 403 `forbidden` with `details.required: "ai:egress"` |
+| GET | `/ai/providers/{id}` | `ai:read` | | `{id, name, kind, base_url, effective_base_url, is_local, trusted_endpoint, enabled, timeout_secs, max_retries, settings, has_api_key, has_extra_headers, extra_header_names, last_test_at, last_test_ok, last_test_detail, model_count, created_at, updated_at}` — secrets are never returned |
+| PATCH | `/ai/providers/{id}` | `ai:write` | same fields; `kind` cannot change. Omit `api_key` to keep it, `""` to remove it | provider; 409 `name_taken`; 422 / 403 as for POST |
 | DELETE | `/ai/providers/{id}` | `ai:write` | | 204 |
 | POST | `/ai/providers/{id}/test` | `ai:write` | | `{ok, detail, latency_ms, models_found, error_kind}`; 409 `local_only_mode` for a non-local provider in local-only mode |
 | POST | `/ai/providers/{id}/refresh-models` | `ai:write` | | `{found, added, marked_unavailable, models}`; 502 `provider_error`; 409 `local_only_mode` |
@@ -551,15 +596,52 @@ remote command channel to agents.
 | GET | `/ai/routes` | `ai:read` | | bare array, one entry per task: `{task, configured, enabled, model_id, model, provider_id, provider_name, is_local, fallback_model_ids, temperature, max_output_tokens, updated_at, usable}` |
 | PUT | `/ai/routes/{task}` | `ai:write` | `{enabled?, model_id? (null clears), fallback_model_ids? (≤ 5, no repeats), temperature? (0..2), max_output_tokens? (1..100000)}` | route; 404 for an unknown task |
 | GET | `/ai/policy` | `ai:read` | | `{enabled, local_only, auto_analyze_min_severity, verify_min_severity, verify_with_different_model, max_events_per_prompt, daily_token_budget, external:{allow_cmdline, allow_usernames, allow_ips, allow_hostnames, allow_file_paths, allow_raw}, local:{...}}` |
-| PUT | `/ai/policy` | `ai:write` | partial patch of the same shape; `null` thresholds mean "never", `daily_token_budget: null` = unlimited | policy |
+| PUT | `/ai/policy` | `ai:write` (egress fields: `ai:egress`) | partial patch of the same shape; `null` thresholds mean "never", `daily_token_budget: null` = unlimited | policy; 403 `forbidden` with `details: {required: "ai:egress", fields: [...]}` when a change to an egress field is requested without `ai:egress` (nothing is saved) |
 | GET | `/ai/analyses?incident_id=&status=&task=` | `ai:read` | comma lists | paginated analyses |
 | GET | `/ai/analyses/{id}` | `ai:read` | | analysis `{id, incident_id, task, provider_id, provider_name, model, status, result, verdict, severity, confidence, injection_suspected, request_meta, error, prompt_tokens, completion_tokens, duration_ms, requested_by, requested_by_name, automatic, advisory:true, created_at}` |
 
 Tasks: `classification, investigation, verification, correlation,
 risk_assessment, false_positive, explanation, recommendation, report`.
 All AI output is advisory; `result` and `request_meta` are returned already
-de-pseudonymised. Real cloud providers were only tested against
-protocol-level mocks.
+de-pseudonymised.
+
+**Local providers.** `is_local: true` is accepted only when the provider's
+effective URL points at a local address: loopback, RFC 1918, link-local,
+CGNAT `100.64.0.0/10`, IPv6 ULA `fc00::/7`, link-local `fe80::/10` and
+loopback, or a host name that resolves *only* to such addresses. A hosted kind
+(`openai`, `anthropic`, `openrouter`, `gemini`) on its default endpoint is never
+local (422 field `is_local`); "hosted" means a kind with a default URL that
+is not local by default (`/ai/provider-kinds` `is_local_default: false`). Otherwise the check runs on create and whenever
+`is_local`, `base_url` or `trusted_endpoint` is sent; a failure is 422 field
+`is_local` with the reason (e.g. the public address found). The check is
+repeated before every request to a local provider (chat, model listing, test):
+host names are resolved through a filter that refuses any non-local address
+(proxies are not used for local providers), and a failing provider is refused
+with `blocked_by_policy` (analysis `status: "blocked_by_policy"`, `error`
+naming the reason; the provider test answers `{ok:false, error_kind:
+"blocked_by_policy"}`).
+
+`trusted_endpoint: true` (needs `ai:egress`; audited) lets an administrator
+keep `is_local` for an endpoint outside those ranges (e.g. a GPU host reached
+through a VPN with public addressing); the address checks are then skipped. It
+is refused for a hosted kind on its default endpoint (422 field
+`trusted_endpoint`). Sending a different `trusted_endpoint` without `ai:egress`
+is 403 `forbidden` (`details.required: "ai:egress"`, `details.fields:
+["trusted_endpoint"]`). When a caller without `ai:egress` changes `base_url`,
+the override is reset to false (audited as `trusted_endpoint_reset`) and the
+new URL must pass the address check. On upgrade, existing providers get
+`trusted_endpoint: false`; a provider marked local whose URL is not local is
+not switched silently but blocked at send time until it is fixed or trusted.
+
+**Egress fields.** Changing these AI policy fields needs `ai:egress`, both on
+`PUT /ai/policy` and on `PATCH /modules/ai.analysis {settings}`: `local_only`,
+`external.{allow_cmdline, allow_usernames, allow_ips, allow_hostnames,
+allow_file_paths, allow_raw}` and `local.{...same six}`. `enabled`, the
+severity thresholds, `verify_with_different_model`, `max_events_per_prompt` and
+`daily_token_budget` stay `ai:write`. Sending an egress field with its current
+value is not a change and is allowed.
+
+Real cloud providers were only tested against protocol-level mocks.
 
 ### Notifications (`api/notifications.rs`)
 
@@ -592,7 +674,8 @@ Only protocol-level mocks of the third-party chat services were tested.
 | POST | `/modules/signers` | `pki:manage` | `{name, public_key}` (base64 Ed25519) | 201 signer + `plugins:[{id, signature_status}]` (all plugins re-verified); 409 `already_exists` |
 | DELETE | `/modules/signers/{id}` | `pki:manage` | | `{id, name, revoked:true, disabled_plugins}` |
 
-`ai.analysis` settings are the AI policy (`/ai/policy`). See
+`ai.analysis` settings are the AI policy (`/ai/policy`); changing its egress
+fields there also needs `ai:egress` (403 `forbidden`, `details.fields`). See
 [PLUGIN_DEVELOPMENT.md](../modules/PLUGIN_DEVELOPMENT.md) for packages.
 
 ### Reports (`api/reports.rs`)
@@ -622,8 +705,9 @@ Settings registered by the server core (`crates/ilios-server/src/settings.rs`):
 `ingest.max_future_skew_secs`, `ingest.max_batch_events`, `ui.instance_name`.
 The pipeline, AI and notification services register more at start
 (e.g. `pipeline.max_queue_events`, `rules.test_max_events`,
-`rules.test_max_range_days`, `remediation.proposal_expiry_hours`, AI policy
-keys); `GET /settings` lists the complete set with types and ranges.
+`rules.test_max_range_days`, `remediation.proposal_expiry_hours`,
+`remediation.require_distinct_approver` (bool, default true; see Remediation),
+AI policy keys); `GET /settings` lists the complete set with types and ranges.
 
 ---
 

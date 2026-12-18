@@ -57,6 +57,11 @@ export function formatNumber(v: number | null | undefined): string {
   return typeof v === 'number' && Number.isFinite(v) ? nf.format(v) : '—';
 }
 
+/** `1 system`, `2 systems`, `— systems`: a formatted count with the noun in the right number. */
+export function formatCount(v: number | null | undefined, singular: string, plural = `${singular}s`): string {
+  return `${formatNumber(v)} ${v === 1 ? singular : plural}`;
+}
+
 export function formatCompact(v: number | null | undefined): string {
   return typeof v === 'number' && Number.isFinite(v) ? cf.format(v) : '—';
 }

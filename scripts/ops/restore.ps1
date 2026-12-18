@@ -82,7 +82,7 @@ try {
     New-Item -ItemType Directory -Force $p.DataDir | Out-Null
     Get-ChildItem -Force (Join-Path $b "data") | Copy-Item -Destination $p.DataDir -Recurse -Force
     Set-IliosPrivateAcl -Path $p.DataDir -Container -ExtraAccounts $DataDirAccount
-    Write-Host "==> restore complete. Start the server (Start-Service ilios-server) and check /health/ready (expect 200 {""status"":""ok"",...});"
+    Write-Host "==> restore complete. Start the server (Start-Service ilios-server) and check: & `"$env:ProgramFiles\ILIOS\ilios-server.exe`" --config `"$Config`" healthcheck --timeout-secs 30 (prints ready);"
     Write-Host "    the CA fingerprint in the log / GET /api/v1/pki/ca must match the one from before."
 } finally {
     Remove-Item -Recurse -Force $work -ErrorAction SilentlyContinue

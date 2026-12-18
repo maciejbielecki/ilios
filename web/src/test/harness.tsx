@@ -44,8 +44,8 @@ ROLE_PERMS.operator = [
   'integrations:write', 'modules:write',
 ];
 ROLE_PERMS.admin = [
-  ...ROLE_PERMS.operator, 'remediation:approve', 'audit:read', 'users:manage', 'settings:read', 'settings:write',
-  'pki:manage',
+  ...ROLE_PERMS.operator, 'updates:manage', 'ai:egress', 'remediation:approve', 'audit:read', 'users:manage',
+  'settings:read', 'settings:write', 'pki:manage',
 ];
 
 /** Permissions of a role (mirror of `ilios-core` `Role::permissions`, used only by tests). */

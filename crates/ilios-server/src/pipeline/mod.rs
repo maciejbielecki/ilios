@@ -96,6 +96,12 @@ pub fn setting_definitions() -> Vec<SettingDef> {
             kind: SettingKind::Int { min: 1, max: 8_760 },
             default: json!(72),
         },
+        SettingDef {
+            key: remediation::K_REQUIRE_DISTINCT_APPROVER,
+            description: "Four-eyes rule: a user cannot approve a remediation they proposed themselves (AI and rule proposals are not affected).",
+            kind: SettingKind::Bool,
+            default: json!(true),
+        },
     ]
 }
 

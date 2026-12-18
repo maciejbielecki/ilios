@@ -36,6 +36,7 @@ pub mod db;
 pub mod error;
 pub mod fsutil;
 pub mod grpc;
+pub mod healthcheck;
 pub mod http;
 pub mod ingest;
 pub mod logfile;

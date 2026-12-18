@@ -75,3 +75,7 @@ reqwest = { workspace = true, features = ["multipart"] }
 rcgen.workspace = true
 tempfile = "3"
 tokio-tungstenite = { version = "0.29", default-features = false, features = ["connect", "handshake"] }
+
+[build-dependencies]
+# Windows VERSIONINFO resource; does nothing for other targets.
+ilios-winres.workspace = true

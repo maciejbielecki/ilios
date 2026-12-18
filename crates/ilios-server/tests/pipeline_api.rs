@@ -488,3 +488,87 @@ async fn remediation_policy_approval_execution_and_manual_tasks() {
     }
     srv.stop().await;
 }
+
+/// Four-eyes rule (`remediation.require_distinct_approver`, default on): the
+/// proposer cannot approve their own proposal; rejecting it stays allowed;
+/// another approver can approve; AI proposals are unaffected; only an admin
+/// can switch the rule off, and the switch is audited.
+#[tokio::test]
+async fn remediation_self_approval_is_refused() {
+    let Some(srv) = TestServer::start().await else { return };
+    let admin = srv.admin().await;
+    let admin2 = srv.user(&admin, "adam", "admin").await;
+    let operator = srv.user(&admin, "olaf", "operator").await;
+    let viewer = srv.user(&admin, "vic", "viewer").await;
+    let a = enroll(&srv, &admin, None, "srv-01").await;
+    let inc = manual_incident_on(&admin, a.system_id, Some(a.id), "Compromised host", "high").await;
+    let iid = inc["id"].as_str().unwrap().to_string();
+    let path = format!("/incidents/{iid}/remediations");
+    let denied = || async {
+        sqlx::query_scalar::<_, i64>("SELECT count(*) FROM audit_log WHERE action = 'remediation.approve' AND outcome = 'denied'")
+            .fetch_one(&srv.state.db)
+            .await
+            .unwrap()
+    };
+
+    // the UI can read the rule without settings:read
+    let (s, b) = viewer.get("/remediation/settings").await;
+    assert_eq!((s, b["require_distinct_approver"].clone()), (StatusCode::OK, json!(true)), "{b}");
+    assert_eq!(viewer.get("/settings").await.0, StatusCode::FORBIDDEN);
+
+    // own proposal: approve refused (409), row unchanged, refusal audited as denied
+    let (s, p) = admin.post(&path, json!({ "action_type": "block_ip", "params": { "ip": "203.0.113.9" }, "rationale": "C2" })).await;
+    assert_eq!((s, p["status"].clone()), (StatusCode::CREATED, json!("proposed")), "{p}");
+    let rid = p["id"].as_str().unwrap().to_string();
+    let before = admin.get(&format!("/remediations/{rid}")).await.1;
+    let (s, b) = admin.post(&format!("/remediations/{rid}/approve"), json!({ "note": "mine" })).await;
+    assert_eq!(s, StatusCode::CONFLICT, "{b}");
+    assert_eq!(b["error"]["code"], "self_approval_forbidden");
+    assert!(b["error"]["message"].as_str().unwrap().contains("remediation.require_distinct_approver"), "{b}");
+    assert_eq!(b["error"]["details"]["setting"], "remediation.require_distinct_approver");
+    assert_eq!(admin.get(&format!("/remediations/{rid}")).await.1, before, "the row is not changed");
+    assert_eq!(denied().await, 1, "the refusal is audited as denied");
+    // a second approver may approve it
+    let (s, r) = admin2.post(&format!("/remediations/{rid}/approve"), json!({})).await;
+    assert_eq!((s, r["status"].clone()), (StatusCode::OK, json!("approved")), "{r}");
+
+    // rejecting one's own proposal stays allowed
+    let (_, p) = admin.post(&path, json!({ "action_type": "block_ip", "params": { "ip": "203.0.113.10" } })).await;
+    let (s, r) = admin.post(&format!("/remediations/{}/reject", p["id"].as_str().unwrap()), json!({})).await;
+    assert_eq!((s, r["status"].clone()), (StatusCode::OK, json!("rejected")), "{r}");
+
+    // AI proposals are not affected (the admin did not propose them)
+    let ai_id = Uuid::now_v7();
+    sqlx::query(
+        "INSERT INTO remediation_actions (id, incident_id, action_type, agent_id, params, rationale, proposed_by_type, proposed_by,
+            status, policy_decision)
+         VALUES ($1, $2, 'collect_forensics', $3, '{}', 'ai says so', 'ai', 'model-x', 'proposed', '{\"allowed\": true}')",
+    )
+    .bind(ai_id)
+    .bind(iid.parse::<Uuid>().unwrap())
+    .bind(a.id)
+    .execute(&srv.state.db)
+    .await
+    .unwrap();
+    let (s, r) = admin.post(&format!("/remediations/{ai_id}/approve"), json!({})).await;
+    assert_eq!((s, r["status"].clone()), (StatusCode::OK, json!("approved")), "{r}");
+
+    // only settings:write (admin) switches the rule; the change is audited
+    let key = "/settings/remediation.require_distinct_approver";
+    assert_eq!(operator.put(key, json!({ "value": false })).await.0, StatusCode::FORBIDDEN);
+    let (s, b) = admin.put(key, json!({ "value": false })).await;
+    assert_eq!((s, b["value"].clone()), (StatusCode::OK, json!(false)), "{b}");
+    assert_eq!(viewer.get("/remediation/settings").await.1["require_distinct_approver"], json!(false));
+    let (_, p) = admin.post(&path, json!({ "action_type": "block_ip", "params": { "ip": "203.0.113.11" } })).await;
+    let (s, r) = admin.post(&format!("/remediations/{}/approve", p["id"].as_str().unwrap()), json!({})).await;
+    assert_eq!((s, r["status"].clone()), (StatusCode::OK, json!("approved")), "rule off: self-approval allowed {r}");
+    let n: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM audit_log WHERE action = 'settings.update' AND target_id = 'remediation.require_distinct_approver'",
+    )
+    .fetch_one(&srv.state.db)
+    .await
+    .unwrap();
+    assert_eq!(n, 1);
+    assert_eq!(denied().await, 1);
+    srv.stop().await;
+}

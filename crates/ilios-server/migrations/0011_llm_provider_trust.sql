@@ -1,0 +1,16 @@
+-- Locality of LLM providers (threat model: `is_local` decides which data
+-- policy applies and whether a provider may be used in local-only mode).
+--
+-- `is_local = true` is now accepted only for addresses inside the operator's
+-- network (checked when a provider is saved and again before every request,
+-- see src/ai_service/locality.rs). `trusted_endpoint` is the administrator's
+-- override (permission `ai:egress`) for an endpoint the address check
+-- refuses; it is never set by an upgrade.
+--
+-- Upgrade behaviour: existing rows keep `is_local` unchanged and get
+-- `trusted_endpoint = false`. A provider stored as local whose address is
+-- not inside the network therefore neither silently becomes external nor
+-- silently stays local: every request to it is refused and recorded as
+-- `blocked_by_policy` (with the reason) until its base URL is corrected,
+-- `is_local` is cleared, or an administrator marks the endpoint trusted.
+ALTER TABLE llm_providers ADD COLUMN trusted_endpoint boolean NOT NULL DEFAULT false;

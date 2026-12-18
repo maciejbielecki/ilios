@@ -1502,6 +1502,7 @@ dependencies = [
  "ilios-platform-linux",
  "ilios-platform-windows",
  "ilios-proto",
+ "ilios-winres",
  "prost",
  "rand 0.9.5",
  "rcgen",
@@ -1753,6 +1754,7 @@ dependencies = [
  "ilios-pki",
  "ilios-plugin",
  "ilios-proto",
+ "ilios-winres",
  "ipnet",
  "percent-encoding",
  "rand 0.9.5",
@@ -1783,6 +1785,10 @@ dependencies = [
  "windows-service",
  "zeroize",
 ]
+
+[[package]]
+name = "ilios-winres"
+version = "0.1.0"
 
 [[package]]
 name = "indexmap"

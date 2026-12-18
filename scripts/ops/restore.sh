@@ -107,4 +107,4 @@ chmod 0700 "$DATA_DIR"
 find "$DATA_DIR" -type d -exec chmod 0700 {} +
 find "$DATA_DIR" -type f -exec chmod 0600 {} +
 echo "==> restore complete. Start the server (systemctl start ilios-server) and check:"
-echo "    curl -sk https://127.0.0.1:8443/health/ready  (expect 200 {\"status\":\"ok\",...}); the CA fingerprint in the log must match the old one."
+echo "    sudo -u ilios ilios-server --config $CONFIG healthcheck --timeout-secs 30  (prints ready); the CA fingerprint in the log must match the old one."

@@ -27,6 +27,7 @@ pub fn router() -> Router<AppState> {
         .route("/remediations/{id}/reject", post(reject))
         .route("/remediations/{id}/result", post(result))
         .route("/remediation/catalog", get(catalog))
+        .route("/remediation/settings", get(settings))
         .route("/remediation/policies", get(policies))
         .route("/remediation/policies/{action_type}", get(policy).put(put_policy))
 }
@@ -149,6 +150,15 @@ async fn result(
 
 async fn catalog(_a: Authorized<perm::RemediationRead>) -> ApiResult<impl IntoResponse> {
     Ok(axum::Json(json!(rem::catalog())))
+}
+
+/// The remediation settings the UI needs without `settings:read` (changed
+/// with `PUT /settings/{key}`, admin only).
+async fn settings(_a: Authorized<perm::RemediationRead>, State(st): State<AppState>) -> ApiResult<impl IntoResponse> {
+    Ok(axum::Json(json!({
+        "require_distinct_approver": rem::require_distinct_approver(&st.settings),
+        "proposal_expiry_hours": st.settings.get_i64("remediation.proposal_expiry_hours"),
+    })))
 }
 
 fn policy_json(r: &sqlx::postgres::PgRow) -> Result<Value, sqlx::Error> {

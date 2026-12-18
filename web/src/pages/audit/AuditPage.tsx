@@ -8,7 +8,7 @@ import { DataTable, Pager, type Column } from '../../components/DataTable';
 import { JsonView } from '../../components/JsonView';
 import { ErrorPanel, QueryState } from '../../components/QueryState';
 import { Badge, Button, Drawer, Input, KeyValue, PageHeader, Panel, SearchInput, Select, Toolbar } from '../../components/ui';
-import { formatNumber, isoToLocalInput, localInputToIso } from '../../lib/format';
+import { formatCount, isoToLocalInput, localInputToIso } from '../../lib/format';
 import { useUrlState } from '../../lib/urlState';
 
 const LIMIT = 100;
@@ -78,11 +78,11 @@ export default function AuditPage() {
         verify.data ? (
           verify.data.ok ? (
             <div className="banner banner-good" role="status">
-              <ShieldCheck size={14} /> Hash chain intact — {formatNumber(verify.data.entries)} entries verified.
+              <ShieldCheck size={14} /> Hash chain intact — {formatCount(verify.data.entries, 'entry', 'entries')} verified.
             </div>
           ) : (
             <div className="banner banner-error" role="alert">
-              <strong>Hash chain broken.</strong> {formatNumber(verify.data.entries)} entries checked; first inconsistent entry:{' '}
+              <strong>Hash chain broken.</strong> {formatCount(verify.data.entries, 'entry', 'entries')} checked; first inconsistent entry:{' '}
               <span className="mono">#{verify.data.first_broken_id ?? 'unknown'}</span>. The audit trail may have been altered.
             </div>
           )

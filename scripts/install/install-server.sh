@@ -167,15 +167,15 @@ if [ "$ENABLE" = 1 ]; then systemctl enable --quiet ilios-server; step "enabled 
 if [ "$START" = 1 ] || [ "$was_active" = 1 ]; then
   systemctl start ilios-server   # Type=notify: returns once the server reported READY
   port="$(sed -n 's/^bind = "[^"]*:\([0-9]*\)"/\1/p' /etc/ilios/server.toml | head -1)"
-  command -v curl >/dev/null || { step "started (curl not installed: readiness not checked)"; exit 0; }
-  body=""
-  # Loopback readiness probe only; -k because the internal CA is not in the system trust store.
-  # 200 + {"status":"ok",...} only when the database is reachable and migrated (503 otherwise).
+  # Readiness: `ilios-server healthcheck` (GET /health/ready on the configured bind address,
+  # trusting exactly the server's own certificate); exit 0 only on 200 {"status":"ok"},
+  # i.e. the database is reachable and migrated. Runs as the service user, like the server.
+  ready=0; why=""
   for _ in $(seq 1 30); do
-    body="$(curl -skf "https://127.0.0.1:${port:-$HTTP_PORT}/health/ready" || true)"
-    case "$body" in *'"status":"ok"'*) break ;; esac; sleep 1
+    if why="$(runuser -u ilios -- /usr/bin/ilios-server --config /etc/ilios/server.toml healthcheck --timeout-secs 3 2>&1)"; then ready=1; break; fi
+    sleep 1
   done
-  case "$body" in *'"status":"ok"'*) ;; *) die "server did not become ready (journalctl -u ilios-server)" ;; esac
+  [ "$ready" = 1 ] || die "server did not become ready within 30 s: ${why##*$'\n'} (journalctl -u ilios-server)"
   step "ilios-server is running and ready on port ${port:-$HTTP_PORT}"
   echo
   echo "Next: compare the CA fingerprint in 'journalctl -u ilios-server' with GET /api/v1/pki/ca,"

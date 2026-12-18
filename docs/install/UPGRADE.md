@@ -116,6 +116,49 @@ The volumes `db-data` and `server-data` are kept. Do not use
 * Built-in detection rules are refreshed from the new rule pack at start.
   Rules you disabled stay disabled and rules you overrode are not
   overwritten; unchanged built-ins get the new version.
+* `ilios-server --config <server.toml> healthcheck` on the server host is an
+  alternative readiness check that trusts only the server's own certificate
+  ([../admin/ADMIN_GUIDE.md](../admin/ADMIN_GUIDE.md#14-health-and-monitoring)).
+
+### Upgrading from a build without the four-eyes, update and AI-egress controls
+
+Builds before migration `0011_llm_provider_trust.sql` lack three
+authorization controls. After upgrading to a build that has them:
+
+* **Migration 0011 runs at start** and adds `llm_providers.trusted_endpoint`
+  (`false` for every existing provider; `is_local` is kept as stored).
+* **Operators can no longer publish agent updates.** Uploading and deleting
+  updates now needs `updates:manage`, which only `admin` holds. Automation
+  that published updates with an operator's API token (for example
+  `publish-agent-update.sh` / `.ps1`) must use an administrator's token.
+  Existing uploaded updates are unchanged.
+* **Operators can no longer change egress-relevant AI policy.** `local_only`
+  and the `external.*` / `local.*` data-policy fields (through `PUT /ai/policy`
+  or `PATCH /modules/ai.analysis`) and `trusted_endpoint` need `ai:egress`
+  (admin only). Other AI settings stay on `ai:write`.
+* **Providers marked local with a non-local address are blocked.** Every
+  request to a provider with `is_local = true` whose address is not loopback,
+  private, link-local, CGNAT or ULA (or a host name resolving only to such
+  addresses) is refused and recorded as `blocked_by_policy` until an
+  administrator corrects its `base_url`, clears `is_local`, or sets
+  `trusted_endpoint`.
+* **Self-approval of remediation stops working.**
+  `remediation.require_distinct_approver` defaults to `true`, so a user who
+  proposed a remediation gets 409 `self_approval_forbidden` when approving
+  it. A site with a single administrator must create a second administrator
+  for approvals or set the setting to `false`.
+
+What an administrator should check after this upgrade:
+
+1. `GET /api/v1/ai/providers`: every provider with `is_local: true`. Fix or
+   trust those whose address is outside your network; look for
+   `blocked_by_policy` in **AI Center → Recent analyses**.
+2. `GET /api/v1/remediation/settings`: decide on
+   `require_distinct_approver` and make sure at least two people can
+   approve if it stays on.
+3. API tokens and scripts that upload agent updates: they now need an
+   administrator's token.
+4. The audit log (`GET /api/v1/audit/verify`) still reports `ok: true`.
 
 ## Agents
 
@@ -129,7 +172,7 @@ Three ways, in order of convenience:
    the service manager restarts them.
 
    ```sh
-   export ILIOS_API_TOKEN=ilios_pat_...        # API token with agents:write
+   export ILIOS_API_TOKEN=ilios_pat_...        # API token of an administrator (updates:manage)
    ops/publish-agent-update.sh --server https://ilios.example.org:8443 --ca ca.pem \
        --file ilios-<new>-linux-x86_64/bin/ilios-agent --version <new> --os linux --arch x86_64 --package binary
    ```

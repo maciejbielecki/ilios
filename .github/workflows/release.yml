@@ -30,12 +30,14 @@ jobs:
           cache-dependency-path: web/package-lock.json
       - name: rpmbuild
         run: sudo apt-get update && sudo apt-get install -y --no-install-recommends rpm
-      - name: release tree + tarball
+      - name: release tree + tarball (includes THIRD-PARTY-LICENSES.txt)
         run: bash scripts/build/build-release.sh
       - name: .deb
         run: bash packaging/deb/build-deb.sh --release dist/linux-x86_64 --out dist/packages
       - name: .rpm
         run: bash packaging/rpm/build-rpm.sh --release dist/linux-x86_64 --out dist/packages
+      - name: standalone THIRD-PARTY-LICENSES.txt (also inside every archive and package)
+        run: cp dist/.work/THIRD-PARTY-LICENSES.txt dist/THIRD-PARTY-LICENSES.txt
       - name: inspect packages
         run: |
           for d in dist/packages/*.deb; do dpkg-deb --info "$d"; dpkg-deb --contents "$d"; done
@@ -48,6 +50,7 @@ jobs:
             dist/*.tar.gz.sha256
             dist/packages/*.deb
             dist/packages/*.rpm
+            dist/THIRD-PARTY-LICENSES.txt
           if-no-files-found: error
 
   windows:
@@ -77,7 +80,7 @@ jobs:
           node-version: 24
           cache: npm
           cache-dependency-path: web/package-lock.json
-      - name: release tree + portable zip
+      - name: release tree + portable zip (includes THIRD-PARTY-LICENSES.txt)
         run: ./scripts/build/build-release.ps1
       - name: MSIs (WiX 5 as a .NET tool from nuget.org)
         run: ./packaging/windows/build-msi.ps1 -Release dist\windows-x86_64 -OutDir dist\packages

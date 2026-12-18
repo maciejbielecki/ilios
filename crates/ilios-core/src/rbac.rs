@@ -145,6 +145,9 @@ permissions! {
     AgentsRead => "agents:read",
     AgentsWrite => "agents:write",
     AgentsEnroll => "agents:enroll",
+    // Admin only: publish/delete signed agent builds (what agents download
+    // and install). Not in any other role.
+    UpdatesManage => "updates:manage",
     EventsRead => "events:read",
     IncidentsRead => "incidents:read",
     IncidentsWrite => "incidents:write",
@@ -153,6 +156,9 @@ permissions! {
     AiRead => "ai:read",
     AiWrite => "ai:write",
     AiAnalyze => "ai:analyze",
+    // Admin only: decisions about what data may leave the server for an LLM
+    // (local-only mode, data policies, trusted provider endpoints).
+    AiEgress => "ai:egress",
     IntegrationsRead => "integrations:read",
     IntegrationsWrite => "integrations:write",
     ModulesRead => "modules:read",
@@ -189,6 +195,15 @@ mod tests {
         assert!(!Role::Analyst.has(Permission::RulesWrite));
         assert!(!Role::Viewer.has(Permission::IncidentsWrite));
         assert!(!Role::Viewer.has(Permission::AuditRead));
+        // admin-only permissions (threat model: admin is the trust anchor)
+        for p in [Permission::UpdatesManage, Permission::AiEgress, Permission::RemediationApprove, Permission::SettingsWrite] {
+            assert!(Role::Admin.has(p), "{p}");
+            for r in [Role::Operator, Role::Analyst, Role::Viewer] {
+                assert!(!r.has(p), "{r} must not hold {p}");
+            }
+        }
+        assert_eq!(Permission::UpdatesManage.as_str(), "updates:manage");
+        assert_eq!(Permission::AiEgress.as_str(), "ai:egress");
         // every role's permissions are a subset of admin's
         for r in Role::ALL {
             for p in r.permissions() {

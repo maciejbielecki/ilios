@@ -89,6 +89,15 @@ if ($WebDist) {
     $webOut = Join-Path $work "dist"
 }
 
+# ---------------------------------------------------------------- 1b. third-party licence texts
+# Verbatim licence/notice files of every shipped crate and bundled npm package (offline: cargo
+# metadata + the npm ci copy). Fails the build if a package's sources cannot be found.
+$licWeb = if ($WebDist) { Join-Path $repo "web" } else { $work }
+$licences = Join-Path $OutDir ".work\THIRD-PARTY-LICENSES.txt"
+# The licence file covers the Windows and Linux builds: make sure every platform's crate sources are in the registry.
+Invoke-Native "cargo fetch --locked" { cargo fetch --locked }
+Invoke-Native "third-party licence texts" { node (Join-Path $repo "scripts\build\gen-third-party-licenses.mjs") --out $licences --web $licWeb }
+
 # ---------------------------------------------------------------- 2. Rust
 $cargoArgs = @("build", "--release", "-p", "ilios-server", "-p", "ilios-agent")
 if ($Locked) { $cargoArgs += "--locked" }
@@ -103,7 +112,7 @@ foreach ($d in "config", "install", "ops") { New-Item -ItemType Directory -Force
 Copy-Item (Join-Path $binDir "ilios-server.exe") $stage
 Copy-Item (Join-Path $binDir "ilios-agent.exe") $stage
 Copy-Item -Recurse $webOut (Join-Path $stage "web")
-Copy-Item (Join-Path $repo "LICENSE"), (Join-Path $repo "THIRD-PARTY-NOTICES.md") $stage
+Copy-Item (Join-Path $repo "LICENSE"), (Join-Path $repo "THIRD-PARTY-NOTICES.md"), $licences $stage
 Copy-Item (Join-Path $repo "crates\ilios-server\config\server.example.toml") (Join-Path $stage "config")
 Copy-Item (Join-Path $repo "crates\ilios-agent\dist\agent.toml.example") (Join-Path $stage "config")
 Get-ChildItem (Join-Path $repo "packaging\windows") -Filter "*.ps1" | Copy-Item -Destination (Join-Path $stage "install")

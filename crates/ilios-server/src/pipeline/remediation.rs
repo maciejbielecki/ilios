@@ -830,11 +830,27 @@ struct Locked {
     agent_id: Option<Uuid>,
     params: Value,
     proposed_by_type: String,
+    proposed_by: Option<String>,
+}
+
+/// Setting: a user may not approve a remediation they proposed themselves.
+pub const K_REQUIRE_DISTINCT_APPROVER: &str = "remediation.require_distinct_approver";
+
+/// Current value of [`K_REQUIRE_DISTINCT_APPROVER`]; fails closed (true)
+/// unless it is explicitly `false`.
+pub fn require_distinct_approver(s: &crate::settings::Settings) -> bool {
+    s.get(K_REQUIRE_DISTINCT_APPROVER).as_bool() != Some(false)
+}
+
+/// Whether approving a proposal of `proposed_by_type`/`proposed_by` by
+/// `approver` breaks the four-eyes rule (only user proposals are affected).
+pub fn is_self_approval(proposed_by_type: &str, proposed_by: Option<&str>, approver: Uuid) -> bool {
+    proposed_by_type == "user" && proposed_by.and_then(|p| p.parse::<Uuid>().ok()) == Some(approver)
 }
 
 async fn lock_proposal(conn: &mut PgConnection, id: Uuid, expiry_hours: i64) -> ApiResult<Locked> {
     let r = sqlx::query(
-        "SELECT action_type, incident_id, agent_id, params, proposed_by_type, status, created_at, policy_decision
+        "SELECT action_type, incident_id, agent_id, params, proposed_by_type, proposed_by, status, created_at, policy_decision
          FROM remediation_actions WHERE id = $1 FOR UPDATE",
     )
     .bind(id)
@@ -859,6 +875,7 @@ async fn lock_proposal(conn: &mut PgConnection, id: Uuid, expiry_hours: i64) -> 
         agent_id: r.try_get("agent_id")?,
         params: r.try_get("params")?,
         proposed_by_type: r.try_get("proposed_by_type")?,
+        proposed_by: r.try_get("proposed_by")?,
     })
 }
 
@@ -875,6 +892,27 @@ pub async fn approve(state: &AppState, auth: &AuthContext, id: Uuid, note: &str)
         }
         other => other?,
     };
+    if require_distinct_approver(&state.settings) && is_self_approval(&l.proposed_by_type, l.proposed_by.as_deref(), auth.user_id) {
+        // nothing is written: the row stays `proposed`
+        drop(tx);
+        audit::record_best_effort(
+            &state.db,
+            &auth
+                .audit("remediation.approve")
+                .target("remediation", id)
+                .outcome(audit::Outcome::Denied)
+                .details(json!({ "action_type": l.action_type, "incident_id": l.incident_id, "reason": "self_approval_forbidden" })),
+        )
+        .await;
+        return Err(ApiError::conflict(
+            "self_approval_forbidden",
+            format!(
+                "you proposed this remediation; another user with remediation:approve must approve it \
+                 (setting {K_REQUIRE_DISTINCT_APPROVER})"
+            ),
+        )
+        .with_details(json!({ "setting": K_REQUIRE_DISTINCT_APPROVER })));
+    }
     let def = action(&l.action_type).ok_or_else(|| ApiError::conflict("unknown_action", "the action is not in the catalog"))?;
     // re-evaluate parameters and policy at decision time
     if let Err(f) = validate_params(def, &l.params) {

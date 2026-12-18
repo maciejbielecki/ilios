@@ -123,6 +123,7 @@ pub fn fast_retry() -> BuildOptions {
             max_delay: Duration::from_millis(20),
             max_retry_after: Duration::from_secs(5),
         }),
+        ..Default::default()
     }
 }
 

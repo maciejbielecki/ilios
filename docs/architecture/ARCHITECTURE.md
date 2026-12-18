@@ -64,6 +64,7 @@ helper, see §5). The installed services always use `separated`.
 | `crates/ilios-collectors` | Cross-platform collectors (`agent.*` modules). |
 | `crates/ilios-platform-windows` | Native Windows collectors (`windows.*` modules). |
 | `crates/ilios-platform-linux` | Native Linux collectors (`linux.*` modules). |
+| `crates/ilios-winres` | Build-time helper (no dependencies) that embeds a Windows `VERSIONINFO` resource into `ilios-server.exe` and `ilios-agent.exe`. |
 | `web/` | React + TypeScript management UI. |
 | `deploy/` | Docker image and Compose files, server systemd unit. |
 | `packaging/` | `.deb`, `.rpm`, MSI (WiX) and Windows install scripts. |
@@ -231,7 +232,12 @@ CRL/OCSP; revocation is the server-side serial lookup.
   revoked when a new one is issued.
 * `CheckUpdate` / `DownloadUpdate` — signed agent builds, resumable download;
   the agent verifies SHA-256 and the Ed25519 signature against the key pinned
-  at enrollment before anything is applied.
+  at enrollment before anything is applied. Builds are published by an
+  administrator (`updates:manage`); the server signs
+  `"ILIOS-UPDATE-V1" || 0x00 || SHA-256` with the update key, which is stored
+  sealed with the master key. A published build is offered at once to every
+  enabled agent of the same OS, architecture and package type with a lower
+  version (no staged rollout).
 
 ### Agent runtime
 
@@ -341,7 +347,8 @@ start, owner-only permissions). Without the master key the server refuses to
 start against a database that holds secrets.
 
 Database migrations are embedded and run at start (`migrate` applies them
-and exits): `0001_init.sql`, `0002_metric_event_ids.sql`, `0010_pipeline.sql`.
+and exits): `0001_init.sql`, `0002_metric_event_ids.sql`, `0010_pipeline.sql`,
+`0011_llm_provider_trust.sql` (`llm_providers.trusted_endpoint`).
 Events are stored in daily partitions; a daily retention job drops old event
 partitions and prunes metrics.
 
@@ -361,8 +368,10 @@ partitions and prunes metrics.
 * MFA: TOTP (RFC 6238) with one-time recovery codes; with
   `require_mfa_for_admins` an administrator without MFA can only enrol MFA.
 * RBAC: four fixed roles (`admin`, `operator`, `analyst`, `viewer`) mapped to
-  28 permissions in `crates/ilios-core/src/rbac.rs`; every route declares the
-  permission it requires.
+  30 permissions in `crates/ilios-core/src/rbac.rs`; every route declares the
+  permission it requires. Admin-only permissions include `remediation:approve`,
+  `updates:manage` (publishing agent updates) and `ai:egress` (decisions about
+  what data may leave the server for an LLM); token scopes cannot add them.
 * Audit: every authentication event and every state-changing API call is
   written to the hash-chained `audit_log` (calls a handler does not audit
   itself are recorded as `http.<method> <route>`). `GET /audit/verify` detects
@@ -482,11 +491,19 @@ REST.
 * A data policy decides per provider class (local / external) which fields may
   leave the server (command lines, user names, IPs, host names, raw records,
   file paths); pseudonymization is applied before sending, secrets are always
-  redacted, and "local-only" mode refuses every non-local provider.
+  redacted, and "local-only" mode refuses every non-local provider. "Local"
+  is checked, not declared: `is_local` is accepted only for loopback, private,
+  link-local, CGNAT or ULA addresses (re-checked before every request; the
+  local-provider HTTP client connects only to such addresses), unless an
+  administrator marks the endpoint `trusted_endpoint`
+  (`ai_service/locality.rs`). Changing local-only mode or the data policies
+  needs `ai:egress`.
 * Remediation is a fixed catalog of 13 typed actions. Proposals (from AI,
   rules or users) go through `remediation_policies`; approval by a user with
   `remediation:approve` is **always** required — automatic remediation is not
-  supported (`require_approval: false` is rejected). Actions marked manual are
+  supported (`require_approval: false` is rejected). With
+  `remediation.require_distinct_approver` (default `true`) a user cannot
+  approve their own proposal (409 `self_approval_forbidden`). Actions marked manual are
   operator tasks: ILIOS has no remote command channel to agents.
 
 ## 7. Plugins

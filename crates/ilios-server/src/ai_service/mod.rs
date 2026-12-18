@@ -16,6 +16,7 @@
 //! too); non-local providers are then never contacted. The token budget is a
 //! router hook, so a refused call never reaches the provider.
 
+pub mod locality;
 pub mod policy;
 pub mod worker;
 
@@ -146,6 +147,8 @@ pub fn service(state: &AppState) -> Option<Arc<AiService>> {
 pub struct ProviderRow {
     pub id: Uuid,
     pub enabled: bool,
+    /// Admin override: `is_local` is trusted without the address check.
+    pub trusted_endpoint: bool,
     pub updated_at: DateTime<Utc>,
     pub config: ProviderConfig,
 }
@@ -153,7 +156,7 @@ pub struct ProviderRow {
 /// Load one provider (decrypting its API key and extra headers).
 pub async fn load_provider(state: &AppState, id: Uuid) -> anyhow::Result<Option<ProviderRow>> {
     let row = sqlx::query(
-        "SELECT id, name, kind, base_url, api_key_enc, extra_headers_enc, is_local, enabled, timeout_secs, max_retries, settings, updated_at
+        "SELECT id, name, kind, base_url, api_key_enc, extra_headers_enc, is_local, trusted_endpoint, enabled, timeout_secs, max_retries, settings, updated_at
          FROM llm_providers WHERE id = $1",
     )
     .bind(id)
@@ -183,12 +186,25 @@ fn provider_from_row(state: &AppState, r: &sqlx::postgres::PgRow) -> anyhow::Res
         let raw = state.secrets.open_string("llm_providers", "extra_headers_enc", &rid, &enc)?;
         cfg.extra_headers = serde_json::from_str::<BTreeMap<String, String>>(&raw)?;
     }
-    Ok(ProviderRow { id, enabled: r.try_get("enabled")?, updated_at: r.try_get("updated_at")?, config: cfg })
+    Ok(ProviderRow {
+        id,
+        enabled: r.try_get("enabled")?,
+        trusted_endpoint: r.try_get("trusted_endpoint")?,
+        updated_at: r.try_get("updated_at")?,
+        config: cfg,
+    })
 }
 
-/// Build a provider client from a stored configuration.
-pub fn build(cfg: &ProviderConfig) -> Result<Arc<dyn LlmProvider>, ilios_ai::LlmError> {
-    ilios_ai::build_provider(cfg)
+/// Build a provider client from a stored configuration. A provider marked
+/// local that is not a trusted endpoint gets the address checks of
+/// [`locality`]: before every request, and in its resolver.
+pub fn build(row: &ProviderRow) -> Result<Arc<dyn LlmProvider>, ilios_ai::LlmError> {
+    let cfg = &row.config;
+    if !cfg.is_local || row.trusted_endpoint {
+        return ilios_ai::build_provider(cfg);
+    }
+    let opts = ilios_ai::BuildOptions { address_filter: Some(locality::is_private_ip), ..Default::default() };
+    Ok(locality::LocalityGuard::wrap(ilios_ai::build_provider_with(cfg, opts)?, cfg))
 }
 
 /// Provider kinds whose built-in module (`ai.<kind>`) is disabled.
@@ -249,7 +265,7 @@ impl AiService {
         self.sync_policy(&policy);
         let disabled = disabled_kinds(state).await?;
         let rows = sqlx::query(
-            "SELECT id, name, kind, base_url, api_key_enc, extra_headers_enc, is_local, enabled, timeout_secs, max_retries, settings, updated_at
+            "SELECT id, name, kind, base_url, api_key_enc, extra_headers_enc, is_local, trusted_endpoint, enabled, timeout_secs, max_retries, settings, updated_at
              FROM llm_providers",
         )
         .fetch_all(&state.db)
@@ -277,7 +293,7 @@ impl AiService {
             if current == Some(p.updated_at) && self.router.provider(p.id).is_some() {
                 continue;
             }
-            match build(&p.config) {
+            match build(&p) {
                 Ok(client) => {
                     self.router.upsert_provider(p.id, client);
                     if let Ok(mut l) = self.loaded.lock() {

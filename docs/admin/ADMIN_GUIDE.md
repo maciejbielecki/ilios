@@ -54,6 +54,7 @@ ILIOS has four fixed roles. Permissions are fixed per role; custom roles do not 
 | `agents:read` | yes | yes | yes | yes |
 | `agents:write` | yes | yes | | |
 | `agents:enroll` | yes | yes | | |
+| `updates:manage` | yes | | | |
 | `events:read` | yes | yes | yes | yes |
 | `incidents:read` | yes | yes | yes | yes |
 | `incidents:write` | yes | yes | yes | |
@@ -62,6 +63,7 @@ ILIOS has four fixed roles. Permissions are fixed per role; custom roles do not 
 | `ai:read` | yes | yes | yes | yes |
 | `ai:write` | yes | yes | | |
 | `ai:analyze` | yes | yes | yes | |
+| `ai:egress` | yes | | | |
 | `integrations:read` | yes | yes | yes | yes |
 | `integrations:write` | yes | yes | | |
 | `modules:read` | yes | yes | yes | yes |
@@ -86,10 +88,15 @@ What the admin-only permissions gate (from the route handlers in `crates/ilios-s
 | `audit:read` | `/audit`, `/audit/verify` |
 | `remediation:approve` | `POST /remediations/{id}/approve`, `POST /remediations/{id}/reject` |
 | `pki:manage` | `POST /modules/signers`, `DELETE /modules/signers/{id}` (plugin trust) |
+| `updates:manage` | `POST /agent-updates`, `DELETE /agent-updates/{id}` (signed agent builds; section 3.6) |
+| `ai:egress` | changing `local_only`, `external.*` or `local.*` through `PUT /ai/policy` or `PATCH /modules/ai.analysis`; setting `trusted_endpoint` on an LLM provider (section 8) |
+
+API token scopes are intersected with the owner's role, so a scoped token of a non-admin can never
+hold an admin-only permission.
 
 Other notable gates:
 
-- Agent updates: `GET /agent-updates` needs `agents:read`; upload and delete need `agents:write`.
+- Agent updates: `GET /agent-updates` needs `agents:read`; upload and delete need `updates:manage`.
 - Enrollment tokens (list, create, revoke) need `agents:enroll`.
 - Vulnerability findings and advisories are read with `events:read`. Importing advisories needs
   `rules:write`. Changing a finding's status needs `incidents:write`.
@@ -437,6 +444,18 @@ Per-agent data is available on the agent detail page and through these endpoints
 
 UI: **Settings → Agent updates**. API: `/agent-updates` (`crates/ilios-server/src/api/agent_updates.rs`).
 
+Publishing is reserved for administrators: uploading and deleting need `updates:manage`, which
+only the `admin` role holds; listing needs `agents:read`. A published build runs on every matching
+agent that accepts updates, so this is code execution on monitored hosts. In the UI, the upload and
+delete controls are shown only to users with `updates:manage` (implemented; not yet verified in a
+browser).
+
+Trust chain: the server signs `"ILIOS-UPDATE-V1" || 0x00 || SHA-256(file)` with an Ed25519 key
+whose private half is stored in the database (`pki_authorities`, purpose `update_signing`) sealed
+with the master key. Agents pin the public key at enrollment and verify before installing. Whoever
+controls the database and the master key can therefore sign builds; on hosts where that is not
+acceptable, set `[update] enabled = false` in `agent.toml`.
+
 Upload with a multipart `POST /agent-updates`:
 
 | Field | Values |
@@ -469,7 +488,8 @@ Agent side (`crates/ilios-agent/src/update.rs`):
   `[update]` of `agent.toml`. Otherwise the agent reports `update {v} available — manual
   installation required ({pkg} package; set update.allow_package_updates = true to install
   automatically)`.
-- `[update] enabled = false` turns updates off on that agent.
+- `[update] enabled = false` turns updates off on that agent. Defaults: `enabled = true`,
+  `allow_package_updates = false`, so only `binary` updates are installed automatically.
 
 Status: implemented. A real update rollout through a service manager has not been verified
 (service installation needs Administrator on Windows).
@@ -1098,7 +1118,9 @@ version; every action requires approval"). A non-null `max_auto_severity` is als
 2. **Decide:** `POST /remediations/{id}/approve` or `/reject`, with an optional `{note}`
    (`remediation:approve`, admin only).
    - Parameters and policy are re-checked at decision time.
-   - Possible errors: 409 `blocked_by_policy`, 409 `invalid_state`, 409 `expired`.
+   - Possible errors: 409 `blocked_by_policy`, 409 `invalid_state`, 409 `expired`,
+     409 `self_approval_forbidden` (see 7.4).
+   - Approval is the only way to reach `approved`/`executing`; no policy can skip it.
 3. **Execute:**
    - Server actions run immediately after approval. Statuses: `executing`, then `succeeded` or
      `failed`.
@@ -1108,6 +1130,26 @@ version; every action requires approval"). A non-null `max_auto_severity` is als
      in the right state (409 `invalid_state`).
 4. **Expiry:** undecided proposals expire after `remediation.proposal_expiry_hours` (default 72).
    The incident timeline then shows `Remediation proposal {at} expired without a decision`.
+
+### 7.4 Four-eyes rule
+
+The setting `remediation.require_distinct_approver` (default `true`) stops a user from approving a
+remediation they proposed themselves:
+
+- `approve` on one's own proposal returns 409 `self_approval_forbidden` and is recorded in the audit
+  log as `remediation.approve` with outcome denied. The proposal stays `proposed`.
+- Rejecting one's own proposal is allowed.
+- Proposals made by AI analysis or by rules are not affected.
+- Changing the setting needs `settings:write` (admin only): `PUT /settings/remediation.require_distinct_approver`
+  with `{"value": false}`. The change is audited. `GET /remediation/settings`
+  (`remediation:read`) returns `require_distinct_approver` and `proposal_expiry_hours`.
+- In the UI, **Approve** is disabled for one's own proposal, with an explanation (implemented; not
+  yet verified in a browser).
+
+Only `admin` holds `remediation:approve`. A site with a single administrator must either create a
+second administrator account for approvals or turn the setting off. The rule does not stop one
+person who holds two accounts, or an administrator who creates a second account or turns the
+setting off; each of those steps is in the audit log.
 
 All statuses: `proposed`, `blocked_by_policy`, `approved`, `rejected`, `executing`, `succeeded`,
 `failed`, `expired`.
@@ -1158,7 +1200,8 @@ API: `/ai/providers` (`crates/ilios-server/src/api/ai.rs`, `crates/ilios-ai/src/
 | `kind` | from the table above |
 | `base_url` | |
 | `api_key` | `""` clears the stored key |
-| `is_local` | |
+| `is_local` | accepted only for an address inside your network (see below) |
+| `trusted_endpoint` | administrator override for `is_local`; needs `ai:egress` |
 | `enabled` | |
 | `timeout_secs` | 1–600 |
 | `max_retries` | 0–10 |
@@ -1167,6 +1210,26 @@ API: `/ai/providers` (`crates/ilios-server/src/api/ai.rs`, `crates/ilios-ai/src/
 
 API keys and extra headers are stored encrypted. Reads return only `has_api_key` and
 `extra_header_names`.
+
+**Local providers** (`crates/ilios-server/src/ai_service/locality.rs`). A provider counts as local
+(the `local` data policy applies and it may be used in local-only mode) only when:
+
+- its base URL host is a loopback, RFC 1918 (10/8, 172.16/12, 192.168/16), link-local, CGNAT
+  (100.64.0.0/10) or IPv6 ULA (fc00::/7) / link-local / loopback address, or a host name that
+  resolves **only** to such addresses; and
+- it is not a hosted kind (`openai`, `anthropic`, `openrouter`, `gemini`) on its default endpoint
+  (never local, cannot be trusted either).
+
+The check runs when the provider is saved (a refused `is_local` is a 422 on the field `is_local`)
+and again before every request. If it fails at send time, nothing is sent and the run is recorded
+as `blocked_by_policy` with the reason. A local provider's HTTP client connects only to addresses
+that pass the same filter and does not use a proxy.
+
+`trusted_endpoint = true` is an administrator's assertion (`ai:egress`) that an endpoint outside
+those ranges is local, for example an internal service reached through a public address. It skips
+the address check. It is reset to `false` when a user without `ai:egress` changes the provider's
+`base_url`; every change is audited. In the UI the trusted badge and toggle are shown only to users
+with `ai:egress` (implemented; not yet verified in a browser).
 
 **Custom adapter settings** (`crates/ilios-ai/src/provider/custom.rs`):
 
@@ -1205,13 +1268,16 @@ failing provider is skipped by a circuit breaker.
 
 ### 8.3 Policy
 
-API: `GET /ai/policy`, `PUT /ai/policy` (`ai:write`). The same values are the settings of the
-`ai.analysis` module and are stored as `ai.*` settings (`crates/ilios-server/src/ai_service/policy.rs`).
+API: `GET /ai/policy`, `PUT /ai/policy` (`ai:write`; changing `local_only` or any `external.*` /
+`local.*` data-policy field additionally needs `ai:egress`, otherwise 403 `forbidden` naming the
+fields). The same rule applies to `PATCH /modules/ai.analysis`. In the UI these controls are
+read-only without `ai:egress` (implemented; not yet verified in a browser). The same values are the
+settings of the `ai.analysis` module and are stored as `ai.*` settings (`crates/ilios-server/src/ai_service/policy.rs`).
 
 | Setting | Default | Meaning |
 |---|---|---|
 | `ai.enabled` | `false` | master switch |
-| `ai.local_only` | `false` | never contact non-local providers |
+| `ai.local_only` | `false` | never contact providers that are not local by the address rule (or trusted by an administrator) |
 | `ai.auto_analyze_min_severity` | `high` | lowest incident severity analysed automatically (`never` disables; in the API `null` means `never`) |
 | `ai.verify_min_severity` | `high` | lowest severity whose analysis is verified by a second model |
 | `ai.verify_with_different_model` | `true` | verification must use another model |
@@ -1585,6 +1651,24 @@ curl -fsS https://ilios.example.org:8443/api/v1/health/ready
 ```powershell
 Invoke-RestMethod -Uri https://ilios.example.org:8443/api/v1/health/ready
 ```
+
+On the server host itself, `ilios-server healthcheck` probes `/health/ready` without `curl` and
+without disabling certificate checks:
+
+```bash
+sudo runuser -u ilios -- ilios-server --config /etc/ilios/server.toml healthcheck --timeout-secs 5
+```
+
+```powershell
+& "$env:ProgramFiles\ILIOS\ilios-server.exe" --config "$env:ProgramData\ILIOS\server\server.toml" healthcheck
+```
+
+It loads the configuration like `run`, connects to `http.bind` (`0.0.0.0` / `::` become the
+loopback address), and with TLS trusts only the server's own configured certificate
+(`<data_dir>/tls/server.crt` for `http.tls = "internal"`, `http.cert_file` for `"files"`). It
+prints `ready` and exits 0 only on HTTP 200 with status `ok`; otherwise it prints one line with the
+reason on stderr and exits 1. `--timeout-secs` defaults to 5. It must run as an account that can
+read the certificate file.
 
 - **Logs:** `[logging] level` and `format`. Use `json` for log shippers. On Linux the service logs
   go to the systemd journal (`journalctl -u ilios-server`, unit `deploy/systemd/ilios-server.service`).

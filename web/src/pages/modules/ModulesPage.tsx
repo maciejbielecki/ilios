@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import { Puzzle, Save, Settings2, Trash2, Upload } from 'lucide-react';
 import { Link } from 'react-router';
+import { EgressRefusalBanner, egressRefusal } from '../../components/Egress';
 import { api, ApiError, asItems } from '../../api/client';
 import { useApiMutation, useApiQuery } from '../../api/hooks';
 import type {
@@ -580,7 +581,9 @@ function AgentModulesTab({ canWrite }: { canWrite: boolean }) {
       <Panel>
         <div className="row-between">
           <ScopeBar scopeType={scopeType} scopeId={u.scope_id} onChange={(t, id) => setU({ scope_type: t, scope_id: id })} />
-          <OsSelect value={u.os} onChange={(v) => setU({ os: v })} />
+          <div style={{ flex: '0 0 auto', minWidth: 140 }}>
+            <OsSelect value={u.os} onChange={(v) => setU({ os: v })} />
+          </div>
         </div>
       </Panel>
       <div className="split-wide">
@@ -697,8 +700,9 @@ function ModuleSettingsForm({ mod, canWrite, onClose }: { mod: ServerModule; can
       onClose();
     },
   });
+  const refusal = egressRefusal(save.error);
   const serverErrors: Record<string, string> = {};
-  if (save.error) for (const [k, v] of Object.entries(save.error.fieldErrors())) serverErrors[k.replace(/^settings\.?/, '')] = v;
+  if (save.error && !refusal) for (const [k, v] of Object.entries(save.error.fieldErrors())) serverErrors[k.replace(/^settings\.?/, '')] = v;
   // the server reports schema mismatches as one message under "settings"
   const settingsError = serverErrors[''];
   delete serverErrors[''];
@@ -719,7 +723,8 @@ function ModuleSettingsForm({ mod, canWrite, onClose }: { mod: ServerModule; can
           {settingsError}
         </div>
       ) : null}
-      <InlineError error={save.error && Object.keys(save.error.fieldErrors()).length === 0 ? save.error : null} />
+      {refusal ? <EgressRefusalBanner refusal={refusal} /> : null}
+      <InlineError error={save.error && !refusal && Object.keys(save.error.fieldErrors()).length === 0 ? save.error : null} />
       {canWrite ? (
         <div className="form-actions">
           <Button variant="ghost" onClick={onClose}>

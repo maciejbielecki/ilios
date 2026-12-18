@@ -32,6 +32,26 @@ describe('Agent updates', () => {
     await waitFor(() => expect(calls.some((c) => c.method === 'POST' && c.path === '/agent-updates')).toBe(true));
   });
 
+  it('admins (updates:manage) can publish and remove; the dialog says the build is offered at once', async () => {
+    mockServer([{ path: '/agent-updates', body: updates }], { role: 'admin' });
+    renderPage(<AgentUpdatesTab />);
+    await screen.findByText('0.0.0-fib.1');
+    expect(screen.getByRole('button', { name: /Remove/ })).toBeInTheDocument();
+    expect(screen.queryByText(/reserved for administrators/)).not.toBeInTheDocument();
+    expect(screen.getByText(/offered at once to every agent of the matching OS/)).toBeInTheDocument();
+    await userEvent.click(screen.getByRole('button', { name: /Publish build/ }));
+    expect(within(await screen.findByRole('dialog')).getByText(/offered to every matching agent at once/)).toBeInTheDocument();
+  });
+
+  it('operators (agents:write but no updates:manage) see the list but cannot publish or remove', async () => {
+    mockServer([{ path: '/agent-updates', body: updates }], { role: 'operator' });
+    renderPage(<AgentUpdatesTab />);
+    await screen.findByText('0.0.0-fib.1');
+    expect(screen.queryByRole('button', { name: /Publish build/ })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /Remove/ })).not.toBeInTheDocument();
+    expect(screen.getByRole('note')).toHaveTextContent('Publishing and removing agent updates is reserved for administrators (permission updates:manage)');
+  });
+
   it('hides publish and remove from a viewer', async () => {
     mockServer([{ path: '/agent-updates', body: updates }], { role: 'viewer' });
     renderPage(<AgentUpdatesTab />);

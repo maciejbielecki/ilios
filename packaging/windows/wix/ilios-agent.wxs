@@ -6,6 +6,7 @@
     AgentToml   agent.toml to install (update.package = "msi")
     LicenseFile LICENSE
     NoticesFile THIRD-PARTY-NOTICES.md
+    LicensesFile THIRD-PARTY-LICENSES.txt (verbatim third-party licence texts)
     ServiceSid  SID of NT SERVICE\ilios-agent (S-1-5-80-..., computed from the service name)
 
   Installs:
@@ -69,6 +70,10 @@
           <File Id="AgentNoticesFile" Name="THIRD-PARTY-NOTICES-ilios-agent.md" Source="$(var.NoticesFile)" KeyPath="yes" />
         </Component>
 
+        <Component Id="AgentLicenses" Bitness="always64">
+          <File Id="AgentLicensesFile" Name="THIRD-PARTY-LICENSES-ilios-agent.txt" Source="$(var.LicensesFile)" KeyPath="yes" />
+        </Component>
+
         <Component Id="StartWhenEnrolled" Condition="AGENT_ENROLLED" Bitness="always64">
           <RegistryValue Root="HKLM" Key="SOFTWARE\ILIOS\Agent" Name="StartOnInstall" Type="integer" Value="1" KeyPath="yes" />
           <ServiceControl Id="StartHelper" Name="ilios-agent-helper" Start="install" Wait="no" />
@@ -110,6 +115,7 @@
       <ComponentRef Id="AgentExe" />
       <ComponentRef Id="AgentLicense" />
       <ComponentRef Id="AgentNotices" />
+      <ComponentRef Id="AgentLicenses" />
       <ComponentRef Id="StartWhenEnrolled" />
       <ComponentRef Id="AgentConfig" />
       <ComponentRef Id="AgentStateFolder" />

@@ -30,6 +30,9 @@ while [ $# -gt 0 ]; do
   esac
 done
 REL="$(cd "$REL" && pwd)"
+for f in LICENSE THIRD-PARTY-NOTICES.md THIRD-PARTY-LICENSES.txt; do
+  [ -f "$REL/$f" ] || { echo "$REL/$f missing: build the release tree with scripts/build/build-release.sh" >&2; exit 1; }
+done
 mkdir -p "$OUT"; OUT="$(cd "$OUT" && pwd)"
 command -v dpkg-deb >/dev/null || { echo "dpkg-deb is required" >&2; exit 1; }
 VERSION="$("$REL/bin/ilios-server" version | awk '{print $2}')"
@@ -65,6 +68,7 @@ install -m 0644 "$REL/systemd/ilios-server.service" "$R/usr/lib/systemd/system/"
 install -m 0640 "$HERE/../common/server.toml" "$R/etc/ilios/server.toml"
 install -m 0644 "$REL/LICENSE" "$R/usr/share/doc/ilios-server/copyright"
 install -m 0644 "$REL/THIRD-PARTY-NOTICES.md" "$R/usr/share/doc/ilios-server/THIRD-PARTY-NOTICES.md"
+install -m 0644 "$REL/THIRD-PARTY-LICENSES.txt" "$R/usr/share/doc/ilios-server/THIRD-PARTY-LICENSES.txt"
 cat > "$R/DEBIAN/control" <<EOF
 Package: ilios-server
 Version: $FULLV
@@ -72,7 +76,7 @@ Architecture: $DEB_ARCH
 Maintainer: $MAINT
 Installed-Size: $(size_kb "$R")
 Depends: libc6 (>= 2.34), passwd, systemd
-Recommends: postgresql (>= 14), curl
+Recommends: postgresql (>= 14)
 Section: admin
 Priority: optional
 Description: ILIOS infrastructure security monitoring - management server
@@ -152,6 +156,7 @@ grep -q '^package = "deb"' "$R/etc/ilios/agent.toml" || { echo "could not set up
 chmod 0640 "$R/etc/ilios/agent.toml"
 install -m 0644 "$REL/LICENSE" "$R/usr/share/doc/ilios-agent/copyright"
 install -m 0644 "$REL/THIRD-PARTY-NOTICES.md" "$R/usr/share/doc/ilios-agent/THIRD-PARTY-NOTICES.md"
+install -m 0644 "$REL/THIRD-PARTY-LICENSES.txt" "$R/usr/share/doc/ilios-agent/THIRD-PARTY-LICENSES.txt"
 cat > "$R/DEBIAN/control" <<EOF
 Package: ilios-agent
 Version: $FULLV

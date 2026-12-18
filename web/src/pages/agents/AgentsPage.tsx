@@ -10,6 +10,7 @@ import { OsSelect, SystemSelect } from '../../components/filters';
 import { QueryState } from '../../components/QueryState';
 import { SystemRef } from '../../components/refs';
 import { EmptyState, PageHeader, Panel, SearchInput, Select, Tabs, Toolbar } from '../../components/ui';
+import { formatCount } from '../../lib/format';
 import { useUrlState } from '../../lib/urlState';
 import { EnrollmentTokens } from './EnrollmentTokens';
 
@@ -101,7 +102,7 @@ export default function AgentsPage() {
                 ]}
               />
               <div className="pager">
-                <span className="muted">{totalOf(d)} agent(s)</span>
+                <span className="muted">{formatCount(totalOf(d), 'agent')}</span>
               </div>
             </>
           )}

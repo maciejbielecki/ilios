@@ -59,7 +59,7 @@ try {
     # -------------------------------------------------------------- inputs
     $agentExe = Join-Path $Release "ilios-agent.exe"
     $serverExe = Join-Path $Release "ilios-server.exe"
-    foreach ($f in $agentExe, $serverExe, (Join-Path $Release "web\index.html"), (Join-Path $Release "LICENSE"), (Join-Path $Release "THIRD-PARTY-NOTICES.md")) {
+    foreach ($f in $agentExe, $serverExe, (Join-Path $Release "web\index.html"), (Join-Path $Release "LICENSE"), (Join-Path $Release "THIRD-PARTY-NOTICES.md"), (Join-Path $Release "THIRD-PARTY-LICENSES.txt")) {
         if (-not (Test-Path $f)) { throw "$f not found - build the release first (scripts/build/build-release.ps1)" }
     }
     $version = ((& $serverExe version) -split ' ')[1]
@@ -86,6 +86,7 @@ try {
 
     $common = @("-arch", "x64", "-d", "Version=$version", "-d", "SourceDir=$Release", "-d", "LicenseFile=$(Join-Path $Release 'LICENSE')",
         "-d", "NoticesFile=$(Join-Path $Release 'THIRD-PARTY-NOTICES.md')",
+        "-d", "LicensesFile=$(Join-Path $Release 'THIRD-PARTY-LICENSES.txt')",
         "-ext", "WixToolset.Util.wixext")
 
     $agentMsi = Join-Path $OutDir "ilios-agent-$version-x64.msi"

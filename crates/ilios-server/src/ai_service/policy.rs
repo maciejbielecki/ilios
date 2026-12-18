@@ -199,6 +199,24 @@ impl AiPolicy {
         self.verify_min_severity.is_some_and(|m| sev >= m)
     }
 
+    /// Egress-relevant fields that differ from `new`: `local_only` and every
+    /// data-policy flag (`external.*`, `local.*`). Changing any of them needs
+    /// the admin-only `ai:egress`.
+    pub fn egress_changes(&self, new: &AiPolicy) -> Vec<String> {
+        let mut v = Vec::new();
+        if self.local_only != new.local_only {
+            v.push("local_only".to_string());
+        }
+        for (class, a, b) in [("external", &self.external, &new.external), ("local", &self.local, &new.local)] {
+            for flag in FLAGS {
+                if get_flag(a, flag) != get_flag(b, flag) {
+                    v.push(format!("{class}.{flag}"));
+                }
+            }
+        }
+        v
+    }
+
     /// The settings `(key, value)` pairs representing this policy.
     fn to_settings(&self) -> Vec<(&'static str, Value)> {
         let th = |s: Option<Severity>| json!(s.map(|s| s.as_str()).unwrap_or("never"));
@@ -367,6 +385,13 @@ mod tests {
         assert!(bad.apply(&mut q.clone()).is_err());
         let bad: PolicyPatch = serde_json::from_value(json!({"verify_min_severity": "extreme"})).unwrap();
         assert!(bad.apply(&mut q.clone()).is_err());
+        // egress-relevant changes are listed (data policy, local-only), others are not
+        assert_eq!(p.egress_changes(&q), vec!["external.allow_ips".to_string()]);
+        let mut r = q.clone();
+        r.local_only = true;
+        r.local.allow_raw = true;
+        r.daily_token_budget = None;
+        assert_eq!(q.egress_changes(&r), vec!["local_only".to_string(), "local.allow_raw".into()]);
         // all keys are registered and round-trip
         let keys: Vec<_> = q.to_settings().into_iter().map(|(k, _)| k).collect();
         let defs: Vec<_> = setting_defs().into_iter().map(|d| d.key).collect();

@@ -128,6 +128,18 @@ unparsable entry makes the peer address win. With the default empty list,
 `X-Forwarded-For` is ignored. The resolved IP feeds rate limiting and the audit
 log. Verified by unit tests in `clientip`.
 
+### Health probes
+
+`GET /health` and `GET /health/ready` are public (no session, no audit) at the
+server root and under `/api/v1`. The local command `ilios-server healthcheck
+[--timeout-secs N]` (default 5; `crates/ilios-server/src/healthcheck.rs`) loads
+the configuration like `run`, connects to `http.bind` (an unspecified address
+becomes loopback) and, with TLS, accepts only the server's own configured
+certificate (`<data_dir>/tls/server.crt` or `http.cert_file`), compared byte for
+byte and checked for validity; there is no accept-any mode. It prints `ready`
+and exits 0 only on HTTP 200 with `{"status":"ok"}`, otherwise one line on
+stderr and exit 1. Verified: `healthcheck_subcommand`.
+
 ---
 
 ## 2. Agent identity
@@ -348,14 +360,19 @@ MFA verify and `/auth/me`. Bearer-token requests do not need it. Verified:
 ### RBAC
 
 * Roles and permissions are defined in `crates/ilios-core/src/rbac.rs`:
-  `admin`, `operator`, `analyst`, `viewer`; 28 permissions such as
+  `admin`, `operator`, `analyst`, `viewer`; 30 permissions such as
   `incidents:write`, `remediation:approve`, `pki:manage`.
 * Only `admin` holds `users:manage`, `settings:read|write`, `audit:read`,
-  `pki:manage` and `remediation:approve`.
-* `operator` holds, among others, `agents:write` (includes uploading agent
-  updates, see [section 5](#5-signed-agent-updates)), `modules:write`
-  (installing/enabling plugins), `ai:write` (LLM providers and the AI policy,
-  including local-only mode) and `integrations:write`.
+  `pki:manage`, `remediation:approve`, `updates:manage` (uploading and
+  deleting agent updates, see [section 5](#5-signed-agent-updates)) and
+  `ai:egress` (local-only mode, the external/local data policies and
+  `trusted_endpoint` on LLM providers, see [section 12](#12-ai-safety)).
+  API token scopes are intersected with the user's role, so a token of a
+  non-admin can never gain these (unit test in `auth/tokens.rs`).
+* `operator` holds, among others, `agents:write` (agent records, disable,
+  revoke; not updates), `modules:write` (installing/enabling plugins),
+  `ai:write` (LLM providers, routing and the non-egress AI settings) and
+  `integrations:write`.
 * Every protected route declares its permission through the
   `Authorized<perm::X>` extractor or `ctx.require(...)`. Verified:
   `permission_matrix_per_role` (4 roles × 20 routes) and
@@ -476,11 +493,15 @@ Signature primitives: `crates/ilios-pki/src/signing.rs`.
 * The server generates an **Ed25519 update-signing key** on first start and
   stores it sealed in `pki_authorities`. Its public key is returned at
   enrollment and pinned by the agent in `identity.json`.
-* `POST /api/v1/agent-updates` (permission **`agents:write`**) stores the
+* `POST /api/v1/agent-updates` (permission **`updates:manage`**, admin only;
+  `DELETE` needs the same, listing needs `agents:read`) stores the
   upload in `<data_dir>/updates`, computes SHA-256 and signs
   `"ILIOS-UPDATE-V1" || 0x00 || sha256` with the update key. The context tag
   prevents a plugin signature (`ILIOS-PLUGIN-V1`) from being accepted as an
-  update signature and vice versa. A new update is enabled immediately.
+  update signature and vice versa. A new update is enabled immediately and
+  offered to every enabled agent with the same OS, architecture and package
+  type whose version is lower; there is no staged rollout.
+  Verified: `agent_updates_need_admin_only_permission`.
 * Agents learn about updates from the heartbeat (`update_available`) and
   `CheckUpdate`; the OS is taken from the agent record, not from the request.
   `DownloadUpdate` is resumable.
@@ -497,6 +518,11 @@ Signature primitives: `crates/ilios-pki/src/signing.rs`.
   Without the flag health reports that a manual installation is required.
 * Status: binary apply verified against a temporary target only; live service
   restart and package installs are implemented, not verified.
+* Residual risk: the private update key is sealed with the master key, so
+  whoever controls the database together with the master key (or the running
+  server) can sign any build. `update.enabled = false` and
+  `allow_package_updates = false` on the agent are the defence on hosts where
+  that is not acceptable.
 
 ---
 
@@ -750,9 +776,30 @@ policy:
   even when everything is allowed. The pseudonym map stays on the server.
 * **Local-only mode** (`ai.local_only`): non-local providers are never
   contacted (the external mock received 0 requests); runs are stored as
-  `blocked_by_policy`. Whether a provider is "local" is the `is_local` flag on
-  the provider record, which a user with `ai:write` sets; it is not derived
-  from the provider's address.
+  `blocked_by_policy`.
+* **What "local" means** (`ai_service/locality.rs`): `is_local = true` is
+  accepted only when the provider's base URL points to a loopback, RFC 1918,
+  link-local, CGNAT (100.64.0.0/10) or IPv6 ULA / link-local address, or to a
+  host name that resolves **only** to such addresses. A hosted kind (OpenAI,
+  Anthropic, OpenRouter, Gemini) on its default endpoint is never local. The
+  check runs when the provider is saved and again before every request; if it
+  fails the request is not sent and the run is `blocked_by_policy`. The HTTP
+  client of a local provider resolves through a filter that admits only such
+  addresses and uses no proxy (`ilios-ai/src/provider/http.rs`).
+* **`trusted_endpoint`**: an administrator (`ai:egress`) can assert that an
+  endpoint outside those ranges is local (not possible for a hosted default
+  endpoint). The flag is reset when a user without `ai:egress` changes the
+  provider's `base_url`; every change is audited.
+* **Egress-relevant policy** (`local_only`, `external.*`, `local.*`) can be
+  changed only with `ai:egress`, through `PUT /ai/policy` or
+  `PATCH /modules/ai.analysis`; other AI settings stay on `ai:write`.
+* What local-only mode guarantees: no request is sent to a provider that is
+  not local by the rule above or explicitly trusted by an administrator. What
+  it does not guarantee: the check and the connection resolve the host name
+  separately (both results are filtered); a trusted endpoint is only as local
+  as the administrator asserted.
+  Verified: `provider_locality_is_checked_and_egress_is_admin_only`,
+  `local_provider_with_public_address_is_blocked_at_send_time`.
 * **Advisory only:** AI never changes incident status, never closes, approves
   or executes anything. Confidence moves at most ±0.15 around the
   deterministic value (`MAX_CONFIDENCE_DELTA`, `worker.rs`). Impact and
@@ -784,8 +831,19 @@ policy:
   requires `settings:write`. `require_approval: false` is refused with 422:
   automatic remediation is not supported.
 * Proposals need `remediation:propose`; approve/reject needs
-  `remediation:approve` (admin only). The code does not check that the
-  approver is different from the proposer.
+  `remediation:approve` (admin only). Approval is the only path to
+  `approved`/`executing`; policies cannot disable it.
+* **Four-eyes rule:** while `remediation.require_distinct_approver` is `true`
+  (default; changed with `PUT /settings/{key}`, `settings:write`, admin only,
+  audited) a user cannot approve a remediation they proposed: 409
+  `self_approval_forbidden`, recorded in the audit log with outcome denied.
+  Rejecting one's own proposal is allowed; AI and rule proposals are not
+  affected. `GET /remediation/settings` (`remediation:read`) shows the value.
+  A site with one administrator must create a second account with
+  `remediation:approve` or turn the setting off. Not prevented: one person
+  with two accounts, or an administrator who creates a second account or
+  disables the setting; each step is audited. Verified:
+  `remediation_self_approval_is_refused`.
 * Verified: `remediation_policy_approval_execution_and_manual_tasks`, real run
   (server-pipeline.md); `remediation_proposals_follow_policy`
   (server-ai-notify.md).
@@ -855,12 +913,13 @@ Each item uses settings that exist in the code.
 * [ ] Turn on `security.require_mfa_for_admins` (config `[security]` or
   `PUT /api/v1/settings/security.require_mfa_for_admins`).
 * [ ] Keep the number of `admin` users small: only admins hold `pki:manage`,
-  `remediation:approve`, `users:manage`, `settings:write`, `audit:read`.
-* [ ] Treat `operator` as a powerful role: it can upload agent updates
-  (`agents:write`) that the server signs and agents install, install plugins
-  (`modules:write`), and change the AI policy including local-only mode
-  (`ai:write`). Give it only to people you would trust with code execution on
-  monitored hosts.
+  `remediation:approve`, `updates:manage` (agent updates, i.e. code execution
+  on agents), `ai:egress`, `users:manage`, `settings:write`, `audit:read`.
+* [ ] Keep `remediation.require_distinct_approver = true` and have at least
+  two administrators who can approve remediation.
+* [ ] Treat `operator` as a powerful role: it can install plugins signed by a
+  trusted signer (`modules:write`), add LLM providers (`ai:write`) and edit
+  rules and suppressions.
 * [ ] Use scoped API tokens with an expiry for automation.
 
 **Secrets**
@@ -889,8 +948,7 @@ Each item uses settings that exist in the code.
 **AI and notifications**
 
 * [ ] Use local-only AI (`ai.local_only = true`) if telemetry must not leave
-  the network, and check that every provider marked `is_local` really is
-  local.
+  the network, and review every provider with `trusted_endpoint = true`.
 * [ ] Keep the external data policy (`ai.external.allow_*`) at its strict
   defaults.
 * [ ] Point notification channels only at destinations you control; the

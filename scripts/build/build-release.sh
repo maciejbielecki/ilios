@@ -63,6 +63,17 @@ else
   WEB_OUT="$WORK/dist"
 fi
 
+# ---------------------------------------------------------------- 1b. third-party licence texts
+# Verbatim licence/notice files of every shipped crate and bundled npm package (offline: cargo
+# metadata + the npm ci copy). Fails the build if a package's sources cannot be found.
+command -v node >/dev/null || { echo "node not found (needed for THIRD-PARTY-LICENSES.txt)" >&2; exit 1; }
+LIC_WEB="${WORK:-$REPO/web}"
+LICENCES="$OUT/.work/THIRD-PARTY-LICENSES.txt"
+mkdir -p "$OUT/.work"
+# The licence file covers the Windows and Linux builds: make sure every platform's crate sources are in the registry.
+cargo fetch --locked
+node "$REPO/scripts/build/gen-third-party-licenses.mjs" --out "$LICENCES" --web "$LIC_WEB"
+
 # ---------------------------------------------------------------- 2. Rust
 CARGO_ARGS=(build --release -p ilios-server -p ilios-agent)
 [ -n "$LOCKED" ] && CARGO_ARGS+=("$LOCKED")
@@ -79,7 +90,7 @@ S="$TMP/ilios-$VERSION-$NAME"
 install -d -m 0755 "$S" "$S/bin" "$S/config" "$S/systemd" "$S/install" "$S/ops"
 install -m 0755 "$BIN_DIR/ilios-server" "$BIN_DIR/ilios-agent" "$S/bin/"
 cp -r "$WEB_OUT" "$S/web"
-install -m 0644 "$REPO/LICENSE" "$REPO/THIRD-PARTY-NOTICES.md" "$S/"
+install -m 0644 "$REPO/LICENSE" "$REPO/THIRD-PARTY-NOTICES.md" "$LICENCES" "$S/"
 install -m 0644 "$REPO/crates/ilios-server/config/server.example.toml" "$REPO/crates/ilios-agent/dist/agent.toml.example" "$S/config/"
 install -m 0644 "$REPO/deploy/systemd/ilios-server.service" \
   "$REPO/crates/ilios-agent/dist/ilios-agent.service" "$REPO/crates/ilios-agent/dist/ilios-agent-helper.service" "$S/systemd/"

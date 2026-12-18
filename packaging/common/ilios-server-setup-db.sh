@@ -6,7 +6,15 @@
 #
 # The password is random (48 hex chars) and is stored only in server.toml
 # (0640 root:ilios). An existing role gets a new password; an existing database
-# is reused (it must belong to that role).
+# is reused (it must belong to that role). The pgcrypto extension (needed by the
+# first migration) is created in the database. Finally the script connects the
+# way the server will (password over 127.0.0.1) and reports the reason if that fails.
+#
+# EL9 family (RHEL, AlmaLinux, Rocky): the default pg_hba.conf uses `ident` for
+# 127.0.0.1, which rejects the server's password login. Allow password
+# (scram-sha-256) authentication for the ILIOS role on 127.0.0.1 in pg_hba.conf
+# and reload PostgreSQL; this script does not edit pg_hba.conf. pgcrypto is in the
+# postgresql-contrib package there.
 set -eu
 die() { echo "error: $*" >&2; exit 1; }
 [ "$(id -u)" = 0 ] || die "run as root"
@@ -43,6 +51,11 @@ else
   psql_admin -c "CREATE DATABASE \"$DB_NAME\" OWNER \"$DB_USER\" ENCODING 'UTF8' TEMPLATE template0"
   echo "==> created database $DB_NAME"
 fi
+if ! reason="$(psql_admin -d "$DB_NAME" -c "CREATE EXTENSION IF NOT EXISTS pgcrypto" 2>&1)"; then
+  die "cannot create the pgcrypto extension in $DB_NAME: $reason
+  (EL9 family: dnf install postgresql-contrib; Debian/Ubuntu: it is part of the postgresql package)"
+fi
+echo "==> pgcrypto extension present in $DB_NAME"
 URL="postgres://$DB_USER:$PW@127.0.0.1:$PORT/$DB_NAME"
 tmp="$(mktemp "$CONFIG.XXXXXX")"
 awk -v url="$URL" '
@@ -54,4 +67,22 @@ chown root:ilios "$tmp" 2>/dev/null || true
 chmod 0640 "$tmp"
 mv "$tmp" "$CONFIG"
 echo "==> wrote the database URL into $CONFIG"
+
+# Connect exactly as the server will: password authentication over TCP 127.0.0.1.
+# The password goes through the environment of this one psql process, not its command line.
+if err="$(PGPASSWORD="$PW" PGCONNECT_TIMEOUT=5 psql -X -q -w -h 127.0.0.1 -p "$PORT" -U "$DB_USER" -d "$DB_NAME" -tAc 'SELECT 1' 2>&1)"; then
+  echo "==> test connection as $DB_USER to 127.0.0.1:$PORT/$DB_NAME: ok"
+else
+  echo "error: the server will not be able to connect: $err" >&2
+  case "$err" in
+    *[Ii]dent*|*no\ pg_hba.conf\ entry*)
+      hba="$(psql_admin -tAc 'SHOW hba_file' 2>/dev/null || true)"
+      echo "PostgreSQL does not allow password login for $DB_USER on 127.0.0.1. On the EL9 family the" >&2
+      echo "default ${hba:-pg_hba.conf} uses 'ident' for 127.0.0.1. Add, above the existing host lines:" >&2
+      echo "  host  $DB_NAME  $DB_USER  127.0.0.1/32  scram-sha-256" >&2
+      echo "then: systemctl reload postgresql (this script does not edit pg_hba.conf)." >&2 ;;
+  esac
+  echo "The role, the database and the URL in $CONFIG are in place; fix the above and start the server." >&2
+  exit 1
+fi
 echo "Next: set hostnames/public_grpc_url in $CONFIG, then: systemctl enable --now ilios-server"
