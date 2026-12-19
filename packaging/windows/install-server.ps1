@@ -153,7 +153,17 @@ if (-not $NoFirewall -and $PSCmdlet.ShouldProcess("Windows Firewall", "allow inb
 
 # 6. start + readiness
 if (-not $NoStart -and $PSCmdlet.ShouldProcess("ilios-server", "start service and wait until ilios-server healthcheck reports ready")) {
-    Start-Service ilios-server
+    # The service manager only says "cannot start": the reason is in the service log.
+    $logTail = {
+        $f = Join-Path $logDir "ilios-server.log"
+        if (Test-Path $f) { "Last lines of ${f}:`n" + ((Get-Content $f -Tail 15) -join "`n") } else { "$f does not exist yet." }
+    }
+    try { Start-Service ilios-server -ErrorAction Stop }
+    catch {
+        throw ("the ilios-server service did not start ($($_.Exception.Message)).`n$(& $logTail)`n" +
+            "A frequent cause is a database that is not reachable at the [database] url in $cfg. " +
+            "Fix the cause, then run: Start-Service ilios-server")
+    }
     $port = if ((Select-String -Path $cfg -Pattern '^bind = "[^"]*:(\d+)"' | Select-Object -First 1) -match ':(\d+)"') { $Matches[1] } else { $HttpPort }
     $ok = $false; $why = ""
     for ($i = 0; $i -lt 60 -and -not $ok; $i++) {
@@ -163,7 +173,7 @@ if (-not $NoStart -and $PSCmdlet.ShouldProcess("ilios-server", "start service an
         $ok = ($LASTEXITCODE -eq 0)
         if (-not $ok) { Start-Sleep 1 }
     }
-    if (-not $ok) { throw "ilios-server did not become ready within 60 s ($why; service status: $((Get-Service ilios-server).Status)); see $logDir\ilios-server.log" }
+    if (-not $ok) { throw "ilios-server did not become ready within 60 s ($why; service status: $((Get-Service ilios-server).Status)).`n$(& $logTail)" }
     Write-Host "==> ilios-server is running and ready on https://localhost:$port/"
     Write-Host "    Next: GET /api/v1/pki/ca (compare the fingerprint), open the UI, create the first administrator."
     Write-Host "    BACK UP $dataDir (master key, CA, update key): ops\backup.ps1"

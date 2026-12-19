@@ -1,8 +1,10 @@
 name: Release
 
-# Builds the release artifacts for both operating systems on a version tag and
-# attaches them, with checksums, to a DRAFT GitHub release (a maintainer reviews
-# and publishes it).
+# Builds the release artifacts for both operating systems on a version tag,
+# attests their build provenance (Sigstore, no key to keep) and attaches them,
+# with checksums, to a DRAFT GitHub release (a maintainer reviews and publishes it).
+# Anyone can check a downloaded file with:
+#   gh attestation verify <file> --repo <owner>/<repository>
 on:
   push:
     tags: ["v*"]
@@ -117,6 +119,9 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: write
+      id-token: write
+      attestations: write
+      artifact-metadata: write
     steps:
       - uses: actions/download-artifact@v4
         with:
@@ -127,10 +132,14 @@ jobs:
           cd artifacts
           find . -type f ! -name '*.sha256' -printf '%P\n' | LC_ALL=C sort | xargs -d '\n' sha256sum > SHA256SUMS
           cat SHA256SUMS
+      - name: build provenance attestation for every file listed in SHA256SUMS
+        uses: actions/attest@v4
+        with:
+          subject-checksums: artifacts/SHA256SUMS
       - name: create draft release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --draft --verify-tag \
-            --title "ILIOS ${GITHUB_REF_NAME#v}" --notes "Artifacts built by the release workflow. Verify with SHA256SUMS." \
+            --title "ILIOS ${GITHUB_REF_NAME#v}" --notes "Artifacts built by the release workflow. Verify with SHA256SUMS and with gh attestation verify <file> --repo $GITHUB_REPOSITORY." \
             $(find artifacts -type f ! -name '*.sha256')

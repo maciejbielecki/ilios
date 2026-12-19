@@ -392,7 +392,9 @@ mod tests {
         let sid = imp::current_user_sid().unwrap();
         let sddl = imp::dacl_sddl(&p).unwrap();
         assert!(sddl.starts_with("D:P"), "{sddl}");
-        assert!(sddl.contains(&sid), "{sddl}");
+        // The built-in Administrator account (hosted CI runners) is written as the alias LA.
+        let names_me = sddl.contains(&sid) || (sid.ends_with("-500") && sddl.contains(";;;LA)"));
+        assert!(names_me, "{sddl}");
         // icacls output (names are localized; flags are not):
         // exactly three full-control entries, none inherited.
         let out = std::process::Command::new("icacls").arg(&p).output().unwrap();
