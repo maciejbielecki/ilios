@@ -95,6 +95,9 @@ pub struct Shared {
     manifests: BTreeMap<String, ModuleManifest>,
     runtime_config: RwLock<AgentRuntimeConfig>,
     pub link: Mutex<LinkState>,
+    /// Signalled when the link connects or disconnects, so `status.json` is
+    /// rewritten at once instead of at the next status tick.
+    pub link_changed: Notify,
     pub started_at: DateTime<Utc>,
     started: Instant,
     pub host: HostInfo,
@@ -104,6 +107,20 @@ pub struct Shared {
     pub restart: CancellationToken,
     pub update_target: PathBuf,
     apply_lock: tokio::sync::Mutex<()>,
+}
+
+/// Write `status.json` and tell the service manager the same one-line state.
+async fn write_status(shared: &Shared, state_dir: &std::path::Path) {
+    let snap = shared.snapshot().await;
+    crate::service::notify_status(&format!(
+        "{}; buffered {} events; sent {}",
+        if snap.connected { "connected" } else { "not connected" },
+        snap.buffer.events,
+        snap.sent_events
+    ));
+    if let Err(e) = snap.write(state_dir) {
+        tracing::debug!(error = %e, "cannot write status snapshot");
+    }
 }
 
 fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
@@ -124,7 +141,15 @@ impl Shared {
     }
 
     pub fn update_link(&self, f: impl FnOnce(&mut LinkState)) {
-        f(&mut lock(&self.link));
+        let changed = {
+            let mut l = lock(&self.link);
+            let before = l.connected;
+            f(&mut l);
+            l.connected != before
+        };
+        if changed {
+            self.link_changed.notify_one();
+        }
     }
 
     /// Queue an agent self-event (never blocks; dropped only if the
@@ -423,6 +448,7 @@ pub async fn run(opts: AgentOptions, cancel: CancellationToken) -> Result<i32> {
         manifests,
         runtime_config: RwLock::new(cached.clone()),
         link: Mutex::new(LinkState { server_url, ..Default::default() }),
+        link_changed: Notify::new(),
         started_at: Utc::now(),
         started: Instant::now(),
         host,
@@ -466,18 +492,9 @@ pub async fn run(opts: AgentOptions, cancel: CancellationToken) -> Result<i32> {
                 tracing::info!("restart requested after update");
                 break crate::service::EXIT_RESTART;
             }
-            _ = status_tick.tick() => {
-                let snap = shared.snapshot().await;
-                crate::service::notify_status(&format!(
-                    "{}; buffered {} events; sent {}",
-                    if snap.connected { "connected" } else { "not connected" },
-                    snap.buffer.events,
-                    snap.sent_events
-                ));
-                if let Err(e) = snap.write(&state_dir) {
-                    tracing::debug!(error = %e, "cannot write status snapshot");
-                }
-            }
+            _ = status_tick.tick() => write_status(&shared, &state_dir).await,
+            // A connect or disconnect is what `ilios-agent status` is asked about: do not make it wait for the tick.
+            _ = shared.link_changed.notified() => write_status(&shared, &state_dir).await,
             _ = wd_tick.tick(), if watchdog.is_some() => crate::service::notify_watchdog(),
         }
     };

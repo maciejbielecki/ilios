@@ -53,7 +53,7 @@ inventory, incidents with timeline, comments, decisions and merge, a
 remediation catalog with mandatory human approval, AI analysis with
 verification by a second model, 8 notification channel kinds, reports,
 signed WebAssembly detection plugins, RBAC with four roles, TOTP MFA, API
-tokens and a hash-chained audit log.
+tokens and a keyed, hash-chained audit log.
 
 Agent support matrix (status as recorded in
 [docs/VERIFIED_FEATURES.md](docs/VERIFIED_FEATURES.md); "verified" means run

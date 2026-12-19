@@ -22,7 +22,8 @@ else
 fi
 systemctl reset-failed ilios-agent ilios-agent-helper 2>/dev/null || true
 rm -f /usr/bin/ilios-agent
-echo "==> removed services and /usr/bin/ilios-agent"
+rm -rf /usr/share/doc/ilios-agent
+echo "==> removed services, /usr/bin/ilios-agent and /usr/share/doc/ilios-agent"
 if [ "$PURGE" = 1 ]; then
   rm -f /etc/ilios/agent.toml
   rmdir /etc/ilios 2>/dev/null || true

@@ -9,10 +9,9 @@ license = "AGPL-3.0-or-later"
 rust-version = "1.88"
 authors = ["ILIOS contributors"]
 repository = "https://github.com/maciejbielecki/ilios"
-homepage = "https://github.com/maciejbielecki/ilios"
 
 # ---------------------------------------------------------------------------
-# Shared dependency versions. Only the MASTER edits this table.
+# Shared dependency versions.
 # Crates may add crate-local dependencies in their own Cargo.toml.
 #
 # TLS policy for the whole workspace: rustls + ring ONLY.

@@ -774,11 +774,12 @@ pub fn manual_instructions(action_type: &str, os: &str, params: &Value, host: &s
 
 /// JSON shape of a `remediation_actions` row.
 pub const ROW_COLUMNS: &str = "r.id, r.incident_id, i.number AS incident_number, r.action_type, r.agent_id, a.name AS agent_name,
-    a.os_family, r.params, r.rationale, r.proposed_by_type, r.proposed_by, r.status, r.policy_decision, r.decided_by,
+    a.os_family, r.params, r.rationale, r.proposed_by_type, r.proposed_by, pu.username AS proposed_by_name, r.status, r.policy_decision, r.decided_by,
     u.username AS decided_by_name, r.decided_at, r.decision_note, r.result, r.created_at, r.updated_at";
 
 pub const ROW_FROM: &str = "remediation_actions r LEFT JOIN incidents i ON i.id = r.incident_id
-    LEFT JOIN agents a ON a.id = r.agent_id LEFT JOIN users u ON u.id = r.decided_by";
+    LEFT JOIN agents a ON a.id = r.agent_id LEFT JOIN users u ON u.id = r.decided_by
+    LEFT JOIN users pu ON r.proposed_by_type = 'user' AND pu.id::text = r.proposed_by";
 
 pub fn row_json(r: &sqlx::postgres::PgRow, expiry_hours: i64) -> Result<Value, sqlx::Error> {
     let action_type: String = r.try_get("action_type")?;
@@ -801,6 +802,8 @@ pub fn row_json(r: &sqlx::postgres::PgRow, expiry_hours: i64) -> Result<Value, s
         "rationale": r.try_get::<String, _>("rationale")?,
         "proposed_by_type": r.try_get::<String, _>("proposed_by_type")?,
         "proposed_by": r.try_get::<Option<String>, _>("proposed_by")?,
+        // username for proposed_by_type "user" (null for ai / rule proposals and deleted users)
+        "proposed_by_name": r.try_get::<Option<String>, _>("proposed_by_name")?,
         "status": status,
         "policy_decision": r.try_get::<Value, _>("policy_decision")?,
         "decided_by": r.try_get::<Option<Uuid>, _>("decided_by")?,

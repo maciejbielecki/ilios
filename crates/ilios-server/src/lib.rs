@@ -144,10 +144,14 @@ impl App {
             MasterKey::load_or_create(&config.server.data_dir, std::env::var(MASTER_KEY_ENV).ok()).context("loading the master key")?;
         tracing::info!(source = ?source, "master key loaded");
         let secrets = SecretBox::new(&master);
+        let audit_key = audit::AuditKey::from_master(&master);
         drop(master);
 
         let db = db::connect(&config.database).await?;
         db::migrate(&db).await?;
+        // before anything can append: load the audit key, convert a legacy chain once
+        audit::install_key(&db, audit_key).await.context("loading the audit key")?;
+        audit::seal_legacy_chain(&db, &config.server.data_dir).await.context("checking the audit chain")?;
         db::ensure_partitions(&db).await.context("creating event partitions")?;
 
         let settings = settings::Settings::new(settings::builtin_definitions(&config));

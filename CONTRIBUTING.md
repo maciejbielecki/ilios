@@ -71,32 +71,39 @@ a clear message when no server is reachable.
    `~/.cargo/registry/src/*/<crate>-<version>/` or on docs.rs instead of
    relying on memory.
 
-## Rules for parallel work packages
+## Submitting changes
 
-Several teams work in this checkout at the same time. To keep it buildable:
+* Work on a branch and open a pull request against `main`. The CI workflow
+  (`.github/workflows/ci.yml`) runs the formatter check, clippy and the tests
+  on Linux and Windows, the UI checks, the container build with its smoke test
+  and the packaging script checks.
+* Run the same checks for the parts you touched before you push:
 
-* **Edit only the paths your work package owns.** Never edit the root
-  `Cargo.toml`, `crates/ilios-core`, `crates/ilios-proto`,
-  `crates/ilios-server/migrations/0001_init.sql`, `docs/architecture/*`,
-  `docs/api/REST.md` or another package's files. If a shared contract needs to
-  change, do not change it — describe the need under "Requests to MASTER" in
-  your status file and work within the current contract.
+  ```
+  cargo fmt --all --check
+  cargo clippy --workspace --all-targets --locked -- -D warnings
+  cargo test --workspace --locked
+  cd web && npm run typecheck && npm run lint && npm test
+  ```
+
+* Shared contracts change together with their documentation:
+  `crates/ilios-core` and `crates/ilios-proto` with
+  `docs/architecture/ARCHITECTURE.md`, the REST API with `docs/api/REST.md`,
+  the agent protocol with `docs/api/AGENT_PROTOCOL.md`.
+* Database migrations are append-only. Never edit a migration that has been
+  released; add a new numbered file in `crates/ilios-server/migrations/`.
 * Dependencies: use `name.workspace = true` when the root manifest has the
-  crate; otherwise declare it with an explicit version in your own
-  `Cargo.toml`. Keep your `Cargo.toml` valid at every moment — a broken
-  manifest breaks the workspace for everyone.
-* Always build with `-p <your crate>`; never `--workspace`, never
-  `cargo clean`, never a different target directory. Cargo may print
-  "Blocking waiting for file lock" while another team builds — just wait
-  (use generous timeouts or run long builds in the background).
-* Do not use git (no commit, stash, checkout, reset). Do not stop processes you
-  did not start; stop the ones you did.
-* The Windows session is **not elevated** (no service installation, no ETW
-  sessions, no Security event log). The WSL Ubuntu distro runs as **root with
-  systemd**; installing test dependencies there with `apt-get` is fine —
-  record what you installed.
-* Each work package maintains `docs/status/<package>.md`:
-  a feature table (`Feature | Status | How it was verified | Notes`, status ∈
-  `verified`, `implemented, not verified`, `partial`, `not implemented`),
-  commands to reproduce the verification, known limitations, and
-  "Requests to MASTER". Be exact: "verified" means you ran it and saw it work.
+  crate. A new dependency needs a licence compatible with AGPL-3.0-or-later;
+  record it in `docs/legal/LICENSE_REVIEW.md` and regenerate
+  `THIRD-PARTY-NOTICES.md` (see `docs/development/DEVELOPMENT.md`).
+* Say what you verified and where. `docs/VERIFIED_FEATURES.md` and the files
+  under `docs/status/` use four states: `verified` (you ran it and saw it
+  work, on the operating system you name), `implemented, not verified`,
+  `partial`, `not implemented`. A feature that needs Administrator or root to
+  exercise is not verified until someone has run it that way.
+* Security problems are not reported in public issues or pull requests; see
+  "Reporting a vulnerability" in `docs/security/SECURITY.md`.
+
+The files under `docs/status/` are the working notes of the teams that built
+version 0.1.0. They record exactly what was run and observed at the time and
+are kept for that reason; they are not user documentation.

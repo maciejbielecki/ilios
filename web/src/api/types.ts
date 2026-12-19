@@ -744,6 +744,8 @@ export interface RemediationAction {
   rationale: string;
   proposed_by_type: 'user' | 'ai' | 'rule' | string;
   proposed_by: string | null;
+  /** Username of the proposer when `proposed_by_type` is `user`; null for AI and rules, or when the user was deleted. */
+  proposed_by_name?: string | null;
   status: RemediationStatus;
   policy_decision: RemediationPolicyDecision;
   decided_by: Uuid | null;

@@ -116,7 +116,7 @@ and `docs/legal/npm-dependencies.tsv` (component, version, SPDX licence; no
 full licence texts). Regenerate it after changing dependencies.
 
 **Project address.** The repository URL is written in these places; a fork that
-publishes its own builds changes all of them: `repository` and `homepage` in
+publishes its own builds changes all of them: `repository` in
 the root `Cargo.toml` (inherited by every crate), `HOMEPAGE` in
 `packaging/deb/build-deb.sh`, `URL:` in both `packaging/rpm/*.spec` files,
 `ARPURLINFOABOUT` and `ARPHELPLINK` in both `packaging/windows/wix/*.wxs` files,

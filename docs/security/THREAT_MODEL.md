@@ -21,7 +21,7 @@ prevent it. Several residual risks below follow from that.
 | Agent identities | `agent.key` / `agent.crt` in the agent state directory; `agent_certificates` | Authenticate telemetry to the server. |
 | Telemetry and events | agent `buffer.db`; server `events`, `metric_samples`, `software_inventory` | Sensitive host data (command lines, users, IPs, paths); also the evidence base for detection. |
 | Stored credentials and secrets | TOTP secrets, LLM API keys, notification channel configs (sealed); password, session, token, recovery-code hashes | Account takeover, abuse of third-party accounts. |
-| Audit log | `audit_log` (hash chain) | Accountability for every administrative action. |
+| Audit log | `audit_log` (HMAC chain keyed from the master key; `<data_dir>/audit-chain.keyed`) | Accountability for every administrative action. |
 | Incident data | incidents, detections, timeline, AI analyses, reports | Reveals what was detected and how it is handled. |
 | Admin sessions and API tokens | browser cookie, automation secrets | Full control of the platform. |
 | Detection configuration | rules, suppressions, threat intel, module configs, privacy policy | Silencing detection or collection is an attacker goal. |
@@ -117,7 +117,7 @@ D denial of service, E elevation of privilege.
 | | Threat | Implemented mitigation | Residual risk |
 |---|---|---|---|
 | T | SQL injection | Bound parameters everywhere; `sqlf!` only for structure | — |
-| T | Tampering with rows | Audit hash chain detects edits and deletions in the middle | Unkeyed hash: a DB writer can recompute the chain. Tail truncation undetected. Role, status and settings columns are not integrity-protected. |
+| T | Tampering with rows | Keyed audit chain (HMAC-SHA256 with a key derived from the master key, never stored in the database) detects edits, deletions in the middle and a chain recomputed without the key (`audit.rs`) | Tail truncation undetected. Whoever holds the master key can recompute the chain. Restoring a pre-upgrade database under a data directory that already holds `audit-chain.keyed` needs that file removed (see SECURITY.md §7). Role, status and settings columns are not integrity-protected. |
 | I | Reading backups | Secrets sealed with the master key and bound to their row (AAD) | Telemetry, incidents, AI results, the audit log and masked channel configs are plaintext. Recovery codes are unsalted SHA-256 of about 50-bit values. |
 | I | Eavesdropping on the DB link | sqlx built with rustls/ring | TLS to PostgreSQL is not verified; the default URL uses `127.0.0.1`. |
 
@@ -228,13 +228,16 @@ Each item states the risk plainly and what an operator can do about it.
 3. **Database compromise without the master key.** Telemetry, incidents, AI
    results, audit log, users and roles are readable; with write access, roles,
    agent status, settings, rules and trusted signers can be changed, and the
-   audit chain can be recomputed. Sealed secrets stay protected.
+   newest audit entries can be deleted unnoticed. Edited audit rows, and a
+   chain recomputed without the master key, are detected by
+   `GET /audit/verify`. Sealed secrets stay protected.
    *Operator:* keep PostgreSQL local or on a private network with its own
    authentication; encrypt and access-control backups; export the audit log
    to external storage.
 
-4. **Audit tail truncation is undetectable**, and the unkeyed hash chain can
-   be rebuilt by anyone with database write access.
+4. **Audit tail truncation is undetectable** (deleting the newest entries
+   leaves a valid chain). The chain is keyed, so rebuilding it needs the
+   master key, not only database write access.
    *Operator:* export `GET /api/v1/audit` regularly to write-once storage and
    compare the last exported hash with the live chain.
 

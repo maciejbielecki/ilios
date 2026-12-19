@@ -196,6 +196,14 @@ matched route (validation failure, permission denial, ...) is recorded by a
 middleware as `http.<method> <route>` with `details.status` and `details.path`.
 Unauthenticated 401/429 answers are not recorded.
 
+Entries form a chain keyed with a secret derived from the server master key:
+`hash` = HMAC-SHA256 over the previous `hash` and the row's canonical JSON.
+`GET /audit/verify` accepts keyed rows only. A chain from a build before the
+keyed format is re-sealed once at the first start and recorded as one
+`audit.chain_rekeyed` entry (actor `system`; `details: {resealed_rows,
+legacy_chain_verified, legacy_first_broken_id, key_context}`; outcome
+`failure` when the old chain did not verify).
+
 ---
 
 ## Permissions
@@ -545,7 +553,7 @@ the layering, not tested).
 
 | Method | Path | Perm | Request | Response / errors |
 |---|---|---|---|---|
-| GET | `/remediations?status=&incident_id=&agent_id=&action_type=` | `remediation:read` | statuses: `proposed, approved, rejected, executing, succeeded, failed, expired, blocked_by_policy` | paginated rows `{id, incident_id, incident_ref, action_type, label, executor, risk, agent_id, agent_name, os_family, params, rationale, status, policy_decision, proposed_by, proposed_by_type, decided_by, decided_by_name, decision_note, decided_at, result, expires_at, created_at, updated_at}` |
+| GET | `/remediations?status=&incident_id=&agent_id=&action_type=` | `remediation:read` | statuses: `proposed, approved, rejected, executing, succeeded, failed, expired, blocked_by_policy` | paginated rows `{id, incident_id, incident_ref, action_type, label, executor, risk, agent_id, agent_name, os_family, params, rationale, status, policy_decision, proposed_by, proposed_by_type, proposed_by_name, decided_by, decided_by_name, decision_note, decided_at, result, expires_at, created_at, updated_at}` |
 | GET | `/remediations/{id}` | `remediation:read` | | row |
 | POST | `/remediations/{id}/approve` | `remediation:approve` | optional `{note?}` (empty body allowed) | row; server actions run, manual actions become `approved` with `result.instructions`. 409 `invalid_state`, `expired`, `unknown_action`, `blocked_by_policy`, `self_approval_forbidden` (see below) |
 | POST | `/remediations/{id}/reject` | `remediation:approve` | optional `{note?}` | row; 409 `invalid_state`, `expired` |
@@ -555,6 +563,12 @@ the layering, not tested).
 | GET | `/remediation/policies/{action_type}` | `remediation:read` | | policy |
 | PUT | `/remediation/policies/{action_type}` | `settings:write` | `{enabled?, allow_ai_proposal?, require_approval?, max_auto_severity?}` | policy. 422 if `require_approval:false` or a non-null `max_auto_severity` (automatic remediation is not supported) |
 | GET | `/remediation/settings` | `remediation:read` | | `{require_distinct_approver, proposal_expiry_hours}` — the remediation settings the UI needs, readable without `settings:read` |
+
+Every remediation row (`/remediations`, `/remediations/{id}`, the
+approve/reject/result answers and `/incidents/{id}/remediations`) carries
+`proposed_by` (user id for `proposed_by_type: "user"`; for other proposers the
+identifier they recorded, e.g. the AI model, or null) and `proposed_by_name`: the proposing user's username, or
+`null` for AI and rule proposals and for users that no longer exist.
 
 **Four-eyes approval.** While the setting
 `remediation.require_distinct_approver` is true (the default; boolean, changed
@@ -692,7 +706,7 @@ fields there also needs `ai:egress` (403 `forbidden`, `details.fields`). See
 | Method | Path | Perm | Request | Response / errors |
 |---|---|---|---|---|
 | GET | `/audit?actor=&actor_type=&action=&target_type=&target_id=&outcome=&range=&from=&to=` | `audit:read` | `actor` matches the name (case-insensitive) or id; `action` exact or prefix (`auth` → `auth.*`); `outcome` `success\|failure\|denied` | paginated `{id, ts, actor_type, actor_id, actor_name, action, target_type, target_id, outcome, ip, details, prev_hash, hash}` (hex hashes), newest first |
-| GET | `/audit/verify` | `audit:read` | | `{ok, entries, first_broken_id?}` — recomputes the hash chain |
+| GET | `/audit/verify` | `audit:read` | | `{ok, entries, first_broken_id?}` — recomputes the keyed hash chain; an edited, deleted-in-the-middle or unkeyed row (also a whole chain recomputed with plain SHA-256) is reported as `first_broken_id` |
 | GET | `/settings` | `settings:read` | | `{key: {value, default, description, schema}}` |
 | GET | `/settings/{key}` | `settings:read` | | one entry |
 | PUT | `/settings/{key}` | `settings:write` | `{value}` | updated entry; 404 unknown key; 422 invalid value |

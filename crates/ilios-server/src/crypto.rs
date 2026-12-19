@@ -102,6 +102,20 @@ impl MasterKey {
         Zeroizing::new(STANDARD.encode(*self.0))
     }
 
+    /// Like [`MasterKey::load_or_create`] but never generates a key: for the
+    /// admin CLI, which must use the running server's key (a new one would
+    /// break the audit chain and every sealed secret).
+    pub fn load_existing(data_dir: &Path, env_value: Option<String>) -> Result<(Self, MasterKeySource), CryptoError> {
+        let has_env = env_value.as_deref().is_some_and(|v| !v.trim().is_empty());
+        if !has_env && !data_dir.join("master.key").exists() {
+            return Err(CryptoError::MasterKey(format!(
+                "{} not found and {MASTER_KEY_ENV} is not set (is server.data_dir the server's?)",
+                data_dir.join("master.key").display()
+            )));
+        }
+        Self::load_or_create(data_dir, env_value)
+    }
+
     /// Resolve the key: `ILIOS_MASTER_KEY` if set, else `<data_dir>/master.key`,
     /// creating the file (owner-only) when it does not exist.
     pub fn load_or_create(data_dir: &Path, env_value: Option<String>) -> Result<(Self, MasterKeySource), CryptoError> {

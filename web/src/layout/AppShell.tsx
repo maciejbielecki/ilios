@@ -3,6 +3,7 @@ import { NavLink, Outlet, useLocation, useNavigate } from 'react-router';
 import { ChevronsLeft, ChevronsRight, LogOut, Menu, Monitor, Moon, Sun, UserRound } from 'lucide-react';
 import { useAuth } from '../auth/AuthContext';
 import { Logo } from '../components/Logo';
+import { SourceLink } from '../components/SourceLink';
 import { Skeleton, cx } from '../components/ui';
 import { useRealtime } from '../realtime/RealtimeProvider';
 import type { WsStatus } from '../realtime/ws';
@@ -88,6 +89,7 @@ export function AppShell() {
             );
           })}
         </nav>
+        <SourceLink variant="sidebar" />
         <button type="button" className="sidebar-collapse" onClick={() => setCollapsed((c) => !c)} aria-label={collapsed ? 'Expand navigation' : 'Collapse navigation'}>
           {collapsed ? <ChevronsRight size={16} /> : <ChevronsLeft size={16} />}
           <span className="nav-label">Collapse</span>

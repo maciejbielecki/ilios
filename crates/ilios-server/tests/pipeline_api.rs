@@ -374,6 +374,7 @@ async fn remediation_policy_approval_execution_and_manual_tasks() {
     let (s, p) = analyst.post(&path, json!({ "action_type": "disable_agent", "rationale": "contain the host" })).await;
     assert_eq!((s, p["status"].clone()), (StatusCode::CREATED, json!("proposed")), "{p}");
     assert!(p["expires_at"].is_string());
+    assert_eq!((p["proposed_by_type"].clone(), p["proposed_by_name"].clone()), (json!("user"), json!("ana")), "{p}");
     let rid = p["id"].as_str().unwrap().to_string();
     // approval only with remediation:approve
     assert_eq!(analyst.post(&format!("/remediations/{rid}/approve"), json!({})).await.0, StatusCode::FORBIDDEN);
@@ -444,6 +445,8 @@ async fn remediation_policy_approval_execution_and_manual_tasks() {
         (r["status"] == "blocked_by_policy").then_some(())
     })
     .await;
+    let (_, r) = admin.get(&format!("/remediations/{ai_id}")).await;
+    assert_eq!((r["proposed_by"].clone(), r["proposed_by_name"].clone()), (json!("model-x"), Value::Null), "no user name for AI: {r}");
 
     // expiry
     let old = Uuid::now_v7();
@@ -467,6 +470,20 @@ async fn remediation_policy_approval_execution_and_manual_tasks() {
 
     let (_, list) = viewer.get(&format!("/incidents/{iid}/remediations")).await;
     assert!(list["total"].as_i64().unwrap() >= 6, "{list}");
+    let items = list["items"].as_array().unwrap();
+    assert!(items.iter().all(|i| i.as_object().unwrap().contains_key("proposed_by_name")), "{list}");
+    assert!(items.iter().any(|i| i["proposed_by_name"] == "ana"), "{list}");
+    // the Settings -> Remediation lists carry the name as well; a deleted user gives null
+    let gone = srv.user(&admin, "gina", "analyst").await;
+    let (_, p) = gone.post(&path, json!({ "action_type": "kill_process", "params": { "pid": 7 } })).await;
+    let gid = p["id"].as_str().unwrap().to_string();
+    let (_, pending) = viewer.get("/remediations?status=proposed").await;
+    let row = pending["items"].as_array().unwrap().iter().find(|i| i["id"] == json!(gid)).cloned().unwrap();
+    assert_eq!(row["proposed_by_name"], "gina", "{row}");
+    let gina_id = row["proposed_by"].as_str().unwrap().to_string();
+    assert_eq!(admin.delete(&format!("/users/{gina_id}")).await.0, StatusCode::NO_CONTENT);
+    let (_, r) = viewer.get(&format!("/remediations/{gid}")).await;
+    assert_eq!((r["proposed_by"].clone(), r["proposed_by_name"].clone()), (json!(gina_id), Value::Null), "{r}");
     let (_, tl) = viewer
         .get(&format!("/incidents/{iid}/timeline?kind=remediation_proposed,remediation_approved,remediation_rejected,remediation_result"))
         .await;

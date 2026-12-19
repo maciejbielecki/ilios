@@ -33,7 +33,9 @@ was observed, is in [MASTER verification](#master-verification) at the end of th
 * The web UI shows real data on every page; health probes, RBAC-guarded API and audit log work.
 * The authorization controls added on 2026-12-18 hold on a live server: four-eyes approval of remediation,
   administrator-only agent updates and AI egress, and the address check for "local" LLM providers.
-* 656 (Windows) and 671 (Linux) automated tests pass; `cargo fmt --check` and `cargo clippy -D warnings` are
+* The audit log is sealed with a key derived from the master key (2026-12-19): on both test servers the existing
+  log was re-sealed at the first start with the new build and verifies.
+* 661 (Windows) and 676 (Linux) automated tests pass; `cargo fmt --check` and `cargo clippy -D warnings` are
   clean on both.
 
 Not verified anywhere:
@@ -506,7 +508,7 @@ Source: [devops](status/devops.md). Linux runs: WSL2 Ubuntu 26.04 with systemd; 
 | Portable zip | Windows | verified (build) | contents listed |
 | `backup.sh` / `restore.sh` | Linux | verified (WSL) | restore into empty DB: same CA fingerprint, login, enrollment, identical update signature; non-empty DB refused; wrong master key → server refuses to start |
 | `backup.ps1` / `restore.ps1` | Windows | verified (2026-12-18, unelevated, server as a plain process, pg tools via WSL) | same checks as Linux; not tested with the Windows service |
-| `upgrade-server.sh` / `.ps1` | both | built, not verified | syntax / `-WhatIf` only; only one version exists |
+| `upgrade-server.sh` / `.ps1` | both | built, not verified | syntax / `-WhatIf` only; only one version exists. A package-over-package upgrade with the audit re-seal was run on 2026-12-19 (see MASTER verification) |
 | `publish-agent-update.sh` / `.ps1` | both | verified | server SHA-256 equals local on both OSes |
 | CI `.github/workflows/ci.yml`, `release.yml` | — | built, not verified on GitHub | never executed on GitHub. devops.md (2026-12-17): `cargo fmt --check` and `clippy -D warnings` failed locally; MASTER reports both now pass on Windows after `rustfmt.toml` was added (not re-run for this draft) |
 
@@ -674,10 +676,13 @@ change) were deployed to both before the last pass. The repeatable parts are scr
 | AI egress is administrator-only; "local" is checked by address | Windows server | verified | `security-check.ps1`: an operator gets 403 changing `local_only` (value unchanged afterwards) and can still save the other policy fields; a provider on a public address cannot be marked local (422 with the reason); a loopback provider can; `trusted_endpoint` needs an administrator; an operator cannot repoint a trusted provider. The send-time block is covered by tests, not provoked live |
 | `ilios-server healthcheck` | Windows | verified | prints `ready`, exit 0, against the running test server with its own certificate; the failure cases are covered by the integration test and by DEVOPS runs |
 | Windows version resource | Windows (GNU target) | verified | file properties of both debug binaries show product, description, version 0.1.0 and licence; MSVC link not run |
-| UI for the new controls | Windows server | verified | as administrator: Approve disabled on one's own proposal with the explanation and a Withdraw button; approval-rule switch in Settings → Remediation; agent-update page with the publish note; provider list with locality. As operator: no publish/remove on agent updates and the administrators-only note; approval rule shown read-only; in the AI Center the local-only switch and all twelve data-policy switches are disabled with the explanation, the other controls stay enabled. Overview shows "1 system monitored" and "none" for an OS without agents; the Modules OS filter stays on one row. Not looked at in a browser: the trusted-endpoint dialog (component tests only) |
-| Automated tests | Windows | verified | `cargo test --workspace` on the final tree: 656 passed, 0 failed, 3 ignored (doc tests) |
-| Automated tests | Linux | verified | `cargo test --workspace` on the final tree: 671 passed, 0 failed, 3 ignored |
-| Web tests and build | Windows | verified (team run) | typecheck, lint, 131 tests, production build; MASTER ran the suite at 117 tests before the last UI round |
+| UI for the new controls | Windows server | verified | as administrator: Approve disabled on one's own proposal with the explanation and a Withdraw button; approval-rule switch in Settings → Remediation; agent-update page with the publish note; provider list with locality. As operator: no publish/remove on agent updates and the administrators-only note; approval rule shown read-only; in the AI Center the local-only switch and all twelve data-policy switches are disabled with the explanation, the other controls stay enabled. Overview shows "1 system monitored" and "none" for an OS without agents; the Modules OS filter stays on one row. On 2026-12-19, as administrator: the provider dialog shows the Local provider and Trusted endpoint switches with their explanations, and saving a public address as local shows the server's refusal under the switch; both remediation tables show the proposer's user name; the "Source code" link is in the sidebar and on the sign-in page. Not looked at in a browser: the provider dialog as an operator (the trusted switch should be absent) |
+| Automated tests | Windows | verified | `cargo test --workspace` on the tree of 2026-12-19: 661 passed, 0 failed, 3 ignored (doc tests) |
+| Automated tests | Linux | verified | `cargo test --workspace` on the tree of 2026-12-19: 676 passed, 0 failed, 3 ignored. The server team saw one timing failure in `ainotify_notify` (throttling test) on a first Linux run under memory pressure; it passed on the rerun and in this run |
+| Web tests and build | Windows | verified | typecheck, lint, 134 tests and the production build, run by MASTER on 2026-12-19 |
+| Keyed audit chain | Windows server, Linux server | verified | first start of the new build on the existing test databases: the log re-sealed 240 rows (Windows) and 85 rows (Linux), wrote one `audit.chain_rekeyed` entry (`legacy_chain_verified: true`) and the marker file; `/audit/verify` reports ok afterwards. Detection of an edited row and of a chain recomputed with plain SHA-256 is covered by the integration tests, not repeated by hand |
+| Authorization controls on Linux | Linux server | verified | `scripts/e2e/security-check.ps1` against the Linux server on 2026-12-19: every check passed; `ilios-server healthcheck` there prints `ready` |
+| `ilios-agent status` after a start | Windows | verified | the agent connected 3.6 s after its start (debug build); status said "not connected" before that and "connected" at the next look, 5.3 s. The test `status_follows_the_link_without_waiting_for_the_tick` covers the case with the periodic write disabled |
 | Formatting and lints | Windows, Linux | verified | `cargo fmt --all --check` clean; `cargo clippy --workspace --all-targets -- -D warnings` clean on both |
 | Rules only match actions that collectors emit | both | verified | `scripts/dev/check-rule-vocabulary.ps1`; one alias (`kernel_module_load`) and one tag (`signed_module`) have no emitter |
 | Dependency licences | both | verified | 389 Rust crate versions and 83 bundled npm packages, all permissive; see `docs/legal/LICENSE_REVIEW.md` and `THIRD-PARTY-NOTICES.md` |
@@ -685,7 +690,9 @@ change) were deployed to both before the last pass. The repeatable parts are scr
 | Docker Compose deployment | Docker Desktop on Windows | verified by DEVOPS on the final code (2026-12-18) | image built from the final tree (171 MiB, non-root, no curl), container `healthy` through `ilios-server healthcheck`; with the database container stopped: 503 from outside and healthcheck exit 1, then healthy again; first admin through `/api/v1/setup`; a native Windows release agent enrolled against the Compose server and showed online with events; licence texts inside the image; `down -v` afterwards. Not repeated by MASTER |
 | `.rpm` packages | AlmaLinux 9 container | partial | installed, verified and removed on 2026-12-17 with the previous build, without systemd; not repeated with the final build |
 | Backup and restore | Linux, Windows | verified by DEVOPS (2026-12-17 / 12-18) | restore into an empty database keeps the CA fingerprint and signing key; restore into a non-empty database is refused |
-| Release artefacts | Windows, Linux | verified | rebuilt on 2026-12-19 with the project address in the package metadata (read back from the deb, rpm and MSI files); MASTER checked the zip (checksum matches, `LICENSE`, `THIRD-PARTY-NOTICES.md` and the 967 kB `THIRD-PARTY-LICENSES.txt` inside) and the version resource and `--version` of both release exes; deb, rpm, tar.gz contents checked by DEVOPS |
+| Release artefacts | Windows, Linux | verified | rebuilt on 2026-12-19 from the tree with the keyed audit chain (zip 21,966,061 bytes; tar.gz 20,589,346; debs 8,970,500 / 5,626,520; rpms 8,914,304 / 5,637,640; MSIs 10,956,800 / 6,287,360). MASTER checked every checksum file against the artefacts, and in the zip: both exes, `LICENSE`, `THIRD-PARTY-NOTICES.md`, the 967 kB `THIRD-PARTY-LICENSES.txt` and the source link in the bundled UI. Package metadata, `wix msi validate` and package contents checked by DEVOPS |
+| Installs repeated on the rebuilt packages | Linux (WSL), AlmaLinux 9 container, Docker Desktop | verified by DEVOPS (2026-12-19), not repeated by MASTER | native script install, deb cycle, rpm under systemd and the Compose smoke test: `healthcheck` ready and not ready, `/audit/verify` ok with the marker file present, agent enrolled from a bundle file and `connected`, removal clean. Script installs put the three licence files in `/usr/share/doc/ilios-server` and `/usr/share/doc/ilios-agent` and the uninstall removes them. Image 161.2 MiB with the `org.opencontainers.image.source` and `.url` labels |
+| Upgrade over a running install (audit re-seal) | Linux (WSL), deb | verified by DEVOPS (2026-12-19) | debs built before the keyed chain were running; `dpkg -i` of the new debs restarted the server, which re-sealed 5 rows once and wrote the marker; `/audit/verify` ok, the agent stayed connected, a further restart did not re-seal again. Both package sets are version 0.1.0, so this is not an upgrade between two released versions |
 | Windows install scripts and MSIs | Windows | built, not verified | `-WhatIf` plans and `wix msi validate` pass; the MSI file tables hold the versioned exes and the licence texts; real installs and upgrades need Administrator |
 | Windows services, MSI, elevated collectors | Windows | not verified | needs Administrator |
 
@@ -696,11 +703,9 @@ Limits of this verification that are easy to miss:
   paths were never exercised end to end, and processes shorter than the polling interval can be missed. The
   same 2 s polling applies to `windows.process` and `windows.network` regardless of elevation.
 * All servers ran as plain processes or systemd units in WSL, never as a Windows service.
-* The authorization controls of 2026-12-18 were exercised live on the Windows server only; on Linux they are
-  covered by the automated tests (same 123 server tests on both systems).
-* `ilios-agent status` reads a snapshot the running agent writes every 5 s, so in the first seconds after a start
-  it can still say "not connected, sent 0" while the server already shows the agent online (observed: wrong at
-  2 s, right at 7 s). With the database down `/health/ready` can take longer than 3 s to answer 503, so a
-  healthcheck with a shorter timeout reports "no answer" instead of the 503; both mean not ready.
+* With the database down `/health/ready` can take longer than 3 s to answer 503, so a healthcheck with a shorter
+  timeout reports "no answer" instead of the 503; both mean not ready.
+* The keyed audit chain does not detect removal of the newest entries (that needs an anchor outside the
+  database), and a re-seal of a large audit table was not timed.
 * Load, long-running stability and upgrade between two released versions were not tested (only one version
   exists).

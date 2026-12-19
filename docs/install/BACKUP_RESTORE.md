@@ -5,7 +5,7 @@
 | Item | Where | Why |
 |---|---|---|
 | PostgreSQL database | `[database] url` | all events, incidents, rules, users, audit log, configuration, encrypted secrets |
-| Server data directory | `server.data_dir` (`/var/lib/ilios`, `%ProgramData%\ILIOS\server\data`, Docker volume `server-data`) | `master.key`, `tls/`, `updates/` (signed agent builds), `plugins/` |
+| Server data directory | `server.data_dir` (`/var/lib/ilios`, `%ProgramData%\ILIOS\server\data`, Docker volume `server-data`) | `master.key`, `tls/`, `updates/` (signed agent builds), `plugins/`, `audit-chain.keyed` (marks the audit chain as sealed with the audit key) |
 | Configuration | `server.toml`, Linux `/etc/ilios/server.env` | database URL, hostnames, ports |
 | `ILIOS_MASTER_KEY` | wherever you keep it, if you use the variable instead of `master.key` | same as `master.key` |
 
@@ -153,7 +153,16 @@ server does not run as LocalSystem), `-RestoreConfig`, `-DatabaseOnly`,
 * The start-up log line `agent gRPC listening on … (TLS, agent CA <fingerprint>)`
   must show the same fingerprint as before. If it does, enrolled agents
   reconnect without re-enrollment and deliver what they buffered meanwhile.
-* Run `GET /api/v1/audit/verify`.
+* Run `GET /api/v1/audit/verify`. The audit chain is sealed with a key derived from
+  the master key, so it verifies only with the master key it was written under.
+* A full restore brings back the data directory of the backup, including
+  `audit-chain.keyed` (or its absence, for a backup taken before the keyed
+  chain existed: the first start then re-seals the chain, see
+  [UPGRADE.md](UPGRADE.md)). With `--database-only` / `-DatabaseOnly` the
+  data directory is not touched: if you restore a dump from before the keyed
+  chain into an installation that already has the marker, delete
+  `audit-chain.keyed` before starting the server, otherwise the chain is
+  reported as broken from its first row. Not exercised in a test.
 * Data created after the backup is lost, including agents enrolled after it
   (re-enroll them) and agent certificates renewed after it (those agents
   present a certificate whose serial the restored database does not know;

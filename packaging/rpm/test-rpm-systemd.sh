@@ -11,7 +11,7 @@
 #   4. `ilios-server healthcheck` (as user ilios) prints "ready"; JSON probes from outside the
 #      binary: /health/ready 200 application/json {"status":"ok"}, /health 200, /health/nope 404;
 #      PostgreSQL stopped -> healthcheck exit 1 and /health/ready 503 "unavailable"; started -> ready
-#   5. first administrator, system, enrollment token (API over TLS, CA pinned after an
+#   5. first administrator, GET /api/v1/audit/verify ok, system, enrollment token (API over TLS, CA pinned after an
 #      out-of-band fingerprint check against the journal)
 #   6. dnf install agent done in 2; enroll with --bundle-file as ilios-agent, enable --now the
 #      helper and the agent, wait until the server lists the agent online
@@ -154,6 +154,9 @@ CSRF="$(curl -s --cacert "$W/ca.pem" -c "$W/jar" -H 'Content-Type: application/j
   -d "{\"username\":\"rpmtest-admin\",\"password\":\"$PW\"}" "$B/api/v1/auth/login" | jq -r '(.data // .).csrf_token')"
 [ -n "$CSRF" ] && [ "$CSRF" != null ] || fail "login"
 api() { local m=$1 p=$2; shift 2; curl -s --cacert "$W/ca.pem" -b "$W/jar" -X "$m" -H "X-CSRF-Token: $CSRF" -H 'Content-Type: application/json' "$@" "$B/api/v1$p"; }
+av="$(api GET /audit/verify)"; echo "GET /api/v1/audit/verify -> $av"
+[ "$(echo "$av" | jq -r '(.data // .).ok')" = true ] || fail "audit chain does not verify"
+echo "audit marker: $(stat -c '%A %U:%G %s %n' /var/lib/ilios/audit-chain.keyed 2>&1)"
 SYS="$(api POST /systems -d '{"name":"rpm-systemd","description":"rpm test","environment":"test","criticality":2}' | jq -r '(.data // .).id')"
 BD=/run/ilios-rpmtest; install -d -m 0700 -o ilios-agent -g ilios-agent "$BD"
 api POST /enrollment-tokens -d "{\"system_id\":\"$SYS\",\"name\":\"rpm\",\"max_uses\":1,\"expires_in_hours\":1}" \
@@ -173,6 +176,10 @@ done
 echo "agent rpm-systemd: $online"; case "$online" in *online=true*) ;; *) journalctl -u ilios-agent --no-pager | tail -20; fail "agent not online" ;; esac
 systemctl is-active ilios-agent-helper ilios-agent
 systemd-analyze security ilios-agent --no-pager | tail -1
+st="$(ilios-agent status 2>&1 | grep -E '^connection:')"; echo "ilios-agent status: $st"
+echo "$st" | grep -Eq '^connection:[[:space:]]+connected$' || fail "ilios-agent status does not report connected"
+av="$(api GET /audit/verify)"; echo "GET /api/v1/audit/verify (end) -> $av"
+[ "$(echo "$av" | jq -r '(.data // .).ok')" = true ] || fail "audit chain does not verify at the end"
 rm -rf "$W"
 
 step "7. dnf remove; what is left"

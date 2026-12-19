@@ -128,3 +128,8 @@ export function isoToLocalInput(v: string | null | undefined): string {
   const pad = (n: number) => String(n).padStart(2, '0');
   return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
 }
+
+/** Who proposed a remediation: the user's name when one is known, otherwise the kind of proposer (AI, rule, user). */
+export function proposerLabel(r: { proposed_by_type: string; proposed_by_name?: string | null }): string {
+  return r.proposed_by_type === 'user' && r.proposed_by_name ? r.proposed_by_name : humanize(r.proposed_by_type);
+}

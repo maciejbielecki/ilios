@@ -160,6 +160,40 @@ What an administrator should check after this upgrade:
    administrator's token.
 4. The audit log (`GET /api/v1/audit/verify`) still reports `ok: true`.
 
+### Upgrading from a build with the unkeyed audit chain
+
+Builds before the keyed audit chain hashed `audit_log` with plain SHA-256.
+The **first start of the new build re-seals the chain once**: before it
+serves anything (and also if `ilios-server admin ...` runs first) it
+verifies the old chain, rewrites `prev_hash` / `hash` of every audit row with
+an HMAC keyed from the master key, and writes one audit entry
+`audit.chain_rekeyed` with `details.resealed_rows`,
+`details.legacy_chain_verified` and `details.legacy_first_broken_id`. Then it
+creates `<data_dir>/audit-chain.keyed`; later starts skip the step.
+
+* It is one database transaction: if the server is stopped half-way nothing
+  is changed and the next start does it again.
+* The time grows linearly with the number of audit rows (two reads of the
+  table and one batched update per 2 000 rows, in one transaction). It was
+  not measured on a large table. Every row is rewritten once, so the table
+  temporarily needs about twice its disk space until autovacuum reclaims the
+  old row versions. Other server processes on the same database wait for
+  their audit writes until it finishes.
+* Read that entry once after the upgrade:
+  `GET /api/v1/audit?action=audit.chain_rekeyed`. `legacy_chain_verified:
+  false` means the audit log had already been changed before the upgrade
+  (from row `legacy_first_broken_id` on); the re-sealed chain verifies again,
+  so compare with an earlier export of the log if you have one.
+* Upgrade every server process that uses the same database together: an old
+  binary still appending plain SHA-256 rows breaks the keyed chain.
+* `ilios-server admin ...` now needs the server's master key (`master.key` in
+  `server.data_dir`, or `ILIOS_MASTER_KEY`); it no longer runs with a config
+  that points to another data directory.
+* Rolling back and restoring the pre-upgrade database dump: before starting
+  the new build again on that database, delete `<data_dir>/audit-chain.keyed`;
+  otherwise the restored unkeyed chain is not re-sealed and verifies as broken
+  from its first row.
+
 ## Agents
 
 Three ways, in order of convenience:

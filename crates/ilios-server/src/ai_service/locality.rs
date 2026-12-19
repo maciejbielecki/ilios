@@ -89,12 +89,15 @@ pub async fn check_local(kind: ProviderKind, effective_base_url: &str) -> Result
         return Err(format!("{host} did not resolve to any address"));
     }
     if let Some(bad) = addrs.iter().find(|a| !is_private_ip(**a)) {
-        return Err(format!(
-            "{host} {} {bad}, which is not a loopback, private (RFC 1918), link-local, CGNAT or IPv6 ULA address",
-            if host.parse::<IpAddr>().is_ok() { "is" } else { "resolves to" }
-        ));
+        return Err(not_local_reason(&host, *bad));
     }
     Ok(addrs)
+}
+
+/// Why `host` (an address literal or a name that resolved to `bad`) is not local.
+fn not_local_reason(host: &str, bad: IpAddr) -> String {
+    const KINDS: &str = "a loopback, private (RFC 1918), link-local, CGNAT or IPv6 ULA address";
+    if host.parse::<IpAddr>().is_ok() { format!("{bad} is not {KINDS}") } else { format!("{host} resolves to {bad}, which is not {KINDS}") }
 }
 
 /// Wraps the client of a provider marked local (and not a trusted endpoint):
@@ -198,7 +201,13 @@ mod tests {
         assert!(check_local(ProviderKind::OpenAiCompatible, "http://[fd00::1]:8000/v1").await.is_ok());
         assert!(check_local(ProviderKind::OpenAiCompatible, "http://localhost:8000/v1").await.is_ok());
         let e = check_local(ProviderKind::OpenAiCompatible, "http://203.0.113.5:8000/v1").await.unwrap_err();
-        assert!(e.contains("203.0.113.5"), "{e}");
+        assert_eq!(e, "203.0.113.5 is not a loopback, private (RFC 1918), link-local, CGNAT or IPv6 ULA address");
+        let e = check_local(ProviderKind::OpenAiCompatible, "http://[2001:db8::7]:8000/v1").await.unwrap_err();
+        assert!(e.starts_with("2001:db8::7 is not a loopback"), "{e}");
+        assert_eq!(
+            not_local_reason("llm.example.net", "198.51.100.9".parse().unwrap()),
+            "llm.example.net resolves to 198.51.100.9, which is not a loopback, private (RFC 1918), link-local, CGNAT or IPv6 ULA address"
+        );
         let e = check_local(ProviderKind::OpenAi, "https://api.openai.com/v1").await.unwrap_err();
         assert!(e.contains("hosted"), "{e}");
     }

@@ -91,7 +91,11 @@ rm -rf /usr/share/ilios/web && mv /usr/share/ilios/web.new /usr/share/ilios/web
 install -D -m 0644 "$UNIT" /usr/lib/systemd/system/ilios-server.service
 install -d -m 0755 -o root -g root /etc/ilios
 install -d -m 0700 -o ilios -g ilios /var/lib/ilios
-step "installed /usr/bin/ilios-server, /usr/share/ilios/web, ilios-server.service"
+# Licence texts travel with the binary (the packages put them in the same place).
+for f in LICENSE THIRD-PARTY-NOTICES.md THIRD-PARTY-LICENSES.txt; do
+  if [ -f "$FROM/$f" ]; then install -D -m 0644 -o root -g root "$FROM/$f" "/usr/share/doc/ilios-server/$f"; fi
+done
+step "installed /usr/bin/ilios-server, /usr/share/ilios/web, ilios-server.service, licence texts in /usr/share/doc/ilios-server"
 
 # 3. database
 if [ "$CREATE_DB" = 1 ]; then

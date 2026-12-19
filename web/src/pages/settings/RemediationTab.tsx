@@ -25,7 +25,7 @@ import { QueryState } from '../../components/QueryState';
 import { AgentRef, IncidentRef } from '../../components/refs';
 import { useToast } from '../../components/Toasts';
 import { Badge, Button, InlineError, Modal, Panel, Switch } from '../../components/ui';
-import { humanize } from '../../lib/format';
+import { humanize, proposerLabel } from '../../lib/format';
 import {
   DecideModal,
   DecisionControls,
@@ -172,7 +172,7 @@ function RemediationTable({
         </div>
       ),
     },
-    { id: 'by', header: 'Proposed by', width: 110, hideBelow: 'md', cell: (a) => <span className="small">{humanize(a.proposed_by_type)}</span> },
+    { id: 'by', header: 'Proposed by', width: 110, hideBelow: 'md', cell: (a) => <span className="small truncate" title={proposerLabel(a)}>{proposerLabel(a)}</span> },
     { id: 'incident', header: 'Incident', width: 120, cell: (a) => <IncidentRef id={a.incident_id} ref={a.incident_ref ?? undefined} /> },
     { id: 'agent', header: 'Agent', hideBelow: 'md', cell: (a) => <AgentRef id={a.agent_id} name={a.agent_name} os={a.os_family} /> },
     { id: 'status', header: 'Status', width: 120, hideBelow: 'sm', cell: (a) => <RemediationStatus r={a} /> },

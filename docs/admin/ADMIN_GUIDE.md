@@ -1229,7 +1229,7 @@ that pass the same filter and does not use a proxy.
 those ranges is local, for example an internal service reached through a public address. It skips
 the address check. It is reset to `false` when a user without `ai:egress` changes the provider's
 `base_url`; every change is audited. In the UI the trusted badge and toggle are shown only to users
-with `ai:egress` (implemented; not yet verified in a browser).
+with `ai:egress` (seen in a browser as an administrator; not checked as an operator).
 
 **Custom adapter settings** (`crates/ilios-ai/src/provider/custom.rs`):
 
@@ -1271,7 +1271,7 @@ failing provider is skipped by a circuit breaker.
 API: `GET /ai/policy`, `PUT /ai/policy` (`ai:write`; changing `local_only` or any `external.*` /
 `local.*` data-policy field additionally needs `ai:egress`, otherwise 403 `forbidden` naming the
 fields). The same rule applies to `PATCH /modules/ai.analysis`. In the UI these controls are
-read-only without `ai:egress` (implemented; not yet verified in a browser). The same values are the
+read-only without `ai:egress` (verified in a browser as an operator). The same values are the
 settings of the `ai.analysis` module and are stored as `ai.*` settings (`crates/ilios-server/src/ai_service/policy.rs`).
 
 | Setting | Default | Meaning |
@@ -1510,7 +1510,9 @@ UI: **Reports** page and report view. API: `/reports` (`crates/ilios-server/src/
 UI: **Audit** page (`audit:read`). API: `crates/ilios-server/src/api/audit.rs`, `crates/ilios-server/src/audit.rs`.
 
 Security-relevant changes are appended to a hash-chained audit log. Each entry stores the hash of
-the previous one. Examples:
+the previous one, and the hashes are keyed with a secret derived from the server master key, so
+someone who can only write to the database cannot recompute the chain after changing an entry
+(details and limits: `docs/security/SECURITY.md`). Examples:
 
 - logins;
 - user, setting, rule, policy, agent and module changes;

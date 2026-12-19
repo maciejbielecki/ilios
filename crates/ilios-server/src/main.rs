@@ -222,6 +222,13 @@ fn read_password(prompt: &str) -> anyhow::Result<zeroize::Zeroizing<String>> {
 async fn admin(cfg: Config, cmd: AdminCmd) -> anyhow::Result<()> {
     let pool = db::connect(&cfg.database).await?;
     db::migrate(&pool).await?;
+    // the admin commands append to the audit chain with the server's own key
+    let (master, _) =
+        ilios_server::crypto::MasterKey::load_existing(&cfg.server.data_dir, std::env::var(ilios_server::crypto::MASTER_KEY_ENV).ok())
+            .context("loading the server master key")?;
+    audit::install_key(&pool, audit::AuditKey::from_master(&master)).await.context("loading the audit key")?;
+    drop(master);
+    audit::seal_legacy_chain(&pool, &cfg.server.data_dir).await.context("checking the audit chain")?;
     let host = std::env::var("COMPUTERNAME").or_else(|_| std::env::var("HOSTNAME")).unwrap_or_default();
     let cli_actor = |action: &str| AuditEntry::new(action).actor(ActorType::System, Some("cli".into()), format!("cli@{host}"));
     match cmd {

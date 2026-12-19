@@ -37,8 +37,8 @@ if [ -f /usr/lib/systemd/system/ilios-server.service ]; then
   step "stopped and removed ilios-server.service"
 fi
 rm -f /usr/bin/ilios-server
-rm -rf /usr/share/ilios
-step "removed /usr/bin/ilios-server and /usr/share/ilios"
+rm -rf /usr/share/ilios /usr/share/doc/ilios-server
+step "removed /usr/bin/ilios-server, /usr/share/ilios and /usr/share/doc/ilios-server"
 
 if [ "$DROP_DB" = 1 ]; then
   [ -f /etc/ilios/server.toml ] || die "--drop-db needs /etc/ilios/server.toml to find the database"

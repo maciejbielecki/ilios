@@ -55,7 +55,11 @@ if systemctl is-active --quiet ilios-agent 2>/dev/null; then /usr/bin/ilios-agen
 
 # 1. the agent installs itself (binary, user, config, state dir, units)
 "$BIN" service install
-step "service install done"
+# Licence texts travel with the binary (the packages put them in the same place).
+for f in LICENSE THIRD-PARTY-NOTICES.md THIRD-PARTY-LICENSES.txt; do
+  if [ -f "$FROM/$f" ]; then install -D -m 0644 -o root -g root "$FROM/$f" "/usr/share/doc/ilios-agent/$f"; fi
+done
+step "service install done; licence texts in /usr/share/doc/ilios-agent"
 
 # 2. enrollment as the service account, so identity files are owned by it
 if [ "$ENROLL" = 1 ]; then

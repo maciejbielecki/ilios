@@ -32,7 +32,7 @@ import { AgentRef } from '../../components/refs';
 import { SchemaForm } from '../../components/SchemaForm';
 import { useToast } from '../../components/Toasts';
 import { Badge, Button, Field, KeyValue, Modal, Mono, Panel, Select, Textarea } from '../../components/ui';
-import { humanize } from '../../lib/format';
+import { humanize, proposerLabel } from '../../lib/format';
 import { cleanForSubmit, validateSchema, withDefaults } from '../../lib/schema';
 
 export function remediationStatusTone(s: string): 'good' | 'bad' | 'warn' | 'info' | 'neutral' | 'muted' {
@@ -144,7 +144,7 @@ export function RemediationPanel({ incident }: { incident: Incident }) {
     },
     { id: 'agent', header: 'Target agent', width: 160, hideBelow: 'sm', cell: (r) => <AgentRef id={r.agent_id} name={r.agent_name} os={r.os_family} /> },
     { id: 'status', header: 'Status', width: 130, cell: (r) => <RemediationStatus r={r} /> },
-    { id: 'by', header: 'Proposed by', width: 110, hideBelow: 'md', cell: (r) => <span className="small">{humanize(r.proposed_by_type)}</span> },
+    { id: 'by', header: 'Proposed by', width: 110, hideBelow: 'md', cell: (r) => <span className="small truncate" title={proposerLabel(r)}>{proposerLabel(r)}</span> },
     { id: 'when', header: 'When', width: 90, cell: (r) => <Time value={r.created_at} /> },
     {
       id: 'act',
@@ -243,7 +243,7 @@ export function RemediationDetail({ r }: { r: RemediationAction }) {
           ['Risk', r.risk ? <Badge tone={riskTone(r.risk)}>{r.risk}</Badge> : null],
           ['Status', <RemediationStatus r={r} />],
           ['Target agent', r.agent_id ? <AgentRef id={r.agent_id} name={r.agent_name} os={r.os_family} /> : null],
-          ['Proposed', <>{humanize(r.proposed_by_type)} · <Time value={r.created_at} /></>],
+          ['Proposed', <>{proposerLabel(r)} · <Time value={r.created_at} /></>],
           ['Expires', r.expires_at ? <Time value={r.expires_at} absolute /> : null],
           ['Decided', r.decided_at ? <>{r.decided_by_name ?? '—'} · <Time value={r.decided_at} /></> : null],
           ['Decision note', r.decision_note || null],

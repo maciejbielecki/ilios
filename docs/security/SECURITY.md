@@ -570,9 +570,30 @@ and [MODULE_CONTRACT.md](../modules/MODULE_CONTRACT.md).
 
 `crates/ilios-server/src/audit.rs`:
 
-* `hash = sha256(prev_hash || canonical_json(row))`, where the canonical JSON
-  covers `ts, actor_type, actor_id, actor_name, action, target_type,
-  target_id, outcome, ip, details` with sorted keys.
+* `hash = HMAC-SHA256(audit_key, prev_hash || canonical_json(row))`, where
+  the canonical JSON covers `ts, actor_type, actor_id, actor_name, action,
+  target_type, target_id, outcome, ip, details` with sorted keys. The audit
+  key is derived from the master key (`MasterKey::derive`, purpose
+  `ILIOS-AUDIT-V1`); it exists only in server memory and is never written to
+  the database. The admin CLI (`ilios-server admin ...`) loads the same master
+  key from the data directory or `ILIOS_MASTER_KEY` and refuses to run
+  without it (it never generates one).
+* Upgrade from the unkeyed format (`sha256(prev_hash || canonical_json)`): at
+  the first start (or first admin CLI run) the server verifies the legacy
+  chain, rewrites `prev_hash`/`hash` of every row with the keyed function and
+  appends `audit.chain_rekeyed` (`details: {resealed_rows,
+  legacy_chain_verified, legacy_first_broken_id}`; outcome `failure` when the
+  legacy chain did not verify), all in one transaction under the append lock.
+  Afterwards `<data_dir>/audit-chain.keyed` is written. The re-seal runs only
+  when that file is missing **and** no row in the table carries a valid keyed
+  hash; such a row cannot be produced without the key, so after the re-seal
+  nothing done in the database alone makes a server re-seal again, and
+  verification never accepts unkeyed rows (verified:
+  `legacy_audit_chain_is_resealed_once`,
+  `tampered_legacy_audit_chain_is_reported_by_the_reseal`). The legacy
+  verification result is recorded, not hidden: the re-seal makes a chain
+  that was already tampered with verify again, so read the
+  `audit.chain_rekeyed` entry once after the upgrade.
 * Appends are serialized by a transaction-scoped PostgreSQL advisory lock, so
   the chain cannot fork, even with several server processes. Most handlers
   append inside the same transaction as the change.
@@ -580,12 +601,26 @@ and [MODULE_CONTRACT.md](../modules/MODULE_CONTRACT.md).
   failures, permission denials) are recorded by middleware as
   `http.<method> <route>` with `details.status` (`http/mod.rs`).
 * `GET /api/v1/audit/verify` (`audit:read`) walks the chain and recomputes
-  every hash. Editing or deleting a row in the middle is detected (verified:
-  `audit_chain_verifies_and_detects_tampering`).
-* **Not detected:** deleting the newest entries (tail truncation). The hash is
-  an unkeyed SHA-256, so anyone with write access to the database can also
-  recompute a consistent chain. Detection of either requires an external copy
-  (see the hardening checklist).
+  every keyed hash. Editing or deleting a row in the middle is detected
+  (verified: `audit_chain_verifies_and_detects_tampering`), and so is a chain
+  that a database writer recomputed with plain SHA-256 (verified:
+  `audit_chain_is_keyed`).
+* **Not detected:** deleting the newest entries (tail truncation); that needs
+  an anchor outside the database (see the hardening checklist). Anyone who
+  holds the master key (server host, `ILIOS_MASTER_KEY`, a backup of the data
+  directory) can still recompute the chain. There is no master-key rotation:
+  a replaced master key makes the whole chain fail verification (as well as
+  every sealed secret).
+* **Restore caveat:** the re-seal is skipped while
+  `<data_dir>/audit-chain.keyed` exists. Restoring a database backup taken
+  *before* the keyed upgrade under a data directory that already has the file
+  leaves an unkeyed chain that verifies as broken from its first row; delete
+  the file before starting the server on such a restore so it re-seals. An
+  attacker who can both delete that file and rewrite the database can have a
+  forged legacy chain re-sealed (it appears as a new `audit.chain_rekeyed`
+  entry, but the attacker chose the rows before it); only an external export
+  of the log reveals that. Keep the data directory as protected as the master
+  key.
 
 ---
 

@@ -148,11 +148,40 @@ impl TestServer {
     /// Stop the server and start a new one on the same database and data
     /// directory (a service restart; new ports, in-memory state rebuilt).
     pub async fn restart(self) -> TestServer {
+        self.halt().await.start().await
+    }
+
+    /// Stop the server but keep its database and data directory (to change
+    /// them while it is down, then [`Halted::start`]).
+    pub async fn halt(self) -> Halted {
         let TestServer { cancel, handle, dir, db, tls, .. } = self;
         cancel.cancel();
         if let Some(h) = handle {
             let _ = tokio::time::timeout(Duration::from_secs(20), h).await;
         }
+        Halted { dir, db, tls }
+    }
+
+    pub fn client(&self) -> Client {
+        Client::new(&self.base)
+    }
+}
+
+/// A stopped [`TestServer`]: its data directory and database.
+pub struct Halted {
+    pub dir: tempfile::TempDir,
+    pub db: TestDb,
+    pub tls: bool,
+}
+
+impl Halted {
+    pub fn data_dir(&self) -> std::path::PathBuf {
+        self.dir.path().join("data")
+    }
+
+    /// Start a new server on the same database and data directory.
+    pub async fn start(self) -> TestServer {
+        let Halted { dir, db, tls } = self;
         let mut cfg = test_config(&db.url, dir.path());
         if tls {
             cfg.http.tls = HttpTls::Internal;
@@ -166,11 +195,9 @@ impl TestServer {
         let scheme = if tls { "https" } else { "http" };
         TestServer { cancel, handle: Some(handle), state, http, grpc, base: format!("{scheme}://{http}/api/v1"), tls, dir, db }
     }
+}
 
-    pub fn client(&self) -> Client {
-        Client::new(&self.base)
-    }
-
+impl TestServer {
     /// Complete `/setup` and return a logged-in admin client.
     pub async fn admin(&self) -> Client {
         let c = self.client();

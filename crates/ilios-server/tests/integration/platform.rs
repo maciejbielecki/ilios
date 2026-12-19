@@ -77,6 +77,207 @@ async fn audit_chain_verifies_and_detects_tampering() {
     srv.stop().await;
 }
 
+/// What a database writer without the master key can do: recompute the whole
+/// chain with plain SHA-256, i.e. the hash of releases before the keyed chain
+/// (written independently of the server code on purpose).
+async fn rechain_with_sha256(db: &sqlx::PgPool) {
+    use sha2::{Digest, Sha256};
+    use sqlx::Row;
+    let rows = sqlx::query(
+        "SELECT id, ts, actor_type, actor_id, actor_name, action, target_type, target_id, outcome, ip, details FROM audit_log ORDER BY id",
+    )
+    .fetch_all(db)
+    .await
+    .unwrap();
+    let mut prev: Option<Vec<u8>> = None;
+    for r in rows {
+        let ts: chrono::DateTime<chrono::Utc> = r.get("ts");
+        let doc = json!({
+            "ts": ts.to_rfc3339_opts(chrono::SecondsFormat::Micros, true),
+            "actor_type": r.get::<String, _>("actor_type"),
+            "actor_id": r.get::<Option<String>, _>("actor_id"),
+            "actor_name": r.get::<String, _>("actor_name"),
+            "action": r.get::<String, _>("action"),
+            "target_type": r.get::<Option<String>, _>("target_type"),
+            "target_id": r.get::<Option<String>, _>("target_id"),
+            "outcome": r.get::<String, _>("outcome"),
+            "ip": r.get::<Option<String>, _>("ip"),
+            "details": r.get::<Value, _>("details"),
+        });
+        let mut h = Sha256::new();
+        if let Some(p) = &prev {
+            h.update(p);
+        }
+        h.update(ilios_server::audit::canonical_json(&doc).as_bytes());
+        let hash = h.finalize().to_vec();
+        sqlx::query("UPDATE audit_log SET prev_hash = $1, hash = $2 WHERE id = $3")
+            .bind(&prev)
+            .bind(&hash)
+            .bind(r.get::<i64, _>("id"))
+            .execute(db)
+            .await
+            .unwrap();
+        prev = Some(hash);
+    }
+}
+
+async fn rekey_entries(db: &sqlx::PgPool) -> Vec<(String, Value)> {
+    sqlx::query_as("SELECT outcome, details FROM audit_log WHERE action = 'audit.chain_rekeyed' ORDER BY id").fetch_all(db).await.unwrap()
+}
+
+/// Turn a running server's (keyed) chain into the pre-upgrade state: stop it,
+/// recompute the chain with plain SHA-256, remove the marker file, and let
+/// `tamper` change the legacy rows before the upgraded server starts again.
+async fn as_legacy_install(srv: crate::common::TestServer, tamper: Option<i64>) -> (crate::common::TestServer, i64) {
+    let halted = srv.halt().await;
+    let marker = halted.data_dir().join(ilios_server::audit::KEYED_MARKER_FILE);
+    assert!(marker.exists(), "a fresh install marks its chain as keyed");
+    let db = sqlx::PgPool::connect(&halted.db.url).await.unwrap();
+    rechain_with_sha256(&db).await;
+    let rows: i64 = sqlx::query_scalar("SELECT count(*) FROM audit_log").fetch_one(&db).await.unwrap();
+    if let Some(id) = tamper {
+        sqlx::query("UPDATE audit_log SET actor_name = 'someone-else' WHERE id = $1").bind(id).execute(&db).await.unwrap();
+    }
+    db.close().await;
+    std::fs::remove_file(&marker).unwrap();
+    (halted.start().await, rows)
+}
+
+/// `ilios-server admin ...` appends to the keyed chain with the server's key
+/// (from the data directory); without that key it refuses to run instead of
+/// creating a new one.
+#[tokio::test]
+async fn admin_cli_appends_keyed_audit_entries() {
+    let Some(srv) = server!() else { return };
+    let admin = srv.admin().await;
+    let scratch = tempfile::tempdir().unwrap();
+    let cli = |cfg: ilios_server::Config, args: &'static [&'static str]| {
+        let path = scratch.path().join("cli.toml");
+        std::fs::write(&path, toml::to_string(&cfg).unwrap()).unwrap();
+        async move {
+            let mut child = tokio::process::Command::new(env!("CARGO_BIN_EXE_ilios-server"))
+                .arg("--config")
+                .arg(&path)
+                .args(args)
+                .env_remove("ILIOS_CONFIG")
+                .env_remove("ILIOS_MASTER_KEY")
+                .stdin(std::process::Stdio::piped())
+                .stdout(std::process::Stdio::piped())
+                .stderr(std::process::Stdio::piped())
+                .spawn()
+                .unwrap();
+            use tokio::io::AsyncWriteExt;
+            let mut stdin = child.stdin.take().unwrap();
+            stdin.write_all(b"Cli-Created-Pass-2024\n").await.unwrap();
+            drop(stdin);
+            let out = child.wait_with_output().await.unwrap();
+            (out.status.code().unwrap_or(-1), String::from_utf8_lossy(&out.stderr).into_owned())
+        }
+    };
+    let cfg = crate::common::test_config(&srv.db.url, srv.dir.path());
+    let (code, err) = cli(cfg.clone(), &["admin", "create-user", "--username", "clara", "--role", "viewer"]).await;
+    assert_eq!(code, 0, "{err}");
+    let (_, v) = admin.get("/audit/verify").await;
+    assert_eq!(v["ok"], json!(true), "the CLI entry is keyed with the server's key: {v}");
+    let n: i64 = sqlx::query_scalar("SELECT count(*) FROM audit_log WHERE action = 'user.create' AND actor_name LIKE 'cli@%'")
+        .fetch_one(&srv.state.db)
+        .await
+        .unwrap();
+    assert_eq!(n, 1);
+
+    // another data directory has no master key: refused, nothing written
+    let mut other = cfg.clone();
+    other.server.data_dir = scratch.path().join("elsewhere");
+    let (code, err) = cli(other, &["admin", "create-user", "--username", "carl", "--role", "viewer"]).await;
+    assert_ne!(code, 0);
+    assert!(err.contains("master.key"), "{err}");
+    assert!(!scratch.path().join("elsewhere").join("master.key").exists(), "no new key is generated");
+    assert_eq!(admin.get("/audit/verify").await.1["ok"], json!(true));
+    srv.stop().await;
+}
+
+/// The chain is keyed: an attacker who rewrites every row with a correctly
+/// recomputed plain SHA-256 chain is detected (an edited row is detected by
+/// `audit_chain_verifies_and_detects_tampering`).
+#[tokio::test]
+async fn audit_chain_is_keyed() {
+    let Some(srv) = server!() else { return };
+    let admin = srv.admin().await;
+    for n in ["k1", "k2"] {
+        admin.post("/systems", json!({ "name": n })).await;
+    }
+    assert_eq!(admin.get("/audit/verify").await.1["ok"], json!(true));
+    let first: i64 = sqlx::query_scalar("SELECT min(id) FROM audit_log").fetch_one(&srv.state.db).await.unwrap();
+    rechain_with_sha256(&srv.state.db).await;
+    let (_, v) = admin.get("/audit/verify").await;
+    assert_eq!((v["ok"].clone(), v["first_broken_id"].clone()), (json!(false), json!(first)), "{v}");
+    srv.stop().await;
+}
+
+/// Upgrade path: a legacy (plain SHA-256) chain is re-sealed with the audit
+/// key once at startup, verifies afterwards, and the re-seal is recorded
+/// exactly once, also after more restarts and after the marker file is lost.
+#[tokio::test]
+async fn legacy_audit_chain_is_resealed_once() {
+    let Some(srv) = server!() else { return };
+    let admin = srv.admin().await;
+    for n in ["l1", "l2", "l3"] {
+        admin.post("/systems", json!({ "name": n })).await;
+    }
+    let (srv, rows) = as_legacy_install(srv, None).await;
+    let marker = srv.dir.path().join("data").join(ilios_server::audit::KEYED_MARKER_FILE);
+    assert!(marker.exists(), "marker written after the re-seal");
+    let entries = rekey_entries(&srv.state.db).await;
+    assert_eq!(entries.len(), 1, "{entries:?}");
+    let (outcome, d) = &entries[0];
+    assert_eq!(outcome, "success");
+    assert_eq!((d["resealed_rows"].clone(), d["legacy_chain_verified"].clone()), (json!(rows), json!(true)), "{d}");
+    assert_eq!(d["legacy_first_broken_id"], Value::Null);
+    let c = srv.client();
+    c.login(ADMIN_USER, ADMIN_PASS).await;
+    let (_, v) = c.get("/audit/verify").await;
+    assert_eq!(v["ok"], json!(true), "{v}");
+    assert!(v["entries"].as_i64().unwrap() > rows, "{v}");
+
+    // two more restarts: no second re-seal
+    let srv = srv.restart().await.restart().await;
+    assert_eq!(rekey_entries(&srv.state.db).await.len(), 1);
+    // a lost marker file is restored from the keyed rows, still without a re-seal
+    std::fs::remove_file(&marker).unwrap();
+    let srv = srv.restart().await;
+    assert!(marker.exists());
+    assert_eq!(rekey_entries(&srv.state.db).await.len(), 1);
+    let c = srv.client();
+    c.login(ADMIN_USER, ADMIN_PASS).await;
+    assert_eq!(c.get("/audit/verify").await.1["ok"], json!(true));
+    srv.stop().await;
+}
+
+/// A legacy chain that was tampered with before the upgrade is re-sealed, but
+/// the re-seal entry records that the legacy chain did not verify and where.
+#[tokio::test]
+async fn tampered_legacy_audit_chain_is_reported_by_the_reseal() {
+    let Some(srv) = server!() else { return };
+    let admin = srv.admin().await;
+    for n in ["t1", "t2", "t3"] {
+        admin.post("/systems", json!({ "name": n })).await;
+    }
+    let victim: i64 = sqlx::query_scalar("SELECT id FROM audit_log WHERE action = 'system.create' ORDER BY id LIMIT 1 OFFSET 1")
+        .fetch_one(&srv.state.db)
+        .await
+        .unwrap();
+    let (srv, _) = as_legacy_install(srv, Some(victim)).await;
+    let entries = rekey_entries(&srv.state.db).await;
+    assert_eq!(entries.len(), 1, "{entries:?}");
+    let (outcome, d) = &entries[0];
+    assert_eq!(outcome, "failure");
+    assert_eq!((d["legacy_chain_verified"].clone(), d["legacy_first_broken_id"].clone()), (json!(false), json!(victim)), "{d}");
+    let c = srv.client();
+    c.login(ADMIN_USER, ADMIN_PASS).await;
+    assert_eq!(c.get("/audit/verify").await.1["ok"], json!(true), "the re-sealed chain itself verifies");
+    srv.stop().await;
+}
+
 async fn next_frame<S>(ws: &mut S) -> Value
 where
     S: futures::Stream<Item = Result<Message, tokio_tungstenite::tungstenite::Error>> + Unpin,

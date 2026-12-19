@@ -1,5 +1,6 @@
 import type { ReactNode } from 'react';
 import { Logo } from '../../components/Logo';
+import { SourceLink } from '../../components/SourceLink';
 import { Spinner } from '../../components/ui';
 
 export function AuthLayout({ title, subtitle, children }: { title: string; subtitle?: ReactNode; children: ReactNode }) {
@@ -16,6 +17,7 @@ export function AuthLayout({ title, subtitle, children }: { title: string; subti
         <h1 className="auth-title">{title}</h1>
         {subtitle ? <p className="auth-sub">{subtitle}</p> : null}
         {children}
+        <SourceLink variant="auth" />
       </main>
     </div>
   );

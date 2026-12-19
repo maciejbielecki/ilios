@@ -343,6 +343,28 @@ async fn not_enrolled_buffers_then_delivers_after_enrollment() {
     let _ = BTreeMap::<String, String>::new();
 }
 
+/// `ilios-agent status` reads `status.json`. A connect must reach that file
+/// without waiting for the periodic status tick (5 s by default), otherwise
+/// a freshly started agent reports "not connected" while it is online.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn status_follows_the_link_without_waiting_for_the_tick() {
+    let m = Mock::new().await;
+    fast_config(&m, 1);
+    let dir = tempfile::tempdir().unwrap();
+    let st = dir.path().join("state");
+    enrolled(&m, &st, "tok").await;
+    let cancel = CancellationToken::new();
+    // The tick fires once at start and then not again within this test.
+    let opts = AgentOptions { status_interval: Duration::from_secs(3600), ..options(&st, None) };
+    let run = tokio::spawn(agent::run(opts, cancel.clone()));
+    wait_for("hello", 20, || !m.st().hellos.is_empty()).await;
+    wait_for("status shows the connection", 5, || snap(&st).connected).await;
+    m.stop().await;
+    wait_for("status shows the outage", 20, || !snap(&st).connected).await;
+    cancel.cancel();
+    assert_eq!(run.await.unwrap().unwrap(), 0);
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn rejected_events_are_dropped_not_retried() {
     let m = Mock::new().await;
