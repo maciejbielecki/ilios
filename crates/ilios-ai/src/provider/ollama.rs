@@ -7,6 +7,12 @@
 //!   `prompt_eval_count`, `eval_count`. Errors: `{"error": "..."}`.
 //! * Models: `GET {base}/api/tags` → `models[].name`.
 //!
+//! `options.num_ctx` is the provider setting `num_ctx` when present, otherwise
+//! the context window the prompt was sized for (`ChatRequest::context_tokens`).
+//! Ollama cuts a prompt that exceeds its window without reporting it, and its
+//! own default window (4096 tokens on an 8 GB GPU) is smaller than an incident
+//! prompt.
+//!
 //! Settings: `json_mode` (bool, default true), `num_ctx` (u64),
 //! `think` (bool), `keep_alive` (string, e.g. `"5m"`). An API key, when
 //! configured, is sent as `Authorization: Bearer` (for reverse proxies).
@@ -55,7 +61,7 @@ impl OllamaProvider {
             if let Some(t) = req.temperature {
                 o.insert("temperature".into(), json!(t));
             }
-            if let Some(n) = self.core.cfg.setting_u64("num_ctx") {
+            if let Some(n) = self.core.cfg.setting_u64("num_ctx").or(req.context_tokens.map(u64::from)) {
                 o.insert("num_ctx".into(), json!(n));
             }
         }

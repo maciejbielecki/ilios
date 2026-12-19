@@ -135,6 +135,65 @@ async fn local_provider_gets_local_policy() {
     assert!(raw.contains("alice") && raw.contains("web-01"), "local policy allows identities by default");
 }
 
+/// An incident collects one detection per matching event. Fifty detections of
+/// one rule, each with a long summary, used to be listed one by one and alone
+/// took more room than the model's context window, while the event budget
+/// ignored them.
+#[tokio::test]
+async fn repeated_detections_are_grouped_and_the_prompt_fits_the_context() {
+    const CONTEXT: u32 = 8000;
+    let srv = MockServer::fixed(MockResponse::json(200, openai_answer(&valid_analysis("benign").to_string()))).await;
+    let router = Arc::new(Router::default());
+    let id = Uuid::new_v4();
+    let cfg = ProviderConfig::new(ProviderKind::Ollama, "o").with_base_url(&srv.url).with_retries(0);
+    router.upsert_provider(id, build_provider_with(&cfg, fast_retry()).unwrap());
+    let route = Route::new(ModelRef::new(id, "small-model").with_context(CONTEXT));
+    let max_output = route.max_output_tokens as usize;
+    router.set_route(AiTask::Classification, route);
+
+    let mut inp = input(None);
+    inp.incident.detections = (0..50)
+        .map(|i| DetectionSummary {
+            rule_id: "ps-encoded".into(),
+            rule_name: "Encoded PowerShell command".into(),
+            severity: Severity::Medium,
+            description: format!("powershell.exe -EncodedCommand {} (process {i})", "QUJD".repeat(150)),
+            mitre: vec!["T1059.001".into()],
+        })
+        .collect();
+    inp.incident.detections.push(DetectionSummary {
+        rule_id: "ssh-bruteforce".into(),
+        rule_name: "SSH brute force".into(),
+        severity: Severity::High,
+        description: "5 failures in 60s".into(),
+        mitre: vec!["T1110".into()],
+    });
+    let big = "x".repeat(1500);
+    inp.events.extend((0..40).map(|i| {
+        let mut e = Event::new("windows.process", EventCategory::Process, "process_start")
+            .at(Utc.with_ymd_and_hms(2026, 12, 1, 11, 0, 0).unwrap() + chrono::Duration::seconds(i))
+            .message(format!("{big} {i}"));
+        e.host = "web-01".into();
+        e
+    }));
+
+    let az = Analyzer::new(router, AnalyzerOptions::default());
+    let _ = az.analyze(AiTask::Classification, &inp).await;
+    let body = &srv.requests()[0].body;
+    assert_eq!(body["options"]["num_ctx"], CONTEXT, "the model server is told the window the prompt was sized for");
+    let system = body["messages"][0]["content"].as_str().unwrap();
+    let user = body["messages"][1]["content"].as_str().unwrap();
+    assert_eq!(user.matches("\"rule_id\":\"ps-encoded\"").count(), 1, "one entry per rule");
+    assert!(user.contains("\"count\":50") && user.contains("\"detections_total\":51"), "the repeat count is kept");
+    assert!(user.contains("\"rule_id\":\"ssh-bruteforce\""), "other rules are still listed");
+    assert!(user.matches("-EncodedCommand").count() <= 3, "at most three example summaries per rule");
+    let estimated = (system.chars().count() + user.chars().count()).div_ceil(3);
+    assert!(
+        estimated + max_output <= CONTEXT as usize,
+        "prompt of about {estimated} tokens plus {max_output} for the answer exceeds {CONTEXT}"
+    );
+}
+
 #[tokio::test]
 async fn repair_retry_fixes_invalid_answer() {
     let mut bad = valid_analysis("true_positive");

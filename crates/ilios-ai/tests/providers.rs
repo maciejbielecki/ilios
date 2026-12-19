@@ -16,6 +16,7 @@ fn req() -> ChatRequest {
         temperature: Some(0.2),
         max_output_tokens: 321,
         json_output: true,
+        context_tokens: None,
     }
 }
 
@@ -290,6 +291,28 @@ async fn ollama_native_protocol() {
     assert_eq!(b["messages"][1], json!({"role":"user","content":"USER TEXT"}));
     let models = p.list_models().await.unwrap();
     assert_eq!(models[0].id, "llama-x:8b");
+}
+
+/// Ollama sizes the context window per request and cuts a longer prompt
+/// without saying so. The window the prompt was sized for must reach it.
+#[tokio::test]
+async fn ollama_is_told_the_context_window_the_prompt_was_sized_for() {
+    let answer = json!({"model":"m-1","message":{"role":"assistant","content":"{}"},"done":true,"done_reason":"stop","prompt_eval_count":1,"eval_count":1});
+    let srv = MockServer::fixed(MockResponse::json(200, answer)).await;
+    let plain = build_provider_with(&ProviderConfig::new(ProviderKind::Ollama, "o").with_base_url(&srv.url), fast_retry()).unwrap();
+    let mut sized = req();
+    sized.context_tokens = Some(8000);
+    plain.chat(&sized).await.unwrap();
+    assert_eq!(srv.requests()[0].body["options"]["num_ctx"], 8000);
+
+    // Nothing known about the window: leave the choice to Ollama.
+    plain.chat(&req()).await.unwrap();
+    assert!(srv.requests()[1].body["options"].get("num_ctx").is_none());
+
+    // An explicit provider setting wins over the request.
+    let cfg = ProviderConfig::new(ProviderKind::Ollama, "o").with_base_url(&srv.url).with_settings(json!({"num_ctx": 16384}));
+    build_provider_with(&cfg, fast_retry()).unwrap().chat(&sized).await.unwrap();
+    assert_eq!(srv.requests()[2].body["options"]["num_ctx"], 16384);
 }
 
 #[tokio::test]

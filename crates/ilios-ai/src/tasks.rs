@@ -304,6 +304,20 @@ fn allowed_actions_text(actions: &[AllowedAction]) -> String {
     s
 }
 
+/// Distinct rules listed in a prompt; further rules are only counted.
+const MAX_DETECTION_RULES: usize = 20;
+/// Different detection summaries quoted per rule.
+const MAX_DETECTION_EXAMPLES: usize = 3;
+/// A quoted detection summary is cut to this many characters.
+const MAX_DETECTION_EXAMPLE_CHARS: usize = 300;
+
+/// The event budget that is left once the other evidence sections, `used`
+/// tokens, are counted. The budget handed to the evidence builder covers the
+/// whole evidence block.
+fn events_budget(opts: &SanitizeOptions, used: usize) -> SanitizeOptions {
+    SanitizeOptions { max_tokens: opts.max_tokens.map(|b| b.saturating_sub(used).max(400)), ..*opts }
+}
+
 impl Analyzer {
     pub fn new(router: Arc<Router>, opts: AnalyzerOptions) -> Self {
         Analyzer { router, opts }
@@ -317,14 +331,31 @@ impl Analyzer {
         &self.opts
     }
 
+    /// Context window the prompt for this candidate is sized for.
+    fn context_of(&self, cand: &Candidate) -> u32 {
+        cand.model.context_tokens.unwrap_or(self.opts.default_context_tokens)
+    }
+
     fn sanitize_opts(&self, cand: &Candidate, fixed_tokens: usize) -> SanitizeOptions {
-        let ctx = cand.model.context_tokens.unwrap_or(self.opts.default_context_tokens) as usize;
-        let budget = ctx.saturating_sub(cand.max_output_tokens as usize).saturating_sub(fixed_tokens).saturating_sub(600);
+        let ctx = self.context_of(cand) as usize;
+        // The estimate is characters / 3. Against a real tokenizer it came out up
+        // to 17 % low on telemetry (paths, hashes, encoded command lines), so an
+        // eighth of the window is kept free.
+        let reserve = (ctx / 8).max(600);
+        let budget = ctx.saturating_sub(cand.max_output_tokens as usize).saturating_sub(fixed_tokens).saturating_sub(reserve);
         SanitizeOptions {
             max_events: self.opts.max_events_per_prompt.max(1),
             max_tokens: Some(budget.max(800)),
             max_field_chars: self.opts.max_field_chars,
         }
+    }
+
+    /// Estimated size of the incident section. It is measured with a throwaway
+    /// sanitizer because the real one has to see the events first: that is
+    /// where the pseudonyms the incident text is rewritten with are assigned.
+    fn incident_tokens(inc: &IncidentContext) -> usize {
+        let mut probe = Sanitizer::new(*PolicySet::default().for_provider(true));
+        estimate_tokens(&Self::incident_json(&mut probe, inc).to_string())
     }
 
     fn incident_json(s: &mut Sanitizer, inc: &IncidentContext) -> Value {
@@ -340,19 +371,41 @@ impl Analyzer {
                 })
             })
             .collect();
-        let detections: Vec<Value> = inc
-            .detections
-            .iter()
-            .map(|d| {
-                json!({
-                    "rule_id": s.text(&d.rule_id),
-                    "rule_name": s.text(&d.rule_name),
-                    "severity": d.severity,
-                    "description": s.text(&d.description),
-                    "mitre": d.mitre,
-                })
-            })
-            .collect();
+        // One entry per rule. An incident collects one detection per matching
+        // event, so the same rule can be there dozens of times; listed one by
+        // one they used to take more room than the whole context window.
+        let mut detections: Vec<Value> = Vec::new();
+        let mut index: HashMap<&str, usize> = HashMap::new();
+        let mut rules_omitted = 0usize;
+        for d in &inc.detections {
+            let example: String = d.description.chars().take(MAX_DETECTION_EXAMPLE_CHARS).collect();
+            let example = s.text(&example);
+            if let Some(&i) = index.get(d.rule_id.as_str()) {
+                let entry = &mut detections[i];
+                entry["count"] = json!(entry["count"].as_u64().unwrap_or(1) + 1);
+                if let Some(examples) = entry["examples"].as_array_mut()
+                    && examples.len() < MAX_DETECTION_EXAMPLES
+                    && !example.is_empty()
+                    && !examples.iter().any(|e| e.as_str() == Some(example.as_str()))
+                {
+                    examples.push(json!(example));
+                }
+                continue;
+            }
+            if detections.len() >= MAX_DETECTION_RULES {
+                rules_omitted += 1;
+                continue;
+            }
+            index.insert(d.rule_id.as_str(), detections.len());
+            detections.push(json!({
+                "rule_id": s.text(&d.rule_id),
+                "rule_name": s.text(&d.rule_name),
+                "severity": d.severity,
+                "count": 1,
+                "examples": if example.is_empty() { json!([]) } else { json!([example]) },
+                "mitre": d.mitre,
+            }));
+        }
         json!({
             "title": s.text(&inc.title),
             "description": s.text(&inc.description),
@@ -363,6 +416,8 @@ impl Analyzer {
             "last_seen": inc.last_seen,
             "event_count": inc.event_count,
             "detections": detections,
+            "detections_total": inc.detections.len(),
+            "detections_of_other_rules_omitted": rules_omitted,
             "systems": systems,
         })
     }
@@ -386,7 +441,7 @@ impl Analyzer {
                 &schema,
                 &ExecuteOptions::default(),
                 |s, o| {
-                    let events = s.events(&input.events, o);
+                    let events = s.events(&input.events, &events_budget(o, Self::incident_tokens(&input.incident)));
                     let n = events.len();
                     let inc = Self::incident_json(s, &input.incident);
                     (
@@ -445,7 +500,8 @@ impl Analyzer {
             schema,
             &opts,
             |s, o| {
-                let events = s.events(&input.events, o);
+                let other = Self::incident_tokens(&input.incident) + estimate_tokens(&primary_json.to_string());
+                let events = s.events(&input.events, &events_budget(o, other));
                 let n = events.len();
                 let inc = Self::incident_json(s, &input.incident);
                 let prim = s.value(&primary_json);
@@ -537,6 +593,7 @@ impl Analyzer {
                     temperature: Some(cand.temperature),
                     max_output_tokens: cand.max_output_tokens,
                     json_output: true,
+                    context_tokens: Some(self.context_of(cand)),
                 };
                 let (pseudonyms, redactions) = s.finish();
                 prepared.insert(
@@ -596,6 +653,7 @@ impl Analyzer {
                     temperature: Some(cand.temperature),
                     max_output_tokens: cand.max_output_tokens,
                     json_output: true,
+                    context_tokens: Some(self.context_of(&cand)),
                 };
                 match self.router.execute_on(task, &cand, &req).await {
                     Ok((resp, attempt)) => {

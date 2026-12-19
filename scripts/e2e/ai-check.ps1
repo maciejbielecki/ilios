@@ -2,6 +2,9 @@
 # model endpoint (a real local model server such as Ollama / LM Studio, or scripts/e2e/mock-llm.mjs).
 #   pwsh scripts/e2e/ai-check.ps1 -BaseUrl https://localhost:10443 -Dir data/e2e/lin/client `
 #        -LlmUrl http://127.0.0.1:18090/v1 -Model mock-analyst -Verifier mock-verifier
+# A real Ollama server through the native adapter, with its own provider records:
+#   pwsh scripts/e2e/ai-check.ps1 -BaseUrl ... -Dir ... -Kind ollama -LlmUrl http://127.0.0.1:11434 `
+#        -Model qwen2.5:1.5b -ProviderName ollama-local -ExternalName ollama-as-external -Settings '{"num_ctx":8192}'
 # Requires a logged-in client dir (scripts/e2e/bootstrap.ps1) and at least one incident.
 param(
   [Parameter(Mandatory)][string]$BaseUrl,
@@ -11,6 +14,9 @@ param(
   [string]$Verifier = '',
   [string]$Kind = 'openai_compatible',
   [string]$IncidentRef = '',
+  [string]$ProviderName = 'e2e-local',
+  [string]$ExternalName = 'e2e-external',
+  [string]$Settings = '',
   [int]$TimeoutSecs = 120
 )
 $ErrorActionPreference = 'Stop'
@@ -44,10 +50,16 @@ $r = Api POST "/incidents/$($inc.id)/analyze" @{}
 Step 'analysis refused while AI is disabled' ($r.Code -eq 409 -and $r.Raw -match 'ai_disabled') "HTTP $($r.Code)"
 
 # 2. provider + models through the API; the key (if any) is never echoed
-$name = 'e2e-local'
+$name = $ProviderName
+$kindSettings = if ($Settings) { $Settings | ConvertFrom-Json } else { $null }
+function Provider-Body([string]$N, [bool]$Local, [int]$Retries) {
+  $b = @{ name = $N; kind = $Kind; base_url = $LlmUrl; is_local = $Local; timeout_secs = $TimeoutSecs; max_retries = $Retries }
+  if ($null -ne $kindSettings) { $b.settings = $kindSettings }
+  $b
+}
 $prov = (Api GET '/ai/providers').Body | Where-Object name -eq $name | Select-Object -First 1
 if (-not $prov) {
-  $r = Api POST '/ai/providers' @{ name = $name; kind = $Kind; base_url = $LlmUrl; is_local = $true; timeout_secs = $TimeoutSecs; max_retries = 1 }
+  $r = Api POST '/ai/providers' (Provider-Body $name $true 1)
   Step 'local provider created' ($r.Code -eq 201) "HTTP $($r.Code) $(if ($r.Code -ne 201) { $r.Raw })"
   $prov = $r.Body
 }
@@ -71,8 +83,8 @@ foreach ($task in 'investigation', 'classification', 'explanation', 'recommendat
 $p.enabled = $true; $p.local_only = $true; $p.auto_analyze_min_severity = 'medium'; $p.verify_min_severity = 'medium'
 $r = Api PUT '/ai/policy' $p
 Step 'policy: enabled, local-only, auto-analyse >= medium, verify >= medium' ($r.Code -eq 200)
-$ext = (Api GET '/ai/providers').Body | Where-Object name -eq 'e2e-external' | Select-Object -First 1
-if (-not $ext) { $ext = (Api POST '/ai/providers' @{ name = 'e2e-external'; kind = $Kind; base_url = $LlmUrl; is_local = $false; timeout_secs = $TimeoutSecs; max_retries = 0 }).Body }
+$ext = (Api GET '/ai/providers').Body | Where-Object name -eq $ExternalName | Select-Object -First 1
+if (-not $ext) { $ext = (Api POST '/ai/providers' (Provider-Body $ExternalName $false 0)).Body }
 $mx = Ensure-Model $ext.id $Model
 $r = Api POST "/incidents/$($inc.id)/analyze" @{ task = 'investigation'; model_id = $mx.id }
 # The request is queued; the policy is enforced when the job runs and recorded as blocked_by_policy.

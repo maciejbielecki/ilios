@@ -64,6 +64,10 @@ pub struct ChatRequest {
     pub max_output_tokens: u32,
     /// Ask the provider for JSON output where it has a JSON mode.
     pub json_output: bool,
+    /// Context window the prompt was sized for. Providers that allocate the
+    /// window per request (Ollama) are told to use at least this much; without
+    /// it they fall back to their own default and cut a longer prompt silently.
+    pub context_tokens: Option<u32>,
 }
 
 impl ChatRequest {
@@ -76,6 +80,7 @@ impl ChatRequest {
             temperature: None,
             max_output_tokens: 1024,
             json_output: false,
+            context_tokens: None,
         }
     }
 

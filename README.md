@@ -234,8 +234,9 @@ status file under [docs/status/](docs/status/); they are merged in
   service).
 * Not verified yet: everything that needs Administrator on Windows (service
   installation, MSI, Security event log, account/firewall/Defender change
-  collection); AI analysis with a real model (exercised only against an
-  OpenAI-compatible stand-in server; no cloud LLM was contacted); real
+  collection); AI analysis with a cloud model or a capable local one (one
+  small local model, qwen2.5:1.5b on Ollama, was run end to end; see
+  [VERIFIED_FEATURES](docs/VERIFIED_FEATURES.md); no cloud LLM was contacted); real
   chat/e-mail services (protocol-level mocks only); a version-to-version
   upgrade; the CI workflows (never run on
   GitHub).

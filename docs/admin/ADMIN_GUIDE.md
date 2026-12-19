@@ -1172,8 +1172,10 @@ AI output is advisory:
   empty or still holding earlier AI text) and move `confidence` by at most ±0.15
   (`crates/ilios-server/src/ai_service/worker.rs`).
 
-Status: all AI behaviour is verified against mock providers only; the end-to-end runs used an
-OpenAI-compatible stand-in server, not a real model. No real cloud or local LLM has been tested ([../status/ai.md](../status/ai.md), [../status/server-ai-notify.md](../status/server-ai-notify.md)).
+Status: AI behaviour is verified against mock providers and an OpenAI-compatible stand-in server. One real
+local model was run end to end (qwen2.5:1.5b on Ollama 0.40.25, 2026-12-19): the pipeline held, the answers of
+a model that small were poor and often rejected as `invalid_output`. No cloud LLM and no larger local model
+has been tested ([../status/ai.md](../status/ai.md), [../status/server-ai-notify.md](../status/server-ai-notify.md)).
 
 UI: **AI Center** (`/ai`, with the panels Policy, Task routing and Recent analyses) and
 **AI Center → Providers** (`/ai/providers`). The incident detail page has an AI panel.
@@ -1194,6 +1196,15 @@ API: `/ai/providers` (`crates/ilios-server/src/api/ai.rs`, `crates/ilios-ai/src/
 | `localai` | `http://127.0.0.1:8080/v1` | no | yes |
 | `openai_compatible` | none, `base_url` required | optional | no |
 | `custom` | none, `base_url` required | optional | no |
+
+**Context size and Ollama.** A prompt is sized for the model's `context_tokens` (8192 when the model record
+has none) and ILIOS sends that number to Ollama as `num_ctx` with every request; the provider setting
+`num_ctx` overrides it. Ollama allocates the window per request and cuts a longer prompt **without an error**,
+and its own default can be as small as 4096 tokens, so set `context_tokens` to what the model and the machine
+can really hold: a larger window costs memory on the model server. An incident prompt needs about 2 000 to
+6 500 tokens plus 1 500 for the answer; with an 8 000-token window the largest incidents are close to the
+limit, 16 000 or more leaves room. Other local servers (LM Studio, vLLM, LocalAI) take their context size from
+their own configuration, which must be at least `context_tokens`.
 
 **Provider body** (`POST /ai/providers`, `PATCH /ai/providers/{id}`):
 

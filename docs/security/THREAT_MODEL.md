@@ -359,10 +359,10 @@ Each item states the risk plainly and what an operator can do about it.
     *Operator:* test connectivity and enrollment for that topology yourself.
 
 21. **Real LLM providers and real chat/notification services are
-    unverified.** Only protocol-level mocks were used; the AI path was
-    exercised end to end only against an OpenAI-compatible stand-in server,
-    not a real model, so prompt-injection resistance of a real model is
-    untested.
+    largely unverified.** Protocol-level mocks and an OpenAI-compatible
+    stand-in server were used, plus one run against a real but very small
+    local model (qwen2.5:1.5b on Ollama). That run exercised the pipeline,
+    not an attack: prompt-injection resistance of a real model is untested.
     *Operator:* send test notifications and run `POST /ai/providers/{id}/test`
     (`ai:write`) before relying on them.
 

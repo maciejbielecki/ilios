@@ -234,7 +234,7 @@ UI development: `cd web && npx vite` serves the UI with a proxy to the API
 | `linux-scenarios.sh` | harmless activity on a Linux host (as root) that built-in rules should detect; cleans up after itself |
 | `webhook-receiver.mjs [port] [file]` | local HTTP receiver that appends one JSON line per request (notification checks) |
 | `mock-llm.mjs [port] [file]` | OpenAI-compatible stand-in model (default port 18090) that logs every request; proves the AI wiring (provider, routing, prompt, validation, verification, storage), not model quality |
-| `ai-check.ps1 -BaseUrl <url> -Dir <dir> -LlmUrl <url> -Model <name> [-Verifier <name>] [-Kind openai_compatible] [-IncidentRef <ref>] [-TimeoutSecs 120]` | end-to-end check of the AI layer against a running server and any OpenAI-compatible endpoint (a local model server or `mock-llm.mjs`); needs a client dir from `bootstrap.ps1` and at least one incident |
+| `ai-check.ps1 -BaseUrl <url> -Dir <dir> -LlmUrl <url> -Model <name> [-Verifier <name>] [-Kind openai_compatible] [-IncidentRef <ref>] [-ProviderName e2e-local] [-ExternalName e2e-external] [-Settings <json>] [-TimeoutSecs 120]` | end-to-end check of the AI layer against a running server and any OpenAI-compatible endpoint (a local model server or `mock-llm.mjs`); needs a client dir from `bootstrap.ps1` and at least one incident |
 
 Typical run: start a server (`linux-server.sh` or the Windows binary), run
 `bootstrap.ps1`, start an agent with `bundle.txt`, run `linux-scenarios.sh`,

@@ -44,7 +44,8 @@ Not verified anywhere:
   collectors deliver (Security event log, account/firewall/Defender change collection). The script install of
   the server and agent services was run once on 2026-12-19 (see MASTER verification).
 * Kernel ETW tracing (`windows.etw`) is not implemented.
-* A real LLM (local or cloud) and real third-party chat services: only protocol-compatible stand-ins were used.
+* A cloud LLM, a local model larger than 1.5 B parameters, and real third-party chat services. One small local
+  model (qwen2.5:1.5b on Ollama 0.40.25) was run end to end on 2026-12-19; see MASTER verification.
 * Linux agent → Windows server (WSL2 cannot reach the Windows loopback without a firewall rule).
 * The Linux netlink process connector in an initial PID namespace (WSL2 and containers are not one).
 * The release workflow on GitHub (it runs only on a version tag). The CI workflow passed there on 2026-12-19.
@@ -324,7 +325,7 @@ Source: [ai](status/ai.md).
 | OpenRouter adapter | both | implemented, verified against mocks only | `openrouter_headers_and_in_body_error` |
 | Anthropic adapter (Messages API, `x-api-key`, `anthropic-version: 2026-10-21`) | both | implemented, verified against mocks only | `anthropic_request_shape_and_parse`, `anthropic_refusal_and_overloaded` |
 | Gemini adapter (`generateContent`, key in header only) | both | implemented, verified against mocks only | `gemini_request_shape_key_in_header_not_url`, `gemini_blocked_prompt_and_rate_limit_hint` |
-| Ollama adapter (native `/api/chat`, `/api/tags`) | both | implemented, verified against mocks only | `ollama_native_protocol`, `ollama_model_not_found` |
+| Ollama adapter (native `/api/chat`, `/api/tags`) | both | verified against mocks and one real server | `ollama_native_protocol`, `ollama_model_not_found`, `ollama_is_told_the_context_window_the_prompt_was_sized_for`; real Ollama 0.40.25, see MASTER verification |
 | LM Studio / vLLM / LocalAI / generic OpenAI-compatible | both | implemented, verified against mocks only | `local_openai_compatible_kinds` (LocalAI defaults not verified against docs) |
 | Custom adapter (URL, headers, JSON template, JSON pointers) | both | verified (mock) | `custom_adapter_template_and_pointers`, `custom_adapter_config_validation` |
 | No tools / function calling | both | verified | every shape test asserts no `tools`/`tool_choice`/`functions` |
@@ -617,8 +618,8 @@ the connection resolve names separately, and `trusted_endpoint` is an administra
 engine window state in memory only; OSV `GIT` ranges ignored, CVSS v4 not scored, non-dpkg/RPM ecosystems
 use generic version comparison; behavioural detections are low-confidence hints after a learning period.
 
-**AI** ([ai](status/ai.md)): every adapter verified only against mocks (MASTER: exercised only against an
-OpenAI-compatible stand-in, no real model); secret redaction and injection detection are pattern-based;
+**AI** ([ai](status/ai.md)): every adapter verified only against mocks (MASTER: exercised against an
+OpenAI-compatible stand-in and, on 2026-12-19, the Ollama adapter against one real small model); secret redaction and injection detection are pattern-based;
 token counts estimated (chars/3); no streaming; circuit breaker state in memory; daily token budget
 implemented, not verified.
 
@@ -666,7 +667,9 @@ change) were deployed to both before the last pass. The repeatable parts are scr
 | AI is advisory only | Windows, Linux | verified | incident status and severity unchanged by analyses; no remediation executed |
 | Local-only mode | Linux | verified | a provider not marked local is refused and recorded as `blocked_by_policy` |
 | Data-privacy policy for external providers | Linux | verified | the prompt recorded by the stand-in for an external-flagged provider contains pseudonyms instead of IP addresses, host names and user names; the local provider received the real values; each request uses a fresh random evidence boundary |
-| Real local model (Ollama, LM Studio, …) and cloud providers | — | not verified | no model server on this machine; provider adapters are covered by tests against protocol mocks only |
+| Real local model through Ollama | Linux server (WSL2), Ollama 0.40.25, qwen2.5:1.5b on an 8 GB GPU | verified (2026-12-19), with a model too small to judge the answers | `ai-check.ps1 -Kind ollama`: 0 failed checks: refused while AI is off, provider test lists the model, an external-flagged provider is blocked in local-only mode, the analysis is stored with a validated result, the incident status and the rule severity are untouched, nothing is executed without approval. Answers that broke the schema twice were stored as `invalid_output`, never guessed (2 of 4 investigations). The model's verdicts were poor (a password spray was called a false positive), which is the model, not the pipeline |
+| Prompt size against a real tokenizer | same run | verified after two fixes | the run found that Ollama was never told the context size and cut every prompt to about 2 000 tokens without an error, and that an incident with 50 detections of one rule produced a prompt of 11 570 tokens for an 8 000-token model. Now `num_ctx` is sent, detections are grouped per rule and counted against the budget: the same incidents gave 2 200 to 6 450 prompt tokens, no cut reported by Ollama. The estimate (characters / 3) was up to 17 % below the real count; an eighth of the window is kept free |
+| LM Studio, vLLM, LocalAI, cloud providers | — | not verified | provider adapters are covered by tests against protocol mocks only |
 | Notifications: webhook with HMAC signature | Windows, Linux | verified | channel created through the API (secret masked on read), test send, and real `incident_created`, `incident_ai_analyzed`, `incident_status_changed` deliveries received by a local receiver with signature and timestamp headers |
 | Notifications: ntfy | Windows | verified (local receiver) | test message accepted by a local ntfy-protocol receiver (frontend team run) |
 | Telegram, Discord, Slack, Matrix, SMTP, Gotify | — | not verified | no real services contacted; covered by tests against protocol mocks |
