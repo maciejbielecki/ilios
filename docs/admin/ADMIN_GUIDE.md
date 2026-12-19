@@ -344,7 +344,10 @@ The response contains:
   `crates/ilios-server/src/api/enrollment.rs`:
 
 ```powershell
-# elevated PowerShell (Run as Administrator)
+# Elevated PowerShell (Run as Administrator).
+# Agent not installed on this host yet? In the release folder run only this line instead:
+#   .\install\install-agent.ps1 -Bundle '<bundle>'
+# Agent already installed (MSI, or install-agent.ps1 -NoEnroll): run the three lines below, one at a time.
 '<bundle>' | & "$env:ProgramFiles\ILIOS\ilios-agent.exe" enroll --bundle-stdin
 icacls "$env:ProgramData\ILIOS\agent\state\*" /reset /T /C /Q
 & "$env:ProgramFiles\ILIOS\ilios-agent.exe" service start

@@ -52,6 +52,11 @@ async fn enrollment_commands_match_the_packages_and_the_bundle_stays_secret() {
     assert!(win.contains(&"icacls \"$env:ProgramData\\ILIOS\\agent\\state\\*\" /reset /T /C /Q"), "{win:?}");
     assert!(win.contains(&"& \"$env:ProgramFiles\\ILIOS\\ilios-agent.exe\" service start"), "{win:?}");
     assert!(win.iter().all(|l| !l.contains("ILIOS\\Agent\\")), "old install path: {win:?}");
+    // The block says what to run on a host without the agent (found on the first real install:
+    // the three commands fail there with "ilios-agent.exe is not recognized").
+    let install = format!("#   .\\install\\install-agent.ps1 -Bundle '{bundle}'");
+    assert!(win.contains(&install.as_str()), "{win:?}");
+    assert!(win.iter().take_while(|l| l.starts_with('#')).count() >= 3, "{win:?}");
     // Linux: packages and install-agent.sh enroll as the ilios-agent user
     let linux: Vec<&str> = t["install"]["linux"].as_str().unwrap().lines().collect();
     let enroll = format!("printf '%s\\n' '{bundle}' | sudo runuser -u ilios-agent -- ilios-agent enroll --bundle-stdin");

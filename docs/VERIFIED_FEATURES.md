@@ -40,13 +40,14 @@ was observed, is in [MASTER verification](#master-verification) at the end of th
 
 Not verified anywhere:
 
-* Anything that needs Administrator on Windows: installing the services (scripts and MSI), the Security event
-  log, account/firewall/Defender change collection, the agent's service-account ACL hand-off.
+* On Windows with Administrator rights: the MSI packages, the uninstall scripts, and what the elevated
+  collectors deliver (Security event log, account/firewall/Defender change collection). The script install of
+  the server and agent services was run once on 2026-12-19 (see MASTER verification).
 * Kernel ETW tracing (`windows.etw`) is not implemented.
 * A real LLM (local or cloud) and real third-party chat services: only protocol-compatible stand-ins were used.
 * Linux agent → Windows server (WSL2 cannot reach the Windows loopback without a firewall rule).
 * The Linux netlink process connector in an initial PID namespace (WSL2 and containers are not one).
-* The CI workflows on GitHub (they were only run step by step locally).
+* The release workflow on GitHub (it runs only on a version tag). The CI workflow passed there on 2026-12-19.
 
 ## Agent core (`ilios-agent`)
 
@@ -59,7 +60,7 @@ Source: [agent-core](status/agent-core.md).
 | Enrollment (bundle / server+token+fingerprint / `--ca-file`), P-256 key + CSR, CA pinning, identity files, `--force` | both | verified | `tests/transport.rs::enrollment_pinning_and_errors` |
 | Enrollment bundle off the command line: `--bundle-file`, `--bundle-stdin`, `--bundle` kept (mutually exclusive) | both | verified | `enroll::tests::bundle_text_is_trimmed_and_decoded`, `bundle_from_file_and_stdin`; built binary, all three forms |
 | No ANSI colour codes in redirected logs | both | verified | `logging::tests::ansi_only_for_text_on_a_unix_terminal`; redirected runs with 0 ESC bytes |
-| Windows key/state ACL hand-off to the service account after an elevated enroll | Windows | implemented, partially verified | `secure_state::tests::*` unelevated; the elevated enroll and `service install` were not run |
+| Windows key/state ACL hand-off to the service account after an elevated enroll | Windows | verified once through `install-agent.ps1` (2026-12-19) | `secure_state::tests::*` unelevated and on the elevated CI runner; on a real install the agent service, running as `NT SERVICE\ilios-agent`, connected with the identity enrolled by the elevated script, and an ordinary user is denied `agent.key`. The elevated `enroll` without the script (MSI path) was not run |
 | Actionable enroll/run errors (unknown CA, name mismatch, used/expired token, clock, revoked) | both | verified (CA, name, token, revoked), implemented, not verified (clock skew/expired cert) | integration tests assert the hint text |
 | mTLS AgentLink via tokio-rustls custom connector (rustls + ring only) | both | verified | all transport tests against the in-process mock server (see D6) |
 | Hello after every (re)connect, on `resend_hello`, after config / helper state change | both | verified | lifecycle test counts Hellos |
@@ -81,7 +82,7 @@ Source: [agent-core](status/agent-core.md).
 | IPC framing (length-delimited JSON, 16 MiB cap, cancel-safe reader) | both | verified | unit tests incl. 10 MiB frame, garbage, truncation, cancel-safety regression |
 | Helper crash → main keeps running, modules Failed + `module_failed`, reconnect | both | verified | unit test + real runs (kill helper, restart) |
 | Linux service: sd_notify READY/WATCHDOG/STOPPING, SIGTERM/SIGINT, hardened units, install/start/stop/uninstall | Linux | verified | WSL real run under systemd |
-| Windows service: SCM dispatcher, stop/shutdown, install/uninstall/start/stop | Windows | implemented, not verified | `service install` unelevated → "cannot open the Service Control Manager (run as Administrator)" |
+| Windows service: SCM dispatcher, stop/shutdown, install/uninstall/start/stop | Windows | install and start verified once (2026-12-19); stop and uninstall not run | `ilios-agent` (`NT SERVICE\ilios-agent`, `run --service --privilege-mode separated`) and `ilios-agent-helper` (LocalSystem) registered by `install-agent.ps1`, both Running with automatic start; the agent reported `connected` |
 | Secure update: CheckUpdate → resumable DownloadUpdate → SHA-256 + Ed25519 vs pinned key | both | verified | lifecycle test: tampered artifact and wrong-key signature rejected |
 | Update apply `binary` (atomic replace + exit 75) | both | verified (in-process, temp target), not verified (live service restart) | lifecycle test replaces a temp "executable" |
 | Update apply `deb`/`rpm`/`msi` via helper with `allow_package_updates = true` | both | implemented, not verified | — |
@@ -248,7 +249,7 @@ Source: [agent-core](status/agent-core.md), [server-foundation](status/server-fo
 | K. UI hosting (SPA fallback, cache headers, "UI not built" page) | both | verified | `ui_hosting_and_spa_fallback`; manual run served `web/dist` |
 | L. Reserved stubs for PIPELINE / AI-NOTIFY (see D2) | both | verified | compiled and mounted; the `/incidents` stub answers a bare 404 (superseded by PIPELINE) |
 | M. Linux SIGTERM/SIGINT + `sd_notify` READY/STOPPING | Linux | implemented, not verified | not run under systemd |
-| M. Windows SCM service + `service install / uninstall / start / stop` | Windows | not verified (needs Administrator) | — |
+| M. Windows SCM service + `service install / uninstall / start / stop` | Windows | install and start verified once (2026-12-19); stop and uninstall not run | `ilios-server` registered by `install-server.ps1` as LocalSystem with automatic start; after a restart through the service manager it answered `/health/ready` with 200. No recovery action (restart on failure) is configured by the script install |
 
 ## Detection engine and built-in rules (`crates/ilios-detect`)
 
@@ -503,14 +504,14 @@ Source: [devops](status/devops.md). Linux runs: WSL2 Ubuntu 26.04 with systemd; 
 | `install-agent.sh` / `uninstall-agent.sh` | Linux | verified (WSL) | agent connected, main as `ilios-agent`, helper root, `agent.key` 0600; `--purge` clean |
 | `.deb` packages | Linux | verified (WSL) | install, setup-db, enable, enroll, connected; re-install restarts services, keeps conffiles; purge clean |
 | `.rpm` packages | AlmaLinux 9 container with systemd | verified by DEVOPS on the final code (2026-12-18) | `packaging/rpm/test-rpm-systemd.sh`: both rpms installed with PostgreSQL 16.16, `setup-db` reports the EL9 `ident` rejection with the line to add and passes after it, units enabled and started, healthcheck `ready`, 503 / exit 1 with PostgreSQL stopped and recovery, agent enrolled and online, `dnf remove` leaves nothing of the packages. Not repeated by MASTER |
-| Windows install/uninstall scripts | Windows | built, not verified (needs Administrator) | parse OK; `-WhatIf` plans; unelevated run refuses |
+| Windows install/uninstall scripts | Windows | install scripts run once (2026-12-19); uninstall scripts not run | see MASTER verification; the run found and fixed: `public_grpc_url` written as `https://t:<port>` when only one host name applied, and no hint when the service could not start |
 | WiX MSIs | Windows | built, not verified (needs Administrator) | ICE validation exit 0; unsigned |
 | Portable zip | Windows | verified (build) | contents listed |
 | `backup.sh` / `restore.sh` | Linux | verified (WSL) | restore into empty DB: same CA fingerprint, login, enrollment, identical update signature; non-empty DB refused; wrong master key → server refuses to start |
 | `backup.ps1` / `restore.ps1` | Windows | verified (2026-12-18, unelevated, server as a plain process, pg tools via WSL) | same checks as Linux; not tested with the Windows service |
 | `upgrade-server.sh` / `.ps1` | both | built, not verified | syntax / `-WhatIf` only; only one version exists. A package-over-package upgrade with the audit re-seal was run on 2026-12-19 (see MASTER verification) |
 | `publish-agent-update.sh` / `.ps1` | both | verified | server SHA-256 equals local on both OSes |
-| CI `.github/workflows/ci.yml`, `release.yml` | — | built, not verified on GitHub | never executed on GitHub. devops.md (2026-12-17): `cargo fmt --check` and `clippy -D warnings` failed locally; MASTER reports both now pass on Windows after `rustfmt.toml` was added (not re-run for this draft) |
+| CI `.github/workflows/ci.yml`, `release.yml` | GitHub-hosted runners | `ci.yml` verified (2026-12-19); `release.yml` not run | all six CI jobs passed on GitHub: Rust on Ubuntu (fmt, clippy, tests, dependency policy, licence texts), Rust on Windows GNU (fmt, clippy, every test), `cargo check` on Windows MSVC, web UI, Docker image with the Compose smoke test, packaging script syntax. The Windows runner is elevated and runs as the built-in Administrator, which found one wrong ACL check in the agent and three tests that assumed otherwise |
 
 ## Code changes not yet covered by a status file
 
@@ -632,7 +633,8 @@ timeout; plugin state lost after a trap; package `README.md` not covered by the 
 newest 100; TOTP secret shown as text (no QR code).
 
 **Packaging** ([devops](status/devops.md)): Windows installers and MSIs unverified and unsigned; RPM unit
-start not exercised; no real upgrade performed; CI never run on GitHub.
+start not exercised; no real upgrade performed; CI never run on GitHub. *(2026-12-19: the script installs ran once on
+Windows, the rpm units were started under systemd, and CI passed on GitHub; see MASTER verification.)*
 
 ## MASTER verification
 
@@ -694,7 +696,8 @@ change) were deployed to both before the last pass. The repeatable parts are scr
 | Installs repeated on the rebuilt packages | Linux (WSL), AlmaLinux 9 container, Docker Desktop | verified by DEVOPS (2026-12-19), not repeated by MASTER | native script install, deb cycle, rpm under systemd and the Compose smoke test: `healthcheck` ready and not ready, `/audit/verify` ok with the marker file present, agent enrolled from a bundle file and `connected`, removal clean. Script installs put the three licence files in `/usr/share/doc/ilios-server` and `/usr/share/doc/ilios-agent` and the uninstall removes them. Image 161.2 MiB with the `org.opencontainers.image.source` and `.url` labels |
 | Upgrade over a running install (audit re-seal) | Linux (WSL), deb | verified by DEVOPS (2026-12-19) | debs built before the keyed chain were running; `dpkg -i` of the new debs restarted the server, which re-sealed 5 rows once and wrote the marker; `/audit/verify` ok, the agent stayed connected, a further restart did not re-seal again. Both package sets are version 0.1.0, so this is not an upgrade between two released versions |
 | Windows install scripts and MSIs | Windows | built, not verified | `-WhatIf` plans and `wix msi validate` pass; the MSI file tables hold the versioned exes and the licence texts; real installs and upgrades need Administrator |
-| Windows services, MSI, elevated collectors | Windows | not verified | needs Administrator |
+| Windows services through the install scripts | Windows 10 Home, elevated PowerShell 7, run by the repository owner | verified once (2026-12-19) | seen by MASTER from an unelevated session: `ilios-server` (LocalSystem), `ilios-agent-helper` (LocalSystem) and `ilios-agent` (`NT SERVICE\ilios-agent`) Running with automatic start; server listening on 8443/8444, `/health/ready` 200 with the database in WSL, UI served; firewall rule inbound TCP 8443,8444 for `ilios-server.exe`, profiles Domain and Private; an ordinary user is denied the server data folder, `agent.toml` and `agent.key`. Reported by the owner: `healthcheck` prints `ready`, `ilios-agent status` says connected |
+| MSI packages, uninstall scripts, elevated collectors | Windows | not verified | the MSIs and the uninstall scripts were not run; what the Security log, Defender and firewall collectors deliver under the service account has not been looked at yet |
 
 Limits of this verification that are easy to miss:
 
@@ -702,7 +705,7 @@ Limits of this verification that are easy to miss:
   There `linux.process` falls back to `/proc` polling every 2 s and auditd is unavailable, so the kernel-event
   paths were never exercised end to end, and processes shorter than the polling interval can be missed. The
   same 2 s polling applies to `windows.process` and `windows.network` regardless of elevation.
-* All servers ran as plain processes or systemd units in WSL, never as a Windows service.
+* Up to 2026-12-19 all servers ran as plain processes or systemd units in WSL. The Windows service install was run once that day; backup/restore and upgrade were not repeated against the service.
 * With the database down `/health/ready` can take longer than 3 s to answer 503, so a healthcheck with a shorter
   timeout reports "no answer" instead of the 503; both mean not ready.
 * The keyed audit chain does not detect removal of the newest entries (that needs an anchor outside the

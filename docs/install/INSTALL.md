@@ -292,11 +292,19 @@ rated the unit 1.1 ("OK") in the DEVOPS run.
 
 ## 6. Server: native Windows
 
-All Windows installation paths need an elevated PowerShell and have **not
-been verified** (the test machine was not elevated). The scripts support
-`-WhatIf`, which prints the plan without elevation.
+All Windows installation paths need an elevated **PowerShell 7** (`pwsh`).
+Windows PowerShell 5.1, the blue console a fresh Windows opens by default,
+refuses to load scripts ("running scripts is disabled on this system"): start
+`pwsh` inside the elevated window first, or prefix the script with `pwsh` as
+the examples below do. The scripts support `-WhatIf`, which prints the plan
+without elevation.
 
-### 6.1 Install script (built, not verified)
+The install scripts were run once, on 2026-12-19, on Windows 10 Home in an
+elevated PowerShell 7: the server and both agent services were installed and
+started, the server reported ready and the agent connected. The MSI packages
+and the uninstall scripts have **not been run**.
+
+### 6.1 Install script (run once, see above)
 
 ```powershell
 Expand-Archive .\ilios-<version>-windows-x86_64.zip -DestinationPath C:\Temp
@@ -492,11 +500,16 @@ separated` as `ilios-agent`. Both are `Type=notify`.
 
 ## 9. Agents: Windows
 
-Not verified on a real installation: service registration needs
-Administrator. Running the agent in the foreground and enrolling it against a
-server were verified on Windows.
+The install script was run once on a real installation (2026-12-19, Windows 10
+Home, elevated PowerShell 7): both services registered and started and the
+agent connected. The MSI path has not been run. Use PowerShell 7 (section 6).
 
-### 9.1 Install script (built, not verified) — recommended
+The enrollment page of the UI shows commands for a host where the agent is
+**already installed**. On a host without the agent, run the install script
+with the bundle instead (`-BundleFile <file>` or `-Bundle 'ILIOS1…'`); the
+first lines of the command block in the UI say the same.
+
+### 9.1 Install script (run once, see above) — recommended
 
 ```powershell
 pwsh .\install\install-agent.ps1 -BundleFile .\bundle.txt -WhatIf
@@ -542,8 +555,10 @@ script and have not been verified.
 Since the agent's state-ACL rework (`crates/ilios-agent/src/secure_state.rs`),
 an elevated `enroll` with the `ilios-agent` service installed grants
 `NT SERVICE\ilios-agent` Modify on the state directory and `agent.key` by
-itself. That path is implemented but has **not been run** (needs
-Administrator), so keep the `icacls` step. Unelevated, or without the service
+itself. Through `install-agent.ps1`, which also re-applies the ACL, the
+service account could read the identity and the agent connected (2026-12-19).
+The elevated `enroll` on its own, as in the MSI path, has **not been run**,
+so keep the `icacls` step there. Unelevated, or without the service
 installed, the state stays owner-only (SYSTEM, Administrators, current user).
 
 The command lines shown by the server for Windows (`install.windows` in the

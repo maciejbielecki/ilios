@@ -84,7 +84,9 @@ struct CreateBody {
 }
 
 /// Enrollment commands embedding the bundle, for an agent already installed
-/// from the packages (one command per line). They follow what the packages
+/// from the packages (one command per line). The Windows block starts with
+/// comment lines saying so and giving the one command for a host where the
+/// agent is not installed yet. The commands follow what the packages
 /// install and print:
 /// * Windows (MSI, `packaging/windows/install-agent.ps1`): binary
 ///   `%ProgramFiles%\ILIOS\ilios-agent.exe`; enroll elevated, hand the state
@@ -97,7 +99,10 @@ struct CreateBody {
 /// to the audit log or the server log.
 pub fn install_commands(bundle: &str) -> Value {
     let windows = [
-        "# elevated PowerShell (Run as Administrator)".to_string(),
+        "# Elevated PowerShell (Run as Administrator).".to_string(),
+        "# Agent not installed on this host yet? In the release folder run only this line instead:".to_string(),
+        format!("#   .\\install\\install-agent.ps1 -Bundle '{bundle}'"),
+        "# Agent already installed (MSI, or install-agent.ps1 -NoEnroll): run the three lines below, one at a time.".to_string(),
         // The bundle goes through stdin so it never appears in a process listing.
         format!("'{bundle}' | & \"$env:ProgramFiles\\ILIOS\\ilios-agent.exe\" enroll --bundle-stdin"),
         "icacls \"$env:ProgramData\\ILIOS\\agent\\state\\*\" /reset /T /C /Q".to_string(),

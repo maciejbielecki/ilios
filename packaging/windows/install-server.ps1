@@ -90,7 +90,9 @@ if (Test-Path $cfg) {
         if ($WhatIfPreference) { $DbUrl = "postgres://ilios:CHANGE-ME@127.0.0.1:5432/ilios" }
         else { throw "no $cfg yet: pass -DbUrl postgres://user:password@host:5432/dbname" }
     }
-    $names = @("localhost") + $Hostname | Select-Object -Unique
+    # @(...) keeps a single name an array: without it "localhost"[-1] is the letter "t",
+    # and the agent address written below became https://t:<port>.
+    $names = @(@("localhost") + $Hostname | Select-Object -Unique)
     $primary = $names[-1]
     $hn = ($names | ForEach-Object { "`"$_`"" }) -join ", "
     $toml = @"

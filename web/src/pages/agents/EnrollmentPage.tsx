@@ -101,7 +101,7 @@ export default function EnrollmentPage() {
             {result.install?.windows ? (
               <div className="stack-sm">
                 <div className="row">
-                  <OsBadge os="windows" /> <span className="muted small">Run in an elevated PowerShell on the Windows host:</span>
+                  <OsBadge os="windows" /> <span className="muted small">On the Windows host, in an elevated PowerShell. The first lines say what to run when the agent is not installed yet:</span>
                 </div>
                 <CodeBlock copy>{result.install.windows}</CodeBlock>
               </div>
