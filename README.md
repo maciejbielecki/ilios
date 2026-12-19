@@ -215,6 +215,7 @@ in a separate helper process.
 | [docs/architecture/ARCHITECTURE.md](docs/architecture/ARCHITECTURE.md) | architecture |
 | [docs/architecture/EVENT_VOCABULARY.md](docs/architecture/EVENT_VOCABULARY.md) | event model and vocabulary per collector |
 | [docs/development/DEVELOPMENT.md](docs/development/DEVELOPMENT.md) | building, testing, extending |
+| [docs/ROADMAP.md](docs/ROADMAP.md) | what is planned for the next release |
 | [docs/modules/PLUGIN_DEVELOPMENT.md](docs/modules/PLUGIN_DEVELOPMENT.md), [MODULE_CONTRACT.md](docs/modules/MODULE_CONTRACT.md) | writing signed WebAssembly plugins |
 | [docs/VERIFIED_FEATURES.md](docs/VERIFIED_FEATURES.md) | what has been verified, how, and known limitations |
 | [CONTRIBUTING.md](CONTRIBUTING.md) | contribution and engineering rules |
