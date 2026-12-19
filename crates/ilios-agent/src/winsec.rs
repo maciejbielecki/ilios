@@ -353,7 +353,9 @@ mod tests {
         std::fs::write(&f, b"x").unwrap();
         set_dacl(&f, &format!("D:P(A;;FA;;;SY)(A;;FA;;;{me})")).unwrap();
         let s = dacl_sddl(&f).unwrap();
-        assert!(s.starts_with("D:P") && s.contains(&me) && s.contains(";;;SY)"), "{s}");
+        // The built-in Administrator account (hosted CI runners) is written as the alias LA.
+        let names_me = s.contains(&me) || (me.ends_with("-500") && s.contains(";;;LA)"));
+        assert!(s.starts_with("D:P") && names_me && s.contains(";;;SY)"), "{s}");
         assert!(set_dacl(&f, "garbage(").is_err());
     }
 }

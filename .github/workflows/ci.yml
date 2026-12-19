@@ -47,7 +47,7 @@ jobs:
       - name: clippy
         run: cargo clippy --workspace --all-targets --locked -- -D warnings
       - name: tests (PostgreSQL 18 service)
-        run: cargo test --workspace --locked
+        run: cargo test --workspace --locked --no-fail-fast
       - name: dependency policy (rustls + ring only)
         run: bash scripts/build/check-deps.sh
       - uses: actions/setup-node@v4
@@ -101,7 +101,7 @@ jobs:
       - name: clippy
         run: cargo clippy --workspace --all-targets --locked -- -D warnings
       - name: tests (PostgreSQL on the runner)
-        run: cargo test --workspace --locked
+        run: cargo test --workspace --locked --no-fail-fast
 
   # ------------------------------------------------------------------ Windows MSVC (build only)
   rust-windows-msvc:

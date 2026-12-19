@@ -60,7 +60,12 @@ pub fn grant_target(elevated: bool, current_user_sid: Option<&str>, service_sid:
 /// True when `sddl` is a protected DACL (`D:P…`) in which every allow ACE
 /// that applies to the object names one of `allowed` (string SIDs or SDDL
 /// aliases such as `SY`, `BA`). Deny ACEs and inherit-only ACEs are ignored.
+///
+/// Windows writes the machine's built-in Administrator account (RID 500) as
+/// the alias `LA` instead of its SID, so `LA` counts as allowed when that
+/// account's SID is in `allowed`.
 pub fn dacl_is_restricted(sddl: &str, allowed: &[&str]) -> bool {
+    let builtin_admin_allowed = allowed.iter().any(|a| is_builtin_admin_account(a));
     let Some(d) = sddl.strip_prefix("D:") else { return false };
     let flags_end = d.find('(').unwrap_or(d.len());
     if !d[..flags_end].contains('P') {
@@ -79,11 +84,17 @@ pub fn dacl_is_restricted(sddl: &str, allowed: &[&str]) -> bool {
         if flags.contains("IO") || !matches!(ty, "A" | "OA" | "XA" | "ZA") {
             continue;
         }
-        if !allowed.iter().any(|a| a.eq_ignore_ascii_case(sid)) {
+        let named = allowed.iter().any(|a| a.eq_ignore_ascii_case(sid)) || (builtin_admin_allowed && sid.eq_ignore_ascii_case("LA"));
+        if !named {
             return false;
         }
     }
     true
+}
+
+/// True for the SID of a built-in Administrator account (`S-1-5-21-…-500`).
+fn is_builtin_admin_account(sid: &str) -> bool {
+    sid.len() > "S-1-5-21-".len() && sid[.."S-1-5-21-".len()].eq_ignore_ascii_case("S-1-5-21-") && sid.ends_with("-500")
 }
 
 /// Create the state directory if needed and make sure it is protected (see
@@ -243,12 +254,17 @@ mod tests {
         assert!(!dacl_is_restricted("D:P(A;;FA;;;S-1-5-21-9-9-9-1002)", &allowed));
         assert!(!dacl_is_restricted("D:NO_ACCESS_CONTROL", &allowed));
         assert!(!dacl_is_restricted("", &allowed));
+        // The built-in Administrator account is written as the alias LA.
+        let as_admin = ["SY", "BA", "S-1-5-21-1-2-3-500"];
+        assert!(dacl_is_restricted("D:PAI(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;FA;;;LA)", &as_admin));
+        assert!(!dacl_is_restricted("D:P(A;;FA;;;SY)(A;;FA;;;LA)", &allowed), "LA is not the ordinary user");
+        assert!(!dacl_is_restricted("D:P(A;;FA;;;SY)(A;;FA;;;LA)", &["SY", "BA", "S-1-5-32-500"]));
     }
 
     #[test]
     fn ensure_state_dir_unelevated_is_owner_only() {
-        // This test process is not elevated (CI and the dev host), so no
-        // service account is granted anything.
+        // Without elevation (the dev host) no service account is granted
+        // anything. Hosted CI runners are elevated and return early below.
         let dir = tempfile::tempdir().unwrap();
         let st = dir.path().join("state");
         let grant = ensure_state_dir(&st).unwrap();
@@ -296,13 +312,20 @@ mod tests {
         let c = crate::winsec::dacl_sddl(&st.join("agent.crt")).unwrap();
         for (what, s) in [("dir", &d), ("key", &k)] {
             assert!(s.starts_with("D:P"), "{what}: {s}");
-            assert!(s.contains(&svc) && !s.contains(&me), "{what}: {s}");
+            assert!(s.contains(&svc) && !s.contains(&me) && !s.contains(";;;LA)"), "{what}: {s}");
             assert!(dacl_is_restricted(s, &["SY", "BA", &svc]), "{what}: {s}");
         }
         // The certificate inherits from the directory: service account included.
         assert!(c.contains(&svc) && c.contains("ID"), "cert: {c}");
-        // The current (unelevated, non-service) user can no longer read the key.
-        assert!(std::fs::read(st.join("agent.key")).is_err());
+        // An unelevated, non-service user can no longer read the key. An
+        // elevated administrator (hosted CI runners) keeps access through
+        // Administrators, as the module docs say.
+        let read = std::fs::read(st.join("agent.key"));
+        if crate::winsec::process_is_elevated() {
+            assert_eq!(read.unwrap(), b"k");
+        } else {
+            assert!(read.is_err());
+        }
 
         // write_key with a grant (enrollment by an elevated administrator)
         // produces the same key ACL.
@@ -310,7 +333,7 @@ mod tests {
         ensure_state_dir(&st2).unwrap();
         write_key(&st2.join("agent.key"), b"k2", Some(&svc)).unwrap();
         let k2 = crate::winsec::dacl_sddl(&st2.join("agent.key")).unwrap();
-        assert!(k2.starts_with("D:P") && k2.contains(&svc) && !k2.contains(&me), "{k2}");
+        assert!(k2.starts_with("D:P") && k2.contains(&svc) && !k2.contains(&me) && !k2.contains(";;;LA)"), "{k2}");
         assert!(dacl_is_restricted(&k2, &["SY", "BA", &svc]), "{k2}");
 
         // Clean-up: as the owner, restore access to the directory (its full
