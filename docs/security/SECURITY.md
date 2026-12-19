@@ -977,8 +977,8 @@ Each item uses settings that exist in the code.
 Please report suspected vulnerabilities **privately** to the maintainers:
 
 * Use the private vulnerability-reporting / security-advisory feature of the
-  project's source repository, or another private channel the maintainers
-  name there.
+  project's source repository (<https://github.com/maciejbielecki/ilios/security>), or another
+  private channel the maintainers name there.
 * **Do not** open a public issue, pull request or discussion for a security
   problem before a fix is available.
 

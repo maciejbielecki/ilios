@@ -2,6 +2,7 @@
 
 ILIOS is free software (AGPL-3.0-or-later). There is no commercial edition and
 there are no paid features; contributions are accepted under the same license.
+Source, issues and pull requests: <https://github.com/maciejbielecki/ilios>.
 
 Read `docs/architecture/ARCHITECTURE.md` first — it is the contract between
 components. `crates/ilios-core` and `crates/ilios-proto` are its code form.

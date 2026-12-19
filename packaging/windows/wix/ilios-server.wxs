@@ -32,6 +32,8 @@
     <MajorUpgrade DowngradeErrorMessage="A newer version of [ProductName] is already installed." />
     <MediaTemplate EmbedCab="yes" CompressionLevel="high" />
     <Property Id="ARPCOMMENTS" Value="AGPL-3.0-or-later" />
+    <Property Id="ARPURLINFOABOUT" Value="https://github.com/maciejbielecki/ilios" />
+    <Property Id="ARPHELPLINK" Value="https://github.com/maciejbielecki/ilios/issues" />
 
     <Property Id="SERVER_CONFIGURED">
       <DirectorySearch Id="SearchServerDir" Path="[CommonAppDataFolder]ILIOS\server" Depth="0">

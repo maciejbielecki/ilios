@@ -73,6 +73,8 @@ HEALTHCHECK --interval=15s --timeout=5s --start-period=60s --retries=4 \
 
 LABEL org.opencontainers.image.title="ilios-server" \
       org.opencontainers.image.description="ILIOS infrastructure security monitoring - management server" \
+      org.opencontainers.image.source="https://github.com/maciejbielecki/ilios" \
+      org.opencontainers.image.url="https://github.com/maciejbielecki/ilios" \
       org.opencontainers.image.licenses="AGPL-3.0-or-later"
 
 ENTRYPOINT ["/usr/bin/ilios-server"]

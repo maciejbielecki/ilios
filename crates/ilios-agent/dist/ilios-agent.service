@@ -2,6 +2,7 @@
 # Shipped by the packages and written by `ilios-agent service install`.
 [Unit]
 Description=ILIOS monitoring agent
+Documentation=https://github.com/maciejbielecki/ilios
 After=network-online.target ilios-agent-helper.service
 Wants=network-online.target ilios-agent-helper.service
 

@@ -14,7 +14,8 @@ analysis, groups detections into incidents, can ask a language model of your
 choice for an advisory analysis, and sends notifications. Administrators work
 in a web UI or through a REST API.
 
-Version 0.1.0. Licence: AGPL-3.0-or-later.
+Version 0.1.0. Licence: AGPL-3.0-or-later. Source code and issue tracker:
+<https://github.com/maciejbielecki/ilios>.
 
 ## Principles
 
@@ -107,6 +108,13 @@ Details: [docs/architecture/ARCHITECTURE.md](docs/architecture/ARCHITECTURE.md).
 Each path ends with a running server on `https://<host>:8443/` (UI and API)
 and agents connecting to port 8444. The full procedures, including packages
 and MSIs, are in [docs/install/INSTALL.md](docs/install/INSTALL.md).
+
+Get the source:
+
+```sh
+git clone https://github.com/maciejbielecki/ilios.git
+cd ilios
+```
 
 ### 1. Server with Docker Compose
 
@@ -236,6 +244,7 @@ status file under [docs/status/](docs/status/); they are merged in
 
 ILIOS is licensed under the GNU Affero General Public License v3.0 or later
 ([LICENSE](LICENSE)). If you run a modified version as a network service, the
-AGPL requires you to offer its source code to its users. Third-party
+AGPL requires you to offer its source code to its users. The source of the
+unmodified version is published at <https://github.com/maciejbielecki/ilios>. Third-party
 dependency licences are reviewed in
 [docs/legal/LICENSE_REVIEW.md](docs/legal/LICENSE_REVIEW.md).

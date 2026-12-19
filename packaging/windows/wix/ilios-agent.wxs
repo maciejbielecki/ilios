@@ -33,6 +33,8 @@
     <MajorUpgrade DowngradeErrorMessage="A newer version of [ProductName] is already installed." />
     <MediaTemplate EmbedCab="yes" CompressionLevel="high" />
     <Property Id="ARPCOMMENTS" Value="AGPL-3.0-or-later" />
+    <Property Id="ARPURLINFOABOUT" Value="https://github.com/maciejbielecki/ilios" />
+    <Property Id="ARPHELPLINK" Value="https://github.com/maciejbielecki/ilios/issues" />
 
     <!-- Already enrolled? Then (re)start the services at the end of the installation. -->
     <Property Id="AGENT_ENROLLED">

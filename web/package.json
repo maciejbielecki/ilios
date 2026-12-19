@@ -5,6 +5,8 @@
   "type": "module",
   "license": "AGPL-3.0-or-later",
   "description": "ILIOS management UI (React + TypeScript SPA)",
+  "homepage": "https://github.com/maciejbielecki/ilios",
+  "repository": { "type": "git", "url": "git+https://github.com/maciejbielecki/ilios.git", "directory": "web" },
   "scripts": {
     "dev": "vite",
     "build": "tsc -b && vite build",

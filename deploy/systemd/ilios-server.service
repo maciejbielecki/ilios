@@ -8,6 +8,7 @@
 #                                      CapabilityBoundingSet=CAP_NET_BIND_SERVICE
 [Unit]
 Description=ILIOS management server
+Documentation=https://github.com/maciejbielecki/ilios
 Wants=network-online.target
 After=network-online.target postgresql.service
 

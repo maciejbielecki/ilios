@@ -4,6 +4,7 @@
 # Shipped by the packages and written by `ilios-agent service install`.
 [Unit]
 Description=ILIOS agent privileged collector helper
+Documentation=https://github.com/maciejbielecki/ilios
 Before=ilios-agent.service
 
 [Service]

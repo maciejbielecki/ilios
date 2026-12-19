@@ -43,6 +43,7 @@ case "$(basename "$REL")" in   # release dirs are named linux-<arch>
 esac
 FULLV="$VERSION-$REV"
 MAINT="ILIOS contributors <ilios@invalid.invalid>"
+HOMEPAGE="https://github.com/maciejbielecki/ilios"
 TMP="$(mktemp -d)"; trap 'rm -rf "$TMP"' EXIT
 
 size_kb() { du -sk --exclude=DEBIAN "$1" | cut -f1; }
@@ -79,6 +80,7 @@ Depends: libc6 (>= 2.34), passwd, systemd
 Recommends: postgresql (>= 14)
 Section: admin
 Priority: optional
+Homepage: $HOMEPAGE
 Description: ILIOS infrastructure security monitoring - management server
  Central server of ILIOS: HTTPS REST API and web UI (port 8443), agent
  gRPC endpoint with mutual TLS (port 8444), PostgreSQL storage, detection
@@ -166,6 +168,7 @@ Installed-Size: $(size_kb "$R")
 Depends: libc6 (>= 2.34), passwd, systemd
 Section: admin
 Priority: optional
+Homepage: $HOMEPAGE
 Description: ILIOS infrastructure security monitoring - agent
  Native monitoring agent for ILIOS: collects security telemetry, buffers it
  locally and delivers it to the ILIOS server over mutual TLS. Runs as an

@@ -10,6 +10,7 @@ Version:        %{ilios_version}
 Release:        %{ilios_release}
 Summary:        ILIOS infrastructure security monitoring - management server
 License:        AGPL-3.0-or-later
+URL:            https://github.com/maciejbielecki/ilios
 Packager:       ILIOS contributors <ilios@invalid.invalid>
 ExclusiveArch:  x86_64 aarch64
 Requires(pre):  shadow-utils
