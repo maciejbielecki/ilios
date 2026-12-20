@@ -416,10 +416,11 @@ async fn events_search_matches_the_command_line() {
     file.message = "configuration changed".into();
     let batch = EventBatch { seq: 1, events: [&curl, &echo, &bare, &file].into_iter().map(envelope).collect() };
     assert_eq!(l.send_events(batch).await.expect("send").into_inner().accepted, 4);
-    let stored: Vec<Option<String>> = sqlx::query_scalar("SELECT process_cmdline FROM events ORDER BY process_cmdline NULLS LAST")
-        .fetch_all(&srv.state.db)
-        .await
-        .unwrap();
+    let stored: Vec<Option<String>> =
+        sqlx::query_scalar("SELECT process_cmdline FROM events ORDER BY process_cmdline COLLATE \"C\" NULLS LAST")
+            .fetch_all(&srv.state.db)
+            .await
+            .unwrap();
     assert_eq!(stored, vec![Some(CURL.to_string()), Some("bash -c 'echo 100%_done'".to_string()), None, None]);
 
     // ids of the events a query returns, sorted
