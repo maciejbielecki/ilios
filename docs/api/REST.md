@@ -194,7 +194,10 @@ handler sets one. There is no CORS layer (same-origin only).
 Handlers audit their own state changes. Any other non-GET call that reaches a
 matched route (validation failure, permission denial, ...) is recorded by a
 middleware as `http.<method> <route>` with `details.status` and `details.path`.
-Unauthenticated 401/429 answers are not recorded.
+Unauthenticated 401/429 answers are not recorded. Calls that change nothing
+and are made in bulk leave no record at all: `POST /rules/validate` (the rule
+editor validates as the user types; saving a rule is audited as `rule.create`
+/ `rule.update`) and `POST /auth/ws-ticket`.
 
 Entries form a chain keyed with a secret derived from the server master key:
 `hash` = HMAC-SHA256 over the previous `hash` and the row's canonical JSON.
@@ -418,7 +421,7 @@ Agent summary: `{id, system_id, system_name, name, hostname, os_family, os_name,
 | Method | Path | Request | Response / errors |
 |---|---|---|---|
 | GET | `/enrollment-tokens?system_id=` | | paginated `{id, name, token_prefix, system_id, system_name, max_uses, uses, expires_at, created_by, created_at, revoked_at, status: active\|used\|expired\|revoked}` (never the secret) |
-| POST | `/enrollment-tokens` | `{system_id, name?, max_uses? (1..10000, default 1), expires_in_hours? (1..8760, default setting enrollment.default_expiry_hours = 24)}` | 201 `{record, bundle, install:{windows, linux}}`. `bundle` (`ILIOS1.…`) is shown only here (never in the audit log or server log); `install.*` are newline-separated commands embedding it for an agent installed from the packages: the bundle is piped into `enroll --bundle-stdin` so it does not appear in process listings. Windows (elevated PowerShell): `'…' \| & "$env:ProgramFiles\ILIOS\ilios-agent.exe" enroll --bundle-stdin`, then `icacls "$env:ProgramData\ILIOS\agent\state\*" /reset /T /C /Q`, then `& "$env:ProgramFiles\ILIOS\ilios-agent.exe" service start`; Linux: `printf '%s\n' '…' \| sudo runuser -u ilios-agent -- ilios-agent enroll --bundle-stdin`, then `sudo systemctl enable --now ilios-agent-helper ilios-agent` |
+| POST | `/enrollment-tokens` | `{system_id, name?, max_uses? (1..10000, default 1), expires_in_hours? (1..8760, default setting enrollment.default_expiry_hours = 24)}` | 201 `{record, bundle, install:{windows, linux}}`. `bundle` (`ILIOS1.…`) is shown only here (never in the audit log or server log); `install.*` are newline-separated commands embedding it for an agent installed from the packages: the bundle is piped into `enroll --bundle-stdin` so it does not appear in process listings. Windows (elevated PowerShell): `'…' \| & "$env:ProgramFiles\ILIOS\ilios-agent.exe" enroll --bundle-stdin`, then the ACL of the state folder itself, `icacls "$env:ProgramData\ILIOS\agent\state" /inheritance:r /grant:r "*S-1-5-18:(OI)(CI)F" /grant:r "*S-1-5-32-544:(OI)(CI)F" /grant:r "NT SERVICE\ilios-agent:(OI)(CI)M"` (SYSTEM and Administrators full, the service account modify, no inheritance; [INSTALL.md §9.2](../install/INSTALL.md)), then `icacls "$env:ProgramData\ILIOS\agent\state\*" /reset /T /C /Q`, then `& "$env:ProgramFiles\ILIOS\ilios-agent.exe" service start`; Linux: `printf '%s\n' '…' \| sudo runuser -u ilios-agent -- ilios-agent enroll --bundle-stdin`, then `sudo systemctl enable --now ilios-agent-helper ilios-agent` |
 | DELETE | `/enrollment-tokens/{id}` | | 204 |
 
 ### Agent updates (`api/agent_updates.rs`)
@@ -442,7 +445,7 @@ with `allow_package_updates`).
 
 | Method | Path | Perm | Request | Response / errors |
 |---|---|---|---|---|
-| GET | `/module-catalog?os=` | `modules:read` | | `{items:[{manifest, agents_reporting, capability_summary:{os:{capability:{status:n}}}}], total, limit, offset}` — built from agent reports |
+| GET | `/module-catalog?os=` | `modules:read` | | `{items:[{manifest, agents_reporting, capability_summary:{os:{capability:{status:n}}}, health_summary:{os:{agents, off, working, limited, needs_attention, not_available}}}], total, limit, offset}` — built from the latest report of every non-revoked agent (with `os`, of that OS only). `health_summary` counts agents, not capabilities: every agent that reports the module is in exactly one class (see below) |
 | GET | `/module-configs?scope_type=&scope_id=&module_id=` | `modules:read` | | paginated `{id, scope_type, scope_id, module_id, enabled, settings, updated_by, updated_at}` |
 | PUT | `/module-configs` | `modules:write` | `{scope_type: global\|system\|agent, scope_id (null for global), module_id, enabled, settings?}` | upserted row + `validated`, `agents_affected`. Settings are merged over the module's `default_settings` and checked against its `config_schema` (422 `details.fields.settings`); a module unknown to the server is stored with `validated:false` |
 | DELETE | `/module-configs/{id}` | `modules:write` | | 204 |
@@ -453,14 +456,40 @@ with `allow_package_updates`).
 Every change bumps `config_version` of the affected agents; they fetch the new
 configuration on their next heartbeat (see AGENT_PROTOCOL.md).
 
+**`health_summary` classes** (`agents/module_health.rs`; the web UI applies the
+same rule to single reports). Checked in this order for each agent's report of
+the module:
+
+| Class | The report |
+|---|---|
+| `off` | the module is switched off on the agent |
+| `needs_attention` | the module's health is `failed`, or `degraded` for a reason other than partial coverage; or a capability is `unavailable` for a reason an administrator can fix: `requires_privilege` is set, or the detail names a denial, or a disabled, missing or stopped prerequisite |
+| `not_available` | no capability is `supported` or `limited`, and nothing above applies (the platform lacks the feature) |
+| `limited` | it works, and a capability is `limited`, or `unavailable` by design (the platform lacks it, switched off in the settings, nothing configured, optional component absent), or the module is `degraded` only by partial coverage (some paths unreadable) |
+| `working` | none of the above |
+
+One denied directory of several watched ones (`file.watch:*` while
+`file.changes` still works) is `limited`, not `needs_attention`.
+`not_implemented` capabilities are documented gaps and count for nothing. The
+counts carry no reasons; those are in the agent's own report
+(`GET /agents/{id}` → `modules`).
+
 ### Events (`api/events.rs`) — `events:read`
 
 Shared filters for `/events`, `/events/top`, `/events/histogram`:
 `system_id, agent_id, os (windows|linux), category, action, module, outcome`
 (comma lists, at most 50 values), `severity_min`, `host`, `user`, `process`
 (case-insensitive exact match), `ip` (source or destination), `path`
-(substring of the file path), `q` (substring of message, process name or file
-path), `range|from|to`.
+(substring of the file path), `q` (case-insensitive substring of the message,
+the process name, the file path or the process command line), `range|from|to`.
+
+`q` reads projected columns only (`message`, `process_name`, `file_path`,
+`process_cmdline`), as a filter over the rows of the time window: there is no
+text index, so a term that matches nothing reads the whole window; keep the
+window short on large installations. The command line column holds the first
+8192 characters. Events stored before the column existed (migration 0012) are
+matched through the `data` document instead, which is slower, until retention
+removes them.
 
 | Method | Path | Extra query | Response |
 |---|---|---|---|
@@ -490,7 +519,7 @@ merged into, and the message names it too.
 
 | Method | Path | Perm | Request | Response / errors |
 |---|---|---|---|---|
-| GET | `/incidents` | `incidents:read` | `status` (comma list, `live`), `severity_min`, `system_id`, `agent_id`, `assignee_id`, `category` (comma list), `source`, `rule_id`, `q` (title/description/host/rule/number), `range\|from\|to` (activity overlap), `sort` = `number\|severity\|title\|status\|confidence\|event_count\|last_event_at\|created_at` (default `last_event_at`), `order` = `asc\|desc` (default `desc`) | paginated summaries `{id, number, ref, title, status, severity, confidence, category, system_id, system_name, agent_id, agent_name, host, os_family, source, rule_id, event_count, detection_count, first_event_at, last_event_at, created_at, updated_at, assignee_id, assignee_name, ai_status, mitre, tags, resolved_at, closed_at}` |
+| GET | `/incidents` | `incidents:read` | `status` (comma list, `live`), `severity_min`, `system_id`, `agent_id`, `assignee_id`, `unassigned` (`true`: only incidents without an assignee; `false`: only assigned ones; 422 for `unassigned=true` together with `assignee_id`), `category` (comma list), `source`, `rule_id`, `q` (title/description/host/rule/number), `range\|from\|to` (activity overlap), `sort` = `number\|severity\|title\|status\|confidence\|event_count\|last_event_at\|created_at` (default `last_event_at`), `order` = `asc\|desc` (default `desc`) | paginated summaries `{id, number, ref, title, status, severity, confidence, category, system_id, system_name, agent_id, agent_name, host, os_family, source, rule_id, event_count, detection_count, first_event_at, last_event_at, created_at, updated_at, assignee_id, assignee_name, ai_status, mitre, tags, resolved_at, closed_at}` |
 | POST | `/incidents` | `incidents:write` | `{title, severity, system_id, description?, agent_id?, category?, event_ids? (≤1000), tags?}` | 201 detail; 422 for unknown system/agent/events or an agent of another system |
 | GET | `/incidents/stats?range=&from=&to=&system_id=` | `incidents:read` | | `{from, to, total, open_now, by_status, by_severity, by_category, by_system:[{system_id, system_name, count}], mtta_secs:{avg, median, samples}, mttr_secs:{...}}` |
 | GET | `/incidents/{id}` | `incidents:read` | | summary + `description, group_key, potential_impact, recommended_response, ai_summary, resolution, rule{...}\|null, latest_analysis\|null, counters{events_linked, detections, comments, analyses, remediations, remediations_open}` |
@@ -518,7 +547,7 @@ merged into, and the message names it too.
 | DELETE | `/rules/{id}` | `rules:write` | | 204; 409 `builtin_rule` |
 | POST | `/rules/{id}/enable` · `/rules/{id}/disable` | `rules:write` | | rule |
 | POST | `/rules/{id}/reset` | `rules:write` | | rule restored from the built-in pack; 409 `not_builtin` |
-| POST | `/rules/validate` | `rules:read` | `{yaml}` | `{valid, rule\|null, errors:[{line, column, message}]}` (always 200) |
+| POST | `/rules/validate` | `rules:read` | `{yaml}` | `{valid, rule\|null, errors:[{line, column, message}]}` (always 200). Stores nothing and writes no audit record |
 | POST | `/rules/test` | `rules:read` | `{yaml \| rule_id, range\|from\|to, system_id?, agent_id?, limit?}` | dry run over stored events, writes nothing: `{events_scanned, events_unreadable, truncated, limit, from, to, duration_ms, detection_count, detections[≤1000]}`. Window ≤ setting `rules.test_max_range_days`, events ≤ `rules.test_max_events`; 408 `timeout` after 60 s |
 | GET | `/pipeline/stats` | `rules:read` | | pipeline counters (queue, shedding, lag, engine timings); 503 `unavailable` when the pipeline is not running |
 

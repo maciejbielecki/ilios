@@ -121,13 +121,21 @@ impl Filters {
                 return Err(ApiError::validation("q", "value too long"));
             }
             let p = format!("%{}%", like_escape(v));
+            // Every searched field is a projected column: the planner has statistics for it and no
+            // row's `data` document is read. Rows stored before the `process_cmdline` column existed
+            // (migration 0012) have NULL there; for those, and only when the row has process
+            // information at all, the command line is read from `data`. Such rows leave with retention.
             qb.push(" AND (e.message ILIKE ")
                 .push_bind(p.clone())
                 .push(" OR e.process_name ILIKE ")
                 .push_bind(p.clone())
                 .push(" OR e.file_path ILIKE ")
+                .push_bind(p.clone())
+                .push(" OR e.process_cmdline ILIKE ")
+                .push_bind(p.clone())
+                .push(" OR (e.process_cmdline IS NULL AND e.process_name IS NOT NULL AND e.data->'process'->>'cmdline' ILIKE ")
                 .push_bind(p)
-                .push(")");
+                .push("))");
         }
         Ok(())
     }

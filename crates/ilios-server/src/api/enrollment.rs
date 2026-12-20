@@ -89,8 +89,11 @@ struct CreateBody {
 /// agent is not installed yet. The commands follow what the packages
 /// install and print:
 /// * Windows (MSI, `packaging/windows/install-agent.ps1`): binary
-///   `%ProgramFiles%\ILIOS\ilios-agent.exe`; enroll elevated, hand the state
-///   files back to `NT SERVICE\ilios-agent` (`icacls … /reset`), start.
+///   `%ProgramFiles%\ILIOS\ilios-agent.exe`; enroll elevated, re-apply the
+///   ACL of the state folder (SYSTEM and Administrators full, the service
+///   account modify, no inheritance: `docs/install/INSTALL.md` §9.2 and step
+///   4 of `install-agent.ps1`), hand the state files back to
+///   `NT SERVICE\ilios-agent` (`icacls … /reset`), start.
 /// * Linux (.deb/.rpm, `scripts/install/install-agent.sh`): enroll as the
 ///   `ilios-agent` system user so the identity files belong to it, then
 ///   enable and start both units.
@@ -98,13 +101,18 @@ struct CreateBody {
 /// The response is the only place the bundle appears: it is never written
 /// to the audit log or the server log.
 pub fn install_commands(bundle: &str) -> Value {
+    /// The state folder's own ACL; the `/reset` line after it makes the files
+    /// written by the elevated enrollment inherit it.
+    const WINDOWS_STATE_ACL: &str = "icacls \"$env:ProgramData\\ILIOS\\agent\\state\" /inheritance:r /grant:r \"*S-1-5-18:(OI)(CI)F\" \
+         /grant:r \"*S-1-5-32-544:(OI)(CI)F\" /grant:r \"NT SERVICE\\ilios-agent:(OI)(CI)M\"";
     let windows = [
         "# Elevated PowerShell (Run as Administrator).".to_string(),
         "# Agent not installed on this host yet? In the release folder run only this line instead:".to_string(),
         format!("#   .\\install\\install-agent.ps1 -Bundle '{bundle}'"),
-        "# Agent already installed (MSI, or install-agent.ps1 -NoEnroll): run the three lines below, one at a time.".to_string(),
+        "# Agent already installed (MSI, or install-agent.ps1 -NoEnroll): run the four lines below, one at a time.".to_string(),
         // The bundle goes through stdin so it never appears in a process listing.
         format!("'{bundle}' | & \"$env:ProgramFiles\\ILIOS\\ilios-agent.exe\" enroll --bundle-stdin"),
+        WINDOWS_STATE_ACL.to_string(),
         "icacls \"$env:ProgramData\\ILIOS\\agent\\state\\*\" /reset /T /C /Q".to_string(),
         "& \"$env:ProgramFiles\\ILIOS\\ilios-agent.exe\" service start".to_string(),
     ];

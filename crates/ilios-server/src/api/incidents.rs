@@ -148,6 +148,8 @@ struct ListQuery {
     system_id: Option<Uuid>,
     agent_id: Option<Uuid>,
     assignee_id: Option<Uuid>,
+    /// `true`: only incidents nobody is assigned to; `false`: only assigned ones.
+    unassigned: Option<bool>,
     category: Option<String>,
     source: Option<String>,
     rule_id: Option<String>,
@@ -200,6 +202,9 @@ async fn list(
 ) -> ApiResult<impl IntoResponse> {
     let statuses = statuses_filter(q.status.as_deref())?;
     let sev = q.severity_min.as_deref().map(|s| parse_severity("severity_min", s)).transpose()?.map(|s| s.as_i16());
+    if q.unassigned == Some(true) && q.assignee_id.is_some() {
+        return Err(ApiError::validation("unassigned", "unassigned=true cannot be combined with assignee_id"));
+    }
     let cats = comma_list(q.category.as_deref());
     let cats = (!cats.is_empty()).then_some(cats);
     let window = if q.range.is_some() || q.from.is_some() || q.to.is_some() {
@@ -225,7 +230,8 @@ async fn list(
         AND ($8::timestamptz IS NULL OR i.last_event_at >= $8) AND ($9::timestamptz IS NULL OR i.first_event_at < $9)
         AND ($10::text IS NULL OR i.title ILIKE $10 OR i.description ILIKE $10 OR i.host ILIKE $10 OR i.rule_id ILIKE $10
              OR i.number = $11)
-        AND ($12::text IS NULL OR i.rule_id = $12)";
+        AND ($12::text IS NULL OR i.rule_id = $12)
+        AND ($13::bool IS NULL OR (i.assignee_id IS NULL) = $13)";
     let total: i64 = sqlx::query_scalar(sqlf!("SELECT count(*) FROM incidents i WHERE {filter}"))
         .bind(&statuses)
         .bind(sev)
@@ -239,10 +245,11 @@ async fn list(
         .bind(&pat)
         .bind(number)
         .bind(&q.rule_id)
+        .bind(q.unassigned)
         .fetch_one(&st.db)
         .await?;
     let rows =
-        sqlx::query(sqlf!("SELECT {SUMMARY_COLUMNS} FROM {FROM} WHERE {filter} ORDER BY {col} {dir}, i.number {dir} LIMIT $13 OFFSET $14"))
+        sqlx::query(sqlf!("SELECT {SUMMARY_COLUMNS} FROM {FROM} WHERE {filter} ORDER BY {col} {dir}, i.number {dir} LIMIT $14 OFFSET $15"))
             .bind(&statuses)
             .bind(sev)
             .bind(q.system_id)
@@ -255,6 +262,7 @@ async fn list(
             .bind(&pat)
             .bind(number)
             .bind(&q.rule_id)
+            .bind(q.unassigned)
             .bind(p.limit())
             .bind(p.offset())
             .fetch_all(&st.db)

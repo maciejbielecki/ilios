@@ -177,11 +177,17 @@ struct Projections {
     actor_user: Option<String>,
     process_name: Option<String>,
     process_pid: Option<i32>,
+    /// Searched by `GET /events?q=` (migration 0012).
+    process_cmdline: Option<String>,
     file_path: Option<String>,
     src_ip: Option<String>,
     dst_ip: Option<String>,
     dst_port: Option<i32>,
 }
+
+/// Characters of a command line kept in `events.process_cmdline`; the whole
+/// text stays in `data`.
+const CMDLINE_COLUMN_CHARS: usize = 8192;
 
 fn projections(ev: &Event) -> Projections {
     let actor_user = ev
@@ -192,6 +198,7 @@ fn projections(ev: &Event) -> Projections {
         .or_else(|| ev.process.as_ref().and_then(|p| p.user.clone()));
     let process_name = ev.process.as_ref().and_then(|p| p.name.clone());
     let process_pid = ev.process.as_ref().and_then(|p| p.pid).map(|p| p.min(i32::MAX as u32) as i32);
+    let process_cmdline = ev.process.as_ref().and_then(|p| p.cmdline.clone()).filter(|c| !c.is_empty());
     let file_path = ev.file.as_ref().map(|f| f.path.clone()).filter(|p| !p.is_empty());
     let src_ip = ev.network.as_ref().and_then(|n| n.src_ip.clone()).or_else(|| ev.auth.as_ref().and_then(|a| a.src_ip.clone()));
     let dst_ip = ev.network.as_ref().and_then(|n| n.dst_ip.clone());
@@ -200,6 +207,7 @@ fn projections(ev: &Event) -> Projections {
         actor_user: actor_user.map(|s| truncate(&s, 256)),
         process_name: process_name.map(|s| truncate(&s, 256)),
         process_pid,
+        process_cmdline: process_cmdline.map(|s| truncate(&s, CMDLINE_COLUMN_CHARS)),
         file_path: file_path.map(|s| truncate(&s, 4096)),
         src_ip: src_ip.map(|s| truncate(&s, 64)),
         dst_ip: dst_ip.map(|s| truncate(&s, 64)),
@@ -232,11 +240,12 @@ async fn insert_events(conn: &mut PgConnection, rows: &[Row<'_>]) -> Result<Hash
     for chunk in rows.chunks(1000) {
         let mut qb: QueryBuilder<sqlx::Postgres> = QueryBuilder::new(
             "INSERT INTO events (id, ts, agent_id, system_id, os, host, module, category, action, outcome, severity, message,
-             actor_user, process_name, process_pid, file_path, src_ip, dst_ip, dst_port, data) ",
+             actor_user, process_name, process_pid, process_cmdline, file_path, src_ip, dst_ip, dst_port, data) ",
         );
         qb.push_values(chunk, |mut b, r| {
             let ev = r.ev;
-            let Projections { actor_user, process_name, process_pid, file_path, src_ip, dst_ip, dst_port } = projections(ev);
+            let Projections { actor_user, process_name, process_pid, process_cmdline, file_path, src_ip, dst_ip, dst_port } =
+                projections(ev);
             b.push_bind(ev.id)
                 .push_bind(ev.ts)
                 .push_bind(ev.agent_id)
@@ -252,6 +261,7 @@ async fn insert_events(conn: &mut PgConnection, rows: &[Row<'_>]) -> Result<Hash
                 .push_bind(actor_user)
                 .push_bind(process_name)
                 .push_bind(process_pid)
+                .push_bind(process_cmdline)
                 .push_bind(file_path)
                 .push_bind(src_ip)
                 .push_bind(dst_ip)
@@ -477,6 +487,22 @@ mod tests {
         assert_eq!(v.event.os, OsFamily::Linux);
         assert_eq!(v.event.host, "web01");
         assert!(!v.clamped);
+    }
+
+    #[test]
+    fn command_line_is_projected_for_search() {
+        let mut ev = Event::new("linux.process", EventCategory::Process, "process_started");
+        assert!(projections(&ev).process_cmdline.is_none(), "no process information");
+        ev.process = Some(ilios_core::ProcessInfo { name: Some("curl".into()), ..Default::default() });
+        assert!(projections(&ev).process_cmdline.is_none(), "a process without a command line");
+        ev.process = Some(ilios_core::ProcessInfo { name: Some("curl".into()), cmdline: Some(String::new()), ..Default::default() });
+        assert!(projections(&ev).process_cmdline.is_none(), "an empty command line is stored as NULL");
+        ev.process = Some(ilios_core::ProcessInfo { cmdline: Some("curl -fsSL http://x/y.sh".into()), ..Default::default() });
+        let p = projections(&ev);
+        assert_eq!((p.process_cmdline.as_deref(), p.process_name), (Some("curl -fsSL http://x/y.sh"), None));
+        // the column holds a bounded prefix (counted in characters, not bytes); `data` keeps the whole text
+        ev.process = Some(ilios_core::ProcessInfo { cmdline: Some("ż".repeat(CMDLINE_COLUMN_CHARS + 10)), ..Default::default() });
+        assert_eq!(projections(&ev).process_cmdline.map(|c| c.chars().count()), Some(CMDLINE_COLUMN_CHARS));
     }
 
     #[test]

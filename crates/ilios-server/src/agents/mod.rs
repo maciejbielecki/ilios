@@ -1,6 +1,7 @@
 //! Agent management: identity cache, configuration layering, liveness.
 
 pub mod config;
+pub mod module_health;
 pub mod registry;
 
 use std::collections::HashSet;

@@ -164,7 +164,7 @@ The unit uses `Type=notify` and `ExecStart=/usr/bin/ilios-server --config /etc/i
   * The schema comes from agent reports (`/module-catalog`) or the `modules` table. For a module unknown to the server the override is accepted with `validated:false`.
   * The response adds `validated` and `agents_affected`.
   * `DELETE /agent-policies/{id}` was added for symmetry.
-* **`/module-catalog`**: `{items:[{manifest, agents_reporting, capability_summary:{os:{cap:{status:n}}}}], total, limit, offset}`.
+* **`/module-catalog`**: `{items:[{manifest, agents_reporting, capability_summary:{os:{cap:{status:n}}}, health_summary:{os:{agents, off, working, limited, needs_attention, not_available}}}], total, limit, offset}`. `health_summary` (added later, `src/agents/module_health.rs`) counts agents per verdict; the classes are described in REST.md.
 * **`/enrollment-tokens`**: records carry a derived `status` (`active|used|expired|revoked`). `install.windows` / `install.linux` are command lines that embed the bundle.
 * **`/agent-updates` POST**: multipart fields `version`, `os` (windows|linux), `arch`, `package` (msi|deb|rpm|binary), optional `release_notes`, and `file`. The upload limit is `http.max_upload_bytes` and the upload has no request timeout. A duplicate version/os/arch/package returns 409.
 * **`/settings`**: `{key:{value, default, description, schema}}`. `PUT` returns the updated entry. `GET /settings/{key}` was added.

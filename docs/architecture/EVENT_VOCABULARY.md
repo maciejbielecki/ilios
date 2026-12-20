@@ -376,9 +376,10 @@ by any producer (platform-linux request #3).
 
 Projection columns on `events` used for search: `actor_user` (from
 `actor.user`, else `auth.user`, else `process.user`), `process_name`,
-`process_pid`, `file_path`, `src_ip` (`network.src_ip`, else `auth.src_ip`),
-`dst_ip`, `dst_port`; plus `message` capped at 2048 characters. The full event
-is in `data`.
+`process_pid`, `process_cmdline` (`process.cmdline`, first 8192 characters;
+NULL for events stored before migration 0012), `file_path`, `src_ip`
+(`network.src_ip`, else `auth.src_ip`), `dst_ip`, `dst_port`; plus `message`
+capped at 2048 characters. The full event is in `data`.
 
 After commit, the server publishes `EventsIngested` on the domain bus and
 hands the batch to the detection pipeline. `software_inventory` events also
