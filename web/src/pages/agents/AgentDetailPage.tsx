@@ -1,6 +1,6 @@
 import { useState, type ReactNode } from 'react';
 import { Link, useNavigate, useParams } from 'react-router';
-import { Ban, CheckCircle2, MoveRight, Pencil, Puzzle, ShieldX, Trash2 } from 'lucide-react';
+import { ArrowLeft, Ban, CheckCircle2, MoveRight, Pencil, Puzzle, ShieldX, Siren, Trash2, ScrollText } from 'lucide-react';
 import { api, asItems, errorMessage } from '../../api/client';
 import { useApiMutation, useApiQuery } from '../../api/hooks';
 import type {
@@ -17,14 +17,16 @@ import { useAuth } from '../../auth/AuthContext';
 import { BoolBadge, CapabilityBadge, HealthBadge, OnlineBadge, OsBadge, Time } from '../../components/badges';
 import { MetricChart } from '../../components/charts';
 import { DataTable } from '../../components/DataTable';
+import { ErrorDetail } from '../../components/ErrorDetail';
 import { SystemSelect } from '../../components/filters';
 import { JsonView } from '../../components/JsonView';
 import { QueryState } from '../../components/QueryState';
-import { SystemRef } from '../../components/refs';
+import { SystemLink } from './SystemLink';
 import { useToast } from '../../components/Toasts';
 import {
   Badge,
   Button,
+  cx,
   ConfirmButton,
   EmptyState,
   Field,
@@ -42,6 +44,8 @@ import {
 } from '../../components/ui';
 import { formatBytes, formatDuration, formatNumber, humanize } from '../../lib/format';
 import { useUrlState } from '../../lib/urlState';
+import { capabilityRows, type CapRow } from './capabilities';
+import '../../styles/agents.css';
 
 // ---------------------------------------------------------------------------
 // Overview
@@ -63,14 +67,21 @@ function OverviewTab({ a }: { a: Agent }) {
   const hl = a.health ?? {};
   const cert = certificateOf(a);
   const configLag = (a.applied_config_version ?? 0) < (a.config_version ?? 0);
+  // live figures of an offline agent are the last ones it reported
+  const stale = !a.online;
+  const staleHint = a.last_seen_at ? <span>as of <Time value={a.last_seen_at} /></span> : 'as of its last report';
+  // the explanation only fits when something was dropped; zero is good news
+  const dropped = hl.dropped_events ?? 0;
+  const droppedBase = dropped > 0 ? 'buffer limit reached' : 'none dropped';
+  const droppedHint = stale ? <span>{droppedBase} · as of {a.last_seen_at ? <Time value={a.last_seen_at} /> : 'its last report'}</span> : droppedBase;
   return (
     <div className="stack">
       <div className="grid-stats">
-        <Stat label="Uptime" value={<span className="small">{formatDuration(hl.uptime_secs)}</span>} />
-        <Stat label="Buffered events" value={formatNumber(hl.buffered_events)} hint={formatBytes(hl.buffer_bytes)} tone={(hl.buffered_events ?? 0) > 10000 ? 'warn' : 'default'} />
-        <Stat label="Sent events" value={formatNumber(hl.sent_events)} hint="since agent start" />
-        <Stat label="Dropped events" value={formatNumber(hl.dropped_events)} tone={(hl.dropped_events ?? 0) > 0 ? 'bad' : 'default'} hint="buffer limit reached" />
-        <Stat label="Agent CPU / RSS" value={<span className="small">{typeof hl.cpu_pct === 'number' ? `${hl.cpu_pct.toFixed(1)}%` : '—'} · {formatBytes(hl.rss_bytes)}</span>} />
+        <Stat label="Uptime" value={<span className={cx('small', stale && 'muted')}>{formatDuration(hl.uptime_secs)}</span>} hint={stale ? staleHint : undefined} />
+        <Stat label="Buffered events" value={formatNumber(hl.buffered_events)} hint={stale ? <span>{formatBytes(hl.buffer_bytes)} · as of <Time value={a.last_seen_at} /></span> : formatBytes(hl.buffer_bytes)} tone={(hl.buffered_events ?? 0) > 10000 ? 'warn' : 'default'} />
+        <Stat label="Sent events" value={formatNumber(hl.sent_events)} hint={stale ? <span>since agent start · as of {a.last_seen_at ? <Time value={a.last_seen_at} /> : 'its last report'}</span> : 'since agent start'} />
+        <Stat label="Dropped events" value={formatNumber(hl.dropped_events)} tone={dropped > 0 ? 'bad' : 'default'} hint={droppedHint} />
+        <Stat label="Agent CPU / RSS" value={<span className={cx('small', stale && 'muted')}>{typeof hl.cpu_pct === 'number' ? `${hl.cpu_pct.toFixed(1)}%` : '—'} · {formatBytes(hl.rss_bytes)}</span>} hint={stale ? staleHint : undefined} />
       </div>
       {hl.last_error ? (
         <div className="banner banner-error" role="alert">
@@ -161,36 +172,20 @@ function OverviewTab({ a }: { a: Agent }) {
 // Capabilities & modules
 // ---------------------------------------------------------------------------
 
-interface CapRow {
-  key: string;
-  module: string;
-  id: string;
-  status: string;
-  mechanism: string;
-  detail: string;
-  requires_privilege: boolean;
-}
-
 function CapabilitiesTab({ modules }: { modules: ModuleReport[] }) {
   const [filter, setFilter] = useState('');
   if (modules.length === 0) return <EmptyState title="No module reports">The agent has not sent a Hello with module manifests yet.</EmptyState>;
-  const rows: CapRow[] = modules.flatMap((m) =>
-    (m.capabilities ?? []).map((c) => ({
-      key: `${m.manifest?.id}/${c.id}`,
-      module: m.manifest?.id ?? '?',
-      id: c.id,
-      status: c.status,
-      mechanism: c.mechanism,
-      detail: c.detail,
-      requires_privilege: c.requires_privilege,
-    })),
-  );
+  const rows: CapRow[] = capabilityRows(modules);
   const counts = rows.reduce<Record<string, number>>((acc, r) => ((acc[r.status] = (acc[r.status] ?? 0) + 1), acc), {});
   const shown = filter ? rows.filter((r) => r.status === filter) : rows;
+  const problems = (counts.limited ?? 0) + (counts.unavailable ?? 0);
   return (
     <div className="stack">
       <p className="muted small" style={{ margin: 0 }}>
         Capabilities exactly as reported by the agent's modules on this host. Nothing is reported as supported unless it works here.
+      </p>
+      <p className="cap-problems" style={{ margin: 0 }}>
+        {problems > 0 ? `${problems} of ${rows.length} capabilities are limited or unavailable on this host; they are listed first.` : 'Everything this host reports works as expected.'}
       </p>
       <div className="chip-list" role="group" aria-label="Filter by status">
         <button type="button" className="chip" aria-pressed={filter === ''} onClick={() => setFilter('')}>
@@ -207,14 +202,26 @@ function CapabilitiesTab({ modules }: { modules: ModuleReport[] }) {
           <DataTable<CapRow>
             rows={shown}
             rowKey={(r) => r.key}
+            pageSize={50}
             empty="No capability with this status."
             columns={[
-              { id: 'module', header: 'Module', sortValue: (r) => r.module, cell: (r) => <span className="mono small">{r.module}</span> },
-              { id: 'id', header: 'Capability', sortValue: (r) => r.id, cell: (r) => <span className="mono">{r.id}</span> },
+              { id: 'module', header: 'Module', width: 170, sortValue: (r) => r.module, cell: (r) => <span className="mono small cap-id" title={r.module}>{r.module}</span> },
+              { id: 'id', header: 'Capability', width: 240, sortValue: (r) => r.id, cell: (r) => <span className="mono cap-id" title={r.id}>{r.id}</span> },
               { id: 'status', header: 'Status', sortValue: (r) => r.status, cell: (r) => <CapabilityBadge status={r.status} /> },
-              { id: 'mech', header: 'Mechanism', cell: (r) => (r.mechanism ? <span className="mono">{r.mechanism}</span> : <span className="muted">—</span>) },
-              { id: 'priv', header: 'Needs privilege', cell: (r) => (r.requires_privilege ? <Badge tone="warn">requires privilege</Badge> : <span className="muted">no</span>) },
-              { id: 'detail', header: 'Detail', cell: (r) => <span className="small" style={{ whiteSpace: 'normal' }}>{r.detail || <span className="muted">—</span>}</span> },
+              { id: 'mech', header: 'Mechanism', hideBelow: 'xl', cell: (r) => (r.mechanism ? <span className="mono">{r.mechanism}</span> : <span className="muted">—</span>) },
+              { id: 'priv', header: 'Needs privilege', hideBelow: 'lg', cell: (r) => (r.requires_privilege ? <Badge tone="warn">requires privilege</Badge> : <span className="muted">no</span>) },
+              {
+                id: 'detail',
+                header: 'Detail',
+                cell: (r) =>
+                  r.detail ? (
+                    <div className="module-detail-cell">
+                      <ErrorDetail raw={r.detail} tone={r.status === 'supported' ? 'muted' : 'warn'} compact />
+                    </div>
+                  ) : (
+                    <span className="muted">—</span>
+                  ),
+              },
             ]}
           />
         </div>
@@ -223,7 +230,53 @@ function CapabilitiesTab({ modules }: { modules: ModuleReport[] }) {
   );
 }
 
-function ModulesTab({ modules, healthMap }: { modules: ModuleReport[]; healthMap: Record<string, ModuleReport['health']> }) {
+/** A module whose capabilities are all "not implemented" (or that says so) has nothing to turn on yet. */
+export function isNotImplemented(m: ModuleReport, health: ModuleReport['health'] | undefined): boolean {
+  const caps = m.capabilities ?? [];
+  if (caps.length > 0 && caps.every((c) => c.status === 'not_implemented')) return true;
+  return /not implemented/i.test(health?.detail ?? '') && caps.every((c) => c.status !== 'supported' && c.status !== 'limited');
+}
+
+/** Plain-language state of a module: why it is off or degraded, and where to change it. */
+function ModuleDetail({ m, health, agentId }: { m: ModuleReport; health: ModuleReport['health'] | undefined; agentId: string }) {
+  const id = m.manifest?.id ?? '';
+  const detail = health?.detail ?? '';
+  if (isNotImplemented(m, health)) {
+    return (
+      <div className="module-detail-cell">
+        <span className="small muted">Not implemented yet</span>
+      </div>
+    );
+  }
+  const off = !m.enabled || health?.state === 'disabled';
+  if (off) {
+    return (
+      <div className="module-detail-cell">
+        {/disabled by configuration/i.test(detail) || !detail ? (
+          <span className="small muted">Turned off in the module configuration</span>
+        ) : (
+          <ErrorDetail raw={detail} tone="muted" compact />
+        )}
+        {id ? (
+          <Link className="small" to={`/modules?module=${encodeURIComponent(id)}&scope_type=agent&scope_id=${encodeURIComponent(agentId)}`}>
+            Configure
+          </Link>
+        ) : null}
+      </div>
+    );
+  }
+  if (!detail) return <span className="muted">—</span>;
+  if (health?.state === 'degraded' || health?.state === 'failed' || health?.state === 'unavailable') {
+    return (
+      <div className="module-detail-cell">
+        <ErrorDetail raw={detail} tone={health.state === 'failed' ? 'bad' : 'warn'} compact />
+      </div>
+    );
+  }
+  return <span className="small" style={{ whiteSpace: 'normal' }}>{detail}</span>;
+}
+
+function ModulesTab({ modules, healthMap, agentId }: { modules: ModuleReport[]; healthMap: Record<string, ModuleReport['health']>; agentId: string }) {
   if (modules.length === 0) return <EmptyState title="No module reports">The agent has not sent a Hello with module manifests yet.</EmptyState>;
   return (
     <Panel flush>
@@ -238,8 +291,8 @@ function ModulesTab({ modules, healthMap }: { modules: ModuleReport[]; healthMap
             sortValue: (m) => m.manifest?.id,
             cell: (m) => (
               <div style={{ minWidth: 0 }}>
-                <span className="mono">{m.manifest?.id}</span>
-                <span className="faint small truncate" title={m.manifest?.description}>{m.manifest?.name} · v{m.manifest?.version}</span>
+                <div title={m.manifest?.description}>{m.manifest?.name || m.manifest?.id}</div>
+                <span className="mono faint small truncate">{m.manifest?.id} · v{m.manifest?.version}</span>
               </div>
             ),
           },
@@ -256,14 +309,13 @@ function ModulesTab({ modules, healthMap }: { modules: ModuleReport[]; healthMap
           {
             id: 'detail',
             header: 'Detail',
-            hideBelow: 'md',
-            cell: (m) => <span className="small" style={{ whiteSpace: 'normal' }}>{(healthMap[m.manifest?.id ?? ''] ?? m.health)?.detail || <span className="muted">—</span>}</span>,
+            cell: (m) => <ModuleDetail m={m} health={healthMap[m.manifest?.id ?? ''] ?? m.health} agentId={agentId} />,
           },
           { id: 'emitted', header: 'Emitted', align: 'right', cell: (m) => <span className="mono">{formatNumber((healthMap[m.manifest?.id ?? ''] ?? m.health)?.events_emitted)}</span> },
-          { id: 'dropped', header: 'Dropped', align: 'right', hideBelow: 'sm', cell: (m) => <span className="mono">{formatNumber((healthMap[m.manifest?.id ?? ''] ?? m.health)?.events_dropped)}</span> },
-          { id: 'errors', header: 'Errors', align: 'right', hideBelow: 'sm', cell: (m) => <span className="mono">{formatNumber((healthMap[m.manifest?.id ?? ''] ?? m.health)?.errors)}</span> },
-          { id: 'restarts', header: 'Restarts', align: 'right', hideBelow: 'md', cell: (m) => <span className="mono">{formatNumber((healthMap[m.manifest?.id ?? ''] ?? m.health)?.restarts)}</span> },
-          { id: 'last', header: 'Last event', hideBelow: 'md', cell: (m) => <Time value={(healthMap[m.manifest?.id ?? ''] ?? m.health)?.last_event_at} /> },
+          { id: 'dropped', header: 'Dropped', align: 'right', hideBelow: 'xl', cell: (m) => <span className="mono">{formatNumber((healthMap[m.manifest?.id ?? ''] ?? m.health)?.events_dropped)}</span> },
+          { id: 'errors', header: 'Errors', align: 'right', hideBelow: 'lg', cell: (m) => <span className="mono">{formatNumber((healthMap[m.manifest?.id ?? ''] ?? m.health)?.errors)}</span> },
+          { id: 'restarts', header: 'Restarts', align: 'right', hideBelow: 'xl', cell: (m) => <span className="mono">{formatNumber((healthMap[m.manifest?.id ?? ''] ?? m.health)?.restarts)}</span> },
+          { id: 'last', header: 'Last event', hideBelow: 'xl', cell: (m) => <Time value={(healthMap[m.manifest?.id ?? ''] ?? m.health)?.last_event_at} /> },
         ]}
       />
     </Panel>
@@ -333,13 +385,18 @@ function ConfigTab({ agentId }: { agentId: string }) {
           <div className="stack">
             <div className="row-between">
               <p className="muted small" style={{ margin: 0 }}>
-                Effective runtime configuration computed by the server from the global → system → agent layers (version{' '}
+                What this agent actually uses: the server combines the settings for all agents, its system and this agent (version{' '}
                 <span className="mono">{cfg.version ?? '—'}</span>).
               </p>
-              <Link className="btn" to={`/modules?scope_type=agent&scope_id=${agentId}`}>
-                <Puzzle size={14} aria-hidden />
-                <span>Edit agent-level overrides</span>
-              </Link>
+              <span className="row">
+                <Link className="btn" to={`/modules?scope_type=agent&scope_id=${agentId}`}>
+                  <Puzzle size={14} aria-hidden />
+                  <span>Customise modules for this agent</span>
+                </Link>
+                <Link className="btn" to={`/modules?tab=policy&scope_type=agent&scope_id=${agentId}`}>
+                  <span>Privacy &amp; agent policy</span>
+                </Link>
+              </span>
             </div>
             <div className="grid-2">
               <Panel title="Runtime">
@@ -362,7 +419,7 @@ function ConfigTab({ agentId }: { agentId: string }) {
                   dense
                   rows={modules}
                   rowKey={([id]) => id}
-                  empty="No module settings; manifest defaults apply."
+                  empty="No module settings: built-in defaults are in use."
                   columns={[
                     { id: 'id', header: 'Module', cell: ([id]) => <span className="mono">{id}</span> },
                     { id: 'en', header: 'Enabled', cell: ([, m]) => <BoolBadge value={m.enabled} /> },
@@ -577,7 +634,10 @@ export default function AgentDetailPage() {
         const modules = a.modules ?? [];
         const healthMap = (a.health?.modules ?? {}) as Record<string, ModuleReport['health']>;
         return (
-          <div className="stack">
+          <div className="stack agent-page">
+            <Link to="/agents" className="back-link">
+              <ArrowLeft size={14} aria-hidden /> Agents
+            </Link>
             <PageHeader
               icon={<OsBadge os={a.os_family} />}
               title={a.name || a.hostname}
@@ -588,14 +648,26 @@ export default function AgentDetailPage() {
                   <span>·</span>
                   <span>{[a.os_name, a.os_version].filter(Boolean).join(' ')}</span>
                   <span>·</span>
-                  <SystemRef id={a.system_id} name={a.system_name} />
+                  <SystemLink id={a.system_id} name={a.system_name} />
                   <span>·</span>
                   <span>
                     last seen <Time value={a.last_seen_at} />
                   </span>
                 </span>
               }
-              actions={can('agents:write') ? <AgentActions a={a} /> : null}
+              actions={
+                <>
+                  <Link className="btn" to={`/logs?agent=${encodeURIComponent(a.id)}`}>
+                    <ScrollText size={14} aria-hidden />
+                    <span>Events from this host</span>
+                  </Link>
+                  <Link className="btn" to={`/incidents?agent=${encodeURIComponent(a.id)}`}>
+                    <Siren size={14} aria-hidden />
+                    <span>Incidents</span>
+                  </Link>
+                  {can('agents:write') ? <AgentActions a={a} /> : null}
+                </>
+              }
             />
             {a.status === 'revoked' ? (
               <div className="banner banner-error">This agent's identity has been revoked. It can no longer connect.</div>
@@ -608,7 +680,7 @@ export default function AgentDetailPage() {
               tabs={[
                 { value: 'overview', label: 'Overview', content: <OverviewTab a={a} /> },
                 { value: 'capabilities', label: 'Capabilities', content: <CapabilitiesTab modules={modules} /> },
-                { value: 'modules', label: `Modules (${modules.length})`, content: <ModulesTab modules={modules} healthMap={healthMap} /> },
+                { value: 'modules', label: `Modules (${modules.length})`, content: <ModulesTab modules={modules} healthMap={healthMap} agentId={a.id} /> },
                 { value: 'metrics', label: 'Metrics', content: <MetricsTab agentId={a.id} /> },
                 { value: 'config', label: 'Configuration', content: <ConfigTab agentId={a.id} /> },
                 { value: 'software', label: 'Software', content: <SoftwareTab agentId={a.id} /> },

@@ -347,8 +347,9 @@ The response contains:
 # Elevated PowerShell (Run as Administrator).
 # Agent not installed on this host yet? In the release folder run only this line instead:
 #   .\install\install-agent.ps1 -Bundle '<bundle>'
-# Agent already installed (MSI, or install-agent.ps1 -NoEnroll): run the three lines below, one at a time.
+# Agent already installed (MSI, or install-agent.ps1 -NoEnroll): run the four lines below, one at a time.
 '<bundle>' | & "$env:ProgramFiles\ILIOS\ilios-agent.exe" enroll --bundle-stdin
+icacls "$env:ProgramData\ILIOS\agent\state" /inheritance:r /grant:r "*S-1-5-18:(OI)(CI)F" /grant:r "*S-1-5-32-544:(OI)(CI)F" /grant:r "NT SERVICE\ilios-agent:(OI)(CI)M"
 icacls "$env:ProgramData\ILIOS\agent\state\*" /reset /T /C /Q
 & "$env:ProgramFiles\ILIOS\ilios-agent.exe" service start
 ```
@@ -1033,7 +1034,7 @@ panel). API: `crates/ilios-server/src/api/incidents.rs`, `crates/ilios-server/sr
 
 | Step | API |
 |---|---|
-| List and filter | `GET /incidents` (`status`, `severity_min`, `system_id`, `agent_id`, `assignee_id`, `category`, `source`, `rule_id`, `q`, `range`/`from`/`to`, `sort`, `order`) |
+| List and filter | `GET /incidents` (`status`, `severity_min`, `system_id`, `agent_id`, `assignee_id`, `unassigned`, `category`, `source`, `rule_id`, `q`, `range`/`from`/`to`, `sort`, `order`) |
 | Create manually | `POST /incidents` with `{title, description, severity, system_id, agent_id?, category, event_ids, tags}` |
 | Triage: assign, change status/severity, edit | `PATCH /incidents/{id}` (`status`, `severity`, `assignee_id`, `title`, `description`, `tags`, `resolution`, `category`) |
 | Comment | `POST /incidents/{id}/comments` with `{text}` |

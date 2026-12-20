@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { screen, within } from '@testing-library/react';
+import { screen, waitFor, within } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
 import { mockServer, renderPage } from '../../test/harness';
 import { incidentList, incidentStats } from '../../test/fixtures/incidents';
 import IncidentsPage from './IncidentsPage';
@@ -28,13 +29,145 @@ describe('IncidentsPage (live payloads)', () => {
     expect(list.query.get('status')).toBe('live');
     expect(list.query.get('sort')).toBe('last_event_at');
     expect(list.query.get('order')).toBe('desc');
-    expect(screen.getByRole('button', { name: /Manual incident/ })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /New incident/ })).toBeInTheDocument();
+  });
+
+  it('filters by "Unassigned" on the server when the address asks for it (the link from Overview)', async () => {
+    const user = userEvent.setup();
+    const { calls } = mockServer(routes, { role: 'admin' });
+    const lists = () => calls.filter((c) => c.path === '/incidents');
+    renderPage(<IncidentsPage />, { url: '/incidents?severity_min=high&assignee=unassigned' });
+    await screen.findByRole('table', { name: 'Incidents' });
+    const sel = screen.getByRole('combobox', { name: 'Assignee' });
+    expect(sel).toHaveValue('unassigned');
+    expect(within(sel).getByRole('option', { name: 'Unassigned' })).toBeInTheDocument();
+    const first = lists().at(-1)!.query;
+    expect([first.get('unassigned'), first.get('assignee_id'), first.get('severity_min')]).toEqual(['true', null, 'high']);
+    // a person instead: back to the assignee id, without the flag
+    await user.selectOptions(sel, 'Assigned to me');
+    await waitFor(() => expect(lists().at(-1)!.query.get('assignee_id')).toBeTruthy());
+    expect(lists().at(-1)!.query.get('unassigned')).toBeNull();
+  });
+
+  it('offers "Unassigned" in the assignee filter and sends it as unassigned=true', async () => {
+    const user = userEvent.setup();
+    const { calls } = mockServer(routes, { role: 'admin' });
+    renderPage(<IncidentsPage />, { url: '/incidents' });
+    await screen.findByRole('table', { name: 'Incidents' });
+    expect(calls.filter((c) => c.path === '/incidents').every((c) => c.query.get('unassigned') === null)).toBe(true);
+    await user.selectOptions(screen.getByRole('combobox', { name: 'Assignee' }), 'Unassigned');
+    await waitFor(() => expect(calls.filter((c) => c.path === '/incidents').at(-1)!.query.get('unassigned')).toBe('true'));
+    expect(calls.filter((c) => c.path === '/incidents').at(-1)!.query.get('assignee_id')).toBeNull();
   });
 
   it('hides the manual-incident control from viewers (incidents:write)', async () => {
     mockServer(routes, { role: 'viewer' });
     renderPage(<IncidentsPage />, { url: '/incidents' });
     await screen.findByRole('table', { name: 'Incidents' });
-    expect(screen.queryByRole('button', { name: /Manual incident/ })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /New incident/ })).not.toBeInTheDocument();
+  });
+
+  it('calls the live chip "Active" (explained in a title) and the KPI "Active now"', async () => {
+    mockServer(routes, { role: 'admin' });
+    renderPage(<IncidentsPage />, { url: '/incidents' });
+    await screen.findByRole('table', { name: 'Incidents' });
+    const chip = screen.getByRole('button', { name: 'Active' });
+    expect(chip).toHaveAttribute('aria-pressed', 'true');
+    expect(chip.getAttribute('title')).toMatch(/investigating/);
+    expect(screen.queryByText(/Live \(open/)).not.toBeInTheDocument();
+    expect(screen.getByText('Active now')).toBeInTheDocument();
+    expect(screen.queryByText('Open now')).not.toBeInTheDocument();
+  });
+
+  it('explains MTTA, MTTR and Confidence with a Term', async () => {
+    mockServer(routes, { role: 'admin' });
+    renderPage(<IncidentsPage />, { url: '/incidents' });
+    await screen.findByRole('table', { name: 'Incidents' });
+    expect(screen.getByText('MTTA').getAttribute('title')).toMatch(/acknowledge/i);
+    expect(screen.getByText('MTTR').getAttribute('title')).toMatch(/resolve/i);
+    expect(screen.getByText('Confidence').getAttribute('title')).toBeTruthy();
+    expect(screen.queryByText('Conf.')).not.toBeInTheDocument();
+  });
+
+  it('keeps the ref on one line', async () => {
+    mockServer(routes, { role: 'admin' });
+    renderPage(<IncidentsPage />, { url: '/incidents' });
+    const table = await screen.findByRole('table', { name: 'Incidents' });
+    expect(within(table).getByText('INC-000001').closest('td')).toHaveClass('nowrap');
+  });
+
+  it('keeps system, agent, category and dates behind "More filters"', async () => {
+    mockServer(routes, { role: 'admin' });
+    renderPage(<IncidentsPage />, { url: '/incidents' });
+    await screen.findByRole('table', { name: 'Incidents' });
+    expect(screen.getByPlaceholderText(/Search title/)).toBeInTheDocument();
+    expect(screen.getByLabelText('Min. severity')).toBeInTheDocument();
+    expect(screen.getByLabelText('Assignee')).toBeInTheDocument();
+    expect(screen.queryByLabelText('Category')).not.toBeInTheDocument();
+    expect(screen.queryByLabelText('System')).not.toBeInTheDocument();
+    await userEvent.click(screen.getByRole('button', { name: /More filters/ }));
+    expect(screen.getByLabelText('Category')).toHaveAttribute('placeholder', 'Category');
+    expect(screen.getByLabelText('System')).toBeInTheDocument();
+    expect(screen.getByLabelText('Agent')).toBeInTheDocument();
+    expect(screen.getByLabelText('From')).toBeInTheDocument();
+    expect(screen.getByLabelText('To')).toBeInTheDocument();
+  });
+
+  it('suggests categories present in the loaded data', async () => {
+    mockServer(routes, { role: 'admin' });
+    renderPage(<IncidentsPage />, { url: '/incidents' });
+    await screen.findByRole('table', { name: 'Incidents' });
+    await userEvent.click(screen.getByRole('button', { name: /More filters/ }));
+    const input = screen.getByLabelText('Category');
+    const list = document.getElementById(input.getAttribute('list') ?? '')!;
+    const values = Array.from(list.querySelectorAll('option')).map((o) => o.getAttribute('value'));
+    expect(values).toEqual(expect.arrayContaining(['execution', 'test']));
+  });
+
+  it('opens hidden filters taken from the URL, counts them and clears them', async () => {
+    const { calls } = mockServer(routes, { role: 'admin' });
+    renderPage(<IncidentsPage />, { url: '/incidents?category=execution&system=sys-1' });
+    await screen.findByRole('table', { name: 'Incidents' });
+    expect(screen.getByLabelText('Category')).toHaveValue('execution');
+    const more = screen.getByRole('button', { name: /More filters/ });
+    expect(more).toHaveTextContent('2');
+    const first = calls.filter((c) => c.path === '/incidents').at(-1)!;
+    expect(first.query.get('category')).toBe('execution');
+    expect(first.query.get('system_id')).toBe('sys-1');
+    await userEvent.click(screen.getByRole('button', { name: /Clear filters/ }));
+    await waitFor(() => expect(screen.getByLabelText('Category')).toHaveValue(''));
+    await waitFor(() => {
+      const last = calls.filter((c) => c.path === '/incidents').at(-1)!;
+      expect(last.query.get('category')).toBeNull();
+      expect(last.query.get('system_id')).toBeNull();
+    });
+    expect(screen.queryByRole('button', { name: /Clear filters/ })).not.toBeInTheDocument();
+  });
+
+  it('offers "Clear filters" in the empty state and resets every filter, hidden ones and the status chip included', async () => {
+    const { calls } = mockServer(
+      [
+        { path: '/incidents', body: (req: { query: URLSearchParams }) => (req.query.get('q') || req.query.get('category') || req.query.get('status') !== 'live' ? { items: [], total: 0, limit: 50, offset: 0 } : incidentList) },
+        { path: '/incidents/stats', body: incidentStats },
+      ],
+      { role: 'admin' },
+    );
+    renderPage(<IncidentsPage />, { url: '/incidents?status=closed&q=nothing&category=execution' });
+    await screen.findByText('No incidents match these filters.');
+    const empty = screen.getByText('No incidents match these filters.').closest('.table-empty') as HTMLElement;
+    await userEvent.click(within(empty).getByRole('button', { name: 'Clear filters' }));
+    expect(await screen.findByRole('table', { name: 'Incidents' })).toBeInTheDocument();
+    const last = calls.filter((c) => c.path === '/incidents').at(-1)!;
+    expect(last.query.get('status')).toBe('live');
+    expect(last.query.get('q')).toBeNull();
+    expect(last.query.get('category')).toBeNull();
+    expect(screen.getByRole('button', { name: 'Active' })).toHaveAttribute('aria-pressed', 'true');
+  });
+
+  it('shows no "Clear filters" in an empty list that is not filtered', async () => {
+    mockServer([{ path: '/incidents', body: { items: [], total: 0, limit: 50, offset: 0 } }, { path: '/incidents/stats', body: incidentStats }], { role: 'admin' });
+    renderPage(<IncidentsPage />, { url: '/incidents' });
+    await screen.findByText('No incidents match these filters.');
+    expect(screen.queryByRole('button', { name: 'Clear filters' })).not.toBeInTheDocument();
   });
 });

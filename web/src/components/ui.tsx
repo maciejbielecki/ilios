@@ -4,6 +4,8 @@ import {
   forwardRef,
   useEffect,
   useId,
+  useLayoutEffect,
+  useRef,
   useState,
   type ButtonHTMLAttributes,
   type InputHTMLAttributes,
@@ -13,7 +15,8 @@ import {
 } from 'react';
 import * as Dialog from '@radix-ui/react-dialog';
 import * as RTabs from '@radix-ui/react-tabs';
-import { Check, Copy, Loader2, X } from 'lucide-react';
+import { Check, ChevronRight, Copy, Loader2, X } from 'lucide-react';
+import { Link, NavLink } from 'react-router';
 
 export function cx(...parts: (string | false | null | undefined)[]): string {
   return parts.filter(Boolean).join(' ');
@@ -65,18 +68,32 @@ export function IconButton({
 }
 
 export function CopyButton({ value, label = 'Copy' }: { value: string; label?: string }) {
-  const [done, setDone] = useState(false);
+  const [state, setState] = useState<'idle' | 'done' | 'failed'>('idle');
+  const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  useEffect(() => () => clearTimeout(timer.current), []);
+  function flash(next: 'done' | 'failed') {
+    setState(next);
+    clearTimeout(timer.current);
+    timer.current = setTimeout(() => setState('idle'), next === 'done' ? 1500 : 3000);
+  }
+  function copy() {
+    // `clipboard` is missing in insecure contexts and `writeText` rejects when permission is denied.
+    const write = navigator.clipboard?.writeText(value);
+    if (!write) {
+      flash('failed');
+      return;
+    }
+    write.then(
+      () => flash('done'),
+      () => flash('failed'),
+    );
+  }
   return (
     <IconButton
-      label={done ? 'Copied' : label}
-      onClick={() => {
-        void navigator.clipboard?.writeText(value).then(() => {
-          setDone(true);
-          setTimeout(() => setDone(false), 1500);
-        });
-      }}
+      label={state === 'done' ? 'Copied' : state === 'failed' ? 'Copy failed: select and copy manually' : label}
+      onClick={copy}
     >
-      {done ? <Check size={14} /> : <Copy size={14} />}
+      {state === 'done' ? <Check size={14} /> : state === 'failed' ? <X size={14} /> : <Copy size={14} />}
     </IconButton>
   );
 }
@@ -203,18 +220,104 @@ export function Stat({
   value,
   hint,
   tone,
+  to,
 }: {
-  label: string;
+  label: ReactNode;
   value: ReactNode;
   hint?: ReactNode;
   tone?: 'default' | 'good' | 'bad' | 'warn' | 'accent';
+  to?: string;
 }) {
-  return (
-    <div className={cx('stat', tone && `stat-${tone}`)}>
+  const body = (
+    <>
       <div className="stat-label">{label}</div>
       <div className="stat-value">{value}</div>
       {hint ? <div className="stat-hint">{hint}</div> : null}
-    </div>
+    </>
+  );
+  const cls = cx('stat', tone && `stat-${tone}`);
+  if (to) {
+    return (
+      <Link to={to} className={cls}>
+        {body}
+      </Link>
+    );
+  }
+  return <div className={cls}>{body}</div>;
+}
+
+export function Disclosure({
+  title,
+  count,
+  defaultOpen = false,
+  actions,
+  children,
+  id,
+  flush,
+}: {
+  title: ReactNode;
+  count?: number;
+  defaultOpen?: boolean;
+  actions?: ReactNode;
+  children: ReactNode;
+  id?: string;
+  flush?: boolean;
+}) {
+  const auto = useId();
+  const base = id ?? auto;
+  const [open, setOpen] = useState(defaultOpen);
+  return (
+    <section className={cx('panel', 'disclosure', open && 'open')}>
+      <div className="disclosure-head">
+        <button
+          type="button"
+          className="disclosure-toggle"
+          aria-expanded={open}
+          aria-controls={open ? `${base}-body` : undefined}
+          id={`${base}-title`}
+          onClick={() => setOpen((o) => !o)}
+        >
+          <ChevronRight size={14} className="disclosure-chevron" aria-hidden />
+          <span className="disclosure-title">{title}</span>
+          {count !== undefined ? <span className="disclosure-count">{count}</span> : null}
+        </button>
+        {actions ? <div className="panel-actions">{actions}</div> : null}
+      </div>
+      {open ? (
+        <div className={cx('panel-body', flush && 'flush')} id={`${base}-body`} role="region" aria-labelledby={`${base}-title`}>
+          {children}
+        </div>
+      ) : null}
+    </section>
+  );
+}
+
+export function Term({ children, help }: { children: ReactNode; help: string }) {
+  const label = typeof children === 'string' ? `${children}: ${help}` : help;
+  return (
+    <abbr className="term" title={help} aria-label={label}>
+      {children}
+    </abbr>
+  );
+}
+
+export function LinkTabs({
+  tabs,
+  ariaLabel = 'Sections',
+}: {
+  tabs: { to: string; label: ReactNode; end?: boolean; hidden?: boolean }[];
+  ariaLabel?: string;
+}) {
+  return (
+    <nav className="tab-list" aria-label={ariaLabel}>
+      {tabs
+        .filter((t) => !t.hidden)
+        .map((t) => (
+          <NavLink key={t.to} to={t.to} end={t.end} className={({ isActive }) => cx('tab', isActive && 'active')}>
+            {t.label}
+          </NavLink>
+        ))}
+    </nav>
   );
 }
 
@@ -301,6 +404,8 @@ export function Switch({
   disabled,
   id,
   hint,
+  'aria-label': ariaLabel,
+  'aria-labelledby': ariaLabelledby,
 }: {
   checked: boolean;
   onChange: (v: boolean) => void;
@@ -308,6 +413,9 @@ export function Switch({
   disabled?: boolean;
   id?: string;
   hint?: ReactNode;
+  /** Accessible name of the switch when it should differ from `label` (e.g. a row's name in a table). */
+  'aria-label'?: string;
+  'aria-labelledby'?: string;
 }) {
   const auto = useId();
   const sid = id ?? auto;
@@ -318,7 +426,8 @@ export function Switch({
         type="button"
         role="switch"
         aria-checked={checked}
-        aria-labelledby={`${sid}-label`}
+        aria-label={ariaLabel}
+        aria-labelledby={ariaLabel ? undefined : (ariaLabelledby ?? `${sid}-label`)}
         aria-describedby={hint ? `${sid}-hint` : undefined}
         className={cx('switch', checked && 'on')}
         disabled={disabled}
@@ -430,6 +539,37 @@ export function SearchInput({
 // Overlays
 // ---------------------------------------------------------------------------
 
+/**
+ * Remembers the element that had focus when the dialog opened and puts focus back there on close. The dialogs
+ * here are controlled `Dialog.Root`s without a `Dialog.Trigger`, so Radix has no trigger to return to (and its
+ * own handler would focus a null one). The opener is captured in a layout effect: it runs when `open` turns
+ * true, or on mount for a dialog that is only rendered while open, and before Radix's focus scope (a passive
+ * effect) moves focus into the content.
+ */
+function useRestoreFocus(open: boolean) {
+  const opener = useRef<HTMLElement | null>(null);
+  useLayoutEffect(() => {
+    if (!open) return;
+    const a = document.activeElement;
+    opener.current = a instanceof HTMLElement && a !== document.body ? a : null;
+  }, [open]);
+  return (e: Event) => {
+    e.preventDefault();
+    const el = opener.current;
+    opener.current = null;
+    if (el && el.isConnected) {
+      el.focus(); // a no-op on a disabled or hidden element: checked below
+      if (document.activeElement === el) return;
+    }
+    // The opener is gone (or cannot take focus): land on the page's main region rather than on <body>.
+    const main = document.querySelector<HTMLElement>('main, [role="main"]');
+    if (main) {
+      if (!main.hasAttribute('tabindex')) main.setAttribute('tabindex', '-1');
+      main.focus({ preventScroll: true });
+    }
+  };
+}
+
 export function Modal({
   open,
   onOpenChange,
@@ -447,11 +587,14 @@ export function Modal({
   footer?: ReactNode;
   wide?: boolean;
 }) {
+  const onCloseAutoFocus = useRestoreFocus(open);
   return (
     <Dialog.Root open={open} onOpenChange={onOpenChange}>
       <Dialog.Portal>
         <Dialog.Overlay className="overlay" />
-        <Dialog.Content className={cx('modal', wide && 'modal-wide')} aria-describedby={description ? undefined : undefined}>
+        {/* With a description Radix wires aria-describedby to it; without one it must not point at anything
+            (a hidden copy of the title would make screen readers announce the title twice). */}
+        <Dialog.Content className={cx('modal', wide && 'modal-wide')} onCloseAutoFocus={onCloseAutoFocus} {...(description ? {} : { 'aria-describedby': undefined })}>
           <div className="modal-head">
             <Dialog.Title className="modal-title">{title}</Dialog.Title>
             <Dialog.Close asChild>
@@ -460,7 +603,7 @@ export function Modal({
               </IconButton>
             </Dialog.Close>
           </div>
-          {description ? <Dialog.Description className="modal-desc">{description}</Dialog.Description> : <Dialog.Description className="sr-only">{typeof title === 'string' ? title : 'Dialog'}</Dialog.Description>}
+          {description ? <Dialog.Description className="modal-desc">{description}</Dialog.Description> : null}
           <div className="modal-body">{children}</div>
           {footer ? <div className="modal-foot">{footer}</div> : null}
         </Dialog.Content>
@@ -482,11 +625,12 @@ export function Drawer({
   children: ReactNode;
   actions?: ReactNode;
 }) {
+  const onCloseAutoFocus = useRestoreFocus(open);
   return (
     <Dialog.Root open={open} onOpenChange={onOpenChange}>
       <Dialog.Portal>
         <Dialog.Overlay className="overlay overlay-light" />
-        <Dialog.Content className="drawer">
+        <Dialog.Content className="drawer" onCloseAutoFocus={onCloseAutoFocus}>
           <div className="drawer-head">
             <Dialog.Title className="modal-title">{title}</Dialog.Title>
             <div className="drawer-actions">
@@ -590,16 +734,23 @@ export function Tabs({
   defaultValue?: string;
 }) {
   const visible = tabs.filter((t) => !t.hidden);
+  // Own the selection so the active tab can be the single tab stop. Radix makes the list itself
+  // focusable until a tab has been focused, which left an invisible stop (the list has no ring).
+  const [inner, setInner] = useState(defaultValue ?? visible[0]?.value);
+  const current = value ?? inner;
+  const stop = visible.some((t) => t.value === current) ? current : visible[0]?.value;
   return (
     <RTabs.Root
       className="tabs"
-      value={value}
-      onValueChange={onValueChange}
-      defaultValue={defaultValue ?? visible[0]?.value}
+      value={current}
+      onValueChange={(v) => {
+        setInner(v);
+        onValueChange?.(v);
+      }}
     >
-      <RTabs.List className="tab-list" aria-label="Sections">
+      <RTabs.List className="tab-list" aria-label="Sections" tabIndex={-1}>
         {visible.map((t) => (
-          <RTabs.Trigger key={t.value} value={t.value} className="tab">
+          <RTabs.Trigger key={t.value} value={t.value} className="tab" tabIndex={t.value === stop ? 0 : -1}>
             {t.label}
           </RTabs.Trigger>
         ))}

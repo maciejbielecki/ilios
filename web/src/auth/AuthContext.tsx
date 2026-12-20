@@ -2,7 +2,7 @@
 // `POST /auth/login` → optional `POST /auth/mfa/verify`. The CSRF token from
 // any of these responses is handed to the fetch wrapper.
 
-import { createContext, useCallback, useContext, useEffect, useMemo, type ReactNode } from 'react';
+import { createContext, useCallback, useContext, useEffect, useMemo, useState, type ReactNode } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { api, ApiError, setCsrfToken, setUnauthorizedHandler } from '../api/client';
 import type { LoginResponse, MeResponse, Permission, User } from '../api/types';
@@ -16,6 +16,8 @@ export interface AuthState {
   user: User | null;
   permissions: ReadonlySet<Permission>;
   meError: ApiError | null;
+  /** True after an explicit sign-out, until the next successful login. */
+  signedOut: boolean;
   needsSetup: boolean | undefined;
   setupError: ApiError | null;
   can(p: Permission): boolean;
@@ -24,6 +26,25 @@ export interface AuthState {
   verifyMfa(code: string): Promise<void>;
   logout(): Promise<void>;
   refresh(): Promise<unknown>;
+}
+
+const LAST_USER_KEY = 'ilios.last_user_id';
+
+/** Id of the user whose session was last seen in this tab (survives the session expiring). */
+export function lastSignedInUserId(): string | null {
+  try {
+    return sessionStorage.getItem(LAST_USER_KEY);
+  } catch {
+    return null;
+  }
+}
+
+function rememberUser(id: string) {
+  try {
+    sessionStorage.setItem(LAST_USER_KEY, id);
+  } catch {
+    /* storage unavailable: the redirect target then falls back to / */
+  }
 }
 
 const Ctx = createContext<AuthState | null>(null);
@@ -48,6 +69,9 @@ function serverDown(e: ApiError | null): boolean {
 
 export function AuthProvider({ children }: { children: ReactNode }) {
   const qc = useQueryClient();
+  // Set synchronously by logout(): the cached /auth/me reaches `useAuth()` only on a later tick,
+  // and a navigation to /login in between must not see the old session.
+  const [signedOut, setSignedOut] = useState(false);
 
   const setup = useQuery<{ needs_setup: boolean }, ApiError>({
     queryKey: SETUP_KEY,
@@ -79,6 +103,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       const r = await api.post<LoginResponse>('/auth/login', { username, password }, { skipAuthRedirect: true });
       if (r.csrf_token) setCsrfToken(r.csrf_token);
       if (!r.mfa_required) {
+        setSignedOut(false);
         qc.removeQueries({ predicate: (q) => q.queryKey[0] !== 'auth' });
         await qc.invalidateQueries({ queryKey: ME_KEY });
       }
@@ -91,6 +116,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     async (code: string) => {
       const r = await api.post<{ csrf_token: string }>('/auth/mfa/verify', { code }, { skipAuthRedirect: true });
       if (r?.csrf_token) setCsrfToken(r.csrf_token);
+      setSignedOut(false);
       qc.removeQueries({ predicate: (q) => q.queryKey[0] !== 'auth' });
       await qc.invalidateQueries({ queryKey: ME_KEY });
     },
@@ -102,14 +128,25 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       await api.post('/auth/logout', undefined, { skipAuthRedirect: true });
     } finally {
       setCsrfToken(null);
-      qc.clear();
+      setSignedOut(true);
+      // Order matters. `qc.clear()` would detach the observer of ME_KEY from its query, so the
+      // `null` written afterwards would never reach `useAuth()` and the shell stayed signed in
+      // (the login page then bounced back to `/`). Flip the session first, then drop the data.
+      await qc.cancelQueries();
       qc.setQueryData(ME_KEY, null);
+      qc.removeQueries({ predicate: (q) => q.queryKey[0] !== 'auth' });
     }
   }, [qc]);
 
+  const seenUserId = meQ.data?.user.id;
+  useEffect(() => {
+    if (seenUserId && !signedOut) rememberUser(seenUserId);
+  }, [seenUserId, signedOut]);
+
   const value = useMemo<AuthState>(() => {
     let me: MeResponse | null | undefined;
-    if (setup.isPending) me = undefined;
+    if (signedOut) me = null;
+    else if (setup.isPending) me = undefined;
     else if (setup.data?.needs_setup) me = null;
     else if (setup.isError && serverDown(setup.error)) me = null;
     else if (meQ.isPending) me = undefined;
@@ -121,6 +158,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       user: me?.user ?? null,
       permissions: perms,
       meError: meQ.error ?? null,
+      signedOut,
       needsSetup: setup.data?.needs_setup,
       setupError: setup.error ?? null,
       can: (p) => perms.has(p),
@@ -130,7 +168,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       logout,
       refresh: () => qc.invalidateQueries({ queryKey: ME_KEY }),
     };
-  }, [setup.isPending, setup.isError, setup.data, setup.error, meQ.data, meQ.error, meQ.isPending, meQ.isError, login, verifyMfa, logout, qc]);
+  }, [signedOut, setup.isPending, setup.isError, setup.data, setup.error, meQ.data, meQ.error, meQ.isPending, meQ.isError, login, verifyMfa, logout, qc]);
 
   return <Ctx.Provider value={value}>{children}</Ctx.Provider>;
 }

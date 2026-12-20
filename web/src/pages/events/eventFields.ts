@@ -3,6 +3,7 @@
 // the full event wins, the projected columns are the fallback.
 
 import type { EventRow, IliosEvent, Severity } from '../../api/types';
+import { humanize } from '../../lib/format';
 import { normalizeSeverity } from '../../lib/severity';
 
 export type ExplorerView = 'network' | 'processes' | 'files' | 'databases' | 'applications' | 'logs';
@@ -38,6 +39,90 @@ export const TOP_FIELD_FILTER: Record<string, string> = {
   module: 'module',
   host: 'host',
 };
+
+/** Tab order of the explorer: how often an administrator needs each view ("Logs" is the general one). */
+export const VIEW_ORDER: ExplorerView[] = ['logs', 'processes', 'network', 'files', 'databases', 'applications'];
+
+export const VIEW_PATH: Record<ExplorerView, string> = {
+  logs: '/logs',
+  processes: '/processes',
+  network: '/network',
+  files: '/files',
+  databases: '/databases',
+  applications: '/applications',
+};
+
+export const VIEW_LABEL: Record<ExplorerView, string> = {
+  logs: 'Logs',
+  processes: 'Processes',
+  network: 'Network',
+  files: 'Files',
+  databases: 'Databases',
+  applications: 'Applications',
+};
+
+/** Lower-case noun used in sentences: "No database events in the last 24 hours". */
+export const VIEW_NOUN: Record<ExplorerView, string> = {
+  logs: 'log',
+  processes: 'process',
+  network: 'network',
+  files: 'file',
+  databases: 'database',
+  applications: 'application',
+};
+
+/** URL parameters that apply to every view; switching tabs carries them over. */
+export const COMMON_FILTER_KEYS = ['range', 'from', 'to', 'system', 'agent', 'os', 'severity_min', 'q'] as const;
+
+/** `?range=7d&system=…` with only the filters that make sense in every view ('' when none are set). */
+export function carryCommonFilters(search: string | URLSearchParams): string {
+  const from = typeof search === 'string' ? new URLSearchParams(search) : search;
+  const out = new URLSearchParams();
+  for (const k of COMMON_FILTER_KEYS) {
+    const v = from.get(k);
+    if (v) out.set(k, v);
+  }
+  const s = out.toString();
+  return s ? `?${s}` : '';
+}
+
+/** Human label of a facet filter chip: `process` + `powershell` → "Process: powershell". */
+export const FILTER_CHIP_LABEL: Record<string, string> = {
+  action: 'Action',
+  user: 'User',
+  host: 'Host',
+  process: 'Process',
+  ip: 'IP address',
+  path: 'Path',
+  module: 'Module',
+};
+
+export function filterChipText(key: string, value: string): string {
+  return `${FILTER_CHIP_LABEL[key] ?? humanize(key)}: ${value}`;
+}
+
+/**
+ * Collector modules that feed each view (EVENT_VOCABULARY.md section 6.1, module ids from
+ * the collector crates). A view is empty-by-configuration when all of its known modules are off.
+ */
+export const VIEW_MODULES: Record<ExplorerView, string[]> = {
+  processes: ['linux.process', 'windows.process'],
+  network: ['linux.network', 'windows.network', 'windows.firewall'],
+  files: ['agent.fim', 'linux.filesystem', 'windows.filesystem'],
+  databases: ['agent.database'],
+  applications: ['agent.healthcheck', 'agent.logfile'],
+  logs: ['windows.eventlog', 'linux.journald', 'linux.syslog', 'linux.auth', 'agent.logfile'],
+};
+
+/** "the last 24 hours" / "the selected time range" for sentences. */
+export function rangePhrase(range: string, customFrom?: string): string {
+  if (customFrom) return 'the selected time range';
+  const m = /^(\d+)([mhd])$/.exec(range);
+  if (!m) return 'the selected time range';
+  const n = Number(m[1]);
+  const unit = m[2] === 'm' ? 'minute' : m[2] === 'h' ? 'hour' : 'day';
+  return n === 1 ? `the last ${unit}` : `the last ${n} ${unit}s`;
+}
 
 /** The full event of a row, or a minimal one synthesized from projected columns. */
 export function fullEvent(row: EventRow): IliosEvent {

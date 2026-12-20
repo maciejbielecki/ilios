@@ -13,11 +13,12 @@ import type { AiAnalysis, AnalyzeAccepted, Incident, ListResponse, LlmModel } fr
 import { useAuth } from '../../auth/AuthContext';
 import { SeverityBadge, Time } from '../../components/badges';
 import { DataTable, type Column } from '../../components/DataTable';
+import { ErrorDetail } from '../../components/ErrorDetail';
 import { JsonView } from '../../components/JsonView';
 import { Markdown } from '../../components/Markdown';
 import { ErrorPanel } from '../../components/QueryState';
 import { useToast } from '../../components/Toasts';
-import { Badge, Button, Drawer, Field, KeyValue, Mono, Panel, Select, Skeleton } from '../../components/ui';
+import { Badge, Button, Disclosure, Drawer, Field, KeyValue, Mono, Panel, Select, Skeleton, Term } from '../../components/ui';
 import { formatConfidence, formatDuration, formatNumber, humanize } from '../../lib/format';
 
 /** Tasks accepted on demand (api/ai.rs `ON_DEMAND`). */
@@ -67,28 +68,24 @@ function text(v: unknown): string | null {
   return typeof v === 'string' && v.trim() ? v : null;
 }
 
-function AnalysisBody({ a }: { a: AiAnalysis }) {
+/** Same text, ignoring surrounding whitespace. */
+function same(a: string | null | undefined, b: string | null | undefined): boolean {
+  return !!a && !!b && a.trim() === b.trim();
+}
+
+function AnalysisBody({ a, hideSummaryOf, metaOpen, collapse }: { a: AiAnalysis; hideSummaryOf?: string; metaOpen?: boolean; collapse?: boolean }) {
   const verdict = a.verdict ?? text(a.result?.verdict);
   const conf = a.confidence ?? (typeof a.result?.confidence === 'number' ? a.result.confidence : null);
   const recs = recommendations(a);
   const summary = text(a.result?.summary);
   const reasoning = text(a.result?.reasoning);
   const impact = text(a.result?.impact);
-  return (
-    <div className="stack-sm">
-      <div className="row">
-        {verdict ? <Badge tone={verdictTone(verdict)}>{humanize(verdict)}</Badge> : null}
-        {conf !== null ? <Badge tone="neutral">confidence {formatConfidence(conf)}</Badge> : null}
-        {a.severity ? (
-          <span className="row small muted" style={{ gap: 4 }}>
-            suggested <SeverityBadge value={a.severity} compact />
-          </span>
-        ) : null}
-        <Badge tone={statusTone(a.status)}>{humanize(a.status)}</Badge>
-      </div>
-      {a.status !== 'ok' && a.error ? <div className="inline-error">{a.error}</div> : null}
-      {summary ? <Markdown source={summary} /> : null}
-      {reasoning ? (
+  // the incident's own AI summary is shown above; do not repeat identical text
+  const showSummary = summary && !same(summary, hideSummaryOf);
+  const showReasoning = reasoning && !same(reasoning, summary) && !same(reasoning, hideSummaryOf);
+  const extra = (
+    <>
+      {showReasoning ? (
         <div>
           <div className="section-title">Reasoning</div>
           <Markdown source={reasoning} />
@@ -100,6 +97,33 @@ function AnalysisBody({ a }: { a: AiAnalysis }) {
           <Markdown source={impact} />
         </div>
       ) : null}
+    </>
+  );
+  return (
+    <div className="stack-sm">
+      <div className="row">
+        {verdict ? <Badge tone={verdictTone(verdict)}>{humanize(verdict)}</Badge> : null}
+        {conf !== null ? (
+          <Badge tone="neutral">
+            <Term help="How sure the AI model is of its verdict. Separate from the rule confidence in the incident header.">Model confidence</Term> {formatConfidence(conf)}
+          </Badge>
+        ) : null}
+        {a.severity ? (
+          <span className="row small muted" style={{ gap: 4 }}>
+            suggested <SeverityBadge value={a.severity} compact />
+          </span>
+        ) : null}
+        <Badge tone={statusTone(a.status)}>{humanize(a.status)}</Badge>
+      </div>
+      {a.status !== 'ok' && a.error ? <ErrorDetail raw={a.error} /> : null}
+      {showSummary ? <Markdown source={summary} /> : null}
+      {collapse && (showReasoning || impact) ? (
+        <Disclosure title={[showReasoning ? 'Reasoning' : null, impact ? 'Impact' : null].filter(Boolean).join(' and ')}>
+          {extra}
+        </Disclosure>
+      ) : (
+        extra
+      )}
       {recs.length ? (
         <div>
           <div className="section-title">Recommendations</div>
@@ -110,18 +134,20 @@ function AnalysisBody({ a }: { a: AiAnalysis }) {
           </ul>
         </div>
       ) : null}
-      <KeyValue
-        cols={2}
-        items={[
-          ['Task', humanize(a.task)],
-          ['Model', a.model ? <Mono>{a.model}</Mono> : null],
-          ['Provider', a.provider_name || null],
-          ['When', <Time value={a.created_at} />],
-          ['Tokens', a.prompt_tokens != null || a.completion_tokens != null ? <Mono>{`${formatNumber(a.prompt_tokens ?? 0)} in / ${formatNumber(a.completion_tokens ?? 0)} out`}</Mono> : null],
-          ['Duration', a.duration_ms != null ? formatDuration(a.duration_ms / 1000) : null],
-          ['Requested', a.requested_by ? `by ${a.requested_by_name ?? 'a user'}` : a.automatic ? 'automatically (policy)' : 'by the system'],
-        ]}
-      />
+      <Disclosure title="Run details" defaultOpen={metaOpen}>
+        <KeyValue
+          cols={2}
+          items={[
+            ['Task', humanize(a.task)],
+            ['Model', a.model ? <Mono>{a.model}</Mono> : null],
+            ['Provider', a.provider_name || null],
+            ['When', <Time value={a.created_at} />],
+            ['Tokens', a.prompt_tokens != null || a.completion_tokens != null ? <Mono>{`${formatNumber(a.prompt_tokens ?? 0)} in / ${formatNumber(a.completion_tokens ?? 0)} out`}</Mono> : null],
+            ['Duration', a.duration_ms != null ? formatDuration(a.duration_ms / 1000) : null],
+            ['Requested', a.requested_by ? `by ${a.requested_by_name ?? 'a user'}` : a.automatic ? 'automatically (policy)' : 'by the system'],
+          ]}
+        />
+      </Disclosure>
     </div>
   );
 }
@@ -195,7 +221,12 @@ export function AiPanel({ incident }: { incident: Incident }) {
           <Bot size={14} aria-hidden /> AI analysis
         </span>
       }
-      actions={<Badge tone={st.tone} title={st.text}>{st.label}</Badge>}
+      actions={
+        <span className="row" style={{ gap: 8 }}>
+          <span className="faint small" title="The AI never changes the status and never runs actions.">Advisory only</span>
+          <Badge tone={st.tone} title={st.text}>{st.label}</Badge>
+        </span>
+      }
     >
       <div className="stack">
         {injected ? (
@@ -204,11 +235,14 @@ export function AiPanel({ incident }: { incident: Incident }) {
             AI output as untrusted and rely on the deterministic detections.
           </div>
         ) : null}
-        <p className="muted small" style={{ margin: 0 }}>
-          {st.text} AI output is advisory: it never changes status or executes actions.
-        </p>
+        {/* the badge in the header carries the state; the sentence is only needed before there is an answer */}
+        {!latest ? (
+          <p className="muted small" style={{ margin: 0 }}>
+            {st.text} Advisory only: it never changes status or runs actions.
+          </p>
+        ) : null}
         {incident.ai_summary ? <Markdown source={incident.ai_summary} /> : null}
-        {latest ? <AnalysisBody a={latest} /> : analyses.isPending ? <Skeleton rows={3} /> : null}
+        {latest ? <AnalysisBody a={latest} hideSummaryOf={incident.ai_summary} collapse /> : analyses.isPending ? <Skeleton rows={3} /> : null}
         {verification && verification.id !== latest?.id ? (
           <div className="banner banner-info">
             <strong>Verification</strong> by <span className="mono">{verification.model}</span>:{' '}
@@ -227,7 +261,7 @@ export function AiPanel({ incident }: { incident: Incident }) {
                 AI analysis is disabled on this server. {canReadAi ? 'An administrator can enable it in AI Center → Policy.' : null}
               </div>
             ) : null}
-            <div className="row" style={{ alignItems: 'flex-end' }}>
+            <div className="row ai-controls">
               <Field label="Task" htmlFor="ai-task">
                 <Select id="ai-task" value={task} onChange={(e) => setTask(e.target.value)} options={ANALYZE_TASKS.map((t) => ({ value: t, label: humanize(t) }))} />
               </Field>
@@ -266,22 +300,21 @@ export function AiPanel({ incident }: { incident: Incident }) {
           </div>
         ) : null}
 
-        <div>
-          <div className="section-title">History</div>
+        <Disclosure title="History" count={analyses.data ? list.length : undefined}>
           {analyses.isError ? (
             <ErrorPanel error={analyses.error} compact onRetry={() => void analyses.refetch()} />
           ) : analyses.isPending ? (
             <Skeleton rows={3} />
           ) : (
-            <DataTable columns={cols} rows={list} rowKey={(a) => a.id} onRowClick={setDetail} dense empty="No analyses yet." />
+            <DataTable columns={cols} rows={list} rowKey={(a) => a.id} onRowClick={setDetail} dense pageSize={10} empty="No analyses yet." />
           )}
-        </div>
+        </Disclosure>
       </div>
       <Drawer open={detail !== null} onOpenChange={(o) => !o && setDetail(null)} title={detail ? `${humanize(detail.task)} analysis` : 'Analysis'}>
         {detail ? (
           <div className="stack">
             {injectionSuspected(detail) ? <div className="banner banner-error">Prompt injection suspected in the analyzed data.</div> : null}
-            <AnalysisBody a={detail} />
+            <AnalysisBody a={detail} metaOpen />
             <div className="section-title">Structured result</div>
             <JsonView value={detail.result} />
             <div className="section-title">Request metadata (what was sent, after the data policy)</div>

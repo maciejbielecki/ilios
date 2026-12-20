@@ -17,6 +17,7 @@ use uuid::Uuid;
 
 use super::common::{PageParams, Paginated};
 use crate::agents::config::{Scope, bump_for_scope, merge_json, validate_against_schema, validate_policy};
+use crate::agents::module_health::{HealthCounts, classify};
 use crate::audit;
 use crate::auth::{Authorized, perm};
 use crate::error::{ApiError, ApiResult, Json, Path, Query};
@@ -37,6 +38,9 @@ struct CatalogAcc {
     version: String,
     agents: i64,
     os: BTreeMap<String, BTreeMap<String, BTreeMap<String, i64>>>,
+    /// Per OS: how many agents' reports read as working, limited, needing
+    /// attention, not available or switched off (`agents::module_health`).
+    health: BTreeMap<String, HealthCounts>,
 }
 
 /// Build the module catalog from the latest Hello of every non-revoked agent.
@@ -58,12 +62,14 @@ async fn build_catalog(conn: &mut PgConnection, os: Option<&str>) -> Result<BTre
                 version: rep.manifest.version.clone(),
                 agents: 0,
                 os: BTreeMap::new(),
+                health: BTreeMap::new(),
             });
             if crate::agents::compare_versions(&rep.manifest.version, &e.version) == std::cmp::Ordering::Greater {
                 e.manifest = manifest;
                 e.version = rep.manifest.version.clone();
             }
             e.agents += 1;
+            e.health.entry(os.clone()).or_default().add(classify(&rep));
             let per_os = e.os.entry(os.clone()).or_default();
             for cap in &rep.capabilities {
                 let status = serde_json::to_value(cap.status).ok().and_then(|v| v.as_str().map(String::from)).unwrap_or_default();
@@ -102,8 +108,10 @@ async fn catalog(
     }
     let mut conn = st.db.acquire().await?;
     let cat = build_catalog(&mut conn, os).await?;
-    let items: Vec<Value> =
-        cat.into_values().map(|e| json!({ "manifest": e.manifest, "agents_reporting": e.agents, "capability_summary": e.os })).collect();
+    let items: Vec<Value> = cat
+        .into_values()
+        .map(|e| json!({ "manifest": e.manifest, "agents_reporting": e.agents, "capability_summary": e.os, "health_summary": e.health }))
+        .collect();
     let total = items.len() as i64;
     Ok(axum::Json(json!({ "items": items, "total": total, "limit": total, "offset": 0 })))
 }

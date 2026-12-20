@@ -124,6 +124,10 @@ async fn rules_crud_validation_hot_reload_and_dry_run() {
     for x in ["rule.create", "rule.update", "rule.disable", "rule.delete"] {
         assert!(acts.iter().any(|a| a == x), "{x} audited");
     }
+    // validation changes nothing and runs as the user types: it leaves no audit record, valid or not
+    // (the generic record of other calls without one of their own, e.g. a dry run, is still written)
+    assert!(acts.iter().all(|a| !a.contains("/rules/validate")), "{acts:?}");
+    assert!(acts.iter().any(|a| a == "http.post /rules/test"), "{acts:?}");
     srv.stop().await;
 }
 
@@ -200,6 +204,20 @@ async fn incident_api_filters_patch_comments_decisions_merge_rbac() {
         (b["status"].clone(), b["severity"].clone(), b["assignee_name"].clone()),
         (json!("investigating"), json!("critical"), json!("ana"))
     );
+    // unassigned filter: INC-000001 has an owner now, the other two have none
+    let l = incidents(&viewer, "unassigned=true&sort=number&order=asc").await;
+    assert_eq!(l.iter().map(|i| i["ref"].as_str().unwrap()).collect::<Vec<_>>(), vec!["INC-000002", "INC-000003"]);
+    assert!(l.iter().all(|i| i["assignee_id"].is_null()), "{l:?}");
+    let l = incidents(&viewer, "unassigned=false").await;
+    assert_eq!(l.iter().map(|i| i["id"].clone()).collect::<Vec<_>>(), vec![json!(id1)]);
+    assert_eq!(incidents(&viewer, &format!("assignee_id={analyst_id}&unassigned=false")).await.len(), 1);
+    // "live, high or critical, nobody owns it": the count comes from `total`, whatever the page size
+    let (s, b) = viewer.get("/incidents?status=live&severity_min=high&unassigned=true&limit=1").await;
+    assert_eq!((s, b["total"].clone(), b["items"][0]["id"].clone()), (StatusCode::OK, json!(1), json!(id3)), "{b}");
+    let (s, b) = viewer.get(&format!("/incidents?unassigned=true&assignee_id={analyst_id}")).await;
+    assert_eq!(s, StatusCode::UNPROCESSABLE_ENTITY, "{b}");
+    assert!(b["error"]["details"]["fields"]["unassigned"].is_string(), "{b}");
+    assert!(viewer.get("/incidents?unassigned=maybe").await.0.is_client_error());
     let (s, b) = analyst.patch(&format!("/incidents/{id1}"), json!({ "status": "resolved", "resolution": "removed the job" })).await;
     assert_eq!(s, StatusCode::OK, "{b}");
     assert!(b["resolved_at"].is_string() && b["closed_at"].is_null());

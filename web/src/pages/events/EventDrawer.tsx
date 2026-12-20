@@ -2,17 +2,20 @@
 // shows it as structured sections plus raw JSON. When the event is no longer
 // stored (retention) the snapshot/row supplied by the caller is shown.
 
-import type { ReactNode } from 'react';
-import { Link } from 'react-router';
+import { Fragment, useState, type ReactNode } from 'react';
+import { FilePlus2 } from 'lucide-react';
+import { Link, useNavigate } from 'react-router';
 import { useApiQuery } from '../../api/hooks';
+import { useAuth } from '../../auth/AuthContext';
 import type { EventRow, IliosEvent } from '../../api/types';
 import { OsBadge, SeverityBadge, Time } from '../../components/badges';
 import { CodeBlock, JsonView } from '../../components/JsonView';
 import { ErrorPanel } from '../../components/QueryState';
-import { Badge, Drawer, KeyValue, Mono, Skeleton, Tabs, Tags } from '../../components/ui';
+import { Badge, Button, Drawer, KeyValue, Mono, Skeleton, Tabs, Tags } from '../../components/ui';
 import { AgentRef, SystemRef } from '../../components/refs';
 import { formatBytes, humanize } from '../../lib/format';
 import { fullEvent } from './eventFields';
+import '../../styles/events.css';
 
 type EventResponse = IliosEvent | (EventRow & { data?: IliosEvent });
 
@@ -27,7 +30,38 @@ function m(v: unknown): ReactNode {
   if (v === undefined || v === null || v === '') return null;
   if (typeof v === 'boolean') return v ? 'yes' : 'no';
   if (typeof v === 'object') return <Mono>{JSON.stringify(v)}</Mono>;
-  return <Mono className="break">{String(v)}</Mono>;
+  return <Mono className="ev-wrap">{softBreaks(String(v))}</Mono>;
+}
+
+/** Text with break opportunities after path / name separators, so a long value wraps at them and is only cut when a token cannot fit. */
+export function softBreaks(text: string): ReactNode {
+  const parts = text.split(/([\\/:;,|=?&@])/);
+  if (parts.length === 1) return text;
+  return parts.map((p, i) => (i % 2 === 1 ? <Fragment key={i}>{p}<wbr /></Fragment> : p));
+}
+
+/** Lines a command line is estimated to need in the drawer (about 50 characters per line). */
+const CLAMP_LINES = 12;
+function estimateLines(text: string): number {
+  return text.split('\n').reduce((n, l) => n + Math.max(1, Math.ceil(l.length / 50)), 0);
+}
+
+/** A command line: capped at about 12 lines with "Show all" / "Show less"; the copy button always copies everything. */
+export function CommandBlock({ children }: { children: string }) {
+  const [all, setAll] = useState(false);
+  const long = estimateLines(children) > CLAMP_LINES;
+  return (
+    <div className="ev-command">
+      <CodeBlock copy maxHeight={long && !all ? `calc(${CLAMP_LINES} * 1.5em + 22px)` : '70vh'}>
+        {children}
+      </CodeBlock>
+      {long ? (
+        <button type="button" className="btn btn-ghost btn-sm" aria-expanded={all} onClick={() => setAll(!all)}>
+          {all ? 'Show less' : 'Show all'}
+        </button>
+      ) : null}
+    </div>
+  );
 }
 
 function present(items: [string, ReactNode][]): [string, ReactNode][] {
@@ -45,7 +79,7 @@ function Section({ title, items }: { title: string; items: [string, ReactNode][]
   );
 }
 
-export function EventDetails({ ev, row }: { ev: IliosEvent; row?: EventRow }) {
+export function EventDetails({ ev, row, hideHeadline }: { ev: IliosEvent; row?: EventRow; /** The caller already shows the message and the action (the drawer title). */ hideHeadline?: boolean }) {
   const p = ev.process;
   const f = ev.file;
   const n = ev.network;
@@ -59,12 +93,18 @@ export function EventDetails({ ev, row }: { ev: IliosEvent; row?: EventRow }) {
         <SeverityBadge value={ev.severity} />
         <OsBadge os={ev.os} />
         <Badge>{humanize(ev.category)}</Badge>
-        <Badge tone="info">
-          <span className="mono">{ev.action}</span>
-        </Badge>
-        <Badge tone={ev.outcome === 'failure' ? 'bad' : ev.outcome === 'success' ? 'good' : 'muted'}>{ev.outcome ?? 'unknown'}</Badge>
+        {hideHeadline ? null : (
+          <Badge tone="info">
+            <span className="mono">{ev.action}</span>
+          </Badge>
+        )}
+        {ev.outcome && ev.outcome !== 'unknown' ? (
+          <span title={`Outcome of the action: ${ev.outcome}`}>
+            <Badge tone={ev.outcome === 'failure' ? 'bad' : ev.outcome === 'success' ? 'good' : 'muted'}>Outcome: {ev.outcome}</Badge>
+          </span>
+        ) : null}
       </div>
-      {ev.message ? <p style={{ margin: 0 }}>{ev.message}</p> : null}
+      {ev.message && !hideHeadline ? <p style={{ margin: 0 }}>{ev.message}</p> : null}
       <Section
         title="Summary"
         items={[
@@ -94,13 +134,13 @@ export function EventDetails({ ev, row }: { ev: IliosEvent; row?: EventRow }) {
             ['Name', m(p.name)],
             ['PID', m(p.pid)],
             ['Executable', m(p.exe)],
-            ['Command line', p.cmdline ? <CodeBlock copy>{p.cmdline}</CodeBlock> : null],
+            ['Command line', p.cmdline ? <CommandBlock>{p.cmdline}</CommandBlock> : null],
             ['User', m(p.user)],
             ['Working dir', m(p.cwd)],
             ['Parent', m(p.parent_name)],
             ['Parent PID', m(p.ppid)],
             ['Parent exe', m(p.parent_exe)],
-            ['Parent cmdline', p.parent_cmdline ? <CodeBlock copy>{p.parent_cmdline}</CodeBlock> : null],
+            ['Parent cmdline', p.parent_cmdline ? <CommandBlock>{p.parent_cmdline}</CommandBlock> : null],
             ['SHA-256', m(p.sha256)],
             ['Integrity', m(p.integrity)],
             ['Elevated', m(p.elevated)],
@@ -157,7 +197,7 @@ export function EventDetails({ ev, row }: { ev: IliosEvent; row?: EventRow }) {
             ['Source host', m(a.src_host)],
             ['Reason', m(a.reason)],
             ['Target user', m(a.target_user)],
-            ['Command', a.command ? <CodeBlock copy>{a.command}</CodeBlock> : null],
+            ['Command', a.command ? <CommandBlock>{a.command}</CommandBlock> : null],
           ]}
         />
       ) : null}
@@ -222,6 +262,7 @@ export function EventDrawer({
   ts,
   fallback,
   fallbackRow,
+  onCreateRule,
 }: {
   open: boolean;
   onOpenChange: (o: boolean) => void;
@@ -230,7 +271,11 @@ export function EventDrawer({
   /** Snapshot (incident) or row data shown when the stored event is unavailable. */
   fallback?: IliosEvent | null;
   fallbackRow?: EventRow | null;
+  /** Called instead of the default navigation to `/rules/new` when "Create rule from this event" is used. */
+  onCreateRule?: (ev: IliosEvent) => void;
 }) {
+  const { can } = useAuth();
+  const navigate = useNavigate();
   const q = useApiQuery<EventResponse>(open && eventId ? `/events/${eventId}` : null, { ts: ts ?? undefined }, { placeholderData: undefined, retry: false });
   const fetched = unwrap(q.data);
   const fb: { ev: IliosEvent; row?: EventRow } | null = fallback
@@ -244,13 +289,38 @@ export function EventDrawer({
     <Drawer
       open={open}
       onOpenChange={onOpenChange}
-      title={shown ? <span className="mono">{shown.ev.action}</span> : 'Event'}
+      title={
+        shown ? (
+          <span className="event-drawer-title">
+            <span>{shown.ev.message || humanize(shown.ev.action)}</span>
+            <Badge tone="info">
+              <span className="mono">{shown.ev.action}</span>
+            </Badge>
+          </span>
+        ) : (
+          'Event'
+        )
+      }
       actions={
-        shown?.ev.agent_id ? (
-          <Link className="btn btn-ghost btn-sm" to={`/agents/${shown.ev.agent_id}`}>
-            Agent
-          </Link>
-        ) : null
+        <>
+          {shown && can('rules:write') ? (
+            <Button
+              size="sm"
+              icon={<FilePlus2 size={13} aria-hidden />}
+              onClick={() => {
+                if (onCreateRule) onCreateRule(shown.ev);
+                else navigate(`/rules/new?event=${encodeURIComponent(shown.ev.id)}`, { state: { event: shown.ev } });
+              }}
+            >
+              Create rule from this event
+            </Button>
+          ) : null}
+          {shown?.ev.agent_id ? (
+            <Link className="btn btn-ghost btn-sm" to={`/agents/${shown.ev.agent_id}`} title="Open the agent that reported this event">
+              Open agent
+            </Link>
+          ) : null}
+        </>
       }
     >
       {!shown && q.isError ? <ErrorPanel error={q.error} onRetry={() => void q.refetch()} /> : null}
@@ -265,7 +335,7 @@ export function EventDrawer({
           ) : null}
           <Tabs
             tabs={[
-              { value: 'fields', label: 'Structured', content: <EventDetails ev={shown.ev} row={shown.row} /> },
+              { value: 'fields', label: 'Structured', content: <EventDetails ev={shown.ev} row={shown.row} hideHeadline /> },
               { value: 'json', label: 'JSON', content: <JsonView value={shown.ev} maxHeight="70vh" /> },
               ...(shown.ev.raw
                 ? [{ value: 'raw', label: 'Raw record', content: <CodeBlock copy maxHeight="70vh">{shown.ev.raw}</CodeBlock> }]

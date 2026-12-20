@@ -1,0 +1,104 @@
+/* Overview page: "Needs attention" and "Get started". Tokens come from app.css. */
+
+.attention {
+  padding: 0;
+}
+.attention-list {
+  list-style: none;
+  margin: 0;
+  padding: 4px 0;
+}
+.attention-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 14px;
+  border-left: 3px solid transparent;
+}
+.attention-row + .attention-row {
+  border-top: 1px solid var(--border);
+}
+.attention-bad {
+  border-left-color: var(--bad);
+}
+.attention-bad > svg {
+  color: var(--bad);
+}
+.attention-warn {
+  border-left-color: var(--warn);
+}
+.attention-warn > svg {
+  color: var(--warn);
+}
+.attention-row > svg {
+  flex: none;
+}
+.attention-text {
+  flex: 1;
+  min-width: 0;
+}
+.attention-link {
+  flex: none;
+  font-weight: 500;
+  white-space: nowrap;
+}
+.attention-calm {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 14px;
+  color: var(--text-2);
+  background: var(--good-soft);
+  border: 1px solid var(--border);
+  border-left: 3px solid var(--good);
+  border-radius: var(--radius-lg);
+}
+.attention-calm > svg {
+  color: var(--good);
+}
+
+.get-started-list {
+  list-style: none;
+  margin: 0;
+  padding: 6px 14px 12px;
+  display: grid;
+  gap: 10px;
+}
+.get-started-step {
+  display: flex;
+  gap: 12px;
+  align-items: flex-start;
+}
+.get-started-mark {
+  flex: none;
+  width: 22px;
+  height: 22px;
+  border-radius: 50%;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: var(--fs-sm);
+  font-family: var(--font-mono);
+  border: 1px solid var(--border-strong);
+  color: var(--text-2);
+  background: var(--panel-2);
+}
+.is-done .get-started-mark {
+  background: var(--good-soft);
+  border-color: var(--good);
+  color: var(--good);
+}
+.get-started-body {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+.get-started-title {
+  font-weight: 500;
+  width: fit-content;
+}
+.is-done .get-started-title {
+  color: var(--text-2);
+  text-decoration: line-through;
+}

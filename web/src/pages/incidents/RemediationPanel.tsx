@@ -9,7 +9,8 @@
 // channel to agents, the operator performs them and records the outcome.
 
 import { useMemo, useState } from 'react';
-import { Check, ClipboardCheck, Plus, Wrench, X } from 'lucide-react';
+import { Link } from 'react-router';
+import { Check, ClipboardCheck, Loader2, Plus, Wrench, X } from 'lucide-react';
 import { api, asItems } from '../../api/client';
 import { useQueryClient } from '@tanstack/react-query';
 import { invalidatePaths, useApiMutation, useApiQuery } from '../../api/hooks';
@@ -17,6 +18,7 @@ import {
   REMEDIATION_DISTINCT_APPROVER_KEY,
   type Incident,
   type ListResponse,
+  type OsFamily,
   type RemediationAction,
   type RemediationCatalogEntry,
   type RemediationPolicy,
@@ -28,11 +30,12 @@ import { DataTable, type Column } from '../../components/DataTable';
 import { AgentSelect } from '../../components/filters';
 import { JsonView } from '../../components/JsonView';
 import { QueryState } from '../../components/QueryState';
-import { AgentRef } from '../../components/refs';
 import { SchemaForm } from '../../components/SchemaForm';
 import { useToast } from '../../components/Toasts';
-import { Badge, Button, Field, KeyValue, Modal, Mono, Panel, Select, Textarea } from '../../components/ui';
+import { Badge, Button, Disclosure, Field, KeyValue, Modal, Mono, Panel, Select, Textarea } from '../../components/ui';
 import { humanize, proposerLabel } from '../../lib/format';
+import { isOpenManualTask, isWithdrawn } from '../../lib/remediation';
+import { AgentLink } from './EntityRef';
 import { cleanForSubmit, validateSchema, withDefaults } from '../../lib/schema';
 
 export function remediationStatusTone(s: string): 'good' | 'bad' | 'warn' | 'info' | 'neutral' | 'muted' {
@@ -89,29 +92,31 @@ export function DecisionControls({ r, onDecide }: { r: RemediationAction; onDeci
       </span>
       {blocked ? (
         <span id={`own-${r.id}`} className="small muted" style={{ maxWidth: 260, textAlign: 'right', whiteSpace: 'normal' }}>
-          You proposed this. Another approver is needed (four-eyes rule); an administrator can turn the rule off in Settings → Remediation.
+          You proposed this. Another approver is needed (four-eyes rule); an administrator can turn the rule off in{' '}
+          <Link to="/settings?tab=remediation">Settings → Remediation</Link>.
         </span>
       ) : null}
     </span>
   );
 }
 
-/** Manual task waiting for the operator's outcome. */
-export function isOpenManualTask(r: RemediationAction): boolean {
-  return r.status === 'approved' && r.executor === 'manual';
-}
+export { isOpenManualTask };
 
 /** One-line status text including the policy reason / manual task state. */
 export function remediationStatusText(r: RemediationAction): string {
   if (r.status === 'blocked_by_policy') return r.policy_decision.reason ?? 'blocked by policy';
   if (isOpenManualTask(r)) return 'approved — manual task pending';
+  if (isWithdrawn(r)) return 'Withdrawn';
   return humanize(r.status);
 }
 
 export function RemediationStatus({ r }: { r: RemediationAction }) {
   return (
-    <Badge tone={remediationStatusTone(r.status)} title={r.status === 'blocked_by_policy' ? r.policy_decision.reason : undefined}>
-      {isOpenManualTask(r) ? 'Task pending' : humanize(r.status)}
+    <Badge
+      tone={isWithdrawn(r) ? 'muted' : remediationStatusTone(r.status)}
+      title={r.status === 'blocked_by_policy' ? r.policy_decision.reason : isWithdrawn(r) ? 'Taken back by the person who proposed it' : undefined}
+    >
+      {isOpenManualTask(r) ? 'Task pending' : isWithdrawn(r) ? 'Withdrawn' : humanize(r.status)}
     </Badge>
   );
 }
@@ -123,6 +128,7 @@ export function RemediationPanel({ incident }: { incident: Incident }) {
   const [deciding, setDeciding] = useState<{ action: RemediationAction; kind: 'approve' | 'reject' } | null>(null);
   const [recording, setRecording] = useState<RemediationAction | null>(null);
   const [detailId, setDetailId] = useState<string | null>(null);
+  const [showHistory, setShowHistory] = useState(false);
   const rows = asItems(q.data);
   const detail = rows.find((r) => r.id === detailId) ?? null;
   const canApprove = can('remediation:approve');
@@ -142,14 +148,15 @@ export function RemediationPanel({ incident }: { incident: Incident }) {
         </div>
       ),
     },
-    { id: 'agent', header: 'Target agent', width: 160, hideBelow: 'sm', cell: (r) => <AgentRef id={r.agent_id} name={r.agent_name} os={r.os_family} /> },
-    { id: 'status', header: 'Status', width: 130, cell: (r) => <RemediationStatus r={r} /> },
-    { id: 'by', header: 'Proposed by', width: 110, hideBelow: 'md', cell: (r) => <span className="small truncate" title={proposerLabel(r)}>{proposerLabel(r)}</span> },
-    { id: 'when', header: 'When', width: 90, cell: (r) => <Time value={r.created_at} /> },
+    { id: 'agent', header: 'Target agent', width: 150, hideBelow: 'md', cell: (r) => <AgentLink id={r.agent_id} name={r.agent_name} os={r.os_family} /> },
+    { id: 'status', header: 'Status', width: 130, nowrap: true, cell: (r) => <RemediationStatus r={r} /> },
+    { id: 'by', header: 'Proposed by', width: 110, hideBelow: 'lg', cell: (r) => <span className="small truncate" title={proposerLabel(r)}>{proposerLabel(r)}</span> },
+    { id: 'when', header: 'Proposed', width: 150, nowrap: true, cell: (r) => <Time value={r.created_at} absolute /> },
     {
       id: 'act',
       header: '',
-      width: 240,
+      width: 220,
+      nowrap: true,
       cell: (r) =>
         r.status === 'proposed' && canApprove ? (
           <span onClick={(e) => e.stopPropagation()}>
@@ -167,69 +174,150 @@ export function RemediationPanel({ incident }: { incident: Incident }) {
     },
   ];
 
-  return (
-    <Panel
-      title={
-        <span className="row" style={{ gap: 6 }}>
-          <Wrench size={14} aria-hidden /> Remediation
-        </span>
-      }
-      actions={
-        canPropose ? (
-          <Button size="sm" icon={<Plus size={13} />} onClick={() => setProposing(true)}>
-            Propose action
-          </Button>
-        ) : null
-      }
-      flush
-    >
-      <QueryState query={q} compact>
-        {() => (
-          <DataTable
-            columns={cols}
-            rows={rows}
-            rowKey={(r) => r.id}
-            onRowClick={(r) => setDetailId(r.id)}
-            dense
-            empty="No remediation proposed. Every action goes through the remediation policy and needs approval."
-          />
-        )}
-      </QueryState>
+  const title = (
+    <span className="row" style={{ gap: 6 }}>
+      <Wrench size={14} aria-hidden /> Remediation
+    </span>
+  );
+  const propose = canPropose ? (
+    <Button size="sm" icon={<Plus size={13} />} onClick={() => setProposing(true)}>
+      Propose action
+    </Button>
+  ) : null;
+  const table = (
+    <DataTable
+      columns={cols}
+      rows={rows}
+      rowKey={(r) => r.id}
+      onRowClick={(r) => setDetailId(r.id)}
+      dense
+      pageSize={10}
+      empty="No remediation proposed. Every action goes through the remediation policy and needs approval."
+    />
+  );
+  // something waits for a decision or an outcome → the table is the operator's work list
+  const pending = rows.some((r) => r.status === 'proposed' || isOpenManualTask(r));
+  const dialogs = (
+    <>
       {proposing ? <ProposeModal incident={incident} onClose={() => setProposing(false)} /> : null}
       {deciding ? <DecideModal action={deciding.action} kind={deciding.kind} onClose={() => setDeciding(null)} /> : null}
-      {recording ? <RecordOutcomeModal action={recording} onClose={() => setRecording(null)} /> : null}
+      {recording ? <RecordOutcomeModal action={recording} onClose={() => setRecording(null)} incidentOs={incident.os_family ?? null} incidentHost={incident.host ?? null} /> : null}
       <Modal open={detail !== null} onOpenChange={(o) => !o && setDetailId(null)} title={detail ? detail.label ?? detail.action_type : 'Remediation'} wide>
-        {detail ? <RemediationDetail r={detail} /> : null}
+        {detail ? <RemediationDetail r={detail} incidentOs={incident.os_family ?? null} incidentHost={incident.host ?? null} /> : null}
       </Modal>
-    </Panel>
+    </>
+  );
+
+  // one Panel in every state, so its header (and the Propose button) stays put while the data loads
+  return (
+    <>
+      <Panel title={title} actions={propose} flush={rows.length > 0 && (pending || showHistory)}>
+        <QueryState query={q} compact>
+          {() =>
+            rows.length === 0 ? (
+              <p className="muted small" style={{ margin: 0 }}>
+                No remediation proposed. Every action goes through the remediation policy and needs approval.
+              </p>
+            ) : pending || showHistory ? (
+              table
+            ) : (
+              <button type="button" className="link-button small" aria-expanded={false} onClick={() => setShowHistory(true)}>
+                Show remediation history ({rows.length})
+              </button>
+            )
+          }
+        </QueryState>
+      </Panel>
+      {dialogs}
+    </>
   );
 }
 
-/** Instructions of an approved manual task, per OS (the target's OS first). */
-export function ManualInstructions({ r }: { r: RemediationAction }) {
+/** The server appends "Record the outcome in ILIOS: POST /api/v1/…" to every step list; the UI has its own button. */
+function userSteps(steps: readonly string[]): string[] {
+  return steps.filter((x) => !/^Record the outcome in ILIOS: POST \/api\//i.test(x));
+}
+
+const OS_WORD: Record<string, string> = { windows: 'Windows', linux: 'Linux' };
+
+/**
+ * The server writes "Target host: the affected host (windows)." when the task has no agent: name the host
+ * the incident reports instead, "Target host: DESKTOP-1 (Windows).".
+ */
+function withHostName(step: string, host: string | null | undefined): string {
+  if (!host) return step;
+  return step.replace(/^Target host: the affected host \((\w+)\)/, (_, os: string) => `Target host: ${host} (${OS_WORD[os] ?? os})`);
+}
+
+/**
+ * Instructions of an approved manual task. With a known target OS only that OS's steps are shown;
+ * while the OS is still being looked up a small placeholder stands in (never both variants for a
+ * frame); otherwise, when no OS can be determined, each variant is labelled as an alternative.
+ */
+export function ManualInstructions({
+  r,
+  incidentOs,
+  incidentHost,
+}: {
+  r: RemediationAction;
+  incidentOs?: OsFamily | null;
+  incidentHost?: string | null;
+}) {
   const instr = r.result.instructions ?? {};
-  const keys = Object.keys(instr).sort((a, b) => (a === r.os_family ? -1 : b === r.os_family ? 1 : a.localeCompare(b)));
-  if (!keys.length) return null;
+  const all = Object.keys(instr).sort((a, b) => a.localeCompare(b));
+  // no agent target: the OS of the incident's host. The caller's incident is used when it has one;
+  // otherwise (Approvals rows) the incident is read, from the cache when it was opened, only while this is shown.
+  const needsIncident = all.length > 1 && !r.os_family && incidentOs === undefined && !!r.incident_id;
+  const inc = useApiQuery<Incident>(needsIncident ? `/incidents/${r.incident_id}` : null, undefined, { placeholderData: undefined });
+  const lookingUp = needsIncident && inc.isPending;
+  const os = r.os_family ?? incidentOs ?? inc.data?.os_family ?? null;
+  const host = incidentHost ?? inc.data?.host ?? null;
+  if (!all.length) return null;
+  const known = os && all.includes(os) ? os : null;
+  const keys = known ? [known] : all;
+  const alternatives = keys.length > 1;
   return (
     <div className="stack-sm">
       <div className="section-title">Operator instructions (ILIOS does not execute these)</div>
-      {keys.map((os) => (
-        <div key={os} className="stack-sm">
-          {os === 'windows' || os === 'linux' ? <OsBadge os={os} /> : <span className="small">{os}</span>}
-          <ol style={{ margin: 0, paddingLeft: 20 }}>
-            {(instr[os] ?? []).map((s, i) => (
-              <li key={i} className="small" style={{ overflowWrap: 'anywhere' }}>
-                {s}
-              </li>
-            ))}
-          </ol>
-        </div>
-      ))}
+      {lookingUp ? (
+        <p className="small muted row" role="status" style={{ margin: 0, gap: 6 }}>
+          <Loader2 className="spin" size={13} aria-hidden /> Looking up the operating system of the affected host…
+        </p>
+      ) : (
+        <>
+          {alternatives ? (
+            <p className="small muted" style={{ margin: 0 }}>
+              The target system is not known. These are alternatives: follow only the variant for the host's operating system.
+            </p>
+          ) : null}
+          {keys.map((os) => (
+            <div key={os} className="stack-sm">
+              <span className="row" style={{ gap: 6 }}>
+                {alternatives ? <span className="small">Alternative:</span> : null}
+                {os === 'windows' || os === 'linux' ? <OsBadge os={os} /> : <span className="small">{os}</span>}
+              </span>
+              <ol style={{ margin: 0, paddingLeft: 20 }}>
+                {userSteps(instr[os] ?? []).map((st, i) => (
+                  <li key={i} className="small" style={{ overflowWrap: 'anywhere' }}>
+                    {withHostName(st, host)}
+                  </li>
+                ))}
+              </ol>
+            </div>
+          ))}
+        </>
+      )}
+      <Disclosure id={`auto-${r.id}`} title="For automation">
+        <p className="small" style={{ margin: 0 }}>
+          Scripts can report the outcome with <span className="mono">POST /api/v1/remediations/{r.id}/result</span> and a body{' '}
+          <span className="mono">{'{"status": "succeeded" | "failed", "note": "…"}'}</span>.
+        </p>
+      </Disclosure>
     </div>
   );
 }
 
-export function RemediationDetail({ r }: { r: RemediationAction }) {
+export function RemediationDetail({ r, incidentOs, incidentHost }: { r: RemediationAction; incidentOs?: OsFamily | null; incidentHost?: string | null }) {
   const res = r.result;
   const outcome = res.outcome;
   return (
@@ -242,10 +330,10 @@ export function RemediationDetail({ r }: { r: RemediationAction }) {
           ['Executor', r.executor === 'manual' ? 'Manual task (performed by an operator)' : r.executor === 'server' ? 'ILIOS server' : null],
           ['Risk', r.risk ? <Badge tone={riskTone(r.risk)}>{r.risk}</Badge> : null],
           ['Status', <RemediationStatus r={r} />],
-          ['Target agent', r.agent_id ? <AgentRef id={r.agent_id} name={r.agent_name} os={r.os_family} /> : null],
-          ['Proposed', <>{proposerLabel(r)} · <Time value={r.created_at} /></>],
+          ['Target agent', r.agent_id ? <AgentLink id={r.agent_id} name={r.agent_name} os={r.os_family} /> : null],
+          ['Proposed', <>{proposerLabel(r)} · <Time value={r.created_at} absolute /></>],
           ['Expires', r.expires_at ? <Time value={r.expires_at} absolute /> : null],
-          ['Decided', r.decided_at ? <>{r.decided_by_name ?? '—'} · <Time value={r.decided_at} /></> : null],
+          ['Decided', r.decided_at ? <>{r.decided_by_name ?? '—'} · <Time value={r.decided_at} absolute /></> : null],
           ['Decision note', r.decision_note || null],
         ]}
       />
@@ -259,7 +347,7 @@ export function RemediationDetail({ r }: { r: RemediationAction }) {
           This is an operator task. Perform the steps below on the host, then record the outcome. ILIOS has no remote command channel to agents.
         </div>
       ) : null}
-      <ManualInstructions r={r} />
+      <ManualInstructions r={r} incidentOs={incidentOs} incidentHost={incidentHost} />
       {outcome ? (
         <div className={`banner ${outcome.status === 'succeeded' ? 'banner-info' : 'banner-error'}`}>
           <strong>Outcome {outcome.status}</strong> — recorded by {outcome.recorded_by} <Time value={outcome.recorded_at} />
@@ -451,7 +539,7 @@ export function DecideModal({ action, kind, onClose }: { action: RemediationActi
       <div className="stack">
         {kind === 'reject' && own ? (
           <p className="small muted" style={{ margin: 0 }}>
-            You proposed this action. Withdrawing records it as rejected; nothing is executed.
+            You proposed this action. Withdrawing takes it back; nothing is executed.
           </p>
         ) : null}
         {action.rationale ? <p style={{ margin: 0 }}>{action.rationale}</p> : null}
@@ -487,7 +575,17 @@ export function DecideModal({ action, kind, onClose }: { action: RemediationActi
   );
 }
 
-export function RecordOutcomeModal({ action, onClose }: { action: RemediationAction; onClose: () => void }) {
+export function RecordOutcomeModal({
+  action,
+  onClose,
+  incidentOs,
+  incidentHost,
+}: {
+  action: RemediationAction;
+  onClose: () => void;
+  incidentOs?: OsFamily | null;
+  incidentHost?: string | null;
+}) {
   const toast = useToast();
   const [status, setStatus] = useState<'succeeded' | 'failed'>('succeeded');
   const [note, setNote] = useState('');
@@ -516,7 +614,7 @@ export function RecordOutcomeModal({ action, onClose }: { action: RemediationAct
       }
     >
       <div className="stack">
-        <ManualInstructions r={action} />
+        <ManualInstructions r={action} incidentOs={incidentOs} incidentHost={incidentHost} />
         <div className="form-grid">
           <Field label="Outcome" htmlFor="rm-outcome" required>
             <Select

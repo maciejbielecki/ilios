@@ -1,0 +1,145 @@
+import { useMemo } from 'react';
+import { Link } from 'react-router';
+import { AlertTriangle, CheckCircle2 } from 'lucide-react';
+import { asItems, totalOf } from '../../api/client';
+import { useApiQuery } from '../../api/hooks';
+import type { AiStatusResponse, IncidentListItem, ListResponse, NotificationDelivery, RemediationAction } from '../../api/types';
+import { useAuth } from '../../auth/AuthContext';
+import { formatCount } from '../../lib/format';
+import { isOpenManualTask } from '../../lib/remediation';
+
+export interface AttentionRow {
+  key: string;
+  text: string;
+  /** Link label, e.g. "Review agents". */
+  action: string;
+  to: string;
+  tone: 'bad' | 'warn';
+}
+
+/** Why AI analysis cannot do its job right now, or null when it is fine (or switched off on purpose). */
+export function aiProblem(s: AiStatusResponse | undefined): string | null {
+  if (!s || !s.enabled) return null;
+  if (!s.service_running) return 'AI analysis is enabled, but its service is not running.';
+  const open = Object.values(s.breakers ?? {}).filter((b) => b?.open).length;
+  if (open > 0) return `${formatCount(open, 'LLM provider')} ${open === 1 ? 'is' : 'are'} failing and temporarily paused.`;
+  if ((s.routes_configured ?? 0) === 0) return 'AI analysis is enabled, but no model is ready to answer: add a provider and route a task to it.';
+  return null;
+}
+
+interface Input {
+  agentsOffline: number;
+  systemId?: string;
+  /** Live high/critical incidents nobody owns yet (the server's count); undefined = unknown (hide the row). */
+  unassignedSevere?: number;
+  approvals?: { proposed: number; tasks: number };
+  failedDeliveries?: number;
+  ai?: AiStatusResponse;
+}
+
+/** Pure rule set behind the panel: one row per condition that holds. */
+export function buildAttentionRows(i: Input): AttentionRow[] {
+  const rows: AttentionRow[] = [];
+  if (i.agentsOffline > 0) {
+    rows.push({
+      key: 'agents',
+      text: `${formatCount(i.agentsOffline, 'agent')} ${i.agentsOffline === 1 ? 'is' : 'are'} offline and not reporting.`,
+      action: 'Review agents',
+      to: `/agents?online=false${i.systemId ? `&system_id=${encodeURIComponent(i.systemId)}` : ''}`,
+      tone: 'bad',
+    });
+  }
+  const u = i.unassignedSevere ?? 0;
+  if (u > 0) {
+    rows.push({
+      key: 'incidents',
+      text: `${formatCount(u, 'high or critical incident')} ${u === 1 ? 'has' : 'have'} no owner yet.`,
+      action: 'Review high and critical incidents',
+      // `assignee=unassigned` is the Incidents list's own filter value (UNASSIGNED in IncidentsPage)
+      to: '/incidents?severity_min=high&assignee=unassigned',
+      tone: 'bad',
+    });
+  }
+  const a = i.approvals;
+  if (a && a.proposed + a.tasks > 0) {
+    const parts = [a.proposed > 0 ? `${formatCount(a.proposed, 'response action')} awaiting approval` : '', a.tasks > 0 ? `${formatCount(a.tasks, 'manual task')} to complete` : ''].filter(Boolean);
+    rows.push({ key: 'approvals', text: `${parts.join(' and ')}.`, action: 'Open approvals', to: '/approvals', tone: 'warn' });
+  }
+  if ((i.failedDeliveries ?? 0) > 0) {
+    const n = i.failedDeliveries as number;
+    rows.push({
+      key: 'deliveries',
+      text: `${formatCount(n, 'notification')} could not be delivered in the last 24 hours.`,
+      action: 'See delivery log',
+      to: '/notifications?tab=deliveries',
+      tone: 'warn',
+    });
+  }
+  const ai = aiProblem(i.ai);
+  if (ai) rows.push({ key: 'ai', text: ai, action: 'Open AI settings', to: '/ai', tone: 'warn' });
+  return rows;
+}
+
+/**
+ * "Needs attention": the short answer to "what should I do now?". Every source is
+ * queried only when the user holds the permission; a failed query hides only its own row.
+ */
+export function NeedsAttention({ agentsOffline, systemId }: { agentsOffline: number; systemId?: string }) {
+  const { can } = useAuth();
+  const incidents = useApiQuery<ListResponse<IncidentListItem>>(
+    can('incidents:read') ? '/incidents' : null,
+    // the server filters and counts: one row is enough, `total` is the number
+    { status: 'live', severity_min: 'high', unassigned: true, limit: 1 },
+    { staleTime: 30_000 },
+  );
+  const proposed = useApiQuery<ListResponse<RemediationAction>>(can('remediation:read') ? '/remediations' : null, { status: 'proposed', limit: 200 });
+  const approved = useApiQuery<ListResponse<RemediationAction>>(can('remediation:read') ? '/remediations' : null, { status: 'approved', limit: 200 });
+  // one stable value per mount, so the query key does not change on every render
+  const since = useMemo(() => new Date(Math.floor(Date.now() / 60_000) * 60_000 - 24 * 3600_000).toISOString(), []);
+  const deliveries = useApiQuery<ListResponse<NotificationDelivery>>(
+    can('integrations:read') ? '/notifications/deliveries' : null,
+    { status: 'failed', from: since, limit: 1 },
+    { staleTime: 30_000 },
+  );
+  const ai = useApiQuery<AiStatusResponse>(can('ai:read') ? '/ai/status' : null, undefined, { staleTime: 30_000 });
+
+  const loading = [incidents, proposed, approved, deliveries, ai].some((q) => q.isLoading);
+  if (loading) return null;
+
+  const rows = buildAttentionRows({
+    agentsOffline,
+    systemId,
+    unassignedSevere: incidents.data ? totalOf(incidents.data) : undefined,
+    approvals: proposed.data && approved.data ? { proposed: totalOf(proposed.data), tasks: asItems(approved.data).filter(isOpenManualTask).length } : undefined,
+    failedDeliveries: deliveries.data ? totalOf(deliveries.data) : undefined,
+    ai: ai.data,
+  });
+
+  if (rows.length === 0) {
+    return (
+      <section className="attention attention-calm" aria-label="Needs attention">
+        <CheckCircle2 size={16} aria-hidden /> <span>Nothing needs your attention.</span>
+      </section>
+    );
+  }
+  return (
+    <section className="panel attention" aria-labelledby="attention-title">
+      <div className="panel-head">
+        <h2 className="panel-title" id="attention-title">
+          Needs attention
+        </h2>
+      </div>
+      <ul className="attention-list">
+        {rows.map((r) => (
+          <li key={r.key} className={`attention-row attention-${r.tone}`}>
+            <AlertTriangle size={15} aria-hidden />
+            <span className="attention-text">{r.text}</span>
+            <Link to={r.to} className="attention-link">
+              {r.action}
+            </Link>
+          </li>
+        ))}
+      </ul>
+    </section>
+  );
+}

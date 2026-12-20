@@ -97,12 +97,15 @@ export default function SystemDetailPage() {
                       rowKey={(i) => i.id}
                       onRowClick={(i) => navigate(`/incidents/${i.id}`)}
                       empty="No open, investigating or contained incidents."
+                      // Panel width: 653px @1280 (987 - 320 side column - 14 gap), 753 @1440, 913 @1600.
+                      // Fixed: Ref 110 + Severity 100 + Status 120 + Last activity 110 = 440 -> Title (flexible,
+                      // truncates, min 160) gets 213 @1280, 313 @1440, 473 @1600. Nothing needs hiding.
                       columns={[
-                        { id: 'ref', header: 'Ref', width: 110, cell: (i) => <IncidentRef id={i.id} ref={i.ref} number={i.number} /> },
-                        { id: 'sev', header: 'Severity', width: 100, cell: (i) => <SeverityBadge value={i.severity} compact /> },
-                        { id: 'title', header: 'Title', cell: (i) => <span className="truncate">{i.title}</span> },
-                        { id: 'status', header: 'Status', width: 120, cell: (i) => <IncidentStatusBadge status={i.status} /> },
-                        { id: 'when', header: 'Last activity', width: 110, cell: (i) => <Time value={i.last_event_at ?? i.created_at} /> },
+                        { id: 'ref', header: 'Ref', width: 110, nowrap: true, cell: (i) => <IncidentRef id={i.id} ref={i.ref} number={i.number} /> },
+                        { id: 'sev', header: 'Severity', width: 100, nowrap: true, cell: (i) => <SeverityBadge value={i.severity} compact /> },
+                        { id: 'title', header: 'Title', className: 'cell-grow', cell: (i) => <span className="truncate" title={i.title}>{i.title}</span> },
+                        { id: 'status', header: 'Status', width: 120, nowrap: true, cell: (i) => <IncidentStatusBadge status={i.status} /> },
+                        { id: 'when', header: 'Last activity', width: 110, nowrap: true, cell: (i) => <Time value={i.last_event_at ?? i.created_at} /> },
                       ]}
                     />
                   )}
@@ -125,22 +128,24 @@ export default function SystemDetailPage() {
               </Panel>
             </div>
           </div>
-          <Panel title="Agents" flush actions={can('agents:enroll') ? <Link to={`/agents/enroll?system_id=${s.id}`}>Enroll agent</Link> : null}>
+          <Panel title="Agents" flush actions={can('agents:enroll') ? <Link to={`/agents/enroll?system_id=${s.id}`}>Add host</Link> : null}>
             <QueryState query={agents}>
               {(d) => (
                 <DataTable<Agent>
                   rows={asItems(d)}
                   rowKey={(a) => a.id}
                   onRowClick={(a) => navigate(`/agents/${a.id}`)}
-                  empty="No agents enrolled in this system."
+                  empty="No hosts in this system yet."
                   defaultSort={{ key: 'name', dir: 'asc' }}
+                  // Wrapper 987px @1280 (1147 @1440, 1307 @1600): OS 100 + Hostname 200 + State 110 + Version 100
+                  // + Last seen 110 = 620 -> Name (flexible) 367 @1280, 527 @1440, 687 @1600.
                   columns={[
-                    { id: 'os', header: 'OS', width: 100, sortValue: (a) => a.os_family, cell: (a) => <OsBadge os={a.os_family} detail={a.os_name} /> },
-                    { id: 'name', header: 'Name', sortValue: (a) => a.name, cell: (a) => <strong>{a.name || a.hostname}</strong> },
-                    { id: 'host', header: 'Hostname', hideBelow: 'md', cell: (a) => <span className="mono">{a.hostname}</span> },
-                    { id: 'state', header: 'State', sortValue: (a) => (a.online ? 1 : 0), cell: (a) => <OnlineBadge online={a.online} status={a.status} /> },
-                    { id: 'ver', header: 'Version', hideBelow: 'sm', cell: (a) => <span className="mono">{a.agent_version || '—'}</span> },
-                    { id: 'seen', header: 'Last seen', sortValue: (a) => a.last_seen_at ?? '', cell: (a) => <Time value={a.last_seen_at} /> },
+                    { id: 'os', header: 'OS', width: 100, nowrap: true, sortValue: (a) => a.os_family, cell: (a) => <OsBadge os={a.os_family} detail={a.os_name} /> },
+                    { id: 'name', header: 'Name', className: 'cell-grow', sortValue: (a) => a.name, cell: (a) => <strong className="truncate" title={a.name || a.hostname}>{a.name || a.hostname}</strong> },
+                    { id: 'host', header: 'Hostname', width: 200, nowrap: true, hideBelow: 'md', cell: (a) => <span className="mono truncate" style={{ display: 'block', maxWidth: 180 }} title={a.hostname}>{a.hostname}</span> },
+                    { id: 'state', header: 'State', width: 110, nowrap: true, sortValue: (a) => (a.online ? 1 : 0), cell: (a) => <OnlineBadge online={a.online} status={a.status} /> },
+                    { id: 'ver', header: 'Version', width: 100, nowrap: true, hideBelow: 'sm', cell: (a) => <span className="mono">{a.agent_version || '—'}</span> },
+                    { id: 'seen', header: 'Last seen', width: 110, nowrap: true, sortValue: (a) => a.last_seen_at ?? '', cell: (a) => <Time value={a.last_seen_at} /> },
                   ]}
                 />
               )}

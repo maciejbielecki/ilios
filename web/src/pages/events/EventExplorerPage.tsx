@@ -1,52 +1,48 @@
-// Category explorers (Network / Processes / Files / Databases / Applications /
-// Logs): filtered views over GET /events, /events/histogram and /events/top.
+// Event explorer: one page with six views (Logs / Processes / Network / Files /
+// Databases / Applications), each a filtered view over GET /events,
+// /events/histogram and /events/top. The view tabs carry the shared filters.
 
-import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { useCallback, useEffect, useId, useMemo, useRef, useState, useSyncExternalStore, type CSSProperties, type ReactNode } from 'react';
 import { useInfiniteQuery, useQuery } from '@tanstack/react-query';
-import { AppWindow, Cpu, Database, FileSearch, Network, Pause, Play, RefreshCw, ScrollText, X } from 'lucide-react';
+import { useLocation } from 'react-router';
+import { Activity, ChevronRight, Pause, Play, RefreshCw, X } from 'lucide-react';
 import { api, ApiError, type QueryParams } from '../../api/client';
 import type { CursorPage, EventRow, TimeSeries, TopValue, WsFrame } from '../../api/types';
-import { OsBadge, SeverityBadge } from '../../components/badges';
 import { BarList, TimeSeriesChart } from '../../components/charts';
-import { DataTable, type Column } from '../../components/DataTable';
-import { AgentSelect, BUCKET_FOR_RANGE, OsSelect, SeveritySelect, SystemSelect, TimeRangeSelect } from '../../components/filters';
+import { DataTable } from '../../components/DataTable';
+import { AgentSelect, BUCKET_FOR_RANGE, MoreFilters, OsSelect, SeveritySelect, SystemSelect, TimeRangeSelect } from '../../components/filters';
 import { ErrorPanel, QueryState } from '../../components/QueryState';
-import { Badge, Button, Input, Panel, PageHeader, SearchInput, Skeleton, Toolbar } from '../../components/ui';
-import { formatBytes, formatDateTime, formatNumber, humanize, isoString, isoToLocalInput, localInputToIso } from '../../lib/format';
+import { Button, Input, LinkTabs, Panel, PageHeader, SearchInput, Skeleton, Toolbar } from '../../components/ui';
+import { formatNumber, humanize, isoToLocalInput, localInputToIso } from '../../lib/format';
 import { useUrlState } from '../../lib/urlState';
+import '../../styles/events.css';
 import { useRealtimeFrames } from '../../realtime/RealtimeProvider';
+import { ActionFilterInput } from './ActionFilterInput';
 import { EventDrawer } from './EventDrawer';
+import { columnBudget, KEY_MIN, viewColumns, type ColumnBudget } from './eventColumns';
+import { ExplorerEmpty } from './ExplorerEmpty';
 import {
-  appCheckState,
-  dbStatementClass,
-  fieldValue,
-  fileChange,
+  carryCommonFilters,
+  filterChipText,
   mergeNewRows,
   newestTs,
   rangeMs,
-  rowFile,
-  rowNetwork,
-  rowProcess,
-  rowSeverity,
-  rowUser,
-  sourceLabel,
   TOP_FIELD_FILTER,
   VIEW_CATEGORIES,
+  VIEW_LABEL,
+  VIEW_ORDER,
+  VIEW_PATH,
   VIEW_TOP_FIELDS,
   type ExplorerView,
 } from './eventFields';
 
-const VIEW_META: Record<ExplorerView, { title: string; subtitle: string; icon: ReactNode }> = {
-  network: { title: 'Network', subtitle: 'Connections, listeners, DNS and firewall decisions', icon: <Network size={20} /> },
-  processes: { title: 'Processes', subtitle: 'Process starts and stops, privilege changes, script and shell execution', icon: <Cpu size={20} /> },
-  files: { title: 'Files', subtitle: 'File changes, permission changes and integrity violations', icon: <FileSearch size={20} /> },
-  databases: { title: 'Databases', subtitle: 'Database audit events: queries, permission and schema changes, admin operations', icon: <Database size={20} /> },
-  applications: { title: 'Applications', subtitle: 'Availability, health checks, restarts and application errors', icon: <AppWindow size={20} /> },
-  logs: {
-    title: 'Logs',
-    subtitle: 'Authentication, accounts, services, scheduled tasks, registry, kernel, configuration, malware and agent events',
-    icon: <ScrollText size={20} />,
-  },
+const VIEW_SUBTITLE: Record<ExplorerView, string> = {
+  logs: 'Authentication, accounts, services, scheduled tasks, registry, kernel, configuration, malware and agent events',
+  processes: 'Process starts and stops, privilege changes, script and shell execution',
+  network: 'Connections, listeners, DNS and firewall decisions',
+  files: 'File changes, permission changes and integrity violations',
+  databases: 'Database audit events: queries, permission and schema changes, admin operations',
+  applications: 'Availability, health checks, restarts and application errors',
 };
 
 const FILTER_DEFAULTS = {
@@ -68,6 +64,11 @@ const FILTER_DEFAULTS = {
 };
 type Filters = typeof FILTER_DEFAULTS;
 
+/** The width budget of the table as custom properties (see events.css). */
+function budgetStyle(b: ColumnBudget): CSSProperties {
+  return { '--ev-base': `${b.base}px`, '--ev-lg': `${b.lg}px`, '--ev-xl': `${b.xl}px`, '--ev-key': `${KEY_MIN}px` } as CSSProperties;
+}
+
 const PAGE_SIZE = 100;
 const LIVE_CAP = 2000;
 
@@ -82,228 +83,55 @@ const TOP_LABEL: Record<string, string> = {
   host: 'Top hosts',
 };
 
-// ---------------------------------------------------------------------------
-// cells
-// ---------------------------------------------------------------------------
-
-function TimeCell({ ts }: { ts: string }) {
-  return (
-    <time className="mono nowrap" dateTime={isoString(ts)} title={isoString(ts)}>
-      {formatDateTime(ts)}
-    </time>
-  );
+// From this width the "Top …" facets sit beside the table; below it they are a collapsible section above it.
+const WIDE_QUERY = '(min-width: 1900px)';
+function subscribeWide(cb: () => void) {
+  const mq = window.matchMedia?.(WIDE_QUERY);
+  mq?.addEventListener?.('change', cb);
+  return () => mq?.removeEventListener?.('change', cb);
+}
+// without matchMedia (tests) the wide layout applies
+function useWideLayout(): boolean {
+  return useSyncExternalStore(subscribeWide, () => window.matchMedia?.(WIDE_QUERY).matches ?? true, () => true);
 }
 
-function Endpoint({ ip, port }: { ip: string | null; port: number | null }) {
-  if (!ip) return <span className="muted">—</span>;
-  return (
-    <span className="endpoint">
-      {ip}
-      {port != null ? <span className="port">:{port}</span> : null}
-    </span>
-  );
-}
-
-function dash(v: ReactNode) {
-  return v === null || v === undefined || v === '' ? <span className="muted">—</span> : v;
-}
-
-function commonStart(): Column<EventRow>[] {
-  return [
-    { id: 'ts', header: 'Time', width: 158, cell: (r) => <TimeCell ts={r.ts} /> },
-    { id: 'sev', header: 'Sev.', width: 84, cell: (r) => <SeverityBadge value={rowSeverity(r)} compact /> },
-    {
-      id: 'host',
-      header: 'Host',
-      width: 190,
-      cell: (r) => (
-        <span className="row" style={{ flexWrap: 'nowrap', gap: 6 }}>
-          <OsBadge os={r.os} />
-          <span className="mono truncate" title={r.host}>
-            {r.host || '—'}
-          </span>
-        </span>
-      ),
-    },
-  ];
-}
-
-const actionCol: Column<EventRow> = {
-  id: 'action',
-  header: 'Action',
-  width: 150,
-  hideBelow: 'sm',
-  cell: (r) => <span className="mono small">{r.action}</span>,
-};
-
-function viewColumns(view: ExplorerView): Column<EventRow>[] {
-  switch (view) {
-    case 'processes':
-      return [
-        ...commonStart(),
-        actionCol,
-        {
-          id: 'proc',
-          header: 'Parent → process',
-          cell: (r) => {
-            const p = rowProcess(r);
-            return (
-              <span className="proc-chain" title={p.cmdline ?? undefined}>
-                {p.parent ? (
-                  <>
-                    <span className="parent">
-                      {p.parent}
-                      {p.ppid != null ? `(${p.ppid})` : ''}
-                    </span>
-                    <span className="arrow">→</span>
-                  </>
-                ) : null}
-                <span>{p.name ?? '—'}</span>
-                {p.pid != null ? <span className="faint">({p.pid})</span> : null}
-              </span>
-            );
-          },
-        },
-        { id: 'cmd', header: 'Command line', hideBelow: 'md', cell: (r) => dash(rowProcess(r).cmdline ? <span className="cmdline" title={rowProcess(r).cmdline ?? ''}>{rowProcess(r).cmdline}</span> : null) },
-        { id: 'user', header: 'User', width: 130, hideBelow: 'sm', cell: (r) => dash(rowProcess(r).user ? <span className="mono small">{rowProcess(r).user}</span> : null) },
-      ];
-    case 'network':
-      return [
-        ...commonStart(),
-        actionCol,
-        {
-          id: 'conn',
-          header: 'Source → destination',
-          cell: (r) => {
-            const n = rowNetwork(r);
-            return (
-              <span className="row" style={{ flexWrap: 'nowrap', gap: 0 }}>
-                <Endpoint ip={n.src} port={n.srcPort} />
-                <span className="arrow">→</span>
-                <Endpoint ip={n.dst} port={n.dstPort} />
-              </span>
-            );
-          },
-        },
-        {
-          id: 'proto',
-          header: 'Proto / dir.',
-          width: 110,
-          hideBelow: 'sm',
-          cell: (r) => {
-            const n = rowNetwork(r);
-            return dash(n.protocol || n.direction ? <span className="mono small">{[n.protocol, n.direction].filter(Boolean).join(' · ')}</span> : null);
-          },
-        },
-        {
-          id: 'remote',
-          header: 'DNS / remote host',
-          hideBelow: 'md',
-          cell: (r) => {
-            const n = rowNetwork(r);
-            return dash(n.dns || n.dstHost ? <span className="mono small truncate">{n.dns ?? n.dstHost}</span> : null);
-          },
-        },
-        { id: 'pname', header: 'Process', width: 140, hideBelow: 'md', cell: (r) => dash(rowProcess(r).name ? <span className="mono small">{rowProcess(r).name}</span> : null) },
-      ];
-    case 'files':
-      return [
-        ...commonStart(),
-        {
-          id: 'change',
-          header: 'Change',
-          width: 130,
-          cell: (r) => <Badge tone={r.action === 'integrity_violation' ? 'bad' : r.action === 'file_delete' ? 'warn' : 'neutral'}>{fileChange(r.action)}</Badge>,
-        },
-        {
-          id: 'path',
-          header: 'Path',
-          cell: (r) => {
-            const f = rowFile(r);
-            return (
-              <span className="mono small truncate" title={f.oldPath ? `${f.oldPath} → ${f.path}` : f.path ?? ''}>
-                {f.oldPath ? <span className="faint">{f.oldPath} → </span> : null}
-                {f.path ?? '—'}
-              </span>
-            );
-          },
-        },
-        {
-          id: 'sha',
-          header: 'SHA-256',
-          width: 110,
-          hideBelow: 'md',
-          cell: (r) => {
-            const s = rowFile(r).sha256;
-            return dash(s ? <span className="mono small" title={s}>{s.slice(0, 12)}…</span> : null);
-          },
-        },
-        { id: 'size', header: 'Size', width: 90, align: 'right', hideBelow: 'md', cell: (r) => dash(rowFile(r).size != null ? <span className="mono small">{formatBytes(rowFile(r).size)}</span> : null) },
-        {
-          id: 'owner',
-          header: 'Owner / mode',
-          width: 160,
-          hideBelow: 'sm',
-          cell: (r) => {
-            const f = rowFile(r);
-            const mode = f.mode ? (f.oldMode && f.oldMode !== f.mode ? `${f.oldMode}→${f.mode}` : f.mode) : null;
-            return dash(f.owner || mode ? <span className="mono small">{[f.owner, mode].filter(Boolean).join(' · ')}</span> : null);
-          },
-        },
-      ];
-    case 'databases':
-      return [
-        ...commonStart(),
-        { id: 'stmt', header: 'Statement class', width: 150, cell: (r) => <Badge tone={r.action === 'db_login_failed' ? 'bad' : 'info'}>{dbStatementClass(r)}</Badge> },
-        { id: 'dbuser', header: 'DB user', width: 130, hideBelow: 'sm', cell: (r) => dash(rowUser(r) ? <span className="mono small">{rowUser(r)}</span> : null) },
-        { id: 'db', header: 'Database', width: 130, hideBelow: 'md', cell: (r) => dash(fieldValue(r, 'database', 'db', 'db_name', 'schema') ? <span className="mono small">{fieldValue(r, 'database', 'db', 'db_name', 'schema')}</span> : null) },
-        {
-          id: 'text',
-          header: 'Statement / message',
-          cell: (r) => {
-            const s = fieldValue(r, 'statement', 'query', 'sql') ?? r.message;
-            return dash(s ? <span className="cmdline" title={s}>{s}</span> : null);
-          },
-        },
-        { id: 'out', header: 'Outcome', width: 90, hideBelow: 'md', cell: (r) => <span className="small">{r.outcome}</span> },
-      ];
-    case 'applications':
-      return [
-        ...commonStart(),
-        {
-          id: 'state',
-          header: 'Check state',
-          width: 110,
-          cell: (r) => {
-            const s = appCheckState(r);
-            const tone = s === 'ok' ? 'dot-good' : s === 'failed' || s === 'error' ? 'dot-bad' : s === 'restart' || s === 'degraded' ? 'dot-warn' : 'dot-off';
-            return <span className={`state-dot ${tone}`}>{humanize(s)}</span>;
-          },
-        },
-        actionCol,
-        {
-          id: 'svc',
-          header: 'Application / check',
-          width: 180,
-          hideBelow: 'sm',
-          cell: (r) => {
-            const v = r.data?.service?.name ?? fieldValue(r, 'application', 'app', 'check', 'url', 'name');
-            return dash(v ? <span className="mono small truncate">{v}</span> : null);
-          },
-        },
-        { id: 'msg', header: 'Message', cell: (r) => <span className="truncate" title={r.message}>{r.message || '—'}</span> },
-      ];
-    case 'logs':
-    default:
-      return [
-        ...commonStart(),
-        { id: 'cat', header: 'Category', width: 120, hideBelow: 'sm', cell: (r) => <span className="small">{humanize(r.category)}</span> },
-        actionCol,
-        { id: 'src', header: 'Source', width: 170, hideBelow: 'md', cell: (r) => dash(sourceLabel(r) ? <span className="mono small truncate" title={sourceLabel(r) ?? ''}>{sourceLabel(r)}</span> : <span className="mono small">{r.module}</span>) },
-        { id: 'user', header: 'User', width: 120, hideBelow: 'md', cell: (r) => dash(rowUser(r) ? <span className="mono small">{rowUser(r)}</span> : null) },
-        { id: 'msg', header: 'Message', cell: (r) => <span className="truncate" title={r.message}>{r.message || '—'}</span> },
-      ];
+const TOP_OPEN_KEY = 'ilios.events.topValuesOpen';
+function readTopOpen(): boolean {
+  try {
+    return window.localStorage.getItem(TOP_OPEN_KEY) === '1';
+  } catch {
+    return false;
   }
+}
+
+/** Collapsible "Top values" section (closed by default; open state is remembered). Children are not mounted while closed. */
+function TopValuesSection({ children }: { children: ReactNode }) {
+  const id = useId();
+  const [open, setOpen] = useState(readTopOpen);
+  const toggle = () => {
+    const next = !open;
+    setOpen(next);
+    try {
+      window.localStorage.setItem(TOP_OPEN_KEY, next ? '1' : '0');
+    } catch {
+      /* storage unavailable: the state just is not remembered */
+    }
+  };
+  return (
+    <section className={`panel disclosure${open ? ' open' : ''}`} aria-label="Top values">
+      <div className="disclosure-head">
+        <button type="button" className="disclosure-toggle" aria-expanded={open} aria-controls={open ? `${id}-body` : undefined} onClick={toggle}>
+          <ChevronRight size={14} className="disclosure-chevron" aria-hidden />
+          <span className="disclosure-title">Top values</span>
+        </button>
+      </div>
+      {open ? (
+        <div className="panel-body events-rail-body" id={`${id}-body`}>
+          {children}
+        </div>
+      ) : null}
+    </section>
+  );
 }
 
 // ---------------------------------------------------------------------------
@@ -320,7 +148,8 @@ function bucketForSpan(ms: number): string {
 
 export default function EventExplorerPage({ view }: { view: string }) {
   const v: ExplorerView = (view in VIEW_CATEGORIES ? view : 'logs') as ExplorerView;
-  const meta = VIEW_META[v];
+  const viewLabel = VIEW_LABEL[v];
+  const location = useLocation();
   const category = VIEW_CATEGORIES[v];
   const [f, setF] = useUrlState<keyof Filters>(FILTER_DEFAULTS);
 
@@ -446,24 +275,75 @@ export default function EventExplorerPage({ view }: { view: string }) {
   // histogram & top-N: own query keys (not under '/events'), refreshed every 30 s while live
   const histRange = f.from ? undefined : f.range;
   const bucket = f.from ? bucketForSpan((toIso ? Date.parse(toIso) : anchor) - Date.parse(f.from)) : BUCKET_FOR_RANGE[f.range] ?? '1h';
-  const aggParams: QueryParams = { category, system_id: f.system, agent_id: f.agent, range: histRange, from: f.from || undefined, to: toIso };
+  // /events/top and /events/histogram accept the same filters as /events (docs/api/REST.md), so the
+  // side panels and the histogram describe exactly the rows of the table.
+  const filterParams: QueryParams = {
+    category,
+    system_id: f.system || undefined,
+    agent_id: f.agent || undefined,
+    os: f.os || undefined,
+    action: f.action || undefined,
+    module: f.module || undefined,
+    severity_min: f.severity_min || undefined,
+    host: f.host || undefined,
+    user: f.user || undefined,
+    process: f.process || undefined,
+    ip: f.ip || undefined,
+    path: f.path || undefined,
+    q: f.q || undefined,
+  };
+  const aggParams: QueryParams = { ...filterParams, range: histRange, from: f.from || undefined, to: toIso };
   const histogram = useQuery<TimeSeries, ApiError>({
     queryKey: ['explorer', '/events/histogram', aggParams, bucket, anchor],
     queryFn: ({ signal }) => api.get<TimeSeries>('/events/histogram', { ...aggParams, bucket }, { signal }),
     refetchInterval: live ? 30_000 : false,
   });
 
+  const topParams: QueryParams = { ...filterParams, range: f.from ? undefined : f.range, from: f.from || undefined, to: toIso };
+  // suggestions for the action filter ignore the action filter itself (without one this is the "Top actions" cache entry)
+  const topActions = useTopValues('action', { ...topParams, action: undefined }, anchor, live);
+  const actionSuggestions = useMemo(() => topValueList(topActions.data).map((x) => String(x.value)), [topActions.data]);
+
+  const wide = useWideLayout();
   const [selected, setSelected] = useState<EventRow | null>(null);
   const columns = useMemo(() => viewColumns(v), [v]);
+  const budget = useMemo(() => columnBudget(columns), [columns]);
 
-  const activeChips = (['process', 'ip', 'path', 'module'] as const).filter((k) => f[k]);
+  // chips for filters that are not editable in the primary row (facet picks and the hidden text filters)
+  const activeChips = (['action', 'user', 'host', 'process', 'ip', 'path', 'module'] as const).filter((k) => f[k]);
+  // filters that live in the "More filters" row
+  const hiddenActive = [f.agent, f.os, f.action, f.user, f.host, f.from, f.to].filter(Boolean).length;
+  // anything besides the time range that narrows the result
+  const narrowing = [f.q, f.system, f.agent, f.os, f.severity_min, f.action, f.user, f.host, f.process, f.ip, f.path, f.module].some(Boolean);
+  const clearFilters = useCallback(
+    () =>
+      setF({ q: '', system: '', agent: '', os: '', severity_min: '', action: '', user: '', host: '', process: '', ip: '', path: '', module: '', from: '', to: '' }),
+    [setF],
+  );
+  // nothing stored for this view and nothing narrowing it: the "Top …" panels would all be empty
+  const noEventsAtAll = !events.isPending && !events.isError && pageRows.length === 0 && liveRows.length === 0 && !narrowing;
+  const viewTabs = VIEW_ORDER.map((k) => ({ to: `${VIEW_PATH[k]}${carryCommonFilters(location.search)}`, label: VIEW_LABEL[k] }));
+
+  const topPanels = VIEW_TOP_FIELDS[v].map((field) => (
+    <TopPanel
+      key={field}
+      field={field}
+      params={topParams}
+      anchor={anchor}
+      live={live}
+      onPick={(value) => {
+        const key = TOP_FIELD_FILTER[field] as keyof Filters | undefined;
+        if (key) setF({ [key]: value });
+      }}
+    />
+  ));
 
   return (
     <div className="stack">
       <PageHeader
-        title={meta.title}
-        subtitle={meta.subtitle}
-        icon={meta.icon}
+        title="Events"
+        subtitle={VIEW_SUBTITLE[v]}
+        icon={<Activity size={20} />}
         actions={
           <>
             {live ? <span className="live-pill">Live</span> : null}
@@ -491,59 +371,70 @@ export default function EventExplorerPage({ view }: { view: string }) {
         }
       />
 
+      <LinkTabs tabs={viewTabs} ariaLabel="Event views" />
+
       <Toolbar>
-        <SearchInput value={f.q} onChange={(q) => setF({ q })} placeholder="Search message, process, path…" />
-        <SystemSelect value={f.system} onChange={(system) => setF({ system, agent: '' })} />
-        <AgentSelect value={f.agent} onChange={(agent) => setF({ agent })} systemId={f.system || undefined} />
-        <OsSelect value={f.os} onChange={(os) => setF({ os })} />
-        <SeveritySelect value={f.severity_min} onChange={(severity_min) => setF({ severity_min })} />
+        <SearchInput
+          value={f.q}
+          onChange={(q) => setF({ q })} placeholder={v === 'processes' ? 'Search message, process name or command line…' : 'Search message, process name, command line, path…'}
+        />
         <TimeRangeSelect value={f.from ? '' : f.range} onChange={(range) => setF({ range: range || '24h', from: '', to: '' })} />
-      </Toolbar>
-      <Toolbar>
-        <SearchInput value={f.action} onChange={(action) => setF({ action })} placeholder="Action(s), comma separated" ariaLabel="Action" className="mono" />
-        <SearchInput value={f.user} onChange={(user) => setF({ user })} placeholder="User" ariaLabel="User" />
-        <SearchInput value={f.host} onChange={(host) => setF({ host })} placeholder="Host" ariaLabel="Host" />
-        <label className="row small muted" style={{ gap: 4 }}>
-          From
-          <Input
-            type="datetime-local"
-            aria-label="From"
-            value={isoToLocalInput(f.from)}
-            onChange={(e) => setF({ from: localInputToIso(e.target.value) ?? '' })}
-            style={{ width: 190 }}
-          />
-        </label>
-        <label className="row small muted" style={{ gap: 4 }}>
-          To
-          <Input
-            type="datetime-local"
-            aria-label="To"
-            value={isoToLocalInput(f.to)}
-            onChange={(e) => {
-              const to = localInputToIso(e.target.value) ?? '';
-              setF({ to });
-              if (to) setLive(false);
-            }}
-            style={{ width: 190 }}
-          />
-        </label>
+        <SystemSelect value={f.system} onChange={(system) => setF({ system, agent: '' })} />
+        <SeveritySelect value={f.severity_min} onChange={(severity_min) => setF({ severity_min })} />
+        <MoreFilters activeCount={hiddenActive} onClear={clearFilters}>
+          <AgentSelect value={f.agent} onChange={(agent) => setF({ agent })} systemId={f.system || undefined} />
+          <OsSelect value={f.os} onChange={(os) => setF({ os })} />
+          <ActionFilterInput value={f.action} onChange={(action) => setF({ action })} suggestions={actionSuggestions} />
+          <SearchInput value={f.user} onChange={(user) => setF({ user })} placeholder="User" ariaLabel="User" />
+          <SearchInput value={f.host} onChange={(host) => setF({ host })} placeholder="Host" ariaLabel="Host" />
+          <label className="row small muted" style={{ gap: 4 }}>
+            From
+            <Input
+              type="datetime-local"
+              aria-label="From"
+              value={isoToLocalInput(f.from)}
+              onChange={(e) => setF({ from: localInputToIso(e.target.value) ?? '' })}
+              style={{ width: 190 }}
+            />
+          </label>
+          <label className="row small muted" style={{ gap: 4 }}>
+            To
+            <Input
+              type="datetime-local"
+              aria-label="To"
+              value={isoToLocalInput(f.to)}
+              onChange={(e) => {
+                const to = localInputToIso(e.target.value) ?? '';
+                setF({ to });
+                if (to) setLive(false);
+              }}
+              style={{ width: 190 }}
+            />
+          </label>
+        </MoreFilters>
+        {f.from ? (
+          <button type="button" className="chip" aria-pressed="true" onClick={() => setF({ from: '', to: '' })} title="Back to a relative time range">
+            <span>Custom time range</span>
+            <X size={12} aria-hidden />
+          </button>
+        ) : null}
         {activeChips.map((k) => (
           <button key={k} type="button" className="chip" aria-pressed="true" onClick={() => setF({ [k]: '' })} title="Remove filter">
-            <span className="mono">
-              {k}={f[k]}
-            </span>
+            <span>{filterChipText(k, f[k])}</span>
             <X size={12} aria-hidden />
           </button>
         ))}
       </Toolbar>
 
-      <div className="split">
+      <div className="events-split">
         <div className="stack" style={{ minWidth: 0 }}>
           <Panel title="Event volume" id="ev-hist">
             <QueryState query={histogram} compact skeletonRows={4}>
-              {(d) => <TimeSeriesChart data={d} groupBy={v === 'logs' ? 'category' : 'severity'} height={170} label={`${meta.title} event volume`} />}
+              {(d) => <TimeSeriesChart data={d} groupBy={v === 'logs' ? 'category' : 'severity'} height={170} label={`${viewLabel} event volume`} />}
             </QueryState>
           </Panel>
+
+          {noEventsAtAll || wide ? null : <TopValuesSection>{topPanels}</TopValuesSection>}
 
           <Panel
             title={`Events${allRows.length ? ` · ${formatNumber(allRows.length)} shown` : ''}`}
@@ -558,6 +449,7 @@ export default function EventExplorerPage({ view }: { view: string }) {
               <ErrorPanel error={events.error} onRetry={() => void events.refetch()} />
             ) : (
               <>
+                <div className="events-tbl" style={budgetStyle(budget)}>
                 <DataTable
                   columns={columns}
                   rows={allRows}
@@ -565,10 +457,20 @@ export default function EventExplorerPage({ view }: { view: string }) {
                   onRowClick={setSelected}
                   activeKey={selected?.id ?? null}
                   rowClassName={(r) => (newIds.has(r.id) ? 'row-new' : undefined)}
-                  empty={f.os && pageRows.length ? 'No events for this OS in the loaded pages.' : 'No events match these filters in this time range.'}
-                  caption={`${meta.title} events`}
+                  empty={
+                    <ExplorerEmpty
+                      view={v}
+                      range={f.range}
+                      customFrom={f.from}
+                      filtersActive={narrowing}
+                      osOnly={!!f.os && pageRows.length > 0}
+                      onClear={clearFilters}
+                    />
+                  }
+                  caption={`${viewLabel} events`}
                   maxHeight="64vh"
                 />
+                </div>
                 <div className="load-more">
                   {events.hasNextPage ? (
                     <Button size="sm" loading={events.isFetchingNextPage} onClick={() => void events.fetchNextPage()}>
@@ -584,21 +486,11 @@ export default function EventExplorerPage({ view }: { view: string }) {
           </Panel>
         </div>
 
-        <div className="stack">
-          {VIEW_TOP_FIELDS[v].map((field) => (
-            <TopPanel
-              key={field}
-              field={field}
-              params={{ category, system_id: f.system, range: f.from ? undefined : f.range, from: f.from || undefined, to: toIso }}
-              anchor={anchor}
-              live={live}
-              onPick={(value) => {
-                const key = TOP_FIELD_FILTER[field] as keyof Filters | undefined;
-                if (key) setF({ [key]: value });
-              }}
-            />
-          ))}
-        </div>
+        {noEventsAtAll || !wide ? null : (
+          <div className="stack events-rail" role="group" aria-label="Top values">
+            {topPanels}
+          </div>
+        )}
       </div>
 
       <EventDrawer
@@ -610,6 +502,25 @@ export default function EventExplorerPage({ view }: { view: string }) {
       />
     </div>
   );
+}
+
+type TopResponse = TopValue[] | { items: TopValue[] };
+
+function topValueList(d: TopResponse | undefined): TopValue[] {
+  const list = Array.isArray(d) ? d : Array.isArray(d?.items) ? d.items : [];
+  return list.filter((x) => x.value !== null && x.value !== '');
+}
+
+function useTopValues(field: string, params: QueryParams, anchor: number, live: boolean) {
+  return useQuery<TopResponse, ApiError>({
+    queryKey: ['explorer', '/events/top', field, params, anchor],
+    // No abort signal and a staleTime equal to the live refresh: a facet is requested once. Passing the
+    // signal makes React Query cancel and re-send the request whenever the last observer unmounts
+    // (StrictMode's double mount, opening the "Top values" section), i.e. every facet fired twice.
+    queryFn: () => api.get('/events/top', { ...params, field, limit: 10 }),
+    staleTime: 30_000,
+    refetchInterval: live ? 30_000 : false,
+  });
 }
 
 function TopPanel({
@@ -625,16 +536,12 @@ function TopPanel({
   live: boolean;
   onPick: (v: string) => void;
 }) {
-  const q = useQuery<TopValue[] | { items: TopValue[] }, ApiError>({
-    queryKey: ['explorer', '/events/top', field, params, anchor],
-    queryFn: ({ signal }) => api.get('/events/top', { ...params, field, limit: 10 }, { signal }),
-    refetchInterval: live ? 30_000 : false,
-  });
+  const q = useTopValues(field, params, anchor, live);
   return (
     <Panel title={TOP_LABEL[field] ?? humanize(field)}>
       <QueryState query={q} compact skeletonRows={5}>
         {(d) => {
-          const items = (Array.isArray(d) ? d : Array.isArray(d?.items) ? d.items : []).filter((x) => x.value !== null && x.value !== '');
+          const items = topValueList(d);
           return (
             <BarList
               mono

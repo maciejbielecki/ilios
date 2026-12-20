@@ -4,7 +4,7 @@ import userEvent from '@testing-library/user-event';
 import type { Page, Report } from '../../api/types';
 import reportIncident from '../../test/fixtures/reports/report-incident.json';
 import reportsList from '../../test/fixtures/reports/reports-list.json';
-import { formatNumber } from '../../lib/format';
+import { formatReportSize } from './size';
 import { mockServer, renderPage } from '../../test/harness';
 import ReportsPage, { reportBody } from './ReportsPage';
 import ReportViewPage from './ReportViewPage';
@@ -12,6 +12,15 @@ import ReportViewPage from './ReportViewPage';
 const list = reportsList as unknown as Page<Report>;
 const incidentReport = reportIncident as unknown as Report;
 const SYSTEMS = { items: [{ id: '01a2853c-1e3a-7141-83a5-caea4332d9f8', name: 'e2e' }], total: 1, limit: 500, offset: 0 };
+
+describe('formatReportSize', () => {
+  it('shows a human size', () => {
+    expect(formatReportSize(2156)).toBe('2.2 KB');
+    expect(formatReportSize(512)).toBe('512 B');
+    expect(formatReportSize(1_250_000)).toBe('1.3 MB');
+    expect(formatReportSize(null)).toBe('—');
+  });
+});
 
 describe('Reports', () => {
   afterEach(() => vi.unstubAllGlobals());
@@ -23,7 +32,8 @@ describe('Reports', () => {
     expect(within(table).getByText('Compliance audit report')).toBeInTheDocument();
     expect(within(table).getAllByText('fi-c-mock/mock-small').length).toBe(2);
     expect(within(table).getAllByText('admin').length).toBe(list.items.length);
-    expect(within(table).getByText(`${formatNumber(3644)} chars`)).toBeInTheDocument();
+    expect(within(table).getByText('3.6 KB')).toBeInTheDocument();
+    expect(within(table).queryByText(/chars/)).not.toBeInTheDocument();
   });
 
   it('generates a system summary with the body the server expects', async () => {

@@ -51,6 +51,17 @@ async fn enrollment_commands_match_the_packages_and_the_bundle_stays_secret() {
     assert!(win.contains(&enroll.as_str()), "{win:?}");
     assert!(win.contains(&"icacls \"$env:ProgramData\\ILIOS\\agent\\state\\*\" /reset /T /C /Q"), "{win:?}");
     assert!(win.contains(&"& \"$env:ProgramFiles\\ILIOS\\ilios-agent.exe\" service start"), "{win:?}");
+    // docs/install/INSTALL.md §9.2: between the elevated enroll and the reset of the files, the state folder
+    // itself gets its ACL (no inheritance; SYSTEM and Administrators full, the service account modify)
+    let acl = "icacls \"$env:ProgramData\\ILIOS\\agent\\state\" /inheritance:r /grant:r \"*S-1-5-18:(OI)(CI)F\" \
+               /grant:r \"*S-1-5-32-544:(OI)(CI)F\" /grant:r \"NT SERVICE\\ilios-agent:(OI)(CI)M\"";
+    let at = |needle: &str| win.iter().position(|l| l.contains(needle)).unwrap_or_else(|| panic!("{needle} in {win:?}"));
+    assert_eq!(win[at("/inheritance:r")], acl);
+    assert!(
+        at("enroll --bundle-stdin") < at("/inheritance:r") && at("/inheritance:r") < at("/reset") && at("/reset") < at("service start")
+    );
+    let commands = win.iter().filter(|l| !l.starts_with('#')).count();
+    assert!(win.iter().any(|l| l.starts_with('#') && l.contains("the four lines below")) && commands == 4, "{win:?}");
     assert!(win.iter().all(|l| !l.contains("ILIOS\\Agent\\")), "old install path: {win:?}");
     // The block says what to run on a host without the agent (found on the first real install:
     // the three commands fail there with "ilios-agent.exe is not recognized").

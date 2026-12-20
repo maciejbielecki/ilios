@@ -1,0 +1,15 @@
+-- Search of events by command line (`GET /events?q=`).
+--
+-- `q` matches the message, the process name and the file path, all projected
+-- columns. The command line lived only inside the `data` document; reading it
+-- from there for every row of the time window costs a JSON lookup per row
+-- (plus a TOAST fetch for large events) and leaves the planner without
+-- statistics. It is therefore projected like the other searched fields.
+--
+-- Adding a nullable column without a default changes only the catalog: no
+-- row of any partition is rewritten, so the upgrade does not depend on the
+-- size of the table. Rows stored before this migration keep NULL here and
+-- are not backfilled (that would rewrite every process event during the
+-- upgrade); the search reads their command line from `data` instead, until
+-- retention drops their partitions.
+ALTER TABLE events ADD COLUMN process_cmdline text;

@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { Link, useNavigate } from 'react-router';
-import { Plus, Siren } from 'lucide-react';
+import { Plus, Siren, X } from 'lucide-react';
 import { api, asItems, totalOf } from '../../api/client';
 import { useApiMutation, useApiQuery } from '../../api/hooks';
 import { INCIDENT_STATUSES, SEVERITIES, type Incident, type IncidentListItem, type IncidentStats, type ListResponse } from '../../api/types';
@@ -8,11 +8,12 @@ import { useAuth } from '../../auth/AuthContext';
 import { Can } from '../../auth/Can';
 import { IncidentStatusBadge, OsBadge, SeverityBadge, Time } from '../../components/badges';
 import { DataTable, Pager, type Column, type SortState } from '../../components/DataTable';
-import { AgentSelect, SeveritySelect, SystemSelect } from '../../components/filters';
+import { AgentSelect, MoreFilters, SeveritySelect, SystemSelect } from '../../components/filters';
 import { QueryState } from '../../components/QueryState';
-import { IncidentRef, SystemRef } from '../../components/refs';
+import { IncidentRef } from '../../components/refs';
+import { SystemLink } from './EntityRef';
 import { useToast } from '../../components/Toasts';
-import { Button, Field, Input, Modal, PageHeader, Panel, SearchInput, Select, Stat, Textarea, Toolbar } from '../../components/ui';
+import { Button, Field, Input, Modal, PageHeader, Panel, SearchInput, Select, Stat, Term, Textarea, Toolbar } from '../../components/ui';
 import { formatConfidence, formatCount, formatDuration, formatNumber, humanize, isoToLocalInput, localInputToIso } from '../../lib/format';
 import { normalizeSeverity, SEVERITY_LABEL } from '../../lib/severity';
 import { useUrlState } from '../../lib/urlState';
@@ -34,7 +35,11 @@ const DEFAULTS = {
   offset: '0',
 };
 
+/** Value of the assignee filter (and of `?assignee=` in the address) for incidents nobody is assigned to. */
+export const UNASSIGNED = 'unassigned';
+
 const STATUS_CHIPS = ['live', ...INCIDENT_STATUSES] as const;
+const ACTIVE_HELP = 'Open, investigating and contained incidents: everything that is not yet resolved or closed.';
 
 export interface AssignableUser {
   id: string;
@@ -66,7 +71,8 @@ export default function IncidentsPage() {
     severity_min: f.severity_min,
     system_id: f.system,
     agent_id: f.agent,
-    assignee_id: f.assignee,
+    assignee_id: f.assignee === UNASSIGNED ? undefined : f.assignee,
+    unassigned: f.assignee === UNASSIGNED ? true : undefined,
     category: f.category,
     q: f.q,
     from: f.from,
@@ -76,6 +82,14 @@ export default function IncidentsPage() {
     limit: LIMIT,
     offset,
   });
+
+  const categories = Array.from(new Set(asItems(q.data).map((i) => i.category).filter((c): c is string => !!c))).sort();
+  const hiddenFilterCount = [f.system, f.agent, f.category, f.from, f.to].filter(Boolean).length;
+  const categoryListId = 'incident-categories';
+  // anything that narrows the list: the hidden filters, the toolbar, and a status chip other than the default
+  const filtered = hiddenFilterCount > 0 || !!f.q || !!f.severity_min || !!f.assignee || f.status !== DEFAULTS.status;
+  const clearAll = () =>
+    setF({ status: DEFAULTS.status, severity_min: '', system: '', agent: '', assignee: '', category: '', q: '', from: '', to: '', offset: '0' });
 
   const toggleStatus = (s: string) => {
     let next: string[];
@@ -88,12 +102,13 @@ export default function IncidentsPage() {
   };
 
   const columns: Column<IncidentListItem>[] = [
-    { id: 'ref', header: 'Ref', width: 104, sortKey: 'number', cell: (i) => <IncidentRef id={i.id} ref={i.ref} number={i.number} /> },
+    { id: 'ref', header: 'Ref', width: 104, nowrap: true, sortKey: 'number', cell: (i) => <IncidentRef id={i.id} ref={i.ref} number={i.number} /> },
     { id: 'sev', header: 'Severity', width: 104, sortKey: 'severity', cell: (i) => <SeverityBadge value={i.severity} /> },
     {
       id: 'title',
       header: 'Title',
       sortKey: 'title',
+      className: 'cell-grow',
       cell: (i) => (
         <div style={{ minWidth: 0 }}>
           <Link to={`/incidents/${i.id}`} className="truncate" title={i.title} style={{ color: 'var(--text)', fontWeight: 500 }}>
@@ -104,7 +119,7 @@ export default function IncidentsPage() {
       ),
     },
     { id: 'status', header: 'Status', width: 120, sortKey: 'status', cell: (i) => <IncidentStatusBadge status={i.status} /> },
-    { id: 'system', header: 'System', width: 140, hideBelow: 'md', cell: (i) => <SystemRef id={i.system_id} name={i.system_name} /> },
+    { id: 'system', header: 'System', width: 140, hideBelow: 'xl', cell: (i) => <SystemLink id={i.system_id} name={i.system_name} /> },
     {
       id: 'host',
       header: 'Host',
@@ -123,10 +138,17 @@ export default function IncidentsPage() {
         </span>
       ),
     },
-    { id: 'conf', header: 'Conf.', width: 64, align: 'right', sortKey: 'confidence', hideBelow: 'md', cell: (i) => <span className="mono small">{formatConfidence(i.confidence)}</span> },
-    { id: 'events', header: 'Events', width: 70, align: 'right', sortKey: 'event_count', hideBelow: 'md', cell: (i) => <span className="mono small">{formatNumber(i.event_count)}</span> },
-    { id: 'assignee', header: 'Assignee', width: 120, hideBelow: 'md', cell: (i) => (i.assignee_name ? <span className="small">{i.assignee_name}</span> : <span className="faint small">unassigned</span>) },
-    { id: 'last', header: 'Last event', width: 104, sortKey: 'last_event_at', cell: (i) => <Time value={i.last_event_at} /> },
+    {
+      id: 'conf',
+      header: <Term help="How sure the detection logic is that this is a real threat (0–100%).">Confidence</Term>,
+      width: 96,
+      align: 'right',
+      sortKey: 'confidence',
+      hideBelow: 'xl', cell: (i) => <span className="mono small">{formatConfidence(i.confidence)}</span>,
+    },
+    { id: 'events', header: 'Events', width: 70, align: 'right', sortKey: 'event_count', hideBelow: 'xl', cell: (i) => <span className="mono small">{formatNumber(i.event_count)}</span> },
+    { id: 'assignee', header: 'Assignee', width: 120, hideBelow: 'lg', cell: (i) => (i.assignee_name ? <span className="small">{i.assignee_name}</span> : <span className="faint small">unassigned</span>) },
+    { id: 'last', header: 'Last event', width: 104, nowrap: true, sortKey: 'last_event_at', cell: (i) => <Time value={i.last_event_at} /> },
   ];
 
   const sort: SortState = { key: f.sort, dir: f.order === 'asc' ? 'asc' : 'desc' };
@@ -140,7 +162,7 @@ export default function IncidentsPage() {
         actions={
           <Can perm="incidents:write">
             <Button variant="primary" icon={<Plus size={14} />} onClick={() => setCreating(true)}>
-              Manual incident
+              New incident
             </Button>
           </Can>
         }
@@ -150,8 +172,15 @@ export default function IncidentsPage() {
 
       <div className="chip-list" role="group" aria-label="Status filter">
         {STATUS_CHIPS.map((s) => (
-          <button key={s} type="button" className="chip" aria-pressed={statuses.includes(s)} onClick={() => toggleStatus(s)}>
-            {s === 'live' ? 'Live (open · investigating · contained)' : humanize(s)}
+          <button
+            key={s}
+            type="button"
+            className="chip"
+            aria-pressed={statuses.includes(s)}
+            title={s === 'live' ? ACTIVE_HELP : undefined}
+            onClick={() => toggleStatus(s)}
+          >
+            {s === 'live' ? 'Active' : humanize(s)}
           </button>
         ))}
         {statuses.length === 0 ? <span className="muted small">All statuses</span> : null}
@@ -160,27 +189,42 @@ export default function IncidentsPage() {
       <Toolbar>
         <SearchInput value={f.q} onChange={(v) => setF({ q: v, offset: '0' })} placeholder="Search title, host, rule…" />
         <SeveritySelect value={f.severity_min} onChange={(v) => setF({ severity_min: v, offset: '0' })} />
-        <SystemSelect value={f.system} onChange={(v) => setF({ system: v, agent: '', offset: '0' })} />
-        <AgentSelect value={f.agent} systemId={f.system || undefined} onChange={(v) => setF({ agent: v, offset: '0' })} />
         <Select
           aria-label="Assignee"
           value={f.assignee}
           onChange={(e) => setF({ assignee: e.target.value, offset: '0' })}
           placeholder="Any assignee"
           options={[
+            { value: UNASSIGNED, label: 'Unassigned' },
             ...(user ? [{ value: user.id, label: 'Assigned to me' }] : []),
             ...users.filter((u) => u.id !== user?.id).map((u) => ({ value: u.id, label: u.display_name || u.username })),
           ]}
         />
-        <SearchInput value={f.category} onChange={(v) => setF({ category: v, offset: '0' })} placeholder="Category (exact, comma separated)" ariaLabel="Category" />
-        <label className="row small muted" style={{ gap: 4 }}>
-          From
-          <Input type="datetime-local" aria-label="From" value={isoToLocalInput(f.from)} onChange={(e) => setF({ from: localInputToIso(e.target.value) ?? '', offset: '0' })} style={{ width: 190 }} />
-        </label>
-        <label className="row small muted" style={{ gap: 4 }}>
-          To
-          <Input type="datetime-local" aria-label="To" value={isoToLocalInput(f.to)} onChange={(e) => setF({ to: localInputToIso(e.target.value) ?? '', offset: '0' })} style={{ width: 190 }} />
-        </label>
+        <MoreFilters activeCount={hiddenFilterCount} onClear={() => setF({ system: '', agent: '', category: '', from: '', to: '', offset: '0' })}>
+          <SystemSelect value={f.system} onChange={(v) => setF({ system: v, agent: '', offset: '0' })} />
+          <AgentSelect value={f.agent} systemId={f.system || undefined} onChange={(v) => setF({ agent: v, offset: '0' })} />
+          <Input
+            aria-label="Category"
+            list={categoryListId}
+            placeholder="Category"
+            value={f.category}
+            onChange={(e) => setF({ category: e.target.value, offset: '0' })}
+            style={{ width: 180 }}
+          />
+          <datalist id={categoryListId}>
+            {categories.map((c) => (
+              <option key={c} value={c} label={humanize(c)} />
+            ))}
+          </datalist>
+          <label className="row small muted" style={{ gap: 4 }}>
+            From
+            <Input type="datetime-local" aria-label="From" value={isoToLocalInput(f.from)} onChange={(e) => setF({ from: localInputToIso(e.target.value) ?? '', offset: '0' })} style={{ width: 190 }} />
+          </label>
+          <label className="row small muted" style={{ gap: 4 }}>
+            To
+            <Input type="datetime-local" aria-label="To" value={isoToLocalInput(f.to)} onChange={(e) => setF({ to: localInputToIso(e.target.value) ?? '', offset: '0' })} style={{ width: 190 }} />
+          </label>
+        </MoreFilters>
       </Toolbar>
 
       <Panel flush title={q.data ? formatCount(totalOf(q.data), 'incident') : 'Incidents'}>
@@ -195,7 +239,18 @@ export default function IncidentsPage() {
                 sort={sort}
                 onSortChange={(s) => setF({ sort: s.key, order: s.dir, offset: '0' })}
                 rowClassName={(i) => `sev-stripe-${normalizeSeverity(i.severity)}`}
-                empty="No incidents match these filters."
+                empty={
+                  filtered ? (
+                    <div className="stack-sm" style={{ alignItems: 'center' }}>
+                      <span>No incidents match these filters.</span>
+                      <Button size="sm" icon={<X size={13} aria-hidden />} onClick={clearAll}>
+                        Clear filters
+                      </Button>
+                    </div>
+                  ) : (
+                    'No incidents match these filters.'
+                  )
+                }
                 caption="Incidents"
               />
               <Pager total={totalOf(d)} limit={LIMIT} offset={offset} onOffset={(o) => setF({ offset: String(o) })} />
@@ -214,15 +269,23 @@ function IncidentKpis({ stats }: { stats: IncidentStats | undefined }) {
   if (!stats) return null;
   return (
     <div className="grid-stats">
-      <Stat label="Open now" tone={stats.open_now > 0 ? 'warn' : 'good'} value={formatNumber(stats.open_now)} hint="open · investigating · contained" />
+      <Stat label="Active now" tone={stats.open_now > 0 ? 'warn' : 'good'} value={formatNumber(stats.open_now)} hint="open, investigating or contained" />
       <Stat label="New (30 days)" value={formatNumber(stats.total)} hint={`${formatNumber(stats.by_status.resolved + stats.by_status.closed + stats.by_status.false_positive)} resolved or closed`} />
       <Stat
-        label="MTTA (median, 30 days)"
+        label={
+          <>
+            <Term help="Time to acknowledge: how long an incident waits before someone picks it up. The tile shows the median (the typical incident); the average is in the line below.">MTTA</Term> (median, 30 days)
+          </>
+        }
         value={formatDuration(stats.mtta_secs.median)}
         hint={stats.mtta_secs.samples ? `${formatNumber(stats.mtta_secs.samples)} acknowledged · avg ${formatDuration(stats.mtta_secs.avg)}` : 'no incident acknowledged yet'}
       />
       <Stat
-        label="MTTR (median, 30 days)"
+        label={
+          <>
+            <Term help="Time to resolve: how long it takes from creation until an incident is resolved. The tile shows the median (the typical incident); the average is in the line below.">MTTR</Term> (median, 30 days)
+          </>
+        }
         value={formatDuration(stats.mttr_secs.median)}
         hint={stats.mttr_secs.samples ? `${formatNumber(stats.mttr_secs.samples)} resolved · avg ${formatDuration(stats.mttr_secs.avg)}` : 'no incident resolved yet'}
       />

@@ -1,4 +1,4 @@
-import { useNavigate } from 'react-router';
+import { useLocation, useNavigate } from 'react-router';
 import { Plus, ShieldAlert } from 'lucide-react';
 import { api, asItems, errorMessage, totalOf } from '../../api/client';
 import { useApiMutation, useApiQuery } from '../../api/hooks';
@@ -10,7 +10,7 @@ import { OsSelect, SeveritySelect } from '../../components/filters';
 import { QueryState } from '../../components/QueryState';
 import { useToast } from '../../components/Toasts';
 import { RuleStateBadges, SourceBadge } from './SourceBadge';
-import { Button, InlineError, PageHeader, Panel, SearchInput, Select, Stat, Switch, Tabs, Tags, Toolbar } from '../../components/ui';
+import { Button, InlineError, PageHeader, Panel, SearchInput, Select, Stat, Switch, Tabs, Tags, Term, Toolbar } from '../../components/ui';
 import { formatCount, formatNumber, humanize } from '../../lib/format';
 import { severityRank } from '../../lib/severity';
 import { useUrlState } from '../../lib/urlState';
@@ -34,15 +34,19 @@ function PipelineStrip() {
         tone={rejected ? 'bad' : 'good'}
         hint={rejected ? `${formatNumber(rejected)} rejected by the engine` : 'none rejected'}
       />
-      <Stat label="Events evaluated" value={formatNumber(s.engine.events_processed)} hint={formatCount(s.detections.total, 'detection')} />
       <Stat
-        label="Pipeline lag"
+        label={<Term help="How many incoming events the detection rules have checked since the server started. The counter is kept in memory and starts again from zero when the server restarts.">Events evaluated</Term>}
+        value={formatNumber(s.engine.events_processed)}
+        hint={formatCount(s.detections.total, 'detection')}
+      />
+      <Stat
+        label={<Term help="How long an event waits between arriving at the server and being checked by the rules. Low is good; a growing value means detection is falling behind.">Pipeline lag</Term>}
         value={`${formatNumber(s.queue.lag_ms_last)} ms`}
         hint={`max ${formatNumber(s.queue.lag_ms_max)} ms · ${formatNumber(s.queue.queued_events)} queued`}
         tone={s.queue.lag_ms_last > 5000 ? 'warn' : 'default'}
       />
       <Stat
-        label="Events shed"
+        label={<Term help="Events that were stored but skipped by the rules because the evaluation queue was full. They produce no detections; the number should stay at zero.">Events shed</Term>}
         value={formatNumber(shed)}
         tone={shed ? 'bad' : 'default'}
         hint={shed ? 'stored but not evaluated (queue full)' : `queue limit ${formatNumber(s.queue.max_queue_events)}`}
@@ -55,6 +59,8 @@ function RulesList() {
   const { can } = useAuth();
   const toast = useToast();
   const navigate = useNavigate();
+  // the editor's "All rules" link and its redirects bring the user back to this filtered list
+  const location = useLocation();
   const [f, setF] = useUrlState({ q: '', enabled: '', source: '', os: '', severity_min: '' });
   const q = useApiQuery<ListResponse<DetectionRuleSummary>>('/rules', {
     q: f.q,
@@ -98,11 +104,11 @@ function RulesList() {
         </span>
       ),
     },
-    { id: 'kind', header: 'Kind', width: 90, hideBelow: 'md', sortValue: (r) => r.kind ?? '', cell: (r) => (r.kind ? humanize(r.kind) : <span className="muted">—</span>) },
+    { id: 'kind', header: 'Kind', width: 90, hideBelow: 'xl', sortValue: (r) => r.kind ?? '', cell: (r) => (r.kind ? humanize(r.kind) : <span className="muted">—</span>) },
     { id: 'os', header: 'OS', width: 100, sortValue: (r) => r.os ?? '', cell: (r) => (r.os ? <OsBadge os={r.os} /> : <span className="muted">Any</span>) },
     { id: 'severity', header: 'Severity', width: 100, sortValue: (r) => severityRank(r.severity), cell: (r) => <SeverityBadge value={r.severity} compact /> },
-    { id: 'mitre', header: 'MITRE', hideBelow: 'md', cell: (r) => <Tags tags={r.mitre} /> },
-    { id: 'hits', header: 'Hits', width: 80, align: 'right', sortValue: (r) => r.hit_count, cell: (r) => <span className="mono">{formatNumber(r.hit_count)}</span> },
+    { id: 'mitre', header: 'MITRE', hideBelow: 'xl', cell: (r) => <Tags tags={r.mitre} /> },
+    { id: 'hits', header: <Term help="How many times this rule has raised a detection.">Hits</Term>, width: 80, align: 'right', sortValue: (r) => r.hit_count, cell: (r) => <span className="mono">{formatNumber(r.hit_count)}</span> },
     { id: 'last', header: 'Last hit', width: 100, hideBelow: 'sm', sortValue: (r) => r.last_hit_at ?? '', cell: (r) => <Time value={r.last_hit_at} /> },
     {
       id: 'enabled',
@@ -161,7 +167,7 @@ function RulesList() {
                 columns={columns}
                 rows={asItems(d)}
                 rowKey={(r) => r.id}
-                onRowClick={(r) => navigate(`/rules/${encodeURIComponent(r.id)}`)}
+                onRowClick={(r) => navigate(`/rules/${encodeURIComponent(r.id)}`, { state: { rulesSearch: location.search } })}
                 defaultSort={{ key: 'severity', dir: 'desc' }}
                 empty="No detection rules match these filters."
                 caption="Detection rules"
@@ -181,6 +187,7 @@ function RulesList() {
 export default function RulesPage() {
   const { can } = useAuth();
   const navigate = useNavigate();
+  const location = useLocation();
   const [t, setT] = useUrlState({ tab: 'rules' });
   return (
     <>
@@ -190,7 +197,7 @@ export default function RulesPage() {
         subtitle="Deterministic detection: rules, suppressions, threat indicators and vulnerability findings."
         actions={
           can('rules:write') ? (
-            <Button variant="primary" icon={<Plus size={14} />} onClick={() => navigate('/rules/new')}>
+            <Button variant="primary" icon={<Plus size={14} />} onClick={() => navigate('/rules/new', { state: { rulesSearch: location.search } })}>
               New rule
             </Button>
           ) : null

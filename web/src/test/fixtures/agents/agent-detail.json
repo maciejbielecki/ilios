@@ -1,0 +1,179 @@
+{
+  "id": "01a2853c-4929-709c-878c-700a9f5295d9",
+  "system_id": "01a2853c-1e3a-7141-83a5-caea4332d9f8",
+  "system_name": "e2e",
+  "name": "win-e2e",
+  "hostname": "WIN-HOST-01",
+  "os_family": "windows",
+  "os_name": "Windows 10 Home",
+  "os_version": "22H2",
+  "kernel": "10.0.19045",
+  "arch": "x86_64",
+  "machine_id": "m1",
+  "ip_addresses": [
+    "10.0.0.10"
+  ],
+  "agent_version": "0.1.0",
+  "status": "active",
+  "online": true,
+  "privilege_level": "unprivileged",
+  "privilege_separated": false,
+  "config_version": 1,
+  "applied_config_version": 1,
+  "remote_addr": "127.0.0.1:50000",
+  "enrolled_at": "2026-12-17T18:20:50Z",
+  "last_seen_at": "2026-12-17T19:32:05Z",
+  "last_hello_at": "2026-12-17T19:07:42Z",
+  "last_event_at": "2026-12-17T19:32:05Z",
+  "created_at": "2026-12-17T18:20:50Z",
+  "updated_at": "2026-12-17T19:07:42Z",
+  "host_info": {
+    "hostname": "WIN-HOST-01"
+  },
+  "health": {
+    "modules": {}
+  },
+  "modules": [
+    {
+      "manifest": {
+        "id": "fim.watch",
+        "name": "File integrity",
+        "version": "0.1.0",
+        "description": "File integrity",
+        "kind": "windows",
+        "platforms": [
+          "windows"
+        ],
+        "dependencies": [],
+        "config_schema": {
+          "type": "object",
+          "properties": {}
+        },
+        "default_settings": {},
+        "enabled_by_default": true,
+        "capabilities": [],
+        "permissions": [],
+        "docs": ""
+      },
+      "enabled": true,
+      "capabilities": [
+        {
+          "id": "fim.watch.create",
+          "status": "supported",
+          "mechanism": "etw",
+          "detail": "",
+          "requires_privilege": false
+        },
+        {
+          "id": "fim.watch.read",
+          "status": "supported",
+          "mechanism": "etw",
+          "detail": "",
+          "requires_privilege": false
+        },
+        {
+          "id": "fim.hash",
+          "status": "limited",
+          "mechanism": "sha256",
+          "detail": "Odmowa dost\u0119pu. (os error 5)",
+          "requires_privilege": true
+        }
+      ],
+      "health": {
+        "state": "degraded",
+        "detail": "Error in watcher: Error { kind: PathNotFound, paths: [\"C:\\\\Users\\\\x\\\\Downloads\"] }",
+        "events_emitted": 10,
+        "events_dropped": 0,
+        "errors": 1,
+        "restarts": 0
+      }
+    },
+    {
+      "manifest": {
+        "id": "net.dns",
+        "name": "DNS monitor",
+        "version": "0.1.0",
+        "description": "DNS monitor",
+        "kind": "windows",
+        "platforms": [
+          "windows"
+        ],
+        "dependencies": [],
+        "config_schema": {
+          "type": "object",
+          "properties": {}
+        },
+        "default_settings": {},
+        "enabled_by_default": true,
+        "capabilities": [],
+        "permissions": [],
+        "docs": ""
+      },
+      "enabled": false,
+      "capabilities": [
+        {
+          "id": "net.dns.query",
+          "status": "unavailable",
+          "mechanism": "etw",
+          "detail": "The ETW session could not be started",
+          "requires_privilege": true
+        }
+      ],
+      "health": {
+        "state": "disabled",
+        "detail": "module disabled by configuration",
+        "events_emitted": 10,
+        "events_dropped": 0,
+        "errors": 0,
+        "restarts": 0
+      }
+    },
+    {
+      "manifest": {
+        "id": "proc.exec",
+        "name": "Process execution",
+        "version": "0.1.0",
+        "description": "Process execution",
+        "kind": "windows",
+        "platforms": [
+          "windows"
+        ],
+        "dependencies": [],
+        "config_schema": {
+          "type": "object",
+          "properties": {}
+        },
+        "default_settings": {},
+        "enabled_by_default": true,
+        "capabilities": [],
+        "permissions": [],
+        "docs": ""
+      },
+      "enabled": true,
+      "capabilities": [
+        {
+          "id": "proc.exec.start",
+          "status": "supported",
+          "mechanism": "etw",
+          "detail": "",
+          "requires_privilege": false
+        },
+        {
+          "id": "proc.exec.exit",
+          "status": "supported",
+          "mechanism": "etw",
+          "detail": "",
+          "requires_privilege": false
+        }
+      ],
+      "health": {
+        "state": "healthy",
+        "detail": "watching",
+        "events_emitted": 10,
+        "events_dropped": 0,
+        "errors": 0,
+        "restarts": 0
+      }
+    }
+  ]
+}

@@ -1,0 +1,76 @@
+import type { NotificationChannel, NotificationPolicy } from '../../api/types';
+import { humanize } from '../../lib/format';
+
+const TRIGGER_LABEL: Record<string, string> = {
+  incident_created: 'Incident created',
+  incident_escalated: 'Incident escalated',
+  incident_status_changed: 'Incident status changed',
+  incident_ai_analyzed: 'Incident analysed by AI',
+  agent_offline: 'Agent went offline',
+  agent_online: 'Agent came back online',
+  remediation_pending: 'Remediation awaiting approval',
+  test: 'Test message',
+  throttle_digest: 'Summary of held-back alerts',
+};
+
+/** Plain-words name of a notification trigger (falls back to a humanised id). */
+export function triggerLabel(t: string): string {
+  return TRIGGER_LABEL[t] ?? humanize(t);
+}
+
+/** "5 min", "1 h 30 min", "2 days": whole units, at most two of them. */
+export function durationWords(secs: number): string {
+  const s = Math.max(0, Math.round(secs));
+  const join = (a: number, au: string, b: number, bu: string) => (b ? `${a} ${au} ${b} ${bu}` : `${a} ${au}`);
+  if (s < 60) return `${s} s`;
+  if (s < 3600) return join(Math.floor(s / 60), 'min', s % 60, 's');
+  if (s < 86400) return join(Math.floor(s / 3600), 'h', Math.floor((s % 3600) / 60), 'min');
+  const d = Math.floor(s / 86400);
+  const h = Math.floor((s % 86400) / 3600);
+  return join(d, d === 1 ? 'day' : 'days', h, 'h');
+}
+
+/**
+ * How a policy limits notifications, in words. Semantics (ilios-notify
+ * throttle.rs / policy.rs): per channel at most `max` notifications per
+ * sliding `windowSecs`, the rest is summarised in one digest; `max = 0` or a
+ * zero window means no limit. Repeats for the same incident are held back for
+ * `dedupSecs`; 0 means they are not suppressed.
+ */
+export function describeThrottle(max: number, windowSecs: number, dedupSecs: number): { limit: string; repeats: string; text: string } {
+  const limit = max > 0 && windowSecs > 0 ? `At most ${max} per ${durationWords(windowSecs)}` : 'No limit';
+  const repeats = dedupSecs > 0 ? `repeats suppressed for ${durationWords(dedupSecs)}` : 'repeats not suppressed';
+  return { limit, repeats, text: `${limit} · ${repeats}` };
+}
+
+/** Enabled policies that send to a channel, by channel id. */
+export function activePoliciesByChannel(policies: NotificationPolicy[]): Map<string, NotificationPolicy[]> {
+  const out = new Map<string, NotificationPolicy[]>();
+  for (const p of policies) {
+    if (!p.enabled) continue;
+    for (const id of p.channel_ids ?? []) out.set(id, [...(out.get(id) ?? []), p]);
+  }
+  return out;
+}
+
+/** An enabled channel that no enabled policy sends to never receives anything. */
+export function isUnusedChannel(c: NotificationChannel, byChannel: Map<string, NotificationPolicy[]>): boolean {
+  return c.enabled && !(byChannel.get(c.id)?.length ?? 0);
+}
+
+/**
+ * What a policy covers, compact: "All systems · all categories", "2 systems · Credential access +1".
+ * `title` lists every system and category.
+ */
+export function policyScope(
+  p: Pick<NotificationPolicy, 'system_ids' | 'categories'>,
+  sysName: (id: string) => string,
+): { text: string; title: string } {
+  const sys = p.system_ids ?? [];
+  const cats = p.categories ?? [];
+  const systems = sys.length === 0 ? 'All systems' : sys.length === 1 ? sysName(sys[0]!) : `${sys.length} systems`;
+  const categories = cats.length === 0 ? 'all categories' : cats.length === 1 ? humanize(cats[0]!) : `${humanize(cats[0]!)} +${cats.length - 1}`;
+  // same wording as `text`, with every system and category listed
+  const title = `${sys.length ? sys.map(sysName).join(', ') : 'All systems'} · ${cats.length ? cats.map(humanize).join(', ') : 'all categories'}`;
+  return { text: `${systems} · ${categories}`, title };
+}

@@ -344,7 +344,11 @@ async fn reset(auth: Authorized<perm::RulesWrite>, State(st): State<AppState>, P
     Ok(axum::Json(fetch(&st, &id).await?))
 }
 
-async fn validate(_a: Authorized<perm::RulesRead>, Json(b): Json<YamlBody>) -> ApiResult<impl IntoResponse> {
+/// Parse and check a rule without storing it. The rule editor calls this as
+/// the user types and nothing changes, so the call leaves no audit record
+/// (saving a rule does: `rule.create` / `rule.update`).
+async fn validate(auth: Authorized<perm::RulesRead>, Json(b): Json<YamlBody>) -> ApiResult<impl IntoResponse> {
+    auth.mark_audited();
     Ok(axum::Json(match parse_rule(&b.yaml) {
         Ok(r) => json!({ "valid": true, "rule": r, "errors": [] }),
         Err(d) => json!({ "valid": false, "rule": null, "errors": d.iter().map(diag_json).collect::<Vec<_>>() }),

@@ -1,6 +1,6 @@
 import { useState, type FormEvent } from 'react';
 import { Link } from 'react-router';
-import { Activity, Pencil, Plug, Plus, RefreshCw, Trash2, X } from 'lucide-react';
+import { Pencil, Plug, Plus, RefreshCw, Trash2, X } from 'lucide-react';
 import { api, asItems } from '../../api/client';
 import { useApiMutation, useApiQuery } from '../../api/hooks';
 import type {
@@ -18,6 +18,7 @@ import { BoolBadge, Time } from '../../components/badges';
 import { EgressRefusalBanner, egressRefusal } from '../../components/Egress';
 import { DataTable, type Column } from '../../components/DataTable';
 import { EmptyState } from '../../components/ui';
+import { ErrorDetail } from '../../components/ErrorDetail';
 import { QueryState } from '../../components/QueryState';
 import { useToast } from '../../components/Toasts';
 import {
@@ -31,13 +32,13 @@ import {
   Input,
   KeyValue,
   Modal,
-  PageHeader,
   Panel,
   Select,
   Switch,
   Textarea,
 } from '../../components/ui';
 import { formatNumber } from '../../lib/format';
+import { AiHeader } from './AiHeader';
 
 // ---------------------------------------------------------------------------
 // Provider form
@@ -737,7 +738,13 @@ function ProviderCard({
                 <span className="row" style={{ gap: 6 }}>
                   <BoolBadge value={provider.last_test_ok} yes="OK" no="Failed" />
                   <Time value={provider.last_test_at} />
-                  {provider.last_test_detail ? <span className="small muted">{provider.last_test_detail}</span> : null}
+                  {provider.last_test_detail ? (
+                    provider.last_test_ok === false ? (
+                      <ErrorDetail raw={provider.last_test_detail} compact />
+                    ) : (
+                      <span className="small muted">{provider.last_test_detail}</span>
+                    )
+                  ) : null}
                 </span>
               ) : (
                 <span className="muted">Never tested</span>
@@ -745,7 +752,7 @@ function ProviderCard({
             ],
           ]}
         />
-        {blocked && canWrite ? <div className="banner banner-warn">{blockedReason} Turn local-only mode off in the AI Center to test it.</div> : null}
+        {blocked && canWrite ? <div className="banner banner-warn">{blockedReason} Turn local-only mode off in Analysis settings to test it.</div> : null}
         {result ? (
           <div className={`banner ${result.ok ? 'banner-good' : result.error_kind === 'blocked_by_policy' ? 'banner-warn' : 'banner-error'}`} role="status">
             <strong>{result.ok ? 'Connection OK' : result.error_kind === 'blocked_by_policy' ? 'Blocked by policy — not contacted' : 'Connection failed'}</strong>
@@ -753,7 +760,13 @@ function ProviderCard({
             {/* a blocked test never contacted the provider; its latency is a placeholder 0 */}
             {result.latency_ms !== null && result.error_kind !== 'blocked_by_policy' ? <span className="mono"> · {formatNumber(result.latency_ms)} ms</span> : null}
             {result.models_found !== null ? <span> · models found: {formatNumber(result.models_found)}</span> : null}
-            {result.detail ? <div className="small break">{result.detail}</div> : null}
+            {result.detail ? (
+              result.ok ? (
+                <div className="small break">{result.detail}</div>
+              ) : (
+                <ErrorDetail raw={result.detail} tone={result.error_kind === 'blocked_by_policy' ? 'warn' : 'bad'} />
+              )
+            ) : null}
           </div>
         ) : null}
         {refreshed ? (
@@ -765,7 +778,7 @@ function ProviderCard({
         {callError ? (
           <div className="banner banner-error" role="alert">
             <strong>{callError.code === 'local_only_mode' ? 'Refused by local-only mode' : callError.code === 'provider_error' ? 'Provider error' : 'Request failed'}</strong>
-            <div className="small break">{callError.message}</div>
+            <ErrorDetail raw={callError.message} />
           </div>
         ) : null}
         <ModelsTable provider={provider} models={models} canWrite={canWrite} />
@@ -788,23 +801,18 @@ export default function ProvidersPage() {
 
   return (
     <div className="stack">
-      <PageHeader
-        title="LLM Providers"
-        icon={<Activity size={20} />}
-        subtitle="Model endpoints used by the AI Center. API keys and headers are encrypted at rest and never returned."
+      <AiHeader
         actions={
-          <>
-            <Link className="btn btn-ghost" to="/ai">
-              AI Center
-            </Link>
-            {canWrite ? (
-              <Button variant="primary" icon={<Plus size={14} />} disabled={kinds.length === 0} onClick={() => setDialog({ provider: null })} title={kinds.length === 0 ? 'Provider catalog not loaded' : undefined}>
-                Add provider
-              </Button>
-            ) : null}
-          </>
+          canWrite ? (
+            <Button variant="primary" icon={<Plus size={14} />} disabled={kinds.length === 0} onClick={() => setDialog({ provider: null })} title={kinds.length === 0 ? 'Provider catalog not loaded' : undefined}>
+              Add provider
+            </Button>
+          ) : null
         }
       />
+      <p className="small muted" style={{ margin: 0 }}>
+        Model endpoints used for AI analysis. API keys and headers are encrypted at rest and never returned.
+      </p>
       {kindsQ.isError ? (
         <div className="banner banner-warn">The provider catalog (/ai/provider-kinds) could not be loaded: {kindsQ.error.message}</div>
       ) : null}
@@ -812,7 +820,7 @@ export default function ProvidersPage() {
       {localOnly ? (
         <div className="banner banner-info">
           Local-only AI mode is on: only providers marked <strong>Local</strong> are used, tested or queried. Change it in the{' '}
-          <Link to="/ai">AI Center</Link> policy.
+          <Link to="/ai">Analysis settings</Link> policy.
         </div>
       ) : null}
       <QueryState

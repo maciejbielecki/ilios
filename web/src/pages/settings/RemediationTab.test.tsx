@@ -34,15 +34,14 @@ describe('Settings → Remediation', () => {
     expect(screen.getAllByText('required').length).toBe(remCatalog.length);
   });
 
-  it('lists pending approvals and open manual tasks with OS, incident and actions', async () => {
+  it('no longer lists the queues; shows the waiting count with a link to Approvals', async () => {
     mockServer(routes(), { role: 'admin' });
     renderPage(<RemediationTab />);
-    const pending = (await screen.findByText('Pending approvals')).closest('section')!;
-    expect(await within(pending).findByText('INC-000001')).toBeInTheDocument();
-    expect(within(pending).getByTitle('Windows')).toBeInTheDocument();
-    expect(within(pending).getByRole('button', { name: 'Approve' })).toBeInTheDocument();
-    const tasks = screen.getByText('Open manual tasks').closest('section')!;
-    expect(await within(tasks).findByRole('button', { name: 'Record outcome' })).toBeInTheDocument();
+    expect(await screen.findByText(/1 waiting for approval/)).toBeInTheDocument();
+    expect(screen.getByText(/1 manual task to complete/)).toBeInTheDocument();
+    expect(screen.getByRole('link', { name: 'Open Approvals' })).toHaveAttribute('href', '/approvals');
+    expect(screen.queryByText('Pending approvals')).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Approve' })).not.toBeInTheDocument();
   });
 
   it('turning the four-eyes rule off asks for confirmation, then PUTs the setting', async () => {
@@ -70,14 +69,48 @@ describe('Settings → Remediation', () => {
     expect(put.body).toEqual({ value: false });
   });
 
-  it('operators (no settings:write, no remediation:approve) see read-only policies and no approve buttons', async () => {
+  it('operators (no settings:write, no remediation:approve) see read-only policies', async () => {
     mockServer(routes([{ path: '/remediation/settings', body: { require_distinct_approver: true, proposal_expiry_hours: 72 } }]), { role: 'operator' });
     renderPage(<RemediationTab />);
     expect(await screen.findByRole('switch', { name: 'Require a different approver (four-eyes rule)' })).toBeDisabled();
     expect(screen.getByText(/Changing this rule requires settings:write/)).toBeInTheDocument();
     expect(await screen.findByLabelText('Enabled for block_ip')).toBeDisabled();
     expect(screen.getByText(/Changing policies requires settings:write/)).toBeInTheDocument();
-    expect((await screen.findAllByText('Needs remediation:approve')).length).toBeGreaterThan(0);
     expect(screen.queryByRole('button', { name: 'Approve' })).not.toBeInTheDocument();
+  });
+
+  it('a read-only user cannot toggle the four-eyes rule or any policy switch', async () => {
+    const { calls } = mockServer(routes([{ path: '/remediation/settings', body: { require_distinct_approver: true, proposal_expiry_hours: 72 } }]), { role: 'operator' });
+    renderPage(<RemediationTab />);
+    const fourEyes = await screen.findByRole('switch', { name: 'Require a different approver (four-eyes rule)' });
+    expect(fourEyes).toBeDisabled();
+    expect(fourEyes.closest('[aria-disabled="true"]')).not.toBeNull();
+    for (const a of ['block_ip', 'add_threat_indicator', 'mark_false_positive']) {
+      expect(await screen.findByLabelText(`Enabled for ${a}`)).toBeDisabled();
+      const ai = screen.getByLabelText(`AI may propose ${a}`);
+      expect(ai).toBeDisabled();
+      expect(ai.closest('[aria-disabled="true"]')).not.toBeNull();
+    }
+    await userEvent.click(fourEyes);
+    await userEvent.click(screen.getByLabelText('AI may propose block_ip'));
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+    expect(calls.some((c) => c.method === 'PUT')).toBe(false);
+  });
+
+  it('the AI switch of a disabled action reads as inactive, with a note, and keeps the stored value', async () => {
+    const { calls } = mockServer(routes(), { role: 'admin' });
+    renderPage(<RemediationTab />);
+    // stored: disabled action with allow_ai_proposal = true
+    const off = await screen.findByLabelText('AI may propose add_threat_indicator');
+    expect(off).toBeDisabled();
+    expect(off).toHaveAttribute('aria-checked', 'false');
+    const row = off.closest('tr')!;
+    expect(within(row).getByText(/Applies once the action is enabled/)).toBeInTheDocument();
+    // an enabled action stays active
+    const on = screen.getByLabelText('AI may propose block_ip');
+    expect(on).toBeEnabled();
+    expect(on).toHaveAttribute('aria-checked', 'true');
+    expect(within(on.closest('tr')!).queryByText(/Applies once/)).not.toBeInTheDocument();
+    expect(calls.some((c) => c.method === 'PUT')).toBe(false);
   });
 });

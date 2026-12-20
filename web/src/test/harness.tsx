@@ -5,7 +5,7 @@
 
 import type { ReactNode } from 'react';
 import { render } from '@testing-library/react';
-import { MemoryRouter, Route, Routes } from 'react-router';
+import { createMemoryRouter, Route, RouterProvider, Routes } from 'react-router';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { vi } from 'vitest';
 import type { MeResponse, Permission, Role } from '../api/types';
@@ -135,16 +135,27 @@ export function renderPage(ui: ReactNode, opts: { url?: string; routePath?: stri
   ) : (
     ui
   );
+  // A data router (like the app's), so `useBlocker` and `router.navigate(-1)` work in tests; one
+  // catch-all route carries the providers and the page's own <Routes>.
+  const router = createMemoryRouter(
+    [
+      {
+        path: '*',
+        element: (
+          <ToastProvider>
+            <AuthProvider>
+              <Ready>{content}</Ready>
+            </AuthProvider>
+          </ToastProvider>
+        ),
+      },
+    ],
+    { initialEntries: [url] },
+  );
   const result = render(
     <QueryClientProvider client={qc}>
-      <MemoryRouter initialEntries={[url]}>
-        <ToastProvider>
-          <AuthProvider>
-            <Ready>{content}</Ready>
-          </AuthProvider>
-        </ToastProvider>
-      </MemoryRouter>
+      <RouterProvider router={router} />
     </QueryClientProvider>,
   );
-  return { ...result, qc };
+  return { ...result, qc, router };
 }

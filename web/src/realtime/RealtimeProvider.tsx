@@ -1,9 +1,9 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
-import { api } from '../api/client';
+import { api, ApiError, setCsrfToken } from '../api/client';
 import { invalidatePaths } from '../api/hooks';
 import type { Incident, WsFrame } from '../api/types';
-import { useAuth } from '../auth/AuthContext';
+import { ME_KEY, useAuth } from '../auth/AuthContext';
 import { useToast } from '../components/Toasts';
 import { incidentRef } from '../lib/format';
 import { severityLabel } from '../lib/severity';
@@ -39,6 +39,21 @@ export function RealtimeProvider({ children }: { children: ReactNode }) {
     const inv = createCoalescingInvalidator((prefixes) => void invalidatePaths(qc, prefixes), 2000);
     const client = new WsClient({
       onStatus: setStatus,
+      onAuthFailure: (status) => {
+        const signOut = () => {
+          // same as a 401 on a data request (AuthProvider's unauthorized handler)
+          setCsrfToken(null);
+          qc.setQueryData(ME_KEY, null);
+        };
+        if (status === 401) {
+          signOut();
+          return;
+        }
+        // 403: only a dead session means signed out; a permission problem leaves the user in place
+        api.get('/auth/me', undefined, { skipAuthRedirect: true }).catch((e: unknown) => {
+          if (e instanceof ApiError && e.status === 401) signOut();
+        });
+      },
       onReconnected: () => void qc.invalidateQueries({ predicate: (q) => q.queryKey[0] !== 'auth' }),
       onFrame: (f) => {
         if (requiresFullResync(f)) void qc.invalidateQueries({ predicate: (q) => q.queryKey[0] !== 'auth' });

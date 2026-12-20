@@ -6,6 +6,7 @@ import type { DetectionRuleSummary, ListResponse, Suppression } from '../../api/
 import { Time } from '../../components/badges';
 import { useAuth } from '../../auth/AuthContext';
 import { DataTable, type Column } from '../../components/DataTable';
+import { CappedCell } from './CappedCell';
 import { AgentSelect, SystemSelect, useAgents, useSystems } from '../../components/filters';
 import { QueryState } from '../../components/QueryState';
 import { AgentRef, SystemRef } from '../../components/refs';
@@ -181,43 +182,65 @@ export function SuppressionsPanel() {
     onError: (e) => toast.error('Delete failed', errorMessage(e)),
   });
 
+  // Width budget (content 987px @1280, 1147px @1440, 1307px @1600; cell padding included):
+  //   Rule 150, Conditions 180, Expires 110, Hits 70, Enabled 80, actions 100 = 690 → Name (cell-grow) 297 @1280.
+  //   From 1440px (lg): System 140 → Name 317. From 1600px (xl): Agent 210 + Last hit 90 → Name 177 @1600.
   const columns: Column<Suppression>[] = [
     {
       id: 'name',
       header: 'Name',
+      className: 'cell-grow',
       sortValue: (s) => s.name,
       cell: (s) => (
-        <div>
-          <div>{s.name}</div>
-          {s.reason ? <div className="small muted truncate">{s.reason}</div> : null}
+        <div style={{ minWidth: 0 }}>
+          <div className="truncate" title={s.name}>{s.name}</div>
+          {s.reason ? <div className="small muted truncate" title={s.reason}>{s.reason}</div> : null}
         </div>
       ),
     },
-    { id: 'rule', header: 'Rule', cell: (s) => (s.rule_id ? <span className="mono small">{s.rule_id}</span> : <span className="muted">Any</span>) },
-    { id: 'system', header: 'System', hideBelow: 'md', cell: (s) => (s.system_id ? <SystemRef id={s.system_id} name={systemName.get(s.system_id)} /> : <span className="muted">Any</span>) },
+    { id: 'rule', header: 'Rule', width: 150, nowrap: true, cell: (s) => (s.rule_id ? <CappedCell mono max={130}><span className="small">{s.rule_id}</span></CappedCell> : <span className="muted">Any</span>) },
+    {
+      id: 'system',
+      header: 'System',
+      width: 140,
+      nowrap: true,
+      hideBelow: 'lg',
+      cell: (s) => (s.system_id ? <CappedCell max={120}><SystemRef id={s.system_id} name={systemName.get(s.system_id)} /></CappedCell> : <span className="muted">Any</span>),
+    },
     {
       id: 'agent',
       header: 'Agent',
-      hideBelow: 'md',
+      width: 210,
+      nowrap: true,
+      hideBelow: 'xl',
       cell: (s) => {
         if (!s.agent_id) return <span className="muted">Any</span>;
         const a = agentById.get(s.agent_id);
-        return <AgentRef id={s.agent_id} name={a?.name || a?.hostname} os={a?.os_family ?? null} />;
+        return <CappedCell max={190}><AgentRef id={s.agent_id} name={a?.name || a?.hostname} os={a?.os_family ?? null} /></CappedCell>;
       },
     },
     {
       id: 'cond',
       header: 'Conditions',
+      width: 180,
+      nowrap: true,
       hideBelow: 'sm',
       cell: (s) => {
         const e = Object.entries(s.conditions ?? {});
-        return e.length ? <span className="mono small">{e.map(([k, v]) => `${k}=${String(v)}`).join(', ')}</span> : <span className="muted">—</span>;
+        return e.length ? (
+          <CappedCell mono max={160}>
+            <span className="small">{e.map(([k, v]) => `${k}=${String(v)}`).join(', ')}</span>
+          </CappedCell>
+        ) : (
+          <span className="muted">—</span>
+        );
       },
     },
     {
       id: 'expires',
       header: 'Expires',
       width: 110,
+      nowrap: true,
       sortValue: (s) => s.expires_at ?? '',
       cell: (s) =>
         s.expired ? (
@@ -230,12 +253,13 @@ export function SuppressionsPanel() {
           <span className="muted">Never</span>
         ),
     },
-    { id: 'hits', header: 'Hits', align: 'right', width: 70, sortValue: (s) => s.hit_count, cell: (s) => <span className="mono">{formatNumber(s.hit_count)}</span> },
-    { id: 'last', header: 'Last hit', width: 90, hideBelow: 'md', sortValue: (s) => s.last_hit_at ?? '', cell: (s) => <Time value={s.last_hit_at} /> },
+    { id: 'hits', header: 'Hits', align: 'right', width: 70, nowrap: true, sortValue: (s) => s.hit_count, cell: (s) => <span className="mono">{formatNumber(s.hit_count)}</span> },
+    { id: 'last', header: 'Last hit', width: 90, nowrap: true, hideBelow: 'xl', sortValue: (s) => s.last_hit_at ?? '', cell: (s) => <Time value={s.last_hit_at} /> },
     {
       id: 'enabled',
       header: 'Enabled',
       width: 80,
+      nowrap: true,
       cell: (s) => (
         <span onClick={(e) => e.stopPropagation()} onKeyDown={(e) => e.stopPropagation()}>
           <Switch
@@ -250,7 +274,8 @@ export function SuppressionsPanel() {
     {
       id: 'actions',
       header: '',
-      width: 90,
+      width: 100,
+      nowrap: true,
       cell: (s) =>
         canWrite ? (
           <span onClick={(e) => e.stopPropagation()} onKeyDown={(e) => e.stopPropagation()}>

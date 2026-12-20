@@ -1,0 +1,164 @@
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { fireEvent, screen, within } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
+import { apiError, mockServer, renderPage } from '../../test/harness';
+import { settingsPayload } from '../../test/fixtures/settings';
+import { GeneralSettings } from './GeneralSettings';
+
+const GET = { path: '/settings', body: settingsPayload };
+const section = (title: string) => screen.getByRole('heading', { name: new RegExp('^' + title) }).closest('section')!;
+
+describe('Settings → General', () => {
+  afterEach(() => vi.unstubAllGlobals());
+
+  it('groups keys into sections with labels, raw key and units; unknown keys land in Other', async () => {
+    mockServer([GET], { role: 'admin' });
+    renderPage(<GeneralSettings />);
+    await screen.findByRole('heading', { name: /^Agents/ });
+    const agents = section('Agents');
+    expect(within(agents).getByLabelText('Mark an agent offline after')).toBeInTheDocument();
+    expect(within(agents).getByText('agents.offline_after_secs')).toBeInTheDocument();
+    expect(within(agents).getByText('seconds')).toBeInTheDocument();
+    expect(within(section('Retention')).getByLabelText('Keep events for')).toHaveValue('30');
+    const other = section('Other');
+    expect(within(other).getByLabelText('Some new flag')).toBeInTheDocument();
+    expect(within(other).getByText('custom.some_new_flag_days')).toBeInTheDocument();
+    expect(within(other).getByText('days')).toBeInTheDocument();
+  });
+
+  it('shows one AI card instead of keys the AI page edits; other ai.* keys stay editable', async () => {
+    mockServer([GET], { role: 'admin' });
+    renderPage(<GeneralSettings />);
+    expect(await screen.findByText('AI analysis settings are on the AI page')).toBeInTheDocument();
+    expect(screen.getByRole('link', { name: 'Open AI settings' })).toHaveAttribute('href', '/ai');
+    expect(screen.queryByText('ai.enabled')).not.toBeInTheDocument();
+    expect(screen.queryByText('ai.external.allow_cmdline')).not.toBeInTheDocument();
+    expect(within(section('AI')).getByText('ai.future_knob_hours')).toBeInTheDocument();
+  });
+
+  it('links to the Remediation tab instead of editing the four-eyes rule; other remediation keys stay editable', async () => {
+    mockServer([GET], { role: 'admin' });
+    renderPage(<GeneralSettings />);
+    expect(await screen.findByText('The approval rule is on the Remediation tab')).toBeInTheDocument();
+    expect(screen.getByRole('link', { name: 'Open Remediation settings' })).toHaveAttribute('href', '/settings?tab=remediation');
+    expect(screen.queryByText('remediation.require_distinct_approver')).not.toBeInTheDocument();
+    expect(screen.queryByLabelText(/four-eyes/)).not.toBeInTheDocument();
+    expect(within(section('Remediation')).getByText('remediation.proposal_expiry_hours')).toBeInTheDocument();
+  });
+
+  it('tracks changes per section, saves only changed keys and can discard', async () => {
+    const { calls } = mockServer([GET, { method: 'PUT', path: /^\/settings\/.+/, body: {} }], { role: 'admin' });
+    renderPage(<GeneralSettings />);
+    const retention = await screen.findByRole('heading', { name: /Retention/ });
+    const sec = retention.closest('section')!;
+    const save = within(sec).getByRole('button', { name: 'Save changes' });
+    expect(save).toBeDisabled();
+    expect(within(sec).queryByText('Unsaved changes')).not.toBeInTheDocument();
+    const input = within(sec).getByLabelText('Keep events for');
+    await userEvent.clear(input);
+    await userEvent.type(input, '45');
+    expect(within(sec).getByText('Unsaved changes')).toBeInTheDocument();
+    expect(save).toBeEnabled();
+    // other sections stay clean
+    expect(within(section('Agents')).getByRole('button', { name: 'Save changes' })).toBeDisabled();
+    await userEvent.click(within(sec).getByRole('button', { name: 'Discard' }));
+    expect(input).toHaveValue('30');
+    expect(within(sec).queryByText('Unsaved changes')).not.toBeInTheDocument();
+
+    await userEvent.clear(input);
+    await userEvent.type(input, '45');
+    await userEvent.click(save);
+    await vi.waitFor(() => expect(calls.filter((c) => c.method === 'PUT')).toHaveLength(1));
+    const put = calls.find((c) => c.method === 'PUT')!;
+    expect(put.path).toBe('/settings/retention.events_days');
+    expect(put.body).toEqual({ value: 45 });
+  });
+
+  it('reset to default stages the default; flags drafts with beforeunload guard', async () => {
+    mockServer([GET], { role: 'admin' });
+    const add = vi.spyOn(window, 'addEventListener');
+    const changed = { ...settingsPayload, 'retention.metrics_days': { ...settingsPayload['retention.metrics_days']!, value: 20 } };
+    mockServer([{ path: '/settings', body: changed }], { role: 'admin' });
+    renderPage(<GeneralSettings />);
+    const sec = (await screen.findByRole('heading', { name: /Retention/ })).closest('section')!;
+    expect(within(sec).getByText('Changed from default')).toBeInTheDocument();
+    await userEvent.click(within(sec).getByRole('button', { name: 'Reset to default' }));
+    expect(within(sec).getByLabelText('Keep metrics for')).toHaveValue('14');
+    expect(within(sec).getByText('Unsaved changes')).toBeInTheDocument();
+    expect(add.mock.calls.some(([t]) => t === 'beforeunload')).toBe(true);
+    const ev = new Event('beforeunload', { cancelable: true });
+    fireEvent(window, ev);
+    expect(ev.defaultPrevented).toBe(true);
+    add.mockRestore();
+  });
+
+  it('on partial failure keeps the failed edit with the server message and clears the saved one', async () => {
+    const { calls } = mockServer(
+      [
+        GET,
+        { method: 'PUT', path: '/settings/retention.events_days', body: {} },
+        { method: 'PUT', path: '/settings/retention.metrics_days', status: 422, body: apiError('validation_failed', 'must be between 1 and 3650') },
+      ],
+      { role: 'admin' },
+    );
+    renderPage(<GeneralSettings />);
+    const sec = (await screen.findByRole('heading', { name: /Retention/ })).closest('section')!;
+    const a = within(sec).getByLabelText('Keep events for');
+    const b = within(sec).getByLabelText('Keep metrics for');
+    await userEvent.clear(a);
+    await userEvent.type(a, '40');
+    await userEvent.clear(b);
+    await userEvent.type(b, '99999');
+    await userEvent.click(within(sec).getByRole('button', { name: 'Save changes' }));
+    expect(await within(sec).findByText('must be between 1 and 3650')).toBeInTheDocument();
+    expect(calls.filter((c) => c.method === 'PUT')).toHaveLength(2);
+    expect(b).toHaveValue('99999');
+    expect(within(sec).getByText('Unsaved changes')).toBeInTheDocument();
+  });
+
+  it('filters by label, key and description; read-only users get no editing controls', async () => {
+    mockServer([GET], { role: 'viewer', perms: ['settings:read'] });
+    renderPage(<GeneralSettings />);
+    await screen.findByLabelText('Keep events for');
+    expect(screen.queryByRole('button', { name: 'Save changes' })).not.toBeInTheDocument();
+    expect(screen.getByLabelText('Keep events for')).toHaveAttribute('readonly');
+    await userEvent.type(screen.getByPlaceholderText('Filter settings…'), 'heartbeat');
+    expect(await screen.findByLabelText('Mark an agent offline after')).toBeInTheDocument();
+    await vi.waitFor(() => expect(screen.queryByLabelText('Keep events for')).not.toBeInTheDocument());
+  });
+
+  it('writes switch defaults as Off/On and never as true/false', async () => {
+    mockServer([GET], { role: 'admin' });
+    renderPage(<GeneralSettings />);
+    const row = (await screen.findByText('security.require_mfa_for_admins')).closest('.settings-row')!;
+    expect(row).toHaveTextContent('Default: Off');
+    expect(row).not.toHaveTextContent(/Default: false/);
+  });
+
+  it('shows plain-language help instead of the server description, which stays under Technical details', async () => {
+    mockServer([GET], { role: 'admin' });
+    renderPage(<GeneralSettings />);
+    const row = (await screen.findByText('ingest.max_batch_events')).closest('.settings-row') as HTMLElement;
+    expect(within(row).getByText(/The most events the server accepts from an agent in one delivery/)).toBeInTheDocument();
+    expect(within(row).getByText('Technical details')).toBeInTheDocument();
+    // the jargon is only inside the collapsed details block
+    expect(within(row).getByText(/SendEvents batch/).closest('details')).not.toBeNull();
+    // the raw key sits on the label line, not next to the disclosure
+    const key = within(row).getByText('ingest.max_batch_events');
+    expect(key.closest('.settings-row-label')).not.toBeNull();
+    expect(key.closest('details')).toBeNull();
+    const range = (screen.getByText('events.default_range_hours', { exact: true }) as HTMLElement).closest('.settings-row') as HTMLElement;
+    expect(range).toHaveTextContent('How far back the event list looks');
+  });
+
+  it('the Save changes button is secondary while clean and primary with unsaved changes', async () => {
+    mockServer([GET], { role: 'admin' });
+    renderPage(<GeneralSettings />);
+    const sec = (await screen.findByRole('heading', { name: /Retention/ })).closest('section')!;
+    const save = within(sec).getByRole('button', { name: 'Save changes' });
+    expect(save).toHaveClass('btn-secondary');
+    await userEvent.type(within(sec).getByLabelText('Keep events for'), '1');
+    expect(save).toHaveClass('btn-primary');
+    expect(save).toBeEnabled();
+  });
+});

@@ -1,26 +1,41 @@
-import { useState } from 'react';
+import { useMemo, useState } from 'react';
 import { Link } from 'react-router';
-import { MessageSquare } from 'lucide-react';
+import { ChevronRight, Gavel, MessageSquare } from 'lucide-react';
 import { api, asItems } from '../../api/client';
 import { useApiMutation, useApiQuery } from '../../api/hooks';
-import type { ListResponse, TimelineEntry } from '../../api/types';
+import type { Detection, Incident, ListResponse, RemediationAction, TimelineEntry } from '../../api/types';
 import { Can } from '../../auth/Can';
 import { Time } from '../../components/badges';
+import { ErrorDetail } from '../../components/ErrorDetail';
 import { QueryState } from '../../components/QueryState';
 import { useToast } from '../../components/Toasts';
 import { Button, Panel, Textarea } from '../../components/ui';
-import { humanize } from '../../lib/format';
+import { formatNumber, humanize } from '../../lib/format';
+import '../../styles/incident.css';
+import { actorLabel, actorTitle, aiHeadline, entryText, entryTitle, groupTimeline, kindLabel, sortTimeline, splitAiError, type TimelineContext, type TimelineGroup } from './IncidentTimelineGroups';
 
-/** Text of a timeline entry: summary, or the comment / note carried in `data`. */
-export function entryText(e: TimelineEntry): string {
-  const d = e.data ?? {};
-  const extra = typeof d.text === 'string' ? d.text : typeof d.note === 'string' ? d.note : '';
-  if (e.summary && extra && !e.summary.includes(extra)) return `${e.summary}\n${extra}`;
-  return e.summary || extra;
+export { entryText, sortTimeline };
+
+/** Full history, oldest first (server default limit 1000, max 5000). Shared by every consumer through the query key. */
+export function useIncidentTimeline(incidentId: string) {
+  return useApiQuery<ListResponse<TimelineEntry>>(`/incidents/${incidentId}/timeline`, { limit: 5000 }, { placeholderData: undefined });
 }
 
-export function sortTimeline(entries: TimelineEntry[]): TimelineEntry[] {
-  return entries.slice().sort((a, b) => Date.parse(a.ts) - Date.parse(b.ts) || a.id - b.id);
+/**
+ * Remediations of the incident by id, for the wording of the remediation entries (withdrawn, catalog label).
+ * Same query as the Remediation panel, so it is shared; the entries read fine without it while it loads.
+ */
+export function useTimelineContext(incidentId: string, incident?: Pick<Incident, 'rule_id' | 'rule'>): TimelineContext {
+  const q = useApiQuery<ListResponse<RemediationAction>>(`/incidents/${incidentId}/remediations`, { limit: 200 }, { placeholderData: undefined });
+  // rule names come from data other parts of the page loaded (the incident, the Evidence tab's detections);
+  // this observer never fetches on its own
+  const dets = useApiQuery<ListResponse<Detection>>(`/incidents/${incidentId}/detections`, { limit: 500 }, { enabled: false, placeholderData: undefined });
+  return useMemo(() => {
+    const ruleNames = new Map<string, string>();
+    for (const d of asItems(dets.data)) if (d.rule_id && d.rule_name) ruleNames.set(d.rule_id, d.rule_name);
+    if (incident?.rule_id && incident.rule?.name) ruleNames.set(incident.rule_id, incident.rule.name);
+    return { remediations: new Map(asItems(q.data).map((r) => [r.id, r])), ruleNames };
+  }, [q.data, incident?.rule_id, incident?.rule?.name, dets.data]);
 }
 
 /** `merged` entries carry `into_id/into_ref` (source side) or `from_id/from_ref` (target side). */
@@ -37,10 +52,127 @@ function MergeLink({ e }: { e: TimelineEntry }) {
   );
 }
 
-export function IncidentTimeline({ incidentId }: { incidentId: string }) {
+/** Text of an entry; the raw error of a failed AI run goes through `ErrorDetail`. */
+function EntryBody({ e, text, ctx }: { e: TimelineEntry; text: string; ctx?: TimelineContext }) {
+  const ai = splitAiError(e);
+  if (ai) {
+    return (
+      <div className="tl-summary">
+        <div>{aiHeadline(ai.head)}</div>
+        <ErrorDetail raw={ai.error} compact />
+      </div>
+    );
+  }
+  return (
+    <div className="tl-summary" style={{ whiteSpace: 'pre-wrap' }} title={entryTitle(e, ctx)}>
+      {text || <span className="muted">—</span>}
+    </div>
+  );
+}
+
+function toneClass(e: TimelineEntry): string {
+  return `tl-${e.actor_type === 'api_token' ? 'user' : e.actor_type}`;
+}
+
+function Entry({ e, ctx }: { e: TimelineEntry; ctx: TimelineContext }) {
+  return (
+    <li className={toneClass(e)}>
+      <div className="tl-head">
+        <span className="tl-kind">{kindLabel(e, ctx)}</span>
+        <span className="small" title={actorTitle(e)}>{actorLabel(e)}</span>
+        <span className="faint small">
+          <Time value={e.ts} absolute />
+        </span>
+      </div>
+      <EntryBody e={e} text={entryText(e, ctx)} ctx={ctx} />
+      <MergeLink e={e} />
+    </li>
+  );
+}
+
+function GroupRow({ g, ctx }: { g: TimelineGroup; ctx: TimelineContext }) {
+  const [open, setOpen] = useState(false);
+  if (g.entries.length === 1) return <Entry e={g.entries[0]!} ctx={ctx} />;
+  const head = g.entries[0]!;
+  // the list may run in either direction: show the span oldest → newest
+  const span = Date.parse(g.first) <= Date.parse(g.last) ? [g.first, g.last] : [g.last, g.first];
+  return (
+    <li className={toneClass(head)}>
+      <div className="tl-head">
+        <span className="tl-kind">{g.label}</span>
+        <span className="small tl-count">×{g.entries.length}</span>
+        <span className="faint small">
+          <Time value={span[0]} absolute /> – <Time value={span[1]} absolute />
+        </span>
+      </div>
+      <EntryBody e={head} text={g.text} ctx={ctx} />
+      <button type="button" className="tl-expand" aria-expanded={open} onClick={() => setOpen((o) => !o)}>
+        <ChevronRight size={12} className="tl-chevron" aria-hidden /> {open ? 'Hide' : 'Show'} {g.entries.length} entries
+      </button>
+      {open ? (
+        <ul className="tl-sub">
+          {g.entries.map((e) => (
+            <li key={e.id} className="small">
+              <Time value={e.ts} absolute /> <span className="muted" title={actorTitle(e)}>{actorLabel(e)}</span>
+            </li>
+          ))}
+        </ul>
+      ) : null}
+    </li>
+  );
+}
+
+/** Grouped list of entries, in the given order; `pageSize` shows that many groups and a "Show more" button. */
+export function TimelineList({ entries, pageSize, ctx }: { entries: TimelineEntry[]; pageSize?: number; ctx: TimelineContext }) {
+  const [shown, setShown] = useState(pageSize ?? Infinity);
+  const groups = groupTimeline(entries, ctx);
+  const visible = groups.slice(0, shown);
+  return (
+    <>
+      <ol className="timeline">
+        {visible.map((g) => (
+          <GroupRow key={g.key} g={g} ctx={ctx} />
+        ))}
+      </ol>
+      {pageSize && groups.length > visible.length ? (
+        <button type="button" className="link-button small" onClick={() => setShown((n) => n + pageSize)}>
+          Show {Math.min(pageSize, groups.length - visible.length)} more ({groups.length - visible.length} older)
+        </button>
+      ) : null}
+    </>
+  );
+}
+
+const TIMELINE_PAGE = 15;
+
+/** The full, grouped history, newest first. */
+export function IncidentTimeline({ incidentId, incident }: { incidentId: string; incident?: Pick<Incident, 'rule_id' | 'rule'> }) {
+  const q = useIncidentTimeline(incidentId);
+  const ctx = useTimelineContext(incidentId, incident);
+  return (
+    <Panel title="Timeline">
+      <QueryState query={q} skeletonRows={6} compact>
+        {(d) => {
+          const entries = sortTimeline(asItems(d)).reverse();
+          if (entries.length === 0) return <p className="muted">No history yet.</p>;
+          const n = groupTimeline(entries, ctx).length;
+          return (
+            <div className="stack-sm">
+              <p className="muted small" style={{ margin: 0 }}>
+                Newest first. {formatNumber(entries.length)} {entries.length === 1 ? 'record' : 'records'}
+                {n !== entries.length ? `, grouped into ${formatNumber(n)} entries` : ''}.
+              </p>
+              <TimelineList entries={entries} pageSize={TIMELINE_PAGE} ctx={ctx} />
+            </div>
+          );
+        }}
+      </QueryState>
+    </Panel>
+  );
+}
+
+export function CommentBox({ incidentId }: { incidentId: string }) {
   const toast = useToast();
-  // full history, oldest first (server default limit 1000, max 5000)
-  const q = useApiQuery<ListResponse<TimelineEntry>>(`/incidents/${incidentId}/timeline`, { limit: 5000 }, { placeholderData: undefined });
   const [text, setText] = useState('');
   const comment = useApiMutation(() => api.post(`/incidents/${incidentId}/comments`, { text }), {
     invalidate: ['/incidents'],
@@ -50,54 +182,85 @@ export function IncidentTimeline({ incidentId }: { incidentId: string }) {
     },
     onError: (e) => toast.error('Comment not saved', e.message),
   });
-
   return (
-    <Panel title="Timeline">
+    <Can perm="incidents:write">
+      <form
+        className="stack-sm"
+        onSubmit={(e) => {
+          e.preventDefault();
+          if (text.trim()) comment.mutate();
+        }}
+      >
+        <label htmlFor="inc-comment" className="field-label">
+          Add comment
+        </label>
+        <div className="comment-row">
+          <Textarea id="inc-comment" rows={2} value={text} onChange={(e) => setText(e.target.value)} placeholder="Findings, next steps, hand-over notes…" />
+          <Button type="submit" icon={<MessageSquare size={14} />} loading={comment.isPending} disabled={!text.trim()}>
+            Comment
+          </Button>
+        </div>
+      </form>
+    </Can>
+  );
+}
+
+const RECENT = 3;
+
+/** Summary-tab block: comment box, past decisions and the latest few grouped entries. */
+export function RecentActivity({ incidentId, incident, onShowAll }: { incidentId: string; incident?: Pick<Incident, 'rule_id' | 'rule'>; onShowAll: () => void }) {
+  const q = useIncidentTimeline(incidentId);
+  const ctx = useTimelineContext(incidentId, incident);
+  return (
+    <Panel
+      title="Activity"
+      actions={
+        <button type="button" className="link-button small" onClick={onShowAll}>
+          Full timeline{q.data ? ` (${formatNumber(groupTimeline(asItems(q.data), ctx).length)})` : ''}
+        </button>
+      }
+    >
       <div className="stack">
-        <QueryState query={q} skeletonRows={6} compact>
+        <CommentBox incidentId={incidentId} />
+        <QueryState query={q} skeletonRows={3} compact>
           {(d) => {
             const entries = sortTimeline(asItems(d));
-            if (entries.length === 0) return <p className="muted">No history yet.</p>;
+            const decisions = entries.filter((e) => e.kind === 'decision');
+            const groups = groupTimeline(entries, ctx);
+            // decisions are listed above; the latest block shows everything else
+            const latest = groups.filter((g) => g.kind !== 'decision').slice(-RECENT).reverse();
             return (
-              <ol className="timeline">
-                {entries.map((e) => (
-                  <li key={e.id} className={`tl-${e.actor_type === 'api_token' ? 'user' : e.actor_type}`}>
-                    <div className="tl-head">
-                      <span className="tl-kind">{humanize(e.kind)}</span>
-                      <span className="small">{e.actor_name || humanize(e.actor_type)}</span>
-                      <span className="faint small">
-                        <Time value={e.ts} />
-                      </span>
+              <>
+                {decisions.length ? (
+                  <div>
+                    <div className="section-title">
+                      <Gavel size={12} aria-hidden /> Decisions
                     </div>
-                    <div className="tl-summary" style={{ whiteSpace: 'pre-wrap' }}>
-                      {entryText(e) || <span className="muted">—</span>}
-                    </div>
-                    <MergeLink e={e} />
-                  </li>
-                ))}
-              </ol>
+                    <ul className="tl-decisions">
+                      {decisions.map((e) => (
+                        <li key={e.id} className="small">
+                          <strong>{entryText(e, ctx).split('\n')[0] || humanize(String(e.data?.decision ?? 'decision'))}</strong>{' '}
+                          <span className="faint">
+                            — {e.actor_name} · <Time value={e.ts} absolute />
+                          </span>
+                          {typeof e.data?.note === 'string' && e.data.note ? <div className="muted">{e.data.note}</div> : null}
+                        </li>
+                      ))}
+                    </ul>
+                  </div>
+                ) : null}
+                {latest.length ? (
+                  <div>
+                    <div className="section-title">Latest</div>
+                    <TimelineList entries={latest.flatMap((g) => g.entries)} ctx={ctx} />
+                  </div>
+                ) : (
+                  <p className="muted small">No history yet.</p>
+                )}
+              </>
             );
           }}
         </QueryState>
-        <Can perm="incidents:write">
-          <form
-            className="stack-sm"
-            onSubmit={(e) => {
-              e.preventDefault();
-              if (text.trim()) comment.mutate();
-            }}
-          >
-            <label htmlFor="inc-comment" className="field-label">
-              Add comment
-            </label>
-            <Textarea id="inc-comment" rows={3} value={text} onChange={(e) => setText(e.target.value)} placeholder="Findings, next steps, hand-over notes…" />
-            <div className="form-actions">
-              <Button type="submit" icon={<MessageSquare size={14} />} loading={comment.isPending} disabled={!text.trim()}>
-                Comment
-              </Button>
-            </div>
-          </form>
-        </Can>
       </div>
     </Panel>
   );

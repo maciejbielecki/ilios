@@ -56,10 +56,11 @@ export default function AuditPage() {
       id: 'target',
       header: 'Target',
       hideBelow: 'sm',
+      className: 'cell-grow',
       cell: (e) => (e.target_type ? <span className="mono small truncate">{e.target_type}{e.target_id ? `:${e.target_id}` : ''}</span> : <span className="muted">—</span>),
     },
     { id: 'outcome', header: 'Outcome', width: 90, cell: (e) => <OutcomeBadge outcome={e.outcome} /> },
-    { id: 'ip', header: 'IP', width: 130, hideBelow: 'md', cell: (e) => <span className="mono small">{e.ip || '—'}</span> },
+    { id: 'ip', header: 'IP', width: 130, hideBelow: 'lg', cell: (e) => <span className="mono small">{e.ip || '—'}</span> },
   ];
 
   return (

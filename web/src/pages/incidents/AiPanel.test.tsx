@@ -65,7 +65,42 @@ describe('AiPanel', () => {
     mockServer([{ path: `/incidents/${UUID}/analyses`, body: [analysis] }], { role: 'viewer' });
     renderPage(<AiPanel incident={incidentDetail} />);
     expect(await screen.findByText(/Prompt injection suspected\./)).toBeInTheDocument();
+    await userEvent.click(screen.getByRole('button', { name: /Run details/ }));
     expect(screen.getByText('automatically (policy)')).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: /Analyze/ })).not.toBeInTheDocument();
+  });
+
+  const analysis = (over: Record<string, unknown> = {}) => ({
+    id: '01a28580-0000-7000-8000-000000000002', incident_id: UUID, task: 'investigation', provider_id: null, provider_name: 'mock-local',
+    model: 'mock-1', status: 'ok', result: { verdict: 'true_positive', summary: 'Encoded command launched.', reasoning: 'Encoded command launched.' },
+    verdict: 'true_positive', severity: 'high', confidence: 0.75, injection_suspected: false, request_meta: {}, error: '',
+    prompt_tokens: 100, completion_tokens: 20, duration_ms: 1200, requested_by: null, requested_by_name: null, automatic: true, advisory: true,
+    created_at: '2026-12-17T19:30:00Z', ...over,
+  });
+
+  it('shows identical summary and reasoning once and labels the model confidence', async () => {
+    mockServer([{ path: `/incidents/${UUID}/analyses`, body: [analysis()] }], { role: 'viewer' });
+    renderPage(<AiPanel incident={{ ...incidentDetail, ai_summary: 'Encoded command launched.' }} />);
+    expect(await screen.findByText('Model confidence')).toBeInTheDocument();
+    expect(screen.getAllByText('Encoded command launched.')).toHaveLength(1);
+    expect(screen.queryByText('Reasoning')).not.toBeInTheDocument();
+  });
+
+  it('keeps run metadata and history closed until opened', async () => {
+    mockServer([{ path: `/incidents/${UUID}/analyses`, body: [analysis()] }], { role: 'viewer' });
+    renderPage(<AiPanel incident={incidentDetail} />);
+    const run = await screen.findByRole('button', { name: /Run details/ });
+    expect(run).toHaveAttribute('aria-expanded', 'false');
+    expect(screen.queryByText('mock-1')).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /History/ })).toHaveAttribute('aria-expanded', 'false');
+    await userEvent.click(run);
+    expect(screen.getByText('mock-1')).toBeInTheDocument();
+  });
+
+  it('renders an analysis error through ErrorDetail (short sentence, raw text behind Details)', async () => {
+    const raw = 'provider http 503: {"error":{"message":"overloaded"}} at https://api.example.invalid/v1/messages';
+    mockServer([{ path: `/incidents/${UUID}/analyses`, body: [analysis({ status: 'error', error: raw, verdict: null, result: {} })] }], { role: 'viewer' });
+    renderPage(<AiPanel incident={incidentDetail} />);
+    expect(await screen.findByRole('button', { name: 'Details' })).toBeInTheDocument();
   });
 });

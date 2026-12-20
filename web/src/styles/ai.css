@@ -1,0 +1,266 @@
+/* AI pages and Notifications page. Uses the tokens from app.css (light + dark). */
+
+/* --- Setup guide ------------------------------------------------------- */
+.ai-guide-steps {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.ai-guide-step {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 8px 10px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius, 6px);
+}
+.ai-guide-step.current {
+  border-color: var(--accent);
+}
+.ai-guide-step.done {
+  opacity: 0.75;
+}
+.ai-guide-num {
+  flex: none;
+  width: 24px;
+  height: 24px;
+  border-radius: 50%;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 12px;
+  font-weight: 600;
+  border: 1px solid var(--border);
+  color: var(--text-muted, var(--text));
+}
+.ai-guide-step.done .ai-guide-num {
+  background: var(--good);
+  border-color: var(--good);
+  color: var(--bg, #fff);
+}
+.ai-guide-step.current .ai-guide-num {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+.ai-guide-text {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+.ai-guide-text .small {
+  display: block;
+}
+.ai-guide-action {
+  flex: none;
+}
+
+/* --- Routing ----------------------------------------------------------- */
+.ai-routing-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  padding: 10px 14px;
+}
+.ai-routing-bar .grow {
+  flex: 1 1 auto;
+}
+.ai-routing-bulk {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.ai-routing-bulk .select {
+  max-width: 280px;
+}
+.ai-routing-table {
+  table-layout: fixed;
+  width: 100%;
+}
+.ai-routing-table td,
+.ai-routing-table th {
+  vertical-align: top;
+}
+.ai-routing-table .select {
+  max-width: 100%;
+}
+.ai-route-row.dirty {
+  box-shadow: inset 3px 0 0 var(--accent);
+}
+.ai-route-row.failed {
+  box-shadow: inset 3px 0 0 var(--bad);
+}
+.ai-route-warning {
+  margin-top: 4px;
+  color: var(--warn);
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+.ai-route-row td input[type='number'] {
+  min-width: 0;
+  width: 100%;
+}
+.ai-route-error {
+  margin-top: 4px;
+  color: var(--bad);
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+.ai-routing-footer {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 10px 14px;
+  border-top: 1px solid var(--border);
+}
+
+/* --- Notifications ----------------------------------------------------- */
+.notif-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  margin: 12px;
+}
+.notif-used-by {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  align-items: flex-start;
+  min-width: 0;
+}
+.notif-throttle {
+  line-height: 1.35;
+}
+.notif-throttle > span {
+  display: block;
+  overflow-wrap: break-word;
+}
+/* two lines at most, never broken inside a word (the table rule above would allow that) */
+.notif-clamp {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow: hidden;
+  overflow-wrap: break-word;
+  line-height: 1.35;
+}
+/* One channel name = one unbreakable unit (a hyphen is a break opportunity otherwise); too long -> ellipsis. */
+.notif-nm {
+  display: inline-block;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  vertical-align: bottom;
+}
+
+/* ---- Notifications -> Policies table ---------------------------------------------------------
+   Fixed layout, like the events table: every column but Name has a width on its <th> (cell padding
+   included; the Policies cols budget in IntegrationsPage.tsx), Name has none and takes the remainder.
+   Why not auto layout: the global `td.cell-grow { width: 100% }` makes an auto table shrink every other
+   column to its min-content width, ignoring the <th> widths. With fixed layout the header row (the only
+   thing that defines columns, also when tbody is empty) decides; a table narrower than its columns is
+   widened to their sum, and `min-width` = fixed columns + 170px for Name makes the wrapper scroll before
+   Name is squeezed. Hidden (hide-lg) columns have display:none and are not columns, so the sum changes
+   with the breakpoint: 800 + 170 below 1440px, 960 + 170 from 1440px (<= wrapper 972 / 1132 even with a
+   15px vertical scrollbar at 1280 / 1440). */
+.policies-tbl {
+  --pol-fixed: 800px;
+  --pol-name-min: 170px;
+}
+@media (min-width: 1440px) {
+  .policies-tbl {
+    --pol-fixed: 960px;
+  }
+}
+.policies-tbl .table {
+  table-layout: fixed;
+  min-width: calc(var(--pol-fixed) + var(--pol-name-min));
+}
+.policies-tbl .table th {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.policies-tbl .table td.cell-grow {
+  width: auto;
+  min-width: 0;
+  max-width: none;
+  overflow: hidden;
+}
+/* Scope is its own column from 1440px; below that it is a muted second line under the name. */
+.policy-scope-line {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  line-height: 1.3;
+}
+@media (min-width: 1440px) {
+  .policy-scope-line {
+    display: none;
+  }
+}
+
+.notif-tables .table td,
+.notif-tables .table th {
+  overflow-wrap: anywhere;
+}
+
+/* --- Notification policy dialog ----------------------------------------- */
+.notif-check-grid .checkbox-group {
+  grid-template-columns: repeat(auto-fill, minmax(190px, 1fr)) !important;
+  align-items: start;
+}
+.notif-check-grid .checkbox {
+  display: flex;
+  align-items: flex-start;
+  min-width: 0;
+}
+.notif-check-grid .checkbox input {
+  flex: none;
+  margin: 2px 0 0;
+}
+.notif-check-grid .checkbox span {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.notif-categories {
+  gap: 4px;
+  margin: 0 0 6px;
+  padding: 0;
+  list-style: none;
+}
+.cat-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 1px 2px 1px 8px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: var(--surface-2, transparent);
+  font-size: 12px;
+}
+.cat-chip-remove {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 18px;
+  height: 18px;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: none;
+  color: var(--text-3);
+  cursor: pointer;
+}
+.cat-chip-remove:hover {
+  color: var(--text);
+}
+.cat-chip-remove:focus-visible {
+  outline: 2px solid var(--focus);
+}

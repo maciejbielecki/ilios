@@ -8,7 +8,7 @@ import { OnlineBadge, OsBadge, Time } from '../../components/badges';
 import { DataTable } from '../../components/DataTable';
 import { OsSelect, SystemSelect } from '../../components/filters';
 import { QueryState } from '../../components/QueryState';
-import { SystemRef } from '../../components/refs';
+import { SystemLink } from './SystemLink';
 import { EmptyState, PageHeader, Panel, SearchInput, Select, Tabs, Toolbar } from '../../components/ui';
 import { formatCount } from '../../lib/format';
 import { useUrlState } from '../../lib/urlState';
@@ -63,7 +63,7 @@ export default function AgentsPage() {
             <EmptyState title="No agents enrolled">
               {can('agents:enroll') ? (
                 <>
-                  <Link to="/agents/enroll">Create an enrollment token</Link> and install the agent on a Windows or Linux host.
+                  <Link to="/agents/enroll">Add your first host</Link>: pick a system, copy one install command and run it on a Windows or Linux machine.
                 </>
               ) : (
                 'No agent has enrolled with this server yet.'
@@ -96,7 +96,7 @@ export default function AgentsPage() {
                   { id: 'state', header: 'State', width: 110, sortValue: (a) => (a.status !== 'active' ? -1 : a.online ? 1 : 0), cell: (a) => <OnlineBadge online={a.online} status={a.status} /> },
                   { id: 'osname', header: 'Operating system', hideBelow: 'md', sortValue: (a) => a.os_name, cell: (a) => <span className="small">{[a.os_name, a.os_version].filter(Boolean).join(' ') || '—'} <span className="faint mono">{a.arch}</span></span> },
                   { id: 'ver', header: 'Agent', sortValue: (a) => a.agent_version, hideBelow: 'sm', cell: (a) => <span className="mono">{a.agent_version || '—'}</span> },
-                  { id: 'system', header: 'System', sortValue: (a) => a.system_name ?? a.system_id, cell: (a) => <span onClick={(e) => e.stopPropagation()}><SystemRef id={a.system_id} name={a.system_name} /></span> },
+                  { id: 'system', header: 'System', sortValue: (a) => a.system_name ?? a.system_id, cell: (a) => <span onClick={(e) => e.stopPropagation()}><SystemLink id={a.system_id} name={a.system_name} /></span> },
                   { id: 'ip', header: 'IP', hideBelow: 'md', cell: (a) => <span className="mono small">{(a.ip_addresses ?? []).slice(0, 2).join(', ') || '—'}</span> },
                   { id: 'seen', header: 'Last seen', width: 110, sortValue: (a) => a.last_seen_at ?? '', cell: (a) => <Time value={a.last_seen_at} /> },
                 ]}
@@ -116,12 +116,12 @@ export default function AgentsPage() {
       <PageHeader
         icon={<Server size={20} />}
         title="Agents"
-        subtitle="Native Windows and Linux agents reporting to this server"
+        subtitle="The Windows and Linux hosts that report to this server"
         actions={
           can('agents:enroll') ? (
             <Link className="btn btn-primary" to={f.system_id ? `/agents/enroll?system_id=${f.system_id}` : '/agents/enroll'}>
               <Plus size={14} aria-hidden />
-              <span>Enroll agent</span>
+              <span>Add host</span>
             </Link>
           ) : null
         }
@@ -134,7 +134,7 @@ export default function AgentsPage() {
             { value: 'agents', label: 'Agents', content: list },
             {
               value: 'tokens',
-              label: 'Enrollment tokens',
+              label: 'Install commands',
               content: (
                 <Panel flush>
                   <EnrollmentTokens />

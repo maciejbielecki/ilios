@@ -1,15 +1,10 @@
 import {
-  Activity,
-  AppWindow,
-  BookCheck,
   Bot,
   Boxes,
-  Cpu,
-  Database,
-  FileSearch,
+  BookCheck,
+  ClipboardCheck,
   FileText,
   Gauge,
-  Network,
   Puzzle,
   ScrollText,
   Server,
@@ -28,6 +23,9 @@ export interface NavItem {
   icon: LucideIcon;
   /** Shown when the user holds any of these. */
   perms: Permission[];
+  /** Extra path prefixes for which the item counts as active. */
+  match?: string[];
+  badge?: 'approvals';
 }
 
 export interface NavGroup {
@@ -41,33 +39,34 @@ export const NAV: NavGroup[] = [
     items: [
       { to: '/', label: 'Overview', icon: Gauge, perms: ['dashboard:read'] },
       { to: '/incidents', label: 'Incidents', icon: Siren, perms: ['incidents:read'] },
+      { to: '/approvals', label: 'Approvals', icon: ClipboardCheck, perms: ['remediation:read'], badge: 'approvals' },
       { to: '/systems', label: 'Systems', icon: Boxes, perms: ['systems:read'] },
       { to: '/agents', label: 'Agents', icon: Server, perms: ['agents:read'] },
     ],
   },
   {
-    label: 'Telemetry',
+    label: 'Investigation',
     items: [
-      { to: '/network', label: 'Network', icon: Network, perms: ['events:read'] },
-      { to: '/processes', label: 'Processes', icon: Cpu, perms: ['events:read'] },
-      { to: '/files', label: 'Files', icon: FileSearch, perms: ['events:read'] },
-      { to: '/databases', label: 'Databases', icon: Database, perms: ['events:read'] },
-      { to: '/applications', label: 'Applications', icon: AppWindow, perms: ['events:read'] },
-      { to: '/logs', label: 'Logs', icon: ScrollText, perms: ['events:read'] },
+      {
+        to: '/logs',
+        label: 'Events',
+        icon: ScrollText,
+        perms: ['events:read'],
+        match: ['/logs', '/processes', '/network', '/files', '/databases', '/applications'],
+      },
     ],
   },
   {
     label: 'Detection & AI',
     items: [
       { to: '/rules', label: 'Detection Rules', icon: ShieldAlert, perms: ['rules:read'] },
-      { to: '/ai', label: 'AI Center', icon: Bot, perms: ['ai:read'] },
-      { to: '/ai/providers', label: 'LLM Providers', icon: Activity, perms: ['ai:read'] },
+      { to: '/ai', label: 'AI', icon: Bot, perms: ['ai:read'], match: ['/ai', '/ai/providers'] },
     ],
   },
   {
     label: 'Platform',
     items: [
-      { to: '/integrations', label: 'Integrations', icon: Webhook, perms: ['integrations:read'] },
+      { to: '/notifications', label: 'Notifications', icon: Webhook, perms: ['integrations:read'] },
       { to: '/modules', label: 'Modules', icon: Puzzle, perms: ['modules:read'] },
       { to: '/reports', label: 'Reports', icon: FileText, perms: ['reports:read'] },
       { to: '/audit', label: 'Audit Logs', icon: BookCheck, perms: ['audit:read'] },

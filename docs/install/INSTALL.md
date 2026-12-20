@@ -564,7 +564,9 @@ installed, the state stays owner-only (SYSTEM, Administrators, current user).
 The command lines shown by the server for Windows (`install.windows` in the
 enrollment-token response, `crates/ilios-server/src/api/enrollment.rs`) use
 `%ProgramFiles%\ILIOS\ilios-agent.exe`, pipe the bundle into
-`enroll --bundle-stdin`, run `icacls "%ProgramData%\ILIOS\agent\state\*" /reset /T /C /Q`
+`enroll --bundle-stdin`, set the ACL of the state folder with the same
+`icacls … /inheritance:r /grant:r …` line as above (with the path written out
+instead of `$state`), run `icacls "%ProgramData%\ILIOS\agent\state\*" /reset /T /C /Q`
 and then `service start`.
 
 ### 9.3 Foreground / development

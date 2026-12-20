@@ -253,4 +253,36 @@ describe('AI providers', () => {
     expect(screen.queryByRole('button', { name: 'Edit provider' })).not.toBeInTheDocument();
     expect(screen.queryByRole('button', { name: /Add provider/ })).not.toBeInTheDocument();
   });
+
+  it('has the shared AI header and no cross-link buttons', async () => {
+    mockServer(routes(), { role: 'viewer' });
+    renderPage(<ProvidersPage />, { url: '/ai/providers' });
+    await screen.findByText('fi-c-mock', { selector: 'span' });
+    expect(screen.getByRole('heading', { name: 'AI' })).toBeInTheDocument();
+    const nav = screen.getByRole('navigation', { name: 'AI sections' });
+    expect(within(nav).getByRole('link', { name: 'Providers & models' })).toHaveAttribute('aria-current', 'page');
+    expect(within(nav).getByRole('link', { name: 'Analysis settings' })).toHaveAttribute('href', '/ai');
+    expect(screen.queryByRole('link', { name: 'AI Center' })).not.toBeInTheDocument();
+  });
+
+  it('explains a failed last test in plain words with the raw text behind Details', async () => {
+    const raw = 'connection error: error sending request: client error (Connect): tcp connect error: (os error 10061)';
+    const failing: LlmProvider = { ...mockWithKey, last_test_at: '2026-12-17T19:00:00Z', last_test_ok: false, last_test_detail: raw };
+    mockServer(
+      [
+        { path: '/ai/providers', body: [failing] },
+        { path: '/ai/provider-kinds', body: kinds },
+        { path: '/ai/models', body: models },
+        { path: '/ai/status', body: status },
+      ],
+      { role: 'viewer' },
+    );
+    renderPage(<ProvidersPage />);
+    await screen.findByText('fi-c-mock', { selector: 'span' });
+    const c = card('fi-c-mock');
+    expect(within(c).getByText('The target refused the connection')).toBeInTheDocument();
+    expect(within(c).queryByText(raw)).not.toBeInTheDocument();
+    await userEvent.click(within(c).getByRole('button', { name: 'Details' }));
+    expect(within(c).getByText(raw)).toBeInTheDocument();
+  });
 });
