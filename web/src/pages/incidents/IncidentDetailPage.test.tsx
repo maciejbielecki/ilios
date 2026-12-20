@@ -76,8 +76,8 @@ describe('IncidentDetailPage (live payloads)', () => {
     expect(await screen.findByText('fi-a comment')).toBeInTheDocument();
     expect(screen.getByText('Decision: Benign (expected activity)')).toBeInTheDocument();
     expect(screen.getByLabelText('Add comment')).toBeInTheDocument();
-    // evidence is not loaded until its tab is opened
-    expect(calls.some((c) => c.path === `/incidents/${UUID}/events`)).toBe(false);
+    // the "What happened" picture of the Summary tab reads the same events and detections as the Evidence tab (one shared request each)
+    expect(calls.filter((c) => c.path === `/incidents/${UUID}/events`).length).toBeLessThanOrEqual(1);
 
     await userEvent.click(screen.getByRole('tab', { name: /Evidence/ }));
     expect(await screen.findByText('Related events (1 of 8)')).toBeInTheDocument();
@@ -110,6 +110,8 @@ describe('IncidentDetailPage (live payloads)', () => {
       { role: 'viewer' },
     );
     renderPage(<IncidentDetailPage />, { url: '/incidents/INC-000001?tab=timeline', routePath: '/incidents/:id' });
+    // a long history folds system noise: the 55 repeated detections wait behind one button
+    await userEvent.click(await screen.findByRole('button', { name: 'Show 55 routine entries' }));
     expect(await screen.findByText('×55')).toBeInTheDocument();
     expect(document.querySelectorAll('.tl-summary')).toHaveLength(1 + incidentTimeline.items.length);
     await userEvent.click(screen.getByRole('button', { name: /Show 55 entries/ }));

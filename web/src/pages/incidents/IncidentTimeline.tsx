@@ -1,6 +1,6 @@
 import { useMemo, useState } from 'react';
 import { Link } from 'react-router';
-import { ChevronRight, Gavel, MessageSquare } from 'lucide-react';
+import { ArrowRightLeft, Bell, Bot, ChevronRight, Circle, CirclePlus, Gauge, Gavel, GitMerge, MessageSquare, Pencil, Radar, UserRound, Wrench, type LucideIcon } from 'lucide-react';
 import { api, asItems } from '../../api/client';
 import { useApiMutation, useApiQuery } from '../../api/hooks';
 import type { Detection, Incident, ListResponse, RemediationAction, TimelineEntry } from '../../api/types';
@@ -12,7 +12,7 @@ import { useToast } from '../../components/Toasts';
 import { Button, Panel, Textarea } from '../../components/ui';
 import { formatNumber, humanize } from '../../lib/format';
 import '../../styles/incident.css';
-import { actorLabel, actorTitle, aiHeadline, entryText, entryTitle, groupTimeline, kindLabel, sortTimeline, splitAiError, type TimelineContext, type TimelineGroup } from './IncidentTimelineGroups';
+import { actorLabel, actorTitle, aiHeadline, entryText, entryTitle, groupTimeline, isRoutine, kindLabel, recordCount, sortTimeline, splitAiError, type TimelineContext, type TimelineGroup } from './IncidentTimelineGroups';
 
 export { entryText, sortTimeline };
 
@@ -70,6 +70,27 @@ function EntryBody({ e, text, ctx }: { e: TimelineEntry; text: string; ctx?: Tim
   );
 }
 
+const KIND_ICON: Record<string, LucideIcon> = {
+  created: CirclePlus,
+  comment: MessageSquare,
+  decision: Gavel,
+  status_change: ArrowRightLeft,
+  severity_change: Gauge,
+  field_change: Pencil,
+  assignment: UserRound,
+  detection: Radar,
+  ai_analysis: Bot,
+  ai_verification: Bot,
+  notification: Bell,
+  merged: GitMerge,
+};
+
+/** One glyph per kind of entry, so the history can be scanned before it is read. */
+function KindIcon({ kind }: { kind: string }) {
+  const Icon = KIND_ICON[kind] ?? (kind.startsWith('remediation') ? Wrench : Circle);
+  return <Icon size={13} className="tl-icon" aria-hidden />;
+}
+
 function toneClass(e: TimelineEntry): string {
   return `tl-${e.actor_type === 'api_token' ? 'user' : e.actor_type}`;
 }
@@ -78,6 +99,7 @@ function Entry({ e, ctx }: { e: TimelineEntry; ctx: TimelineContext }) {
   return (
     <li className={toneClass(e)}>
       <div className="tl-head">
+        <KindIcon kind={e.kind} />
         <span className="tl-kind">{kindLabel(e, ctx)}</span>
         <span className="small" title={actorTitle(e)}>{actorLabel(e)}</span>
         <span className="faint small">
@@ -99,6 +121,7 @@ function GroupRow({ g, ctx }: { g: TimelineGroup; ctx: TimelineContext }) {
   return (
     <li className={toneClass(head)}>
       <div className="tl-head">
+        <KindIcon kind={head.kind} />
         <span className="tl-kind">{g.label}</span>
         <span className="small tl-count">×{g.entries.length}</span>
         <span className="faint small">
@@ -122,11 +145,22 @@ function GroupRow({ g, ctx }: { g: TimelineGroup; ctx: TimelineContext }) {
   );
 }
 
-/** Grouped list of entries, in the given order; `pageSize` shows that many groups and a "Show more" button. */
-export function TimelineList({ entries, pageSize, ctx }: { entries: TimelineEntry[]; pageSize?: number; ctx: TimelineContext }) {
+/** Open the routine entries by default only for a short history. */
+const ROUTINE_OPEN_BELOW = 10;
+
+/**
+ * Grouped list of entries, in the given order; `pageSize` shows that many groups and a "Show more" button.
+ * `foldRoutine` puts system noise (repeated detections, automatic status changes) behind "Show N routine entries".
+ */
+export function TimelineList({ entries, pageSize, ctx, foldRoutine }: { entries: TimelineEntry[]; pageSize?: number; ctx: TimelineContext; foldRoutine?: boolean }) {
   const [shown, setShown] = useState(pageSize ?? Infinity);
+  const [routineOpen, setRoutineOpen] = useState(entries.length < ROUTINE_OPEN_BELOW);
   const groups = groupTimeline(entries, ctx);
-  const visible = groups.slice(0, shown);
+  const routine = foldRoutine ? groups.filter(isRoutine) : [];
+  const folded = routine.length > 0 && !routineOpen;
+  const listed = folded ? groups.filter((g) => !isRoutine(g)) : groups;
+  const visible = listed.slice(0, shown);
+  const records = recordCount(routine);
   return (
     <>
       <ol className="timeline">
@@ -134,9 +168,15 @@ export function TimelineList({ entries, pageSize, ctx }: { entries: TimelineEntr
           <GroupRow key={g.key} g={g} ctx={ctx} />
         ))}
       </ol>
-      {pageSize && groups.length > visible.length ? (
+      {pageSize && listed.length > visible.length ? (
         <button type="button" className="link-button small" onClick={() => setShown((n) => n + pageSize)}>
-          Show {Math.min(pageSize, groups.length - visible.length)} more ({groups.length - visible.length} older)
+          Show {Math.min(pageSize, listed.length - visible.length)} more ({listed.length - visible.length} older)
+        </button>
+      ) : null}
+      {routine.length > 0 ? (
+        <button type="button" className="tl-expand tl-routine" aria-expanded={routineOpen} onClick={() => setRoutineOpen((o) => !o)}>
+          <ChevronRight size={12} className="tl-chevron" aria-hidden />{' '}
+          {routineOpen ? 'Hide' : 'Show'} {records} routine {records === 1 ? 'entry' : 'entries'}
         </button>
       ) : null}
     </>
@@ -162,7 +202,7 @@ export function IncidentTimeline({ incidentId, incident }: { incidentId: string;
                 Newest first. {formatNumber(entries.length)} {entries.length === 1 ? 'record' : 'records'}
                 {n !== entries.length ? `, grouped into ${formatNumber(n)} entries` : ''}.
               </p>
-              <TimelineList entries={entries} pageSize={TIMELINE_PAGE} ctx={ctx} />
+              <TimelineList entries={entries} pageSize={TIMELINE_PAGE} ctx={ctx} foldRoutine />
             </div>
           );
         }}
@@ -228,7 +268,10 @@ export function RecentActivity({ incidentId, incident, onShowAll }: { incidentId
             const decisions = entries.filter((e) => e.kind === 'decision');
             const groups = groupTimeline(entries, ctx);
             // decisions are listed above; the latest block shows everything else
-            const latest = groups.filter((g) => g.kind !== 'decision').slice(-RECENT).reverse();
+            const others = groups.filter((g) => g.kind !== 'decision');
+            // routine entries only when there is nothing else to show
+            const meaningful = others.filter((g) => !isRoutine(g));
+            const latest = (meaningful.length ? meaningful : others).slice(-RECENT).reverse();
             return (
               <>
                 {decisions.length ? (

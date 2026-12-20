@@ -1,14 +1,66 @@
 import '../../styles/settings.css';
+import { useRef } from 'react';
+import { Link, useSearchParams } from 'react-router';
 import { ClipboardCheck } from 'lucide-react';
 import { asItems } from '../../api/client';
 import { useApiQuery } from '../../api/hooks';
 import type { ListResponse, RemediationAction } from '../../api/types';
 import { useAuth } from '../../auth/AuthContext';
+import { FlowDiagram } from '../../components/FlowDiagram';
+import { PageGuide, PageGuideTrigger } from '../../components/PageGuide';
 import { QueryState } from '../../components/QueryState';
+import { SPLIT_MIN_WIDTH, SplitView } from '../../components/SplitView';
+import { Summary } from '../../components/Summary';
 import { Button, Disclosure, EmptyState, PageHeader, Panel } from '../../components/ui';
-import { DecisionControls, isOpenManualTask } from '../incidents/RemediationPanel';
+import type { Incident } from '../../api/types';
+import { IncidentLifecycle } from '../incidents/IncidentLifecycle';
+import { incidentSentence } from '../incidents/listModel';
+import { useElementWidth } from '../../lib/useElementWidth';
+import { DecisionControls, isOpenManualTask, RemediationDetail, useRemediationSettings } from '../incidents/RemediationPanel';
+import { actionSentence, approvalsSummary } from './approvalModel';
 import { RemediationQueue } from './RemediationQueue';
 import { useApprovalQueues } from './useApprovalQueues';
+
+const GUIDE = 'page-approvals';
+
+/** The policy reason names a permission id; people know roles. */
+export function plainPolicy(reason: string): string {
+  return reason.replace(/\ba user with (?:the )?`?remediation:approve`?( permission)?/gi, 'an administrator').replace(/`?remediation:approve`?/g, 'the approval permission');
+}
+
+/** The side pane of a wide page: what the selected action is, why it needs you, and the incident it belongs to. */
+function ApprovalContext({ action }: { action: RemediationAction }) {
+  const inc = useApiQuery<Incident>(action.incident_id ? `/incidents/${action.incident_id}` : null, undefined, { placeholderData: undefined });
+  const reason = action.policy_decision?.reason;
+  return (
+    <div className="stack">
+      <p className="approval-sentence" style={{ margin: 0 }}>{actionSentence(action)}.</p>
+      {action.rationale ? <p className="muted" style={{ margin: 0 }}>Why: {action.rationale}</p> : null}
+      {reason ? <p className="muted small" style={{ margin: 0 }}>Policy: {plainPolicy(reason)}</p> : null}
+      {action.incident_id ? (
+        <div className="stack-sm">
+          <div className="section-title">The incident</div>
+          {inc.data ? (
+            <>
+              <p style={{ margin: 0 }}>{incidentSentence(inc.data)}</p>
+              <IncidentLifecycle incident={inc.data} hideApprovalsLink />
+              <Link to={`/incidents/${inc.data.id}`}>Open {action.incident_ref ?? 'the incident'}</Link>
+            </>
+          ) : inc.isError ? (
+            <p className="muted small">The incident could not be loaded.</p>
+          ) : (
+            <p className="muted small">Loading the incident…</p>
+          )}
+        </div>
+      ) : (
+        <p className="muted small">This action is not tied to an incident.</p>
+      )}
+      <Disclosure id="approvals-pane-raw" title="Full details and raw parameters">
+        <RemediationDetail r={action} />
+      </Disclosure>
+    </div>
+  );
+}
 
 function Count({ n }: { n: number }) {
   return <span className="approvals-count">{n}</span>;
@@ -39,16 +91,66 @@ export default function ApprovalsPage() {
   const canRecord = can('remediation:propose');
   const { proposed, approved, waiting, tasks } = useApprovalQueues();
   const loaded = proposed.data !== undefined && approved.data !== undefined;
+  const { user } = useAuth();
+  const settings = useRemediationSettings();
+  const pageRef = useRef<HTMLDivElement>(null);
+  const pageWidth = useElementWidth(pageRef);
+  const docked = pageWidth !== null && pageWidth >= SPLIT_MIN_WIDTH + 16;
+  // very wide: the pane is always there, so the queue stays a readable width and the right half is used
+  const listRef = useRef<HTMLDivElement>(null);
+  const listWidth = useElementWidth(listRef) ?? 0;
+  // the selected action lives in the address (`?selected=`): a reload or a shared link keeps it
+  const [sp, setSp] = useSearchParams();
+  const selectedId = sp.get('selected');
+  const setSelectedId = (id: string | null) =>
+    setSp(
+      (prev) => {
+        const n = new URLSearchParams(prev);
+        if (id) n.set('selected', id);
+        else n.delete('selected');
+        return n;
+      },
+      { replace: true },
+    );
+  const selected = [...waiting, ...tasks].find((a) => a.id === selectedId) ?? null;
+  const summary = approvalsSummary({ waiting, tasks, userId: user?.id, canApprove, canRecord, distinctApprover: settings.data?.require_distinct_approver === true });
   const nothing = loaded && waiting.length === 0 && tasks.length === 0;
 
   return (
-    <>
+    <div className="approvals-page" ref={pageRef}>
       <PageHeader
         title="Approvals"
         icon={<ClipboardCheck size={20} aria-hidden />}
         subtitle="Remediation actions that need a decision, and manual tasks whose outcome you have to record once they are done."
+        actions={<PageGuideTrigger id={GUIDE} />}
       />
-      <div className="stack">
+      {loaded ? <Summary tone={summary.tone}>{summary.text}</Summary> : null}
+      <PageGuide id={GUIDE} title="How approvals work">
+        <p>
+          An analyst, or the AI, can propose a response to a threat, such as stopping a process or blocking an address. Nothing runs by itself: the remediation policy decides whether an
+          action needs a person, and an approver accepts or rejects it here (nobody approves their own proposal when the four-eyes rule is on).
+        </p>
+        <FlowDiagram
+          label="How a remediation action is handled"
+          layout="pipeline"
+          nodes={[
+            { id: 'p', label: 'Proposed', sublabel: 'an analyst or the AI proposes an action' },
+            { id: 'pol', label: 'Policy check', sublabel: 'the remediation policy decides whether it needs approval' },
+            { id: 'you', label: 'You decide', sublabel: summary.decide ? 'approve or reject' : 'another administrator approves or rejects', tone: summary.decide ? 'warn' : undefined },
+            { id: 'run', label: 'Carried out', sublabel: 'the agent or the server executes it' },
+            { id: 'ver', label: 'Verified', sublabel: 'the result is checked and recorded' },
+          ]}
+        />
+      </PageGuide>
+      <SplitView
+        open={docked && selected !== null}
+        keepPaneFrom={2200}
+        placeholder={<p style={{ margin: 0 }}>Select an action to see its incident and the reason for it here.</p>}
+        onClose={() => setSelectedId(null)}
+        title={selected ? selected.label ?? selected.action_type : 'Action'}
+        detail={selected ? <ApprovalContext action={selected} /> : null}
+      >
+      <div className="stack" ref={listRef} style={{ maxWidth: 1700 }}>
         {nothing ? (
           <EmptyState title="Nothing is waiting for a decision." icon={<ClipboardCheck size={22} aria-hidden />}>
             New proposals from people, rules and AI show up here, and the number appears next to Approvals in the sidebar.
@@ -61,6 +163,9 @@ export default function ApprovalsPage() {
                   <RemediationQueue
                     rows={waiting}
                     variant="proposed"
+                    onSelect={docked ? (a) => setSelectedId(a.id) : undefined}
+                    selectedId={selectedId}
+                    wide={listWidth >= 1400}
                     empty="No proposals are waiting for a decision."
                     actions={(a, open) =>
                       canApprove ? (
@@ -79,6 +184,9 @@ export default function ApprovalsPage() {
                   <RemediationQueue
                     rows={tasks}
                     variant="task"
+                    onSelect={docked ? (a) => setSelectedId(a.id) : undefined}
+                    selectedId={selectedId}
+                    wide={listWidth >= 1400}
                     empty="No approved manual task is waiting for its outcome."
                     actions={(a, open) =>
                       canRecord ? (
@@ -97,6 +205,7 @@ export default function ApprovalsPage() {
         )}
         <RecentlyDecided />
       </div>
-    </>
+      </SplitView>
+    </div>
   );
 }

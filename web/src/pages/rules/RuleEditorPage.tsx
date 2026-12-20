@@ -14,7 +14,12 @@ import { AgentRef } from '../../components/refs';
 import { useToast } from '../../components/Toasts';
 import { Badge, Button, ConfirmButton, Field, InlineError, Input, KeyValue, PageHeader, Panel, Select, Stat, Switch, Tags, Term } from '../../components/ui';
 import { formatNumber, humanize } from '../../lib/format';
+import { useMediaQuery } from '../../lib/useMediaQuery';
 import { RuleFieldPanel } from './RuleFieldPanel';
+import { RuleFitPanel } from './RuleFitPanel';
+import { PageGuide, PageGuideTrigger } from '../../components/PageGuide';
+import { testSentence } from './ruleFit';
+import './ruleEditor.css';
 import { ruleYamlFromEvent } from './ruleFromEvent';
 import { RuleTemplatePicker } from './RuleTemplatePicker';
 import { RULE_TEMPLATE, RULE_TEMPLATES, type RuleTemplate } from './ruleTemplates';
@@ -79,6 +84,8 @@ function DiagnosticList({ diags, onJump }: { diags: RuleDiagnostic[]; onJump: (l
 type DiagSource = 'validate' | 'save' | 'test';
 
 export default function RuleEditorPage() {
+  // from 2400 px the field reference has its own column; below that it sits under the editor, where the YAML is
+  const wide = useMediaQuery('(min-width: 2400px)');
   const { id } = useParams();
   const isNew = !id;
   const navigate = useNavigate();
@@ -115,6 +122,8 @@ export default function RuleEditorPage() {
   }, [seedEvent]);
   const [cursor, setCursor] = useState({ line: 1, col: 1 });
   const [range, setRange] = useState('24h');
+  // the window the shown result was computed for (the form may have changed since)
+  const [ranRange, setRanRange] = useState('24h');
   const [systemId, setSystemId] = useState('');
   const [agentId, setAgentId] = useState('');
   const [limit, setLimit] = useState('');
@@ -146,6 +155,7 @@ export default function RuleEditorPage() {
         limit: Number(limit) > 0 ? Number(limit) : undefined,
       }),
     {
+      onSuccess: () => setRanRange(range),
       onError: (e) => {
         const items = diagnosticsFromError(e);
         if (items.length) setDiag({ source: 'test', yaml, items, valid: false });
@@ -319,6 +329,7 @@ export default function RuleEditorPage() {
         }
         actions={
           <>
+            <PageGuideTrigger id="page-rule-editor" />
             <Button icon={<CheckCircle2 size={14} />} loading={validate.isPending} onClick={() => validate.mutate(yaml)} disabled={!yaml.trim()}>
               Validate
             </Button>
@@ -340,6 +351,12 @@ export default function RuleEditorPage() {
           </>
         }
       />
+      <PageGuide id="page-rule-editor" title="How to write a rule">
+        <p>
+          A rule is YAML with a condition under detect:. Start from a template, change the names and values, then press Validate. “How this rule fits” shows which
+          data source it needs and who is told; Run test tries it on your stored events without creating anything.
+        </p>
+      </PageGuide>
       {readOnly ? (
         <div className="banner banner-info">
           Read-only: your role does not include <code>rules:write</code>. You can still validate and dry-run the rule.
@@ -351,8 +368,8 @@ export default function RuleEditorPage() {
           <DiagnosticList diags={r.load_errors} onJump={jumpTo} />
         </div>
       ) : null}
-      <div className="split-wide">
-        <div className="stack">
+      <div className="rule-grid">
+        <div className="stack rg-editor">
           {isNew && canWrite ? (
             <RuleTemplatePicker
               activeId={templateId}
@@ -433,7 +450,14 @@ export default function RuleEditorPage() {
               {save.error && diagnosticsFromError(save.error).length === 0 ? <InlineError error={save.error} /> : null}
             </div>
           </Panel>
+          {wide ? null : <RuleFieldPanel />}
+        </div>
 
+        <div className="stack rg-fit">
+          <RuleFitPanel yaml={yaml} agents={agents} title={r?.name} />
+        </div>
+
+        <div className="stack rg-test">
           <Panel
             title="Dry-run test"
             actions={
@@ -442,7 +466,7 @@ export default function RuleEditorPage() {
               </Button>
             }
           >
-            <p className="muted small" style={{ marginTop: 0 }}>
+            <p className="muted small rule-prose" style={{ marginTop: 0 }}>
               Evaluates the current editor content against stored events (newest first) without creating detections or incidents. At most 7 days and the
               server&apos;s event limit per run.
             </p>
@@ -463,6 +487,9 @@ export default function RuleEditorPage() {
             {test.error && diagnosticsFromError(test.error).length === 0 ? <InlineError error={test.error} /> : null}
             {res ? (
               <div className="stack-sm">
+                <p className="rule-test-sentence" role="status">
+                  {testSentence(res, ranRange)}
+                </p>
                 <div className="grid-3">
                   <Stat
                     label="Events scanned"
@@ -495,7 +522,7 @@ export default function RuleEditorPage() {
           </Panel>
         </div>
 
-        <div className="stack">
+        <div className="stack rg-side">
           {r ? (
             <Panel title="Rule">
               <KeyValue
@@ -521,7 +548,7 @@ export default function RuleEditorPage() {
                 disabled={!canWrite || toggle.isPending}
                 onChange={(v) => toggle.mutate(v)}
                 label="Enabled"
-                hint="Disabled rules are not evaluated. Saving never changes this switch (the YAML `enabled` key applies only at creation)."
+                hint="A rule that is off is not evaluated. Saving the YAML does not change this switch."
               />
               {canWrite ? (
                 <div className="stack-sm" style={{ marginTop: 12 }}>
@@ -543,7 +570,7 @@ export default function RuleEditorPage() {
                   ) : (
                     <>
                       <p className="field-hint" style={{ margin: 0 }}>
-                        Built-in rules cannot be deleted (server: <code>builtin_rule</code>). Disable the rule, or save an edited version to override it.
+                        Built-in rules cannot be deleted. Turn the rule off, or save an edited version to override it.
                       </p>
                       {r.overridden && r.builtin_yaml ? (
                         <ConfirmButton
@@ -572,7 +599,7 @@ export default function RuleEditorPage() {
               <p className="muted small">Shortcuts: Tab inserts two spaces, Ctrl+S saves.</p>
             </Panel>
           )}
-          <RuleFieldPanel />
+          {wide ? <RuleFieldPanel /> : null}
           {r?.source === 'builtin' && r.overridden && r.builtin_yaml ? (
             <Panel title="Shipped version">
               <CodeBlock maxHeight={360}>{r.builtin_yaml}</CodeBlock>

@@ -1,5 +1,5 @@
-import { useState } from 'react';
-import { Link, useNavigate } from 'react-router';
+import { useEffect, useRef, useState, type KeyboardEvent } from 'react';
+import { Link, useLocation, useNavigate, useSearchParams } from 'react-router';
 import { Plus, Siren, X } from 'lucide-react';
 import { api, asItems, totalOf } from '../../api/client';
 import { useApiMutation, useApiQuery } from '../../api/hooks';
@@ -12,7 +12,14 @@ import { AgentSelect, MoreFilters, SeveritySelect, SystemSelect } from '../../co
 import { QueryState } from '../../components/QueryState';
 import { IncidentRef } from '../../components/refs';
 import { SystemLink } from './EntityRef';
+import { FlowDiagram } from '../../components/FlowDiagram';
+import { PageGuide, PageGuideTrigger } from '../../components/PageGuide';
+import { SPLIT_MIN_WIDTH, SplitView } from '../../components/SplitView';
+import { Summary } from '../../components/Summary';
 import { useToast } from '../../components/Toasts';
+import { useElementWidth } from '../../lib/useElementWidth';
+import { IncidentPane } from './IncidentPane';
+import { listSummary, overviewOf } from './listModel';
 import { Button, Field, Input, Modal, PageHeader, Panel, SearchInput, Select, Stat, Term, Textarea, Toolbar } from '../../components/ui';
 import { formatConfidence, formatCount, formatDuration, formatNumber, humanize, isoToLocalInput, localInputToIso } from '../../lib/format';
 import { normalizeSeverity, SEVERITY_LABEL } from '../../lib/severity';
@@ -38,6 +45,16 @@ const DEFAULTS = {
 /** Value of the assignee filter (and of `?assignee=` in the address) for incidents nobody is assigned to. */
 export const UNASSIGNED = 'unassigned';
 
+const GUIDE = 'page-incidents';
+/** Page width (px) from which the pane is always there (a placeholder with the list's figures while nothing is open). */
+const PANE_ALWAYS_FROM = 2200;
+/** `history.state` marker: the pane was opened by a push, so closing it can go Back. */
+const PANE_STATE = 'incidentPane';
+/** Master widths (px) from which the docked list shows its optional column groups. */
+const DOCKED_MID = 1100;
+const DOCKED_WIDE = 1450;
+const DOCKED_FULL = 1800;
+
 const STATUS_CHIPS = ['live', ...INCIDENT_STATUSES] as const;
 const ACTIVE_HELP = 'Open, investigating and contained incidents: everything that is not yet resolved or closed.';
 
@@ -62,6 +79,43 @@ export default function IncidentsPage() {
   const users = useAssignableUsers();
   const [creating, setCreating] = useState(false);
   const offset = Number(f.offset) || 0;
+  // The page's own width (an element that is always rendered): docked from ~1500 px, the pane always there from 2200 px
+  const pageRef = useRef<HTMLDivElement>(null);
+  const pageWidth = useElementWidth(pageRef);
+  const docked = pageWidth !== null && pageWidth >= SPLIT_MIN_WIDTH + 16;
+  const permanent = docked && pageWidth >= PANE_ALWAYS_FROM;
+  // the list itself (also always rendered, outside the query state): its width decides which columns fit
+  const masterRef = useRef<HTMLDivElement>(null);
+  const masterWidth = useElementWidth(masterRef) ?? 0;
+  // `?open=<id>` is handled with the router's own API: opening from nothing pushes a history entry (Back closes
+  // the pane), switching incidents replaces it
+  const [sp, setSp] = useSearchParams();
+  const location = useLocation();
+  const wantedId = sp.get('open') ?? '';
+  const openId = docked ? wantedId : '';
+  const paneShown = !!openId || permanent;
+  function setOpen(id: string) {
+    const push = !!id && !wantedId;
+    const keep = (location.state ?? {}) as Record<string, unknown>;
+    setSp(
+      (prev) => {
+        const n = new URLSearchParams(prev);
+        if (id) n.set('open', id);
+        else n.delete('open');
+        return n;
+      },
+      { replace: !push, state: id ? { ...keep, [PANE_STATE]: push ? true : keep[PANE_STATE] } : undefined },
+    );
+  }
+  function closePane() {
+    // pushed by the pane itself: Back removes it without leaving a dead entry; otherwise (reload, shared link) replace
+    if ((location.state as Record<string, unknown> | null)?.[PANE_STATE] === true) void navigate(-1);
+    else setOpen('');
+  }
+  // below the docking width there is no pane: a stale `?open=` goes to the incident's page
+  useEffect(() => {
+    if (pageWidth !== null && !docked && wantedId) void navigate(`/incidents/${encodeURIComponent(wantedId)}`, { replace: true });
+  }, [pageWidth, docked, wantedId, navigate]);
 
   // 'all' = no status filter (an empty value would fall back to the default 'live')
   const statuses = f.status && f.status !== 'all' ? f.status.split(',').filter(Boolean) : [];
@@ -101,7 +155,15 @@ export default function IncidentsPage() {
     setF({ status: next.length ? next.join(',') : 'all', offset: '0' });
   };
 
-  const columns: Column<IncidentListItem>[] = [
+  // the pane takes 40 % of the page: the list then shows only the columns that fit in what is left of it
+  // width not measured yet: start from the narrow column set, never the widest (no one-frame flash of 14 columns)
+  // The list is measured before the pane has taken its share (the pane mounts one commit later), so it first reads
+  // as wide as the page: the pane's share (40 %, 520–960 px, as the kit's SplitView) is taken off at once.
+  const paneShare = pageWidth === null ? 0 : Math.min(960, Math.max(520, pageWidth * 0.4)) + 16;
+  const listWidth = paneShown && pageWidth !== null ? Math.min(masterWidth || Infinity, pageWidth - paneShare) : masterWidth;
+  const fits = (min: number) => pageWidth !== null && (!paneShown || listWidth >= min);
+  const openIncident = (i: IncidentListItem) => (docked ? setOpen(i.id) : navigate(`/incidents/${i.id}`));
+  const all: (Column<IncidentListItem> | false)[] = [
     { id: 'ref', header: 'Ref', width: 104, nowrap: true, sortKey: 'number', cell: (i) => <IncidentRef id={i.id} ref={i.ref} number={i.number} /> },
     { id: 'sev', header: 'Severity', width: 104, sortKey: 'severity', cell: (i) => <SeverityBadge value={i.severity} /> },
     {
@@ -111,7 +173,18 @@ export default function IncidentsPage() {
       className: 'cell-grow',
       cell: (i) => (
         <div style={{ minWidth: 0 }}>
-          <Link to={`/incidents/${i.id}`} className="truncate" title={i.title} style={{ color: 'var(--text)', fontWeight: 500 }}>
+          <Link
+            to={`/incidents/${i.id}`}
+            className="truncate"
+            title={i.title}
+            style={{ color: 'var(--text)', fontWeight: 500 }}
+            onClick={(e) => {
+              if (!docked) return;
+              // docked: a click opens the pane; a modified click still opens the page (and stays out of the row's handler)
+              if (e.ctrlKey || e.metaKey || e.shiftKey) e.stopPropagation();
+              else e.preventDefault();
+            }}
+          >
             {i.title}
           </Link>
           {i.category ? <span className="faint small">{humanize(i.category)}</span> : null}
@@ -119,8 +192,8 @@ export default function IncidentsPage() {
       ),
     },
     { id: 'status', header: 'Status', width: 120, sortKey: 'status', cell: (i) => <IncidentStatusBadge status={i.status} /> },
-    { id: 'system', header: 'System', width: 140, hideBelow: 'xl', cell: (i) => <SystemLink id={i.system_id} name={i.system_name} /> },
-    {
+    fits(DOCKED_WIDE) && { id: 'system', header: 'System', width: 140, hideBelow: 'xl', cell: (i) => <SystemLink id={i.system_id} name={i.system_name} /> },
+    fits(DOCKED_MID) && {
       id: 'host',
       header: 'Host',
       width: 180,
@@ -138,7 +211,7 @@ export default function IncidentsPage() {
         </span>
       ),
     },
-    {
+    fits(DOCKED_WIDE) && {
       id: 'conf',
       header: <Term help="How sure the detection logic is that this is a real threat (0–100%).">Confidence</Term>,
       width: 96,
@@ -146,27 +219,82 @@ export default function IncidentsPage() {
       sortKey: 'confidence',
       hideBelow: 'xl', cell: (i) => <span className="mono small">{formatConfidence(i.confidence)}</span>,
     },
-    { id: 'events', header: 'Events', width: 70, align: 'right', sortKey: 'event_count', hideBelow: 'xl', cell: (i) => <span className="mono small">{formatNumber(i.event_count)}</span> },
-    { id: 'assignee', header: 'Assignee', width: 120, hideBelow: 'lg', cell: (i) => (i.assignee_name ? <span className="small">{i.assignee_name}</span> : <span className="faint small">unassigned</span>) },
+    fits(DOCKED_WIDE) && { id: 'events', header: 'Events', width: 70, align: 'right', sortKey: 'event_count', hideBelow: 'xl', cell: (i) => <span className="mono small">{formatNumber(i.event_count)}</span> },
+    fits(DOCKED_MID) && { id: 'assignee', header: 'Assignee', width: 120, hideBelow: 'lg', cell: (i) => (i.assignee_name ? <span className="small">{i.assignee_name}</span> : <span className="faint small">unassigned</span>) },
+    // only with lots of room (from 1920 / 2560 px)
+    fits(DOCKED_FULL) && { id: 'source', header: 'Source', width: 110, hideBelow: '2xl', cell: (i) => <span className="small">{humanize(i.source)}</span> },
+    fits(DOCKED_FULL) && { id: 'first', header: 'First seen', width: 104, nowrap: true, hideBelow: '2xl', cell: (i) => <Time value={i.first_event_at} /> },
+    fits(DOCKED_FULL) && { id: 'dets', header: 'Detections', width: 96, align: 'right', hideBelow: '3xl', cell: (i) => <span className="mono small">{formatNumber(i.detection_count)}</span> },
+    fits(DOCKED_FULL) && { id: 'ai', header: 'AI', width: 104, hideBelow: '3xl', cell: (i) => <span className="small">{i.ai_status === 'none' ? <span className="faint">not analysed</span> : humanize(i.ai_status)}</span> },
     { id: 'last', header: 'Last event', width: 104, nowrap: true, sortKey: 'last_event_at', cell: (i) => <Time value={i.last_event_at} /> },
   ];
+  const columns = all.filter((c): c is Column<IncidentListItem> => c !== false);
 
+  // with the pane open the arrow keys move between incidents: the table moves the focus, this follows it
+  function followFocus(e: KeyboardEvent<HTMLDivElement>, rows: readonly IncidentListItem[]) {
+    if (!docked || !openId || (e.key !== 'ArrowDown' && e.key !== 'ArrowUp')) return;
+    const tr = (document.activeElement as HTMLElement | null)?.closest('tbody tr');
+    if (!tr || !e.currentTarget.contains(tr)) return;
+    const index = Array.from(tr.parentElement?.children ?? []).indexOf(tr);
+    const row = rows[index];
+    if (row && row.id !== openId) setOpen(row.id);
+  }
+
+  const selected = asItems(q.data).find((i) => i.id === openId);
+  // the table marks the open row with a class only: say it to assistive technology too
+  useEffect(() => {
+    masterRef.current?.querySelectorAll('tbody tr').forEach((tr) => {
+      if (tr.classList.contains('active')) tr.setAttribute('aria-current', 'true');
+      else tr.removeAttribute('aria-current');
+    });
+  });
   const sort: SortState = { key: f.sort, dir: f.order === 'asc' ? 'asc' : 'desc' };
 
   return (
-    <div className="stack">
+    <div className="stack" ref={pageRef}>
       <PageHeader
         title="Incidents"
         subtitle="Correlated detections requiring attention"
         icon={<Siren size={20} />}
         actions={
-          <Can perm="incidents:write">
-            <Button variant="primary" icon={<Plus size={14} />} onClick={() => setCreating(true)}>
-              New incident
-            </Button>
-          </Can>
+          <>
+            <PageGuideTrigger id={GUIDE} />
+            <Can perm="incidents:write">
+              <Button variant="primary" icon={<Plus size={14} />} onClick={() => setCreating(true)}>
+                New incident
+              </Button>
+            </Can>
+          </>
         }
       />
+
+      {q.data ? <ListSummary rows={asItems(q.data)} total={totalOf(q.data)} live={f.status === 'live'} openNow={stats.data?.open_now} /> : null}
+
+      <PageGuide
+        id={GUIDE}
+        title="How incidents work"
+        steps={[
+          { title: 'Open', text: 'new: nobody has started on it.' },
+          { title: 'Investigating', text: 'someone is working on it.' },
+          { title: 'Contained', text: 'the threat is stopped, the clean-up is not finished.' },
+          { title: 'Resolved, False positive, Closed', text: 'finished; you can reopen it if it comes back.' },
+        ]}
+      >
+        <p>
+          An incident is one problem for you to handle. Agents send what happens on a machine; rules (and the AI) mark the suspicious parts as detections; detections that belong
+          together are grouped into one incident, so you read one story instead of hundreds of alerts.
+        </p>
+        <FlowDiagram
+          label="How an incident is born"
+          layout="pipeline"
+          nodes={[
+            { id: 'ev', label: 'Events', sublabel: 'what machines report' },
+            { id: 'det', label: 'Detections', sublabel: 'rules and AI mark the suspicious ones' },
+            { id: 'inc', label: 'Incident', sublabel: 'related detections, grouped' },
+            { id: 'you', label: 'You decide', sublabel: 'resolve, escalate or respond' },
+          ]}
+        />
+      </PageGuide>
 
       <IncidentKpis stats={stats.data} />
 
@@ -227,6 +355,16 @@ export default function IncidentsPage() {
         </MoreFilters>
       </Toolbar>
 
+      <SplitView
+        open={!!openId}
+        onClose={closePane}
+        keepPaneFrom={PANE_ALWAYS_FROM}
+        placeholder={<ListOverviewPane rows={asItems(q.data)} total={q.data ? totalOf(q.data) : 0} />}
+        minWidth={SPLIT_MIN_WIDTH}
+        title={selected ? `${selected.ref} ${selected.title}` : 'Incident'}
+        detail={openId ? <IncidentPane id={openId} key={openId} /> : null}
+      >
+      <div ref={masterRef} className="inc-list-cap" onKeyDown={(e) => { if (e.key === 'Escape' && openId) { e.stopPropagation(); closePane(); } else followFocus(e, asItems(q.data)); }}>
       <Panel flush title={q.data ? formatCount(totalOf(q.data), 'incident') : 'Incidents'}>
         <QueryState query={q} skeletonRows={10}>
           {(d) => (
@@ -235,7 +373,8 @@ export default function IncidentsPage() {
                 columns={columns}
                 rows={asItems(d)}
                 rowKey={(i) => i.id}
-                onRowClick={(i) => navigate(`/incidents/${i.id}`)}
+                onRowClick={openIncident}
+                activeKey={openId || null}
                 sort={sort}
                 onSortChange={(s) => setF({ sort: s.key, order: s.dir, offset: '0' })}
                 rowClassName={(i) => `sev-stripe-${normalizeSeverity(i.severity)}`}
@@ -258,9 +397,48 @@ export default function IncidentsPage() {
           )}
         </QueryState>
       </Panel>
+      </div>
+      </SplitView>
 
       {creating ? <CreateIncidentModal onClose={() => setCreating(false)} onCreated={(id) => navigate(`/incidents/${id}`)} /> : null}
     </div>
+  );
+}
+
+/** The pane while nothing is open on a very wide page: what to do, and the list's own figures. */
+function ListOverviewPane({ rows, total }: { rows: IncidentListItem[]; total: number }) {
+  const o = overviewOf(rows);
+  return (
+    <div className="stack inc-overview">
+      <p style={{ margin: 0 }}>Select an incident to see it here.</p>
+      <p className="muted small" style={{ margin: 0 }}>
+        The list shows {formatCount(rows.length, 'incident')}
+        {total > rows.length ? ` of ${formatNumber(total)}` : ''}. Click one, or move through them with the arrow keys.
+      </p>
+      {rows.length === 0 ? null : (
+        <dl className="kv kv-cols-1">
+          <div className="kv-row">
+            <dt>Open, by severity</dt>
+            <dd>{o.bySeverity.length ? o.bySeverity.map((x) => `${x.count} ${x.label.toLowerCase()}`).join(', ') : 'none'}</dd>
+          </div>
+          <div className="kv-row">
+            <dt>Without an owner</dt>
+            <dd>{o.unowned}</dd>
+          </div>
+          <div className="kv-row">
+            <dt>Oldest waiting</dt>
+            <dd>{o.oldest ?? '—'}</dd>
+          </div>
+        </dl>
+      )}
+    </div>
+  );
+}
+
+function ListSummary({ rows, total, live, openNow }: { rows: IncidentListItem[]; total: number; live: boolean; openNow?: number | null }) {
+  const s = listSummary({ rows, total, live, openNow });
+  return (
+    <Summary tone={s.tone === 'neutral' ? 'neutral' : s.tone}>{s.text}</Summary>
   );
 }
 
@@ -274,7 +452,7 @@ function IncidentKpis({ stats }: { stats: IncidentStats | undefined }) {
       <Stat
         label={
           <>
-            <Term help="Time to acknowledge: how long an incident waits before someone picks it up. The tile shows the median (the typical incident); the average is in the line below.">MTTA</Term> (median, 30 days)
+            Time to acknowledge (<Term help="Time to acknowledge: how long an incident waits before someone picks it up. The tile shows the median (the typical incident); the average is in the line below.">MTTA</Term>, median, 30 days)
           </>
         }
         value={formatDuration(stats.mtta_secs.median)}
@@ -283,7 +461,7 @@ function IncidentKpis({ stats }: { stats: IncidentStats | undefined }) {
       <Stat
         label={
           <>
-            <Term help="Time to resolve: how long it takes from creation until an incident is resolved. The tile shows the median (the typical incident); the average is in the line below.">MTTR</Term> (median, 30 days)
+            Time to resolve (<Term help="Time to resolve: how long it takes from creation until an incident is resolved. The tile shows the median (the typical incident); the average is in the line below.">MTTR</Term>, median, 30 days)
           </>
         }
         value={formatDuration(stats.mttr_secs.median)}

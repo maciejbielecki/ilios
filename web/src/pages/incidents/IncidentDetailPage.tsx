@@ -1,29 +1,37 @@
 // Incident investigation view.
 
-import { useState, type ReactNode } from 'react';
+import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
 import { Link, useParams } from 'react-router';
 import { ArrowLeft, ArrowUpRight, CheckCircle2, GitMerge, Pencil, RotateCcw } from 'lucide-react';
 import { api, asItems } from '../../api/client';
 import { useApiMutation, useApiQuery } from '../../api/hooks';
 import { INCIDENT_STATUSES, SEVERITIES, type Incident } from '../../api/types';
 import { useAuth } from '../../auth/AuthContext';
-import { IncidentStatusBadge, OsBadge, SeverityBadge, Time } from '../../components/badges';
+import { IncidentStatusBadge, SeverityBadge, Time } from '../../components/badges';
 import { Markdown } from '../../components/Markdown';
 import { ErrorPanel } from '../../components/QueryState';
 import { useToast } from '../../components/Toasts';
-import { Badge, Button, Field, Input, KeyValue, Modal, Mono, Panel, Select, Skeleton, Tabs, Tags, Term, Textarea } from '../../components/ui';
+import { FlowDiagram } from '../../components/FlowDiagram';
+import { PageGuide, PageGuideTrigger } from '../../components/PageGuide';
+import { scrollIntoViewWhenStable } from '../../lib/scrollIntoViewWhenStable';
+import { Summary } from '../../components/Summary';
+import { incidentSentence, incidentTone } from './listModel';
+import { Badge, Button, Field, Input, Modal, Mono, Panel, Select, Skeleton, Tabs, Term, Textarea } from '../../components/ui';
+import { useElementWidth } from '../../lib/useElementWidth';
 import { formatConfidence, formatNumber, humanize, incidentRef } from '../../lib/format';
 import { useUrlState } from '../../lib/urlState';
 import { normalizeSeverity, SEVERITY_LABEL } from '../../lib/severity';
 import '../../styles/incident.css';
 import { AiPanel } from './AiPanel';
-import { AgentLink, SystemLink } from './EntityRef';
+import { IncidentFacts } from './IncidentFacts';
+import { IncidentLifecycle, type LifecycleTarget } from './IncidentLifecycle';
+import { IncidentStory, ProcessTreePanel, StoryGraphPanel, useStory } from './IncidentStory';
 import { Detections, RelatedEvents } from './IncidentEvidence';
 import { MergeModal } from './IncidentMerge';
 import { useAssignableUsers } from './IncidentsPage';
-import { IncidentTimeline, RecentActivity, useIncidentTimeline } from './IncidentTimeline';
+import { CommentBox, IncidentTimeline, RecentActivity, useIncidentTimeline } from './IncidentTimeline';
 import { groupTimeline } from './IncidentTimelineGroups';
-import { OUTCOME_STATUS, TERMINAL_STATUSES } from './labels';
+import { isMerged, OUTCOME_STATUS, TERMINAL_STATUSES } from './labels';
 import { PatchError } from './PatchError';
 import { RemediationPanel } from './RemediationPanel';
 import { EscalateModal, ReopenModal, ResolveModal } from './ResolveModal';
@@ -43,46 +51,225 @@ export default function IncidentDetailPage() {
     );
   }
   if (!q.data) return <Skeleton rows={12} />;
-  const inc = q.data;
+  return <IncidentView inc={q.data} />;
+}
+
+const TABS = ['summary', 'evidence', 'timeline'] as const;
+const GUIDE = 'page-incident';
+
+/** 1 = tabs, 2 = summary + rail, 3 = three columns; decided by the page's own width. */
+export type LayoutMode = 1 | 2 | 3;
+export const TWO_COLUMNS_FROM = 1560;
+export const THREE_COLUMNS_FROM = 2200;
+const HYSTERESIS = 24;
+
+export function layoutFor(width: number | null, prev: LayoutMode = 1): LayoutMode {
+  if (width === null) return 1;
+  // the margin is only on the way down: the taller layout may add a scrollbar and take a few px from the width,
+  // and a 1920 px screen with the sidebar open gives the page only about 1617 px
+  const up = (t: number, mode: LayoutMode, at: LayoutMode) => (mode >= at ? width >= t - HYSTERESIS : width >= t);
+  if (up(THREE_COLUMNS_FROM, prev, 3)) return 3;
+  if (up(TWO_COLUMNS_FROM, prev, 2)) return 2;
+  return 1;
+}
+
+/** Scrolls to a section and focuses it; keeps correcting while the page above it is still growing (graph, tree, tables load late). */
+function scrollToId(id: string): () => void {
+  const el = document.getElementById(id);
+  if (!el) return () => undefined;
+  const cancel = scrollIntoViewWhenStable(el, { timeout: 2500 });
+  el.focus?.({ preventScroll: true });
+  return cancel;
+}
+
+function IncidentView({ inc }: { inc: Incident }) {
+  const ref = useRef<HTMLDivElement>(null);
+  const width = useElementWidth(ref);
+  const [mode, setMode] = useState<LayoutMode>(1);
+  const next = layoutFor(width, mode);
+  if (next !== mode) setMode(next);
+  const [f, setF] = useUrlState({ tab: 'summary' });
+  const tab = (TABS as readonly string[]).includes(f.tab) ? f.tab : 'summary';
+
+  // a deep link (?tab=evidence) on a wide screen: the column is on screen already, so bring it into view
+  useEffect(() => {
+    if (mode === 1) return;
+    const id = tab === 'evidence' ? 'incident-col-evidence' : tab === 'timeline' ? 'incident-col-timeline' : null;
+    if (id) return scrollToId(id);
+  }, [mode, tab]);
+  const story = useStory(inc);
+
+  const goTo = useCallback(
+    (t: LifecycleTarget) => {
+      const id = t === 'ai' ? 'incident-ai' : 'incident-remediation';
+      if (mode === 1 && tab !== 'summary') setF({ tab: 'summary' });
+      setTimeout(() => scrollToId(id), 60);
+    },
+    [mode, tab, setF],
+  );
 
   return (
-    <div className="stack">
-      <BackLink />
-      <Header inc={inc} />
-      <Sections inc={inc} />
+    <div className="stack incident-view" ref={ref} data-layout={mode}>
+      <div className="row-between">
+        <BackLink />
+        <PageGuideTrigger id={GUIDE} label="How to read this page" />
+      </div>
+      <PageGuide id={GUIDE} title="How to read an incident">
+        <p>
+          An incident is one problem ILIOS found, with everything that belongs to it. Read the page from the top: the progress bar says where it stands and what you should do
+          next, the story explains what happened in words and as a picture, the evidence is the raw material, and the timeline records who did what.
+        </p>
+        <details className="inc-guide-more">
+          <summary>Show more</summary>
+          <FlowDiagram
+            label="How to read an incident page"
+            layout="pipeline"
+            nodes={[
+              { id: 'p', label: 'Progress', sublabel: 'where it stands, what is next' },
+              { id: 's', label: 'Story', sublabel: 'what happened, in words and a picture' },
+              { id: 'e', label: 'Evidence', sublabel: 'the events and detections behind it' },
+              { id: 't', label: 'History', sublabel: 'who did what, and when' },
+            ]}
+          />
+        </details>
+      </PageGuide>
+      {mode === 3 && (story.pending || story.graph) ? (
+        <div className="inc-top">
+          <Header inc={inc} railFacts={false} onGoTo={goTo} />
+          <StoryGraphPanel story={story} maxHeight={420} />
+        </div>
+      ) : (
+        <Header inc={inc} railFacts={mode === 2} onGoTo={goTo} />
+      )}
+      <Sections inc={inc} mode={mode} tab={tab} story={story} setTab={(t) => setF({ tab: t })} />
     </div>
   );
 }
 
-const TABS = ['summary', 'evidence', 'timeline'] as const;
+/** Words first: the assessment and the AI explanation. */
+function WordsBlocks({ inc }: { inc: Incident }) {
+  return (
+    <>
+      <Narrative inc={inc} />
+      <div id="incident-ai" tabIndex={-1} className="inc-anchor">
+        <AiPanel incident={inc} />
+      </div>
+    </>
+  );
+}
 
-function Sections({ inc }: { inc: Incident }) {
+function ActionsBlock({ inc }: { inc: Incident }) {
   const { can } = useAuth();
-  const [f, setF] = useUrlState({ tab: 'summary' });
+  if (!can('remediation:read')) return null;
+  return (
+    <div id="incident-remediation" tabIndex={-1} className="inc-anchor">
+      <RemediationPanel incident={inc} />
+    </div>
+  );
+}
+
+function StoryBlocks({ inc }: { inc: Incident }) {
+  return (
+    <>
+      <WordsBlocks inc={inc} />
+      <IncidentStory incident={inc} />
+      <ActionsBlock inc={inc} />
+    </>
+  );
+}
+
+function Column({ id, title, children }: { id: string; title: string; children: ReactNode }) {
+  return (
+    <section id={id} tabIndex={-1} aria-label={title} className="inc-col stack">
+      <h2 className="inc-col-title">{title}</h2>
+      {children}
+    </section>
+  );
+}
+
+function Sections({ inc, mode, tab, story, setTab }: { inc: Incident; mode: LayoutMode; tab: string; story: ReturnType<typeof useStory>; setTab: (t: string) => void }) {
   const timeline = useIncidentTimeline(inc.id);
-  const tab = (TABS as readonly string[]).includes(f.tab) ? f.tab : 'summary';
   // grouped entries, the same number the Summary link and the Timeline panel show
   const timelineCount = timeline.data ? groupTimeline(asItems(timeline.data)).length : null;
+  const evidenceLabel = `Evidence (${formatNumber(inc.event_count)} events, ${formatNumber(inc.detection_count)} detections)`;
+  const timelineLabel = timelineCount === null ? 'Timeline' : `Timeline (${formatNumber(timelineCount)})`;
+
+  // wide pages: the picture and the actions need the whole width, so they are rows above the columns,
+  // and the columns below hold text and tables of comparable length
+  if (mode === 3) {
+    return (
+      <div className="stack inc-wide">
+        <div className="inc-cols inc-cols-3">
+          <Column id="incident-col-summary" title="Summary">
+            <div className="stack incident-summary">
+              <WordsBlocks inc={inc} />
+              <ActionsBlock inc={inc} />
+            </div>
+          </Column>
+          <Column id="incident-col-evidence" title={evidenceLabel}>
+            <ProcessTreePanel story={story} />
+            <RelatedEvents incident={inc} compact />
+            <Detections incident={inc} compact />
+          </Column>
+          <Column id="incident-col-timeline" title={timelineLabel}>
+            <CommentBox incidentId={inc.id} />
+            <IncidentTimeline incidentId={inc.id} incident={inc} />
+          </Column>
+        </div>
+      </div>
+    );
+  }
+  if (mode === 2) {
+    return (
+      <div className="stack inc-wide">
+        <StoryGraphPanel story={story} maxHeight={240} />
+        <div className="inc-cols inc-cols-2">
+          <div className="inc-main stack">
+            <Column id="incident-col-summary" title="Summary">
+              <div className="stack incident-summary">
+                <WordsBlocks inc={inc} />
+                <ActionsBlock inc={inc} />
+              </div>
+            </Column>
+            <Column id="incident-col-evidence" title={evidenceLabel}>
+              <RelatedEvents incident={inc} />
+              <Detections incident={inc} />
+            </Column>
+          </div>
+          <aside className="inc-rail stack" aria-label="Facts and timeline">
+            <Panel title="Facts">
+              <div className="stack-sm">
+                <IncidentFacts inc={inc} cols={1} />
+              </div>
+            </Panel>
+            <ProcessTreePanel story={story} />
+            <Column id="incident-col-timeline" title={timelineLabel}>
+              <CommentBox incidentId={inc.id} />
+              <IncidentTimeline incidentId={inc.id} incident={inc} />
+            </Column>
+          </aside>
+        </div>
+      </div>
+    );
+  }
   return (
     <Tabs
       value={tab}
-      onValueChange={(v) => setF({ tab: v })}
+      onValueChange={setTab}
       tabs={[
         {
           value: 'summary',
           label: 'Summary',
           content: (
             <div className="stack incident-summary">
-              <Narrative inc={inc} />
-              <AiPanel incident={inc} />
-              {can('remediation:read') ? <RemediationPanel incident={inc} /> : null}
-              <RecentActivity incidentId={inc.id} incident={inc} onShowAll={() => setF({ tab: 'timeline' })} />
+              <StoryBlocks inc={inc} />
+              <RecentActivity incidentId={inc.id} incident={inc} onShowAll={() => setTab('timeline')} />
             </div>
           ),
         },
         {
           value: 'evidence',
-          label: `Evidence (${formatNumber(inc.event_count)} events, ${formatNumber(inc.detection_count)} detections)`,
+          label: evidenceLabel,
           content: (
             <div className="stack">
               <RelatedEvents incident={inc} />
@@ -90,11 +277,7 @@ function Sections({ inc }: { inc: Incident }) {
             </div>
           ),
         },
-        {
-          value: 'timeline',
-          label: timelineCount === null ? 'Timeline' : `Timeline (${formatNumber(timelineCount)})`,
-          content: <IncidentTimeline incidentId={inc.id} incident={inc} />,
-        },
+        { value: 'timeline', label: timelineLabel, content: <IncidentTimeline incidentId={inc.id} incident={inc} /> },
       ]}
     />
   );
@@ -116,24 +299,19 @@ function usePatch(inc: Incident) {
   });
 }
 
-/** True when the incident was closed by a merge (`resolution = "Merged into INC-…"`). */
-export function isMerged(inc: Pick<Incident, 'status' | 'resolution'>): boolean {
-  return inc.status === 'closed' && inc.resolution.startsWith('Merged into ');
-}
+export { isMerged };
 
-function Header({ inc }: { inc: Incident }) {
+function Header({ inc, railFacts, onGoTo }: { inc: Incident; railFacts: boolean; onGoTo: (t: LifecycleTarget) => void }) {
   const { can, user } = useAuth();
   const users = useAssignableUsers();
   const patch = usePatch(inc);
   const [editing, setEditing] = useState(false);
-  const [showMore, setShowMore] = useState(false);
   const [dialog, setDialog] = useState<'resolve' | 'escalate' | 'merge' | 'reopen' | null>(null);
   // set when the Resolve dialog was opened from the Status select
   const [forcedStatus, setForcedStatus] = useState<Incident['status'] | undefined>(undefined);
   const writable = can('incidents:write');
   const merged = isMerged(inc);
   const finished = TERMINAL_STATUSES.includes(inc.status);
-  const agentEvents = inc.agent_id ? `/logs?agent=${encodeURIComponent(inc.agent_id)}` : null;
 
   function openResolve(status?: Incident['status']) {
     setForcedStatus(status);
@@ -153,65 +331,6 @@ function Header({ inc }: { inc: Incident }) {
   if (inc.assignee_id && !assigneeOptions.some((o) => o.value === inc.assignee_id)) {
     assigneeOptions.push({ value: inc.assignee_id, label: inc.assignee_name || inc.assignee_id.slice(0, 8) });
   }
-
-  // what the operator reads first; empty facts are left out
-  const facts: [ReactNode, ReactNode][] = [
-    ['System', <SystemLink id={inc.system_id} name={inc.system_name} />],
-    [
-      'Agent',
-      inc.agent_id ? (
-        <span className="row" style={{ gap: 8 }}>
-          <AgentLink id={inc.agent_id} name={inc.agent_name} host={inc.host} />
-          {agentEvents ? (
-            <Link to={agentEvents} className="small">
-              Events
-            </Link>
-          ) : null}
-        </span>
-      ) : null,
-    ],
-    // the OS badge sits in front of the host name: one fact instead of two
-    [
-      inc.host || !inc.os_family ? 'Host' : 'OS',
-      inc.host || inc.os_family ? (
-        <span className="row" style={{ gap: 6, flexWrap: 'nowrap' }}>
-          {inc.os_family ? <OsBadge os={inc.os_family} /> : null}
-          {inc.host ? agentEvents ? <Link to={agentEvents} title="Events of this agent"><Mono>{inc.host}</Mono></Link> : <Mono>{inc.host}</Mono> : null}
-        </span>
-      ) : null,
-    ],
-    [
-      'Rule',
-      inc.rule_id ? (
-        inc.rule && inc.rule.name === null ? (
-          <span title="The rule no longer exists">
-            <Mono>{inc.rule_id}</Mono> <span className="faint small">(deleted)</span>
-          </span>
-        ) : (
-          <Link to={`/rules/${encodeURIComponent(inc.rule_id)}`}>{inc.rule?.name ?? inc.rule_id}</Link>
-        )
-      ) : null,
-    ],
-    ['MITRE ATT&CK', inc.mitre?.length ? <Tags tags={inc.mitre} /> : null],
-    ['Tags', inc.tags?.length ? <Tags tags={inc.tags} /> : null],
-  ];
-  if (inc.resolved_at) facts.push(['Resolved', <Time value={inc.resolved_at} absolute />]);
-  if (inc.closed_at) facts.push(['Closed', <Time value={inc.closed_at} absolute />]);
-  // a reopened incident keeps its old resolution text: say so, and mute it
-  if (inc.resolution) {
-    facts.push(finished || merged ? ['Resolution', inc.resolution] : ['Previous resolution', <span className="muted prev-resolution">{inc.resolution}</span>]);
-  }
-  const visibleFacts = facts.filter(([, v]) => v !== null);
-  // rarely needed: behind "More details"
-  const moreFacts: [ReactNode, ReactNode][] = [
-    ['Category', inc.category ? humanize(inc.category) : null],
-    ['Events / detections', <Mono>{`${formatNumber(inc.event_count)} / ${formatNumber(inc.detection_count)}`}</Mono>],
-    ['First event', <Time value={inc.first_event_at} absolute />],
-    ['Last event', <Time value={inc.last_event_at} absolute />],
-    ['Opened', <Time value={inc.created_at} absolute />],
-    ['Group key', inc.group_key ? <Mono>{inc.group_key}</Mono> : null],
-    ['Incident id', <Mono>{inc.id}</Mono>],
-  ];
 
   return (
     <section className={`panel sev-stripe-${sev}`} aria-label="Incident summary">
@@ -261,6 +380,9 @@ function Header({ inc }: { inc: Incident }) {
           ) : null}
         </div>
 
+        <Summary tone={incidentTone(inc)}>{incidentSentence(inc)}</Summary>
+        <IncidentLifecycle incident={inc} onDecide={() => openResolve()} onEscalate={() => setDialog('escalate')} onGoTo={onGoTo} />
+
         <div className="row incident-controls">
           <Field label="Status" htmlFor="inc-status">
             <Select
@@ -301,13 +423,7 @@ function Header({ inc }: { inc: Incident }) {
           </div>
         ) : null}
 
-        <KeyValue cols={3} items={visibleFacts} />
-        <div>
-          <button type="button" className="link-button small" aria-expanded={showMore} onClick={() => setShowMore((o) => !o)}>
-            {showMore ? 'Fewer details' : 'More details'}
-          </button>
-          {showMore ? <KeyValue cols={3} items={moreFacts} /> : null}
-        </div>
+        {railFacts ? null : <IncidentFacts inc={inc} cols={3} />}
       </div>
       {editing ? <EditModal inc={inc} onClose={() => setEditing(false)} /> : null}
       {dialog === 'resolve' ? <ResolveModal inc={inc} status={forcedStatus} onClose={() => setDialog(null)} /> : null}

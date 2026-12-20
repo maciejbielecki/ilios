@@ -2,10 +2,11 @@
 // server-side sorting when `sort`/`onSortChange` are given. Large row sets are
 // virtualized (spacer rows keep native table semantics).
 
-import { useEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from 'react';
+import { useEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent, type ReactNode } from 'react';
 import { useVirtualizer } from '@tanstack/react-virtual';
 import { ArrowDown, ArrowUp, ArrowUpDown } from 'lucide-react';
 import { cx } from './ui';
+import { useMediaQuery } from '../lib/useMediaQuery';
 
 export interface Column<T> {
   id: string;
@@ -18,10 +19,32 @@ export interface Column<T> {
   width?: number | string;
   align?: 'left' | 'right' | 'center';
   className?: string;
-  /** Hide below this viewport width class: 'sm' (phone), 'md' (tablet), 'lg' (< 1440px) or 'xl' (< 1600px). */
-  hideBelow?: 'sm' | 'md' | 'lg' | 'xl';
+  /**
+   * Hide below this viewport width class: 'sm' (phone), 'md' (tablet), 'lg' (< 1440px), 'xl' (< 1600px),
+   * '2xl' (< 1920px: the column appears only from 1920 px) or '3xl' (< 2560px: only from 2560 px).
+   */
+  hideBelow?: 'sm' | 'md' | 'lg' | 'xl' | '2xl' | '3xl';
   /** Cell content never wraps. */
   nowrap?: boolean;
+  /**
+   * The column is never wider than this many px (cell border box, padding included) at any table width. Content
+   * longer than that is cut with an ellipsis (`nowrap`) or wraps, even inside an unbreakable string; the full text is
+   * the cell's `title` on hover. Auto table layout ignores `max-width` on cells, so the cap is carried by a box
+   * inside the cell (`.cell-box`, in the header too): its intrinsic width is what the column takes.
+   * A table with a capped column (or with only capped / px-width columns) is shrink-to-fit: `width: auto;
+   * max-width: 100%`, as wide as its columns need, never wider than its wrapper, left-aligned. Nobody is handed
+   * excess width, so a column is as wide as its content (up to its cap), uncapped ones too. A page's
+   * `className: 'cell-grow'` is ignored there: use `grow`.
+   * A px `width` is a floor as well: that column is never squeezed below it (the wrapper scrolls instead).
+   */
+  maxWidth?: number;
+  /**
+   * The one column that takes all the width the others leave (the table is then 100% wide, up to the table-level
+   * `maxWidth`). Its text is cut with an ellipsis (`.truncate` inside works); its own `maxWidth` is ignored. The
+   * other columns are content-sized (capped ones up to their cap) and do not move. At most one per table (the
+   * first wins).
+   */
+  grow?: boolean;
 }
 
 export interface SortState {
@@ -47,9 +70,52 @@ export interface DataTableProps<T> {
   dense?: boolean;
   /** Client-side pagination: rows per page. */
   pageSize?: number;
+  /** The table (and its sticky header) never grows beyond this many px and stays at the left of its wrapper. */
+  maxWidth?: number;
+  /** `data-testid` of the `<table>`; its header cells get `<testId>-col-<column id>`. Every th/td has `data-col`. */
+  testId?: string;
 }
 
 const ROW_HEIGHT = 34;
+
+/** Viewport queries under which `hide-<size>` hides a column (the same as the `.hide-*` rules in app.css). */
+const HIDDEN_QUERY = {
+  sm: '(max-width: 560px)',
+  md: '(max-width: 860px)',
+  lg: '(max-width: 1439px)',
+  xl: '(max-width: 1599px)',
+  '2xl': '(max-width: 1919px)',
+  '3xl': '(max-width: 2559px)',
+} as const;
+
+/** The px of a numeric or `NNpx` width; `undefined` for anything else ('20%', 'auto'). */
+const fixedPx = (w: Column<unknown>['width']): number | undefined =>
+  typeof w === 'number' ? w : typeof w === 'string' && /^\d+(\.\d+)?px$/.test(w) ? parseFloat(w) : undefined;
+const isFixed = (w: Column<unknown>['width']) => fixedPx(w) !== undefined;
+
+/** The box inside a cell that carries a column's cap (and floor) and truncates. */
+function CellBox<T>({ col, children, th, hug, grow }: { col: Column<T>; children: ReactNode; th?: boolean; hug?: boolean; grow?: boolean }) {
+  const min = fixedPx(col.width);
+  const cap = grow ? undefined : col.maxWidth;
+  // `hug`: in a table with a growing column every other column keeps the width of its content
+  if (cap === undefined && min === undefined && !hug) return <>{children}</>;
+  const style = { '--col-max': cap !== undefined ? `${cap}px` : undefined, '--col-min': min !== undefined ? `${min}px` : undefined } as CSSProperties;
+  return (
+    <div className={cx('cell-box', (col.nowrap || th) && 'nowrap', th && 'th-box', (cap !== undefined || hug) && 'is-capped')} style={style}>
+      {children}
+    </div>
+  );
+}
+
+/** On hover: if the text of a capped cell is cut, show all of it as the tooltip. */
+function titleIfCut(e: React.MouseEvent<HTMLTableCellElement>) {
+  const td = e.currentTarget;
+  const box = td.querySelector<HTMLElement>('.cell-box') ?? td;
+  const inner = box.firstElementChild as HTMLElement | null;
+  const cut = box.scrollWidth > box.clientWidth + 1 || (inner !== null && inner.scrollWidth > inner.clientWidth + 1);
+  if (cut) td.title = td.textContent ?? '';
+  else td.removeAttribute('title');
+}
 
 export function DataTable<T>({
   columns,
@@ -67,6 +133,8 @@ export function DataTable<T>({
   caption,
   dense,
   pageSize,
+  maxWidth,
+  testId,
 }: DataTableProps<T>) {
   const [localSort, setLocalSort] = useState<SortState | null>(defaultSort ?? null);
   const server = onSortChange !== undefined;
@@ -102,6 +170,20 @@ export function DataTable<T>({
     () => (paged ? sorted.slice(currentPage * size, (currentPage + 1) * size) : sorted),
     [paged, sorted, currentPage, size],
   );
+
+  // columns that are hidden at this viewport do not count for "every column is capped or fixed"
+  const hiddenAt = {
+    sm: useMediaQuery(HIDDEN_QUERY.sm),
+    md: useMediaQuery(HIDDEN_QUERY.md),
+    lg: useMediaQuery(HIDDEN_QUERY.lg),
+    xl: useMediaQuery(HIDDEN_QUERY.xl),
+    '2xl': useMediaQuery(HIDDEN_QUERY['2xl']),
+    '3xl': useMediaQuery(HIDDEN_QUERY['3xl']),
+  };
+  const visibleCols = columns.filter((c) => !c.hideBelow || !hiddenAt[c.hideBelow]);
+  const fit = visibleCols.length > 0 && visibleCols.every((c) => c.maxWidth !== undefined || isFixed(c.width));
+  const growCol = visibleCols.find((c) => c.grow);
+  const shrink = !growCol && (fit || visibleCols.some((c) => c.maxWidth !== undefined));
 
   const scrollRef = useRef<HTMLDivElement>(null);
   const virtual = shown.length > virtualizeAbove;
@@ -143,7 +225,11 @@ export function DataTable<T>({
 
   const table = (
     <div className={cx('table-wrap', dense && 'dense')} ref={scrollRef} style={{ maxHeight: virtual ? maxHeight : undefined }}>
-      <table className="table">
+      <table
+        className={cx('table', fit && 'table-fit', shrink && 'table-shrink', growCol && 'table-grow', maxWidth !== undefined && 'has-table-max')}
+        style={maxWidth !== undefined ? ({ '--table-max': `${maxWidth}px` } as CSSProperties) : undefined}
+        data-testid={testId}
+      >
         {caption ? <caption className="sr-only">{caption}</caption> : null}
         <thead>
           <tr>
@@ -153,22 +239,26 @@ export function DataTable<T>({
               return (
                 <th
                   key={c.id}
-                  style={{ width: c.width, textAlign: c.align }}
-                  className={cx(c.hideBelow && `hide-${c.hideBelow}`)}
+                  style={{ width: c === growCol ? '100%' : c.width, maxWidth: c.maxWidth, textAlign: c.align }}
+                  className={cx(c === growCol && 'is-grow', c.hideBelow && `hide-${c.hideBelow}`)}
+                  data-col={c.id}
+                  data-testid={testId ? `${testId}-col-${c.id}` : undefined}
                   aria-sort={isSorted ? (activeSort?.dir === 'asc' ? 'ascending' : 'descending') : undefined}
                 >
-                  {key ? (
-                    <button type="button" className="th-sort" onClick={() => toggleSort(c)}>
-                      {c.header}
-                      {isSorted ? (
-                        activeSort?.dir === 'asc' ? <ArrowUp size={12} aria-hidden /> : <ArrowDown size={12} aria-hidden />
-                      ) : (
-                        <ArrowUpDown size={12} className="faint" aria-hidden />
-                      )}
-                    </button>
-                  ) : (
-                    c.header
-                  )}
+                  <CellBox col={c} th hug={!!growCol && c !== growCol} grow={c === growCol}>
+                    {key ? (
+                      <button type="button" className="th-sort" onClick={() => toggleSort(c)}>
+                        {c.header}
+                        {isSorted ? (
+                          activeSort?.dir === 'asc' ? <ArrowUp size={12} aria-hidden /> : <ArrowDown size={12} aria-hidden />
+                        ) : (
+                          <ArrowUpDown size={12} className="faint" aria-hidden />
+                        )}
+                      </button>
+                    ) : (
+                      c.header
+                    )}
+                  </CellBox>
                 </th>
               );
             })}
@@ -187,8 +277,16 @@ export function DataTable<T>({
                 onKeyDown={(e) => onRowKey(e, row)}
               >
                 {columns.map((c) => (
-                  <td key={c.id} style={{ textAlign: c.align }} className={cx(c.className, c.nowrap && 'nowrap', c.hideBelow && `hide-${c.hideBelow}`)}>
-                    {c.cell(row)}
+                  <td
+                    key={c.id}
+                    style={{ textAlign: c.align, maxWidth: c.maxWidth }}
+                    className={cx(c.className, c.nowrap && 'nowrap', c.maxWidth !== undefined && 'has-max', c === growCol && 'is-grow', c.hideBelow && `hide-${c.hideBelow}`)}
+                    data-col={c.id}
+                    onMouseEnter={c.maxWidth !== undefined ? titleIfCut : undefined}
+                  >
+                    <CellBox col={c} hug={!!growCol && c !== growCol} grow={c === growCol}>
+                      {c.cell(row)}
+                    </CellBox>
                   </td>
                 ))}
               </tr>

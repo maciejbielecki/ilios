@@ -86,3 +86,66 @@
   max-width: 340px;
   text-align: right;
 }
+
+/* ---- editor layout: two columns, three from a very wide content area ---- */
+.rule-grid {
+  display: grid;
+  gap: 14px;
+  align-items: start;
+  grid-template-columns: minmax(0, 1fr) 380px;
+  grid-template-areas:
+    'editor side'
+    'fit side'
+    'test side';
+}
+.rule-grid > * {
+  min-width: 0;
+}
+.rg-editor { grid-area: editor; }
+.rg-fit { grid-area: fit; }
+.rg-test { grid-area: test; }
+.rg-side { grid-area: side; }
+@media (max-width: 1280px) {
+  .rule-grid { grid-template-columns: minmax(0, 1fr) 320px; }
+}
+@media (max-width: 1080px) {
+  .rule-grid {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-areas:
+      'editor'
+      'fit'
+      'test'
+      'side';
+  }
+}
+/* 1920 up: the editor is capped at 1100 px (a YAML line never needs more); the picture and the test sit beside it, the
+   reference below. */
+@media (min-width: 1920px) {
+  .rule-grid {
+    grid-template-columns: minmax(0, 1100px) minmax(380px, 1fr);
+    grid-template-areas:
+      'editor fit'
+      'editor test'
+      'editor side';
+  }
+}
+/* 2400 up: reference | editor | picture and test results */
+@media (min-width: 2400px) {
+  .rule-grid {
+    grid-template-columns: minmax(340px, 440px) minmax(0, 1100px) minmax(0, 720px);
+    justify-content: center;
+    grid-template-areas:
+      'side editor fit'
+      'side editor test';
+  }
+  .rg-side { display: flex; flex-direction: column; }
+}
+.rule-test-sentence {
+  margin: 0;
+  font-weight: 600;
+  line-height: 1.5;
+}
+.rule-fit-note {
+  margin: 0;
+}
+.rule-prose, .rg-side p { max-width: var(--measure, 68ch); }

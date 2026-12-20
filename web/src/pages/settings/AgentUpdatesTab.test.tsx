@@ -38,7 +38,7 @@ describe('Agent updates', () => {
     await screen.findByText('0.0.0-fib.1');
     expect(screen.getByRole('button', { name: /Remove/ })).toBeInTheDocument();
     expect(screen.queryByText(/reserved for administrators/)).not.toBeInTheDocument();
-    expect(screen.getByText(/offered at once to every agent of the matching OS/)).toBeInTheDocument();
+    expect(screen.getByText(/offered to every agent of the matching system type at its next check-in/)).toBeInTheDocument();
     await userEvent.click(screen.getByRole('button', { name: /Publish build/ }));
     expect(within(await screen.findByRole('dialog')).getByText(/offered to every matching agent at once/)).toBeInTheDocument();
   });

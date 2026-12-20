@@ -17,9 +17,9 @@ import { formatBytes, humanize } from '../../lib/format';
 import { fullEvent } from './eventFields';
 import '../../styles/events.css';
 
-type EventResponse = IliosEvent | (EventRow & { data?: IliosEvent });
+export type EventResponse = IliosEvent | (EventRow & { data?: IliosEvent });
 
-function unwrap(r: EventResponse | undefined): { ev: IliosEvent; row?: EventRow } | null {
+export function unwrap(r: EventResponse | undefined): { ev: IliosEvent; row?: EventRow } | null {
   if (!r) return null;
   const maybeRow = r as EventRow;
   if (maybeRow.data && typeof maybeRow.data === 'object' && 'category' in maybeRow.data) return { ev: maybeRow.data, row: maybeRow };

@@ -43,3 +43,8 @@ export const TERMINAL_STATUSES: readonly string[] = ['resolved', 'closed', 'fals
 export function severityLabel(s: string): string {
   return SEVERITY_LABEL[normalizeSeverity(s)] ?? humanize(s);
 }
+
+/** True when the incident was closed by a merge (`resolution = "Merged into INC-…"`). */
+export function isMerged(inc: Pick<Incident, 'status' | 'resolution'>): boolean {
+  return inc.status === 'closed' && (inc.resolution ?? '').startsWith('Merged into ');
+}

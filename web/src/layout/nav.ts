@@ -76,3 +76,7 @@ export const NAV: NavGroup[] = [
 ];
 
 export const PROFILE_ICON = ShieldCheck;
+
+/** The in-app "How ILIOS works" page: linked from the top bar, the sidebar footer and the Overview. Open to every signed-in user. */
+export const HELP_ROUTE = '/how-it-works';
+export const HELP_LABEL = 'How ILIOS works';

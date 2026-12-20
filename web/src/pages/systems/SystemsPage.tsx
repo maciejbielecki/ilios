@@ -7,6 +7,12 @@ import type { ListResponse, SystemRecord } from '../../api/types';
 import { useAuth } from '../../auth/AuthContext';
 import { DataTable } from '../../components/DataTable';
 import { QueryState } from '../../components/QueryState';
+import { PageGuide, PageGuideTrigger } from '../../components/PageGuide';
+import { Summary } from '../../components/Summary';
+import { TreeDiagram } from '../../components/TreeDiagram';
+import type { Agent } from '../../api/types';
+import { countsBySystem, countsOf, healthBar, systemsSentence } from './systemSummary';
+import '../../styles/agents.css';
 import { useToast } from '../../components/Toasts';
 import { Badge, Button, ConfirmButton, EmptyState, IconButton, PageHeader, Panel, SearchInput, Tags, Toolbar } from '../../components/ui';
 import { formatNumber } from '../../lib/format';
@@ -22,6 +28,8 @@ export default function SystemsPage() {
   const [editing, setEditing] = useState<SystemRecord | null>(null);
   const [open, setOpen] = useState(false);
   const q = useApiQuery<ListResponse<SystemRecord>>('/systems', { limit: 500 });
+  const agentsQ = useApiQuery<ListResponse<Agent>>(can('agents:read') ? '/agents' : null, { limit: 500 });
+  const by = agentsQ.data ? countsBySystem(asItems(agentsQ.data)) : undefined;
 
   const del = useApiMutation((id: string) => api.del(`/systems/${id}`), {
     invalidate: ['/systems', '/dashboard'],
@@ -41,7 +49,9 @@ export default function SystemsPage() {
         title="Systems"
         subtitle="Independently managed IT systems; each groups its agents, configuration and incidents"
         actions={
-          canWrite ? (
+          <>
+          <PageGuideTrigger id="page-systems" />
+          {canWrite ? (
             <Button
               variant="primary"
               icon={<Plus size={14} />}
@@ -52,9 +62,23 @@ export default function SystemsPage() {
             >
               New system
             </Button>
-          ) : null
+          ) : null}
+          </>
         }
       />
+      {q.data ? <Summary tone={systemsSentence(asItems(q.data), by).tone}>{systemsSentence(asItems(q.data), by).sentence}</Summary> : null}
+      <PageGuide id="page-systems" title="What a system is">
+        <p>
+          A system is a group of hosts you manage together, for example one application or one office. Module settings and notification policies can be set
+          per system, and incidents are grouped by system.
+        </p>
+        <TreeDiagram
+          label="Example: a system with two hosts"
+          defaultOpenDepth={3}
+          nodes={[{ id: 'sys', label: 'Web shop', meta: 'a system', children: [{ id: 'h1', label: 'web-01', meta: 'Linux host with an agent' }, { id: 'h2', label: 'db-01', meta: 'Linux host with an agent' }] }]}
+        />
+      </PageGuide>
+      
       <Toolbar>
         <SearchInput value={f.q} onChange={(v) => setF({ q: v })} placeholder="Filter by name, owner, tag…" />
       </Toolbar>
@@ -84,22 +108,44 @@ export default function SystemsPage() {
                 defaultSort={{ key: 'name', dir: 'asc' }}
                 empty="No system matches the filter."
                 columns={[
-                  { id: 'name', header: 'Name', sortValue: (s) => s.name.toLowerCase(), cell: (s) => <strong>{s.name}</strong> },
+                  { id: 'name', header: 'Name', grow: true, sortValue: (s) => s.name.toLowerCase(), cell: (s) => <strong>{s.name}</strong> },
                   { id: 'env', header: 'Environment', sortValue: (s) => s.environment, cell: (s) => <Badge tone={s.environment === 'production' ? 'accent' : 'neutral'}>{s.environment}</Badge> },
                   { id: 'crit', header: 'Criticality', sortValue: (s) => s.criticality, cell: (s) => <span className="mono">{criticalityLabel(s.criticality)}</span>, hideBelow: 'sm' },
                   { id: 'owner', header: 'Owner', sortValue: (s) => s.owner, cell: (s) => s.owner || <span className="muted">—</span>, hideBelow: 'md' },
                   { id: 'tags', header: 'Tags', cell: (s) => <Tags tags={s.tags} />, hideBelow: 'md' },
                   {
+                    id: 'health',
+                    header: 'Health',
+                    width: 150,
+                    sortValue: (s) => healthBar(countsOf(s, by)).offline,
+                    cell: (s) => {
+                      const b = healthBar(countsOf(s, by));
+                      const text = b.total === 0 ? 'no hosts' : b.offline === 0 ? 'all reporting' : `${b.offline} silent`;
+                      return (
+                        <span className="health-cell">
+                          <span className="health-bar" role="img" aria-label={`${b.online} of ${b.total} agents online`}>
+                            <i className="hb-on" style={{ width: `${b.total ? (b.online / b.total) * 100 : 0}%` }} />
+                            <i className="hb-off" style={{ width: `${b.total ? (b.offline / b.total) * 100 : 0}%` }} />
+                          </span>
+                          <span className="small">{text}</span>
+                        </span>
+                      );
+                    },
+                  },
+                  {
                     id: 'agents',
-                    header: 'Agents online',
+                    header: 'Hosts reporting',
                     align: 'right',
                     sortValue: (s) => s.agent_count ?? 0,
-                    cell: (s) => (
-                      <span className="mono">
-                        {formatNumber(s.online_count)}
-                        <span className="faint"> / {formatNumber(s.agent_count)}</span>
-                      </span>
-                    ),
+                    cell: (s) => {
+                      const c = countsOf(s, by);
+                      return (
+                        <span className="mono">
+                          {formatNumber(c.reporting)}
+                          <span className="faint"> / {formatNumber(c.total)}</span>
+                        </span>
+                      );
+                    },
                   },
                   {
                     id: 'inc',

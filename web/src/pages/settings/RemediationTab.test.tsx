@@ -75,7 +75,7 @@ describe('Settings → Remediation', () => {
     expect(await screen.findByRole('switch', { name: 'Require a different approver (four-eyes rule)' })).toBeDisabled();
     expect(screen.getByText(/Changing this rule requires settings:write/)).toBeInTheDocument();
     expect(await screen.findByLabelText('Enabled for block_ip')).toBeDisabled();
-    expect(screen.getByText(/Changing policies requires settings:write/)).toBeInTheDocument();
+    expect(screen.getByText(/Only administrators can change these policies/)).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: 'Approve' })).not.toBeInTheDocument();
   });
 

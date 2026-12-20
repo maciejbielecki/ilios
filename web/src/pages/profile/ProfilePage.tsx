@@ -19,11 +19,14 @@ import {
   Input,
   KeyValue,
   Modal,
+  Page,
   PageHeader,
   Panel,
   Select,
 } from '../../components/ui';
 import { localInputToIso } from '../../lib/format';
+import { Summary } from '../../components/Summary';
+import { PageGuide, PageGuideTrigger, resetPageGuides } from '../../components/PageGuide';
 import { useThemePref, type ThemePref } from '../../lib/theme';
 
 function PasswordPanel() {
@@ -334,6 +337,7 @@ function TokensPanel() {
 }
 
 function AppearancePanel() {
+  const toast = useToast();
   const [pref, setPref] = useThemePref();
   return (
     <Panel title="Appearance">
@@ -349,39 +353,63 @@ function AppearancePanel() {
           ]}
         />
       </Field>
+      <div className="form-actions" style={{ marginTop: 12 }}>
+        <Button
+          onClick={() => {
+            resetPageGuides();
+            toast.success('Explanations will be shown again', 'Every “How this works” block is open again on its page.');
+          }}
+        >
+          Show the explanations again
+        </Button>
+        <span className="small muted">Opens the “How this works” block of every page again, including those you closed with “Got it”.</span>
+      </div>
     </Panel>
   );
+}
+
+/** Who is signed in, with which role, and whether two-step sign-in protects the account. */
+export function profileLead(user: { display_name?: string | null; username: string; role: string; mfa_enabled: boolean } | null | undefined): string {
+  if (!user) return 'You are not signed in.';
+  const who = user.display_name ? `${user.display_name} (${user.username})` : user.username;
+  const mfa = user.mfa_enabled ? 'Two-step sign-in is on for your account.' : user.role === 'admin' ? 'Two-step sign-in is off for your account: turn it on below, because administrators can approve actions.' : 'Two-step sign-in is off for your account; you can turn it on below.';
+  return `You are signed in as ${who}, role ${user.role}. ${mfa}`;
 }
 
 export default function ProfilePage() {
   const { user, permissions } = useAuth();
   return (
-    <>
-      <PageHeader title="Profile & security" icon={<UserRound size={20} />} subtitle="Your account, password, two-factor authentication, sessions and API tokens." />
-      <div className="split-wide">
-        <div className="stack">
-          <MfaPanel />
-          <SessionsPanel />
-          <TokensPanel />
-        </div>
-        <div className="stack">
-          <Panel title="Account">
-            <KeyValue
-              items={[
-                ['Username', <span className="mono" key="u">{user?.username}</span>],
-                ['Display name', user?.display_name || null],
-                ['E-mail', user?.email || null],
-                ['Role', <Badge tone="accent" key="r">{user?.role}</Badge>],
-                ['Last login', <Time value={user?.last_login_at} key="l" />],
-                ['Created', <Time value={user?.created_at} absolute key="c" />],
-                ['Permissions', <span className="small muted" key="p"><KeyRound size={11} /> {permissions.size}</span>],
-              ]}
-            />
-          </Panel>
-          <PasswordPanel />
-          <AppearancePanel />
-        </div>
+    <Page width="reading">
+      <PageHeader
+        title="Profile & security"
+        icon={<UserRound size={20} />}
+        subtitle="Your account, password, two-factor authentication, sessions and API tokens."
+        actions={<PageGuideTrigger id="page-profile" />}
+      />
+      <Summary tone={user?.mfa_enabled || user?.role !== 'admin' ? 'neutral' : 'warn'}>{profileLead(user)}</Summary>
+      <PageGuide id="page-profile" title="How this page works">
+        <p>This page is about you only: who you are in ILIOS, how you sign in, and what is signed in as you. Changes here affect no one else.</p>
+      </PageGuide>
+      <div className="stack">
+        <Panel title="Account">
+          <KeyValue
+            items={[
+              ['Username', <span className="mono" key="u">{user?.username}</span>],
+              ['Display name', user?.display_name || null],
+              ['E-mail', user?.email || null],
+              ['Role', <Badge tone="accent" key="r">{user?.role}</Badge>],
+              ['Last login', <Time value={user?.last_login_at} key="l" />],
+              ['Created', <Time value={user?.created_at} absolute key="c" />],
+              ['Permissions', <span className="small muted" key="p"><KeyRound size={11} /> {permissions.size}</span>],
+            ]}
+          />
+        </Panel>
+        <PasswordPanel />
+        <MfaPanel />
+        <SessionsPanel />
+        <TokensPanel />
+        <AppearancePanel />
       </div>
-    </>
+    </Page>
   );
 }

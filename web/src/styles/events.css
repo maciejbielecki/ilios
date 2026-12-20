@@ -1,57 +1,241 @@
-/* Event explorer: layout of the table + facet rail, empty state, drawer header. */
+/* Event explorer: the "what happened" strip, the table inside its width budget, the empty state, drawer header. */
 
-/* The table gets the full width; the "Top …" facets sit in a collapsible section above it and only move
-   into a rail beside the table from 1900px. */
-.events-split {
+/* ---- the strip above the table: activity + top values ------------------------------------------
+   Stacked below 1920px (histogram, then the cards in as many columns of >= 200px as fit); from 1920px the
+   histogram sits left (2fr) and the cards right (3fr). Both grid items have min-width 0, the bar lists cut
+   their labels with an ellipsis, so nothing in here can widen the page. */
+.events-strip {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.events-strip > * {
+  min-width: 0;
+}
+/* The compact row: sparkline left, chips right. About 104px high from 1280px; stacked below. */
+.events-compact {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
-  gap: 14px;
+  gap: 8px 16px;
   align-items: start;
+  padding: 6px 12px;
+  background: var(--panel);
+  border: 1px solid var(--border);
+  border-radius: var(--radius, 8px);
 }
-.events-split > * {
+.events-compact > * {
   min-width: 0;
 }
-.events-rail-body {
+.events-compact-title {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 2px 10px;
+  height: 20px;
+  overflow: hidden;
+}
+.events-chips {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.events-chipgroup {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  height: 21px;
+  min-width: 0;
+  overflow: hidden;
+}
+.events-chipgroup-title {
+  flex: 0 0 76px;
+}
+.events-valuechip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  max-width: 190px;
+  flex: 0 1 auto;
+  padding-block: 0;
+  line-height: 1.3;
+}
+/* The kit grows a chart on a 1920px screen (width / 3.2, up to 2.2 x its height): the strip keeps its row height. */
+.events-compact-hist .chart > div:not(.chart-tools):not(.chart-table) {
+  height: 68px !important;
+}
+.events-valuechip-n {
+  color: var(--text-2);
+  font-variant-numeric: tabular-nums;
+}
+.events-details-toggle {
+  background: none;
+  border: 0;
+  padding: 0;
+  color: var(--accent);
+  cursor: pointer;
+  margin-left: auto;
+}
+.events-cards {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
   gap: 14px;
   align-items: start;
 }
-.events-rail-body > * {
+.events-cards > * {
   min-width: 0;
 }
-@media (min-width: 1900px) {
-  /* Fixed-width rail: 300px, every panel fills it, nothing inside can widen it (labels are cut with an ellipsis). */
-  .events-split {
-    grid-template-columns: minmax(0, 1fr) 300px;
+@media (min-width: 1280px) {
+  .events-compact {
+    grid-template-columns: minmax(0, 5fr) minmax(0, 6fr);
   }
-  .events-split > .events-rail {
-    display: flex;
-    flex-direction: column;
-    align-items: stretch;
-    width: 300px;
-    min-width: 0;
-    max-width: 300px;
-    overflow: hidden;
-  }
-  .events-rail > * {
-    width: 100%;
-    min-width: 0;
-    max-width: 100%;
+  .events-cards {
+    grid-template-columns: repeat(var(--cards, 4), minmax(0, 1fr));
+    gap: 10px;
   }
 }
-.events-rail .barlist,
-.events-rail .barlist li,
-.events-rail-body .barlist,
-.events-rail-body .barlist li {
-  min-width: 0;
-  max-width: 100%;
+@media (min-width: 1920px) {
+  .events-compact {
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  }
+  .events-cards {
+    gap: 14px;
+  }
 }
-.events-rail .barlist-row,
-.events-rail-body .barlist-row {
+.events-guide-toggle {
+  background: none;
+  border: 0;
+  padding: 0;
+  font: inherit;
+  color: var(--accent);
+  cursor: pointer;
+  text-decoration: underline;
+}
+.events-guide-more {
+  margin-top: 8px;
+}
+.events-guide-more p {
+  max-width: var(--measure);
+}
+/* quick questions and the filter toolbar share one row where there is room (page 1617px from 1920) */
+.events-controls {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+@media (min-width: 1920px) {
+  .events-controls {
+    flex-direction: row;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: 8px 20px;
+  }
+  .events-controls > .events-questions {
+    flex: 0 0 auto;
+    min-height: 34px;
+  }
+  .events-controls > .toolbar {
+    margin-bottom: 0;
+    flex: 1 1 auto;
+    justify-content: flex-end;
+    min-width: 0;
+  }
+}
+.events-pane-empty {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 24px 8px;
+  text-align: center;
+  color: var(--text-2);
+}
+.events-cards .barlist,
+.events-cards .barlist li,
+.events-cards .barlist-row {
   min-width: 0;
   max-width: 100%;
   overflow: hidden;
+}
+.events-busiest {
+  color: var(--text-2);
+}
+.events-filter-words {
+  color: var(--text-2);
+}
+
+/* quick questions */
+.events-questions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 8px;
+}
+.events-question {
+  text-decoration: none;
+}
+.events-question[aria-current='true'] {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+.events-more-questions summary {
+  cursor: pointer;
+  color: var(--text-2);
+}
+.events-questions-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 8px;
+  margin-top: 6px;
+}
+
+/* Table | Tree switch */
+.events-seg {
+  display: inline-flex;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  overflow: hidden;
+}
+.events-seg button {
+  border: 0;
+  background: transparent;
+  color: var(--text-2);
+  font: inherit;
+  font-size: var(--fs-sm);
+  padding: 3px 10px;
+  cursor: pointer;
+}
+.events-seg button[aria-pressed='true'] {
+  background: var(--accent);
+  color: var(--on-accent, #fff);
+}
+.events-seg button:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+.events-tree {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  padding: 12px;
+}
+.events-tree-title {
+  margin: 0 0 6px;
+  font-size: var(--fs);
+}
+
+/* the detail beside the list */
+.ev-sentence {
+  margin: 0 0 8px;
+  font-size: calc(var(--fs) + 1px);
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+.ev-note {
+  margin: 6px 0 0;
+}
+.ev-related {
+  margin: 0;
+  padding-left: 18px;
 }
 
 /* ---- the events table ----------------------------------------------------------------------
@@ -73,6 +257,43 @@
   .events-tbl {
     --ev-fixed: calc(var(--ev-base) + var(--ev-lg) + var(--ev-xl));
   }
+}
+/* From 1920px the type is one step larger: the Time column grows by --ev-wide (= WIDE_TIME_EXTRA, 14px) and the
+   2xl columns appear; from 2560px the 3xl columns too. */
+.events-tbl {
+  --ev-wide: 0px;
+}
+@media (min-width: 1920px) {
+  .events-tbl {
+    --ev-wide: 14px;
+    --ev-fixed: calc(var(--ev-base) + var(--ev-lg) + var(--ev-xl) + var(--ev-2xl) + var(--ev-wide));
+  }
+  .events-tbl .table th:nth-child(1) {
+    width: calc(158px + var(--ev-wide)) !important;
+  }
+}
+@media (min-width: 2560px) {
+  .events-tbl {
+    --ev-fixed: calc(var(--ev-base) + var(--ev-lg) + var(--ev-xl) + var(--ev-2xl) + var(--ev-3xl) + var(--ev-wide));
+  }
+}
+/* Beside the docked detail the table is narrower than the viewport: the page measures it and sets data-tier to the
+   widest tier that still leaves the key column its minimum; the columns of the higher tiers are hidden. */
+.events-tbl[data-tier='base'] { --ev-fixed: calc(var(--ev-base) + var(--ev-wide)); }
+.events-tbl[data-tier='lg'] { --ev-fixed: calc(var(--ev-base) + var(--ev-lg) + var(--ev-wide)); }
+.events-tbl[data-tier='xl'] { --ev-fixed: calc(var(--ev-base) + var(--ev-lg) + var(--ev-xl) + var(--ev-wide)); }
+.events-tbl[data-tier='2xl'] { --ev-fixed: calc(var(--ev-base) + var(--ev-lg) + var(--ev-xl) + var(--ev-2xl) + var(--ev-wide)); }
+.events-tbl[data-tier='3xl'] { --ev-fixed: calc(var(--ev-base) + var(--ev-lg) + var(--ev-xl) + var(--ev-2xl) + var(--ev-3xl) + var(--ev-wide)); }
+.events-tbl[data-tier='base'] :is(.hide-lg, .hide-xl, .hide-2xl, .hide-3xl),
+.events-tbl[data-tier='lg'] :is(.hide-xl, .hide-2xl, .hide-3xl),
+.events-tbl[data-tier='xl'] :is(.hide-2xl, .hide-3xl),
+.events-tbl[data-tier='2xl'] .hide-3xl {
+  display: none;
+}
+.events-tbl .table-wrap {
+  /* The 15px scrollbar is reserved from the start, so "Load more" (which makes the wrapper scroll) does not take
+     15px from the key column: it is wrapper - 15 - fixed, always (@1280: 972 - 558 = 414, minimum in effect 400). */
+  scrollbar-gutter: stable;
 }
 .events-tbl .table {
   table-layout: fixed;
@@ -230,4 +451,62 @@
 }
 .ev-command > .json-view {
   align-self: stretch;
+}
+
+/* the sentence cell: failed marker, the raw action id small (hidden once the Action column is there, from 1440px) */
+.events-outcome {
+  display: inline-flex;
+  vertical-align: middle;
+  margin-right: 4px;
+  color: var(--bad);
+}
+.events-raw {
+  margin-left: 8px;
+  font-size: var(--fs-xs);
+  color: var(--text-3, var(--text-2));
+}
+@media (min-width: 1440px) {
+  .events-raw {
+    display: none;
+  }
+}
+
+/* key cell with the ×N button */
+.events-tbl .events-key {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+.events-tbl .events-key.is-child {
+  padding-left: 18px;
+}
+.events-tbl .events-key-text {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.events-repeat {
+  flex: none;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--panel-2);
+  color: var(--text);
+  font: inherit;
+  font-size: var(--fs-xs);
+  line-height: 16px;
+  padding: 0 7px;
+  cursor: pointer;
+}
+.events-repeat[aria-expanded='true'] {
+  border-color: var(--accent);
+}
+.events-repeat:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+.events-tbl tr.ev-child td {
+  background: var(--panel-2);
 }

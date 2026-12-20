@@ -163,13 +163,19 @@ describe('Integrations — channels', () => {
     renderPage(<IntegrationsPage />, { url: '/notifications' });
     await userEvent.click(await screen.findByRole('button', { name: /Add channel/ }));
     const dialog = await screen.findByRole('dialog');
-    await userEvent.type(within(dialog).getByLabelText(/^Name/), 'brand-new');
-    // no kind is preselected: the rest of the form appears after choosing one
-    expect(within(dialog).getByLabelText(/^Kind/)).toHaveValue('');
+    // the first screen is a choice of type, one line each; nothing else is asked yet
+    const chooser = within(dialog).getByRole('radiogroup', { name: 'Channel type' });
+    expect(within(chooser).getAllByRole('radio')).toHaveLength(kinds.length);
+    expect(within(chooser).getByRole('radio', { name: /Webhook.*to another system/ })).toBeInTheDocument();
+    expect(within(dialog).queryByLabelText(/^Name/)).not.toBeInTheDocument();
     expect(within(dialog).queryByLabelText(/^Topic/)).not.toBeInTheDocument();
     expect(within(dialog).getByRole('button', { name: 'Create' })).toBeDisabled();
-    expect(within(dialog).getByText('Choose a kind to see its settings.')).toBeInTheDocument();
-    await userEvent.selectOptions(within(dialog).getByLabelText(/^Kind/), 'ntfy');
+    await userEvent.click(within(chooser).getByRole('radio', { name: /ntfy/ }));
+    // choosing a type shows its settings and proposes its name
+    expect(within(dialog).getByLabelText(/^Name/)).toHaveValue('ntfy');
+    expect(within(dialog).getByLabelText(/^Kind/)).toHaveValue('ntfy');
+    await userEvent.clear(within(dialog).getByLabelText(/^Name/));
+    await userEvent.type(within(dialog).getByLabelText(/^Name/), 'brand-new');
     await userEvent.type(within(dialog).getByLabelText(/^Topic/), 'ops');
     await userEvent.click(within(dialog).getByRole('button', { name: 'Create' }));
     await vi.waitFor(() => expect(calls.some((c) => c.method === 'POST' && c.path === '/notifications/channels')).toBe(true));
@@ -281,21 +287,24 @@ describe('Notifications wording helpers', () => {
       { ...(policiesJson as unknown as NotificationPolicy[])[0]!, id: 'p-some', name: 'p-some', system_ids: ['s1', 's2'], categories: ['credential_access', 'execution'] },
     ];
     mockServer(routes([{ path: '/notifications/policies', body: scoped }]), { role: 'operator' });
-    renderPage(<IntegrationsPage />, { url: '/notifications?tab=policies' });
-    await screen.findByText('p-all');
-    expect(screen.getByRole('columnheader', { name: 'Scope' })).toBeInTheDocument();
+    const { container } = renderPage(<IntegrationsPage />, { url: '/notifications?tab=policies' });
+    // the picture above the tables names the same policies: look only at the policies table
+    await vi.waitFor(() => expect(container.querySelector('.policies-tbl')).not.toBeNull());
+    const tbl = within(container.querySelector('.policies-tbl') as HTMLElement);
+    await tbl.findByText('p-all');
+    expect(tbl.getByRole('columnheader', { name: 'Scope' })).toBeInTheDocument();
     // the text also appears as the second line under the name (hidden by CSS from 1440px): pick the Scope cell
-    const allRow = screen.getByText('p-all').closest('tr')!;
+    const allRow = tbl.getByText('p-all').closest('tr')!;
     const scopeCell = within(allRow).getAllByText('All systems · all categories').find((el) => !el.classList.contains('policy-scope-line'))!;
     expect(scopeCell).toBeInTheDocument();
     expect(scopeCell).toHaveAttribute('title', 'All systems · all categories');
-    const someRow = screen.getByText('p-some').closest('tr')!;
+    const someRow = tbl.getByText('p-some').closest('tr')!;
     const some = within(someRow).getAllByText('2 systems · Credential access +1').find((el) => !el.classList.contains('policy-scope-line'))!;
     expect(some).toHaveAttribute('title', expect.stringContaining('Credential access, Execution'));
     // Scope is a capped, truncating cell; Name is the flexible column
     expect(some).toHaveClass('truncate');
     expect(some.closest('td')).not.toHaveClass('cell-grow');
-    expect(screen.getByText('p-all').closest('td')).toHaveClass('cell-grow');
+    expect(tbl.getByText('p-all').closest('td')).toHaveClass('cell-grow');
     expect(policyScope({ system_ids: ['s1'], categories: ['impact'] }, () => 'Web servers').text).toBe('Web servers · Impact');
   });
 
@@ -303,9 +312,8 @@ describe('Notifications wording helpers', () => {
     const scoped = [{ ...(policiesJson as unknown as NotificationPolicy[])[0]!, id: 'p-x', name: 'p-x', system_ids: ['s1'], categories: ['impact'] }];
     mockServer(routes([{ path: '/notifications/policies', body: scoped }]), { role: 'operator' });
     const { container } = renderPage(<IntegrationsPage />, { url: '/notifications?tab=policies' });
-    await screen.findByText('p-x');
-    expect(container.querySelector('.policies-tbl table')).not.toBeNull();
-    const cell = screen.getByText('p-x').closest('div')!;
+    await vi.waitFor(() => expect(container.querySelector('.policies-tbl table')).not.toBeNull());
+    const cell = within(container.querySelector('.policies-tbl') as HTMLElement).getByText('p-x').closest('div')!;
     expect(cell.getAttribute('title')).toContain('p-x\n');
     const line = cell.querySelector('.policy-scope-line')!;
     expect(line.textContent).toMatch(/ · Impact$/);

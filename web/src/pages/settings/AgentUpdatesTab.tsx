@@ -155,8 +155,8 @@ export function AgentUpdatesTab() {
         ) : null
       }
     >
-      <p className="muted small" style={{ margin: '10px 14px 0' }}>
-        An uploaded build is offered at once to every agent of the matching OS, architecture and package type (at its next heartbeat). There is no switch to withdraw a build: remove it instead.
+      <p className="muted small settings-prose" style={{ margin: '10px 14px 0' }}>
+        A published build is offered to every agent of the matching system type at its next check-in. A build cannot be paused: remove it to stop the offer.
       </p>
       {canWrite ? null : (
         <p className="small" style={{ margin: '6px 14px 0' }} role="note">

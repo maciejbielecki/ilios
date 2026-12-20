@@ -1,3 +1,4 @@
+import { useRef, useState } from 'react';
 import { Link, useNavigate } from 'react-router';
 import { Plus, Server } from 'lucide-react';
 import { asItems, totalOf } from '../../api/client';
@@ -5,19 +6,80 @@ import { useApiQuery } from '../../api/hooks';
 import type { Agent, ListResponse } from '../../api/types';
 import { useAuth } from '../../auth/AuthContext';
 import { OnlineBadge, OsBadge, Time } from '../../components/badges';
-import { DataTable } from '../../components/DataTable';
+import { DataTable, type Column } from '../../components/DataTable';
 import { OsSelect, SystemSelect } from '../../components/filters';
 import { QueryState } from '../../components/QueryState';
+import { FlowDiagram } from '../../components/FlowDiagram';
+import { PageGuide, PageGuideTrigger } from '../../components/PageGuide';
+import { Summary } from '../../components/Summary';
+import { SplitView, useSplitDocked } from '../../components/SplitView';
+import { fitColumns, type ColumnWidth } from './columnFit';
+import { useKnownTab } from './useKnownTab';
+import { AgentPreview } from './AgentPreview';
+import { agentsOverview, groupComputers, identitiesText } from './agentGroups';
 import { SystemLink } from './SystemLink';
-import { EmptyState, PageHeader, Panel, SearchInput, Select, Tabs, Toolbar } from '../../components/ui';
+import { Badge, EmptyState, PageHeader, Panel, SearchInput, Select, Switch, Tabs, Toolbar } from '../../components/ui';
 import { formatCount } from '../../lib/format';
+import { useElementWidth } from '../../lib/useElementWidth';
 import { useUrlState } from '../../lib/urlState';
 import { EnrollmentTokens } from './EnrollmentTokens';
+
+const SPLIT_FROM = 1500;
+const PANE_ALWAYS_FROM = 2200;
+/** Columns after the name, in the order they are given up (last first), with their nominal widths; see `fitColumns`. */
+export const AGENT_COLUMN_ORDER: ColumnWidth[] = [
+  { id: 'state', width: 110 },
+  { id: 'seen', width: 110 },
+  { id: 'os', width: 104 },
+  { id: 'system', width: 240 },
+  { id: 'ver', width: 90 },
+  { id: 'osname', width: 280 },
+  { id: 'ip', width: 150 },
+  { id: 'ids', width: 220 },
+  { id: 'event', width: 110 },
+  { id: 'priv', width: 100 },
+  { id: 'enrolled', width: 110 },
+  { id: 'cfg', width: 90 },
+];
+export const AGENT_NAME_MIN = 200;
+
+function AgentsPane({ rows }: { rows: readonly Agent[] }) {
+  const o = agentsOverview(rows);
+  const silent = o.total - o.reporting;
+  return (
+    <div className="stack">
+      <p style={{ margin: 0, maxWidth: 'var(--measure, 68ch)' }}>Select an agent to see what it collects, when it last reported and the way to its page.</p>
+      <dl className="kv-list">
+        <dt>Computers</dt><dd>{o.total}</dd>
+        <dt>Reporting</dt><dd>{o.reporting}</dd>
+        <dt>Silent</dt><dd style={silent > 0 ? { color: 'var(--warn)' } : undefined}>{silent}</dd>
+      </dl>
+      <p className="small muted" style={{ margin: 0 }}>{o.sentence}</p>
+    </div>
+  );
+}
+
+function listColumns<T>(cols: Column<T>[], listWidth: number | null): Column<T>[] {
+  const fit = fitColumns(AGENT_COLUMN_ORDER, AGENT_NAME_MIN, listWidth);
+  return fit ? cols.filter((c) => c.id === 'name' || fit.has(c.id)) : cols;
+}
+
+function AgentsSummary() {
+  const q = useApiQuery<ListResponse<Agent>>('/agents', { limit: 500 });
+  if (!q.data) return null;
+  const o = agentsOverview(asItems(q.data));
+  if (o.total === 0) return null;
+  return <Summary tone={o.tone}>{o.sentence}</Summary>;
+}
 
 export default function AgentsPage() {
   const { can } = useAuth();
   const navigate = useNavigate();
-  const [f, setF] = useUrlState({ system_id: '', os: '', online: '', status: '', q: '', tab: 'agents' });
+  const [f, setF] = useUrlState({ system_id: '', os: '', online: '', status: '', q: '', tab: 'agents', sel: '' });
+  const tabNow = useKnownTab(f.tab, ['agents', 'tokens'], (v) => setF({ tab: v }));
+  const docked = useSplitDocked(SPLIT_FROM) === true;
+  const masterRef = useRef<HTMLDivElement>(null);
+  const masterWidth = useElementWidth(masterRef);
   const q = useApiQuery<ListResponse<Agent>>('/agents', {
     system_id: f.system_id,
     os: f.os,
@@ -27,6 +89,8 @@ export default function AgentsPage() {
     limit: 500,
   });
 
+  // a computer enrolled again shows once (its current agent) unless a status is filtered or the user asks for every identity
+  const [every, setEvery] = useState(false);
   const list = (
     <>
       <Toolbar>
@@ -54,6 +118,7 @@ export default function AgentsPage() {
             { value: 'revoked', label: 'Revoked' },
           ]}
         />
+        <Switch checked={every || !!f.status} disabled={!!f.status} onChange={setEvery} label="Show every identity of re-enrolled computers" />
       </Toolbar>
       <Panel flush>
         <QueryState
@@ -71,20 +136,38 @@ export default function AgentsPage() {
             </EmptyState>
           }
         >
-          {(d) => (
+          {(d) => {
+            const all = asItems(d);
+            const computers = groupComputers(all);
+            const byId = new Map(computers.map((c) => [c.current.id, c]));
+            const showAll = every || !!f.status;
+            const rows = showAll ? all : computers.map((c) => c.current);
+            return (
             <>
+              <SplitView
+                open={docked && !!f.sel}
+                onClose={() => setF({ sel: '' })}
+                title={all.find((a) => a.id === f.sel)?.name || all.find((a) => a.id === f.sel)?.hostname || 'Agent'}
+                detail={f.sel ? <AgentPreview id={f.sel} /> : null}
+                minWidth={SPLIT_FROM}
+                keepPaneFrom={PANE_ALWAYS_FROM}
+                placeholder={<AgentsPane rows={all} />}
+              >
+              <div ref={masterRef}>
               <DataTable<Agent>
-                rows={asItems(d)}
+                rows={rows}
+                activeKey={docked ? f.sel || null : null}
                 rowKey={(a) => a.id}
-                onRowClick={(a) => navigate(`/agents/${a.id}`)}
+                onRowClick={(a) => (docked ? setF({ sel: a.id }) : navigate(`/agents/${a.id}`))}
                 defaultSort={{ key: 'name', dir: 'asc' }}
                 empty="No agent matches the filters."
                 caption="Agents"
-                columns={[
+                columns={listColumns([
                   { id: 'os', header: 'OS', width: 104, sortValue: (a) => a.os_family, cell: (a) => <OsBadge os={a.os_family} detail={[a.os_name, a.os_version].filter(Boolean).join(' ')} /> },
                   {
                     id: 'name',
                     header: 'Name',
+                    grow: true,
                     sortValue: (a) => (a.name || a.hostname).toLowerCase(),
                     cell: (a) => (
                       <div style={{ minWidth: 0 }}>
@@ -94,18 +177,43 @@ export default function AgentsPage() {
                     ),
                   },
                   { id: 'state', header: 'State', width: 110, sortValue: (a) => (a.status !== 'active' ? -1 : a.online ? 1 : 0), cell: (a) => <OnlineBadge online={a.online} status={a.status} /> },
-                  { id: 'osname', header: 'Operating system', hideBelow: 'md', sortValue: (a) => a.os_name, cell: (a) => <span className="small">{[a.os_name, a.os_version].filter(Boolean).join(' ') || '—'} <span className="faint mono">{a.arch}</span></span> },
+                  { id: 'osname', header: 'Operating system', hideBelow: 'md', maxWidth: 280, sortValue: (a) => a.os_name, cell: (a) => <span className="small">{[a.os_name, a.os_version].filter(Boolean).join(' ') || '—'} <span className="faint mono">{a.arch}</span></span> },
                   { id: 'ver', header: 'Agent', sortValue: (a) => a.agent_version, hideBelow: 'sm', cell: (a) => <span className="mono">{a.agent_version || '—'}</span> },
-                  { id: 'system', header: 'System', sortValue: (a) => a.system_name ?? a.system_id, cell: (a) => <span onClick={(e) => e.stopPropagation()}><SystemLink id={a.system_id} name={a.system_name} /></span> },
-                  { id: 'ip', header: 'IP', hideBelow: 'md', cell: (a) => <span className="mono small">{(a.ip_addresses ?? []).slice(0, 2).join(', ') || '—'}</span> },
+                  { id: 'system', header: 'System', maxWidth: 240, sortValue: (a) => a.system_name ?? a.system_id, cell: (a) => <span onClick={(e) => e.stopPropagation()}><SystemLink id={a.system_id} name={a.system_name} /></span> },
+                  { id: 'ip', header: 'IP', hideBelow: 'md', width: 150, maxWidth: 200, cell: (a) => <span className="mono small">{(a.ip_addresses ?? []).slice(0, 2).join(', ') || '—'}</span> },
                   { id: 'seen', header: 'Last seen', width: 110, sortValue: (a) => a.last_seen_at ?? '', cell: (a) => <Time value={a.last_seen_at} /> },
-                ]}
+                  {
+                    id: 'ids',
+                    header: 'Identities',
+                    hideBelow: 'xl',
+                    width: 220,
+                    maxWidth: 320,
+                    cell: (a) => {
+                      const c = byId.get(a.id);
+                      if (showAll) {
+                        if (a.status !== 'active') return <Badge tone="muted">{a.status === 'revoked' ? 'revoked identity' : 'disabled identity'}</Badge>;
+                        return <span className="faint small">{byId.has(a.id) ? 'current agent' : 'older identity of the same computer'}</span>;
+                      }
+                      return c && c.retired.length ? <span className="small">{identitiesText(c)}</span> : <span className="faint small">—</span>;
+                    },
+                  },
+                  { id: 'event', header: 'Last event', width: 110, hideBelow: '2xl', sortValue: (a) => a.last_event_at ?? '', cell: (a) => <Time value={a.last_event_at} /> },
+                  { id: 'priv', header: 'Privilege', width: 100, hideBelow: '2xl', sortValue: (a) => String(a.privilege_level), cell: (a) => <span className="small">{String(a.privilege_level)}</span> },
+                  { id: 'enrolled', header: 'Enrolled', width: 110, hideBelow: '3xl', sortValue: (a) => a.enrolled_at, cell: (a) => <Time value={a.enrolled_at} /> },
+                  { id: 'cfg', header: 'Config', width: 90, hideBelow: '3xl', cell: (a) => <span className="mono small">v{a.applied_config_version}/{a.config_version}</span> },
+                ], masterWidth)}
               />
+              </div>
+              </SplitView>
               <div className="pager">
-                <span className="muted">{formatCount(totalOf(d), 'agent')}</span>
+                <span className="muted">
+                  {formatCount(rows.length, 'computer')}
+                  {rows.length !== totalOf(d) ? ` · ${formatCount(totalOf(d), 'agent identity', 'agent identities')}` : ''}
+                </span>
               </div>
             </>
-          )}
+            );
+          }}
         </QueryState>
       </Panel>
     </>
@@ -118,17 +226,37 @@ export default function AgentsPage() {
         title="Agents"
         subtitle="The Windows and Linux hosts that report to this server"
         actions={
-          can('agents:enroll') ? (
+          <>
+          <PageGuideTrigger id="page-agents" />
+          {can('agents:enroll') ? (
             <Link className="btn btn-primary" to={f.system_id ? `/agents/enroll?system_id=${f.system_id}` : '/agents/enroll'}>
               <Plus size={14} aria-hidden />
               <span>Add host</span>
             </Link>
-          ) : null
+          ) : null}
+          </>
         }
       />
+      {tabNow !== 'tokens' || !can('agents:enroll') ? <AgentsSummary /> : null}
+      <PageGuide id="page-agents" title="How agents work">
+        <p>
+          An agent is a small service on one computer. It collects events with its modules and sends them to this server; the server never connects into the host.
+          A computer that is enrolled again gets a new agent identity. The list shows each computer once, with its current agent; its older identities are counted next to it, and “Show every identity” lists them all.
+        </p>
+        <FlowDiagram
+          label="From a computer to this server"
+          layout="pipeline"
+          nodes={[
+            { id: 'host', label: 'Computer', sublabel: 'Windows or Linux' },
+            { id: 'agent', label: 'Agent', sublabel: 'one service, one identity' },
+            { id: 'mods', label: 'Modules', sublabel: 'what it collects', to: '/modules' },
+            { id: 'srv', label: 'This server', sublabel: 'stores events, runs rules', to: '/rules' },
+          ]}
+        />
+      </PageGuide>
       {can('agents:enroll') ? (
         <Tabs
-          value={f.tab}
+          value={tabNow}
           onValueChange={(v) => setF({ tab: v })}
           tabs={[
             { value: 'agents', label: 'Agents', content: list },

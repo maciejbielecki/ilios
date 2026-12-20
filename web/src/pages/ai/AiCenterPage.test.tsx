@@ -26,12 +26,17 @@ function server(extra: MockRoute[] = []): MockRoute[] {
   ];
 }
 
+async function openPolicy() {
+  await userEvent.click(await screen.findByRole('button', { name: /Change policy|Show all policy settings/ }));
+}
+
 describe('AI Center', () => {
   afterEach(() => vi.unstubAllGlobals());
 
   it('admins (ai:egress) save the policy with local-only and data-privacy flags', async () => {
     const { calls } = mockServer(server([{ method: 'PUT', path: '/ai/policy', body: { ...policy, local_only: true } }]), { role: 'admin' });
     renderPage(<AiCenterPage />);
+    await openPolicy();
     await userEvent.click(await screen.findByLabelText('Local-only mode'));
     await userEvent.click(screen.getByLabelText('Host names to external providers'));
     await userEvent.click(screen.getByRole('button', { name: 'Save policy' }));
@@ -50,6 +55,7 @@ describe('AI Center', () => {
   it('operators (ai:write, no ai:egress) see the egress controls read-only and save only the other fields', async () => {
     const { calls } = mockServer(server([{ method: 'PUT', path: '/ai/policy', body: { ...policy, max_events_per_prompt: 80 } }]), { role: 'operator' });
     renderPage(<AiCenterPage />);
+    await openPolicy();
     expect(await screen.findByRole('switch', { name: 'Local-only mode' })).toBeDisabled();
     expect(screen.getByRole('switch', { name: 'Host names to external providers' })).toBeDisabled();
     expect(screen.getByRole('switch', { name: 'Command lines to local providers' })).toBeDisabled();
@@ -88,6 +94,7 @@ describe('AI Center', () => {
       { role: 'admin' },
     );
     renderPage(<AiCenterPage />);
+    await openPolicy();
     await userEvent.click(await screen.findByLabelText('Local-only mode'));
     await userEvent.click(await screen.findByRole('button', { name: 'Save policy' }));
     const alert = await screen.findByText(/needs the ai:egress permission/);
@@ -102,6 +109,7 @@ describe('AI Center', () => {
       { role: 'operator' },
     );
     renderPage(<AiCenterPage />);
+    await openPolicy();
     const max = await screen.findByLabelText(/^Max events per prompt/);
     await userEvent.clear(max);
     await userEvent.type(max, '80');
@@ -112,6 +120,7 @@ describe('AI Center', () => {
   it('Save policy is dirty-aware, with Discard and an unsaved marker', async () => {
     mockServer(server(), { role: 'operator' });
     renderPage(<AiCenterPage />);
+    await openPolicy();
     const save = await screen.findByRole('button', { name: 'Save policy' });
     expect(save).toBeDisabled();
     const policyPanel = save.closest('section')!;
@@ -188,7 +197,8 @@ describe('AI Center', () => {
       const guide = (await screen.findByText('Set up AI analysis')).closest('section')!;
       const steps = within(guide).getAllByRole('listitem');
       expect(steps).toHaveLength(4);
-      for (const step of steps) expect(step).toHaveTextContent('not done yet');
+      expect(steps[0]).toHaveTextContent('Current step');
+      for (const step of steps.slice(1)) expect(step).toHaveTextContent('Upcoming');
       expect(within(guide).getByRole('link', { name: 'Add a provider' })).toHaveAttribute('href', '/ai/providers');
       expect(steps[0]).toHaveAttribute('aria-current', 'step');
     });
@@ -208,10 +218,10 @@ describe('AI Center', () => {
       renderPage(<AiCenterPage />);
       const guide = (await screen.findByText('Set up AI analysis')).closest('section')!;
       const steps = within(guide).getAllByRole('listitem');
-      expect(steps[0]).toHaveTextContent('(done)');
-      expect(steps[1]).toHaveTextContent('(done)');
-      expect(steps[2]).toHaveTextContent('(done)');
-      expect(steps[3]).toHaveTextContent('not done yet');
+      expect(steps[0]).toHaveTextContent('Done');
+      expect(steps[1]).toHaveTextContent('Done');
+      expect(steps[2]).toHaveTextContent('Done');
+      expect(steps[3]).toHaveTextContent('Current step');
       await userEvent.click(within(guide).getByRole('button', { name: 'Turn on AI analysis' }));
       const put = await vi.waitFor(() => {
         const p = calls.find((c) => c.method === 'PUT' && c.path === '/ai/policy');

@@ -23,6 +23,9 @@ import { useToast } from '../../components/Toasts';
 import { Badge, Button, Drawer, Field, InlineError, Input, KeyValue, Panel, Select, Stat, Switch, Term, Toolbar } from '../../components/ui';
 import { formatConfidence, formatNumber, humanize } from '../../lib/format';
 import { SEVERITY_LABEL } from '../../lib/severity';
+import { PageGuideTrigger } from '../../components/PageGuide';
+import { AiGuide, AiOverview, AI_GUIDE } from './AiOverview';
+import { policyWords } from './aiFlow';
 import { AiHeader } from './AiHeader';
 import { EGRESS_POLICY_FIELDS, policyBody, type AiPolicyPatch } from './policyBody';
 import { RoutingPanel } from './RoutingPanel';
@@ -136,6 +139,9 @@ function PolicyEditor({ policy, canWrite, canEgress }: { policy: AiPolicy; canWr
     setP(normalizePolicy(policy));
   }, [policy]);
   const dirty = JSON.stringify(policyBody(p)) !== JSON.stringify(policyBody(normalizePolicy(policy)));
+  // the form is one click away; unsaved edits keep it open
+  const [editing, setEditing] = useState(false);
+  const showForm = editing || dirty;
 
   const save = useApiMutation((body: AiPolicy) => api.put<AiPolicy>('/ai/policy', policyBody(body, canEgress)), {
     invalidate: ['/ai/policy', '/ai/status', '/ai/routes', '/ai/providers'],
@@ -147,9 +153,29 @@ function PolicyEditor({ policy, canWrite, canEgress }: { policy: AiPolicy; canWr
   const refusal = egressRefusal(save.error);
   const fe = refusal ? {} : (save.error?.fieldErrors() ?? {});
 
+  const words = policyWords(normalizePolicy(policy));
+  const summary = (
+    <div className="stack-sm ai-policy-words">
+      {words.map((w) => (
+        <p key={w} style={{ margin: 0 }}>
+          {w}
+        </p>
+      ))}
+      <div>
+        <Button size="sm" aria-expanded={showForm} aria-controls="ai-policy-form" onClick={() => setEditing(!showForm)} disabled={dirty}>
+          {showForm ? 'Hide the form' : canWrite ? 'Change policy' : 'Show all policy settings'}
+        </Button>
+      </div>
+    </div>
+  );
+  if (!showForm) return summary;
   return (
+    <>
+    {summary}
     <form
+      id="ai-policy-form"
       className="stack"
+      style={{ marginTop: 14 }}
       onSubmit={(e) => {
         e.preventDefault();
         save.mutate(p);
@@ -223,9 +249,8 @@ function PolicyEditor({ policy, canWrite, canEgress }: { policy: AiPolicy; canWr
       </div>
       <div>
         <div className="section-title">Data policy — what may leave the server</div>
-        <p className="small muted" style={{ marginTop: 0 }}>
-          Fields that are not allowed are redacted or pseudonymized before a prompt is sent. External providers are
-          third-party services; local providers run inside your infrastructure.
+        <p className="small muted ai-prose" style={{ marginTop: 0 }}>
+          A field that is not allowed is replaced by a stand-in before a prompt is sent. External providers are third-party services; local ones run in your own network.
         </p>
         {canWrite && !canEgress ? (
           <p className="small" role="note" style={{ marginTop: 0 }}>
@@ -233,7 +258,8 @@ function PolicyEditor({ policy, canWrite, canEgress }: { policy: AiPolicy; canWr
             policy fields can still be saved.
           </p>
         ) : null}
-        <table className="table dense" style={{ maxWidth: 560 }}>
+        <div className="table-wrap" style={{ maxWidth: 560 }}>
+        <table className="table dense">
           <thead>
             <tr>
               <th>Data</th>
@@ -259,6 +285,7 @@ function PolicyEditor({ policy, canWrite, canEgress }: { policy: AiPolicy; canWr
             ))}
           </tbody>
         </table>
+        </div>
       </div>
       {refusal ? <EgressRefusalBanner refusal={refusal} /> : null}
       {save.error && !refusal && Object.keys(fe).length === 0 ? <InlineError error={save.error} /> : null}
@@ -284,6 +311,7 @@ function PolicyEditor({ policy, canWrite, canEgress }: { policy: AiPolicy; canWr
         <p className="small muted">Read-only: changing the AI policy requires the ai:write permission.</p>
       )}
     </form>
+    </>
   );
 }
 
@@ -455,7 +483,8 @@ export default function AiCenterPage() {
   const policyQ = useApiQuery<AiPolicy>('/ai/policy');
   return (
     <div className="stack">
-      <AiHeader />
+      <AiHeader actions={<PageGuideTrigger id={AI_GUIDE} />} lead={<AiOverview guide={<AiGuide />} />} />
+      <AiOverview part="picture" />
       <SetupGuide canWrite={canWrite} />
       <StatusPanel />
       <Panel title="Policy" id="ai-policy">

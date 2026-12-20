@@ -24,10 +24,12 @@ export function aiProblem(s: AiStatusResponse | undefined): string | null {
   const open = Object.values(s.breakers ?? {}).filter((b) => b?.open).length;
   if (open > 0) return `${formatCount(open, 'LLM provider')} ${open === 1 ? 'is' : 'are'} failing and temporarily paused.`;
   if ((s.routes_configured ?? 0) === 0) return 'AI analysis is enabled, but no model is ready to answer: add a provider and route a task to it.';
+  const failed = s.analyses_24h?.error ?? 0;
+  if (failed > 0) return `${formatCount(failed, 'AI analysis', 'AI analyses')} failed in the last 24 hours.`;
   return null;
 }
 
-interface Input {
+export interface AttentionInput {
   agentsOffline: number;
   systemId?: string;
   /** Live high/critical incidents nobody owns yet (the server's count); undefined = unknown (hide the row). */
@@ -38,7 +40,7 @@ interface Input {
 }
 
 /** Pure rule set behind the panel: one row per condition that holds. */
-export function buildAttentionRows(i: Input): AttentionRow[] {
+export function buildAttentionRows(i: AttentionInput): AttentionRow[] {
   const rows: AttentionRow[] = [];
   if (i.agentsOffline > 0) {
     rows.push({
@@ -80,11 +82,14 @@ export function buildAttentionRows(i: Input): AttentionRow[] {
   return rows;
 }
 
-/**
- * "Needs attention": the short answer to "what should I do now?". Every source is
- * queried only when the user holds the permission; a failed query hides only its own row.
- */
-export function NeedsAttention({ agentsOffline, systemId }: { agentsOffline: number; systemId?: string }) {
+/** Everything the attention rules need besides the agent count: one query per source, each only when permitted. */
+export function useAttentionSources(): {
+  loading: boolean;
+  unassignedSevere: number | undefined;
+  approvals: { proposed: number; tasks: number } | undefined;
+  failedDeliveries: number | undefined;
+  ai: AiStatusResponse | undefined;
+} {
   const { can } = useAuth();
   const incidents = useApiQuery<ListResponse<IncidentListItem>>(
     can('incidents:read') ? '/incidents' : null,
@@ -102,31 +107,23 @@ export function NeedsAttention({ agentsOffline, systemId }: { agentsOffline: num
     { staleTime: 30_000 },
   );
   const ai = useApiQuery<AiStatusResponse>(can('ai:read') ? '/ai/status' : null, undefined, { staleTime: 30_000 });
-
-  const loading = [incidents, proposed, approved, deliveries, ai].some((q) => q.isLoading);
-  if (loading) return null;
-
-  const rows = buildAttentionRows({
-    agentsOffline,
-    systemId,
+  return {
+    loading: [incidents, proposed, approved, deliveries, ai].some((q) => q.isLoading),
     unassignedSevere: incidents.data ? totalOf(incidents.data) : undefined,
     approvals: proposed.data && approved.data ? { proposed: totalOf(proposed.data), tasks: asItems(approved.data).filter(isOpenManualTask).length } : undefined,
     failedDeliveries: deliveries.data ? totalOf(deliveries.data) : undefined,
     ai: ai.data,
-  });
+  };
+}
 
-  if (rows.length === 0) {
-    return (
-      <section className="attention attention-calm" aria-label="Needs attention">
-        <CheckCircle2 size={16} aria-hidden /> <span>Nothing needs your attention.</span>
-      </section>
-    );
-  }
+/** The rows as a panel (nothing when there are none: the caller says "all quiet" in its own words). */
+export function NeedsAttentionList({ rows, title = 'Needs attention' }: { rows: readonly AttentionRow[]; title?: string }) {
+  if (rows.length === 0) return null;
   return (
     <section className="panel attention" aria-labelledby="attention-title">
       <div className="panel-head">
         <h2 className="panel-title" id="attention-title">
-          Needs attention
+          {title}
         </h2>
       </div>
       <ul className="attention-list">
@@ -142,4 +139,31 @@ export function NeedsAttention({ agentsOffline, systemId }: { agentsOffline: num
       </ul>
     </section>
   );
+}
+
+/**
+ * "Needs attention": the short answer to "what should I do now?". Every source is
+ * queried only when the user holds the permission; a failed query hides only its own row.
+ */
+export function NeedsAttention({ agentsOffline, systemId }: { agentsOffline: number; systemId?: string }) {
+  const src = useAttentionSources();
+  if (src.loading) return null;
+
+  const rows = buildAttentionRows({
+    agentsOffline,
+    systemId,
+    unassignedSevere: src.unassignedSevere,
+    approvals: src.approvals,
+    failedDeliveries: src.failedDeliveries,
+    ai: src.ai,
+  });
+
+  if (rows.length === 0) {
+    return (
+      <section className="attention attention-calm" aria-label="Needs attention">
+        <CheckCircle2 size={16} aria-hidden /> <span>Nothing needs your attention.</span>
+      </section>
+    );
+  }
+  return <NeedsAttentionList rows={rows} />;
 }

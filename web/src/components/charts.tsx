@@ -2,7 +2,7 @@
 // palette (fixed slot order) or from reserved severity / OS colours. Every
 // chart offers a table view so values never depend on colour alone.
 
-import { useMemo, useState, type ReactNode } from 'react';
+import { useMemo, useRef, useState, type ReactNode } from 'react';
 import { Link } from 'react-router';
 import {
   Area,
@@ -21,6 +21,8 @@ import {
 import { BarChart3, Table2 } from 'lucide-react';
 import { SEVERITIES, type TimeSeries } from '../api/types';
 import { formatCompact, formatNumber, formatShortDateTime, formatTime, humanize } from '../lib/format';
+import { useElementWidth } from '../lib/useElementWidth';
+import { useIsWide } from '../lib/useMediaQuery';
 import { CHART_INK, OS_COLORS, OTHER_COLOR, SERIES, SEVERITY_COLORS, useResolvedTheme, type ResolvedTheme } from '../lib/theme';
 import { IconButton } from './ui';
 
@@ -96,6 +98,37 @@ function useInk() {
   return { theme, ink: CHART_INK[theme] };
 }
 
+/** Pixel value of a custom property on `<html>` (`--fs-xs: 12px` -> 12), or `fallback` when it is not set (jsdom, SSR). */
+export function readTokenPx(name: string, fallback: number): number {
+  if (typeof document === 'undefined' || typeof getComputedStyle !== 'function') return fallback;
+  const v = parseFloat(getComputedStyle(document.documentElement).getPropertyValue(name));
+  return Number.isFinite(v) && v > 0 ? v : fallback;
+}
+
+/**
+ * Font sizes (px) for the chart text, following the type scale: ticks and legend use `--fs-xs`, the tooltip
+ * `--fs-sm`. Below 1920 px that is 11 / 12, exactly what stage 1 hard-coded; from 1920 px the tokens go up one
+ * step (12 / 13) and so does the chart. SVG text cannot use CSS variables in Recharts props, hence the hook.
+ */
+export function useChartType(): { tick: number; tooltip: number } {
+  useIsWide(1920); // the tokens change at this breakpoint: subscribing re-renders, and the tokens are re-read
+  return { tick: readTokenPx('--fs-xs', 11), tooltip: readTokenPx('--fs-sm', 12) };
+}
+
+/** Widest a chart may be relative to its height (width / height). */
+export const CHART_MAX_ASPECT = 3.2;
+/** ...and it never grows taller than this multiple of its base height. */
+const CHART_MAX_GROWTH = 2.2;
+
+/**
+ * Height for a chart `width` px wide: the base height, taller on a wide screen when a 1500 x 220 strip would be
+ * unreadable. Below 1920 px (and until the width is known) it is the base height, as in stage 1.
+ */
+export function chartHeight(base: number, width: number | null, wide: boolean, maxAspect = CHART_MAX_ASPECT): number {
+  if (!wide || !width) return base;
+  return Math.round(Math.min(base * CHART_MAX_GROWTH, Math.max(base, width / maxAspect)));
+}
+
 function bucketLabel(v: unknown, spanMs: number): string {
   return spanMs > 36 * 3600 * 1000 ? formatShortDateTime(String(v)) : formatTime(String(v));
 }
@@ -112,19 +145,23 @@ function ChartFrame({
   label: string;
 }) {
   const [showTable, setShowTable] = useState(false);
+  const ref = useRef<HTMLElement>(null);
+  const width = useElementWidth(ref);
+  const wide = useIsWide(1920);
+  const h = chartHeight(height, width, wide);
   return (
-    <figure className="chart" aria-label={label}>
+    <figure className="chart" aria-label={label} ref={ref}>
       <div className="chart-tools">
         <IconButton label={showTable ? 'Show chart' : 'Show as table'} onClick={() => setShowTable((v) => !v)}>
           {showTable ? <BarChart3 size={14} /> : <Table2 size={14} />}
         </IconButton>
       </div>
       {showTable ? (
-        <div className="chart-table" style={{ maxHeight: height + 40 }}>
+        <div className="chart-table" style={{ maxHeight: h + 40 }}>
           {table}
         </div>
       ) : (
-        <div style={{ width: '100%', height }}>{children}</div>
+        <div style={{ width: '100%', height: h }}>{children}</div>
       )}
     </figure>
   );
@@ -146,6 +183,7 @@ export function TimeSeriesChart({
   labelFor?: (key: string) => string;
 }) {
   const { theme, ink } = useInk();
+  const type = useChartType();
   const { rows, series } = useMemo(() => prepareTimeSeries(data, groupBy, theme, labelFor), [data, groupBy, theme, labelFor]);
   const span = data.buckets.length > 1 ? Date.parse(data.buckets[data.buckets.length - 1]!) - Date.parse(data.buckets[0]!) : 0;
   const total = rows.reduce((acc, r) => acc + series.reduce((s, x) => s + (Number(r[x.key]) || 0), 0), 0);
@@ -165,13 +203,13 @@ export function TimeSeriesChart({
         dataKey="ts"
         tickFormatter={(v) => bucketLabel(v, span)}
         stroke={ink.axis}
-        tick={{ fill: ink.text, fontSize: 11 }}
+        tick={{ fill: ink.text, fontSize: type.tick }}
         tickLine={false}
         minTickGap={28}
       />
       <YAxis
         stroke={ink.axis}
-        tick={{ fill: ink.text, fontSize: 11 }}
+        tick={{ fill: ink.text, fontSize: type.tick }}
         tickLine={false}
         axisLine={false}
         tickFormatter={(v) => formatCompact(Number(v))}
@@ -180,12 +218,12 @@ export function TimeSeriesChart({
       />
       <Tooltip
         cursor={{ fill: ink.grid, opacity: 0.5 }}
-        contentStyle={{ background: ink.surface, border: `1px solid ${ink.grid}`, borderRadius: 6, fontSize: 12 }}
+        contentStyle={{ background: ink.surface, border: `1px solid ${ink.grid}`, borderRadius: 6, fontSize: type.tooltip }}
         labelStyle={{ color: ink.text }}
         labelFormatter={(v) => formatShortDateTime(String(v))}
         formatter={(v, name) => [formatNumber(Number(v)), name]}
       />
-      {series.length > 1 ? <Legend iconType="square" iconSize={9} wrapperStyle={{ fontSize: 11, color: ink.text }} /> : null}
+      {series.length > 1 ? <Legend iconType="square" iconSize={9} wrapperStyle={{ fontSize: type.tick, color: ink.text }} /> : null}
     </>
   );
 
@@ -284,6 +322,7 @@ export function MetricChart({
   label?: string;
 }) {
   const { theme, ink } = useInk();
+  const type = useChartType();
   const prepared = useMemo(() => {
     const sorted = [...series].sort((a, b) => seriesName(a).localeCompare(seriesName(b)));
     const names = sorted.slice(0, MAX_SLOTS).map(seriesName);
@@ -344,25 +383,25 @@ export function MetricChart({
             scale="time"
             tickFormatter={(v) => formatTime(Number(v))}
             stroke={ink.axis}
-            tick={{ fill: ink.text, fontSize: 11 }}
+            tick={{ fill: ink.text, fontSize: type.tick }}
             tickLine={false}
             minTickGap={28}
           />
           <YAxis
             stroke={ink.axis}
-            tick={{ fill: ink.text, fontSize: 11 }}
+            tick={{ fill: ink.text, fontSize: type.tick }}
             tickLine={false}
             axisLine={false}
             tickFormatter={(v) => fmt(Number(v))}
             width={52}
           />
           <Tooltip
-            contentStyle={{ background: ink.surface, border: `1px solid ${ink.grid}`, borderRadius: 6, fontSize: 12 }}
+            contentStyle={{ background: ink.surface, border: `1px solid ${ink.grid}`, borderRadius: 6, fontSize: type.tooltip }}
             labelStyle={{ color: ink.text }}
             labelFormatter={(v) => formatShortDateTime(Number(v))}
             formatter={(v, name) => [fmt(Number(v)), name]}
           />
-          {prepared.names.length > 1 ? <Legend iconType="plainline" wrapperStyle={{ fontSize: 11, color: ink.text }} /> : null}
+          {prepared.names.length > 1 ? <Legend iconType="plainline" wrapperStyle={{ fontSize: type.tick, color: ink.text }} /> : null}
           {prepared.names.map((n, i) => (
             <Line
               key={n}

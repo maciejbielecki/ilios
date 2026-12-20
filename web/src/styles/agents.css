@@ -11,7 +11,7 @@
   align-items: center;
   gap: 10px;
   margin: 0 0 6px;
-  font-size: 15px;
+  font-size: calc(var(--fs) + 2px);
   font-weight: 600;
 }
 .enroll-step-num {
@@ -25,7 +25,7 @@
   background: var(--accent-soft);
   color: var(--text);
   border: 1px solid var(--accent-strong);
-  font-size: 12px;
+  font-size: var(--fs-sm);
   font-weight: 700;
 }
 .enroll-step-done .enroll-step-num {
@@ -185,7 +185,7 @@
   background: none;
   color: var(--accent);
   font: inherit;
-  font-size: var(--fs-xs, 12px);
+  font-size: var(--fs-xs);
   cursor: pointer;
   text-decoration: underline;
   text-underline-offset: 2px;
@@ -237,3 +237,71 @@
    4.5:1 light / 5.8:1 dark; the badge keeps its OS colour for glyph and label (>= 5.5:1 in both themes) */
 .agent-page .page-icon { color: var(--text-2); }
 .agent-page .page-icon .os-badge { border-color: var(--text-3); }
+
+/* ---- coverage map ----------------------------------------------------- */
+.cov-scroll { overflow-x: auto; max-width: 100%; }
+.cov-table { border-collapse: collapse; width: auto; min-width: 0; font-size: var(--fs-sm); }
+.cov-table th, .cov-table td { padding: 4px 8px; border-bottom: 1px solid var(--border); text-align: center; }
+.cov-corner, .cov-row { text-align: left !important; font-weight: 500; position: sticky; left: 0; background: var(--panel); min-width: 150px; max-width: 360px; overflow-wrap: anywhere; }
+.cov-col { font-weight: 600; width: 120px; min-width: 96px; max-width: 120px; vertical-align: bottom; }
+.cov-col-label { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.cov-col-sub { display: block; font-weight: 400; }
+tr.is-active .cov-row { color: var(--accent-text); }
+.cov-cell.is-active { background: var(--accent-soft); }
+.cov-btn { display: inline-grid; place-items: center; padding: 3px; border: 0; background: none; cursor: pointer; border-radius: 50%; }
+.cov-btn:hover { background: var(--row-hover); }
+.cov-btn:focus-visible { outline: 2px solid var(--focus); outline-offset: 1px; }
+.cov-dot { display: inline-grid; place-items: center; width: 20px; height: 20px; border-radius: 50%; border: 2px solid var(--text-3); color: var(--text-2); font-size: var(--fs-xs); font-weight: 700; }
+.cov-dot.is-working { background: var(--good-soft); border-color: var(--good); color: var(--good); }
+.cov-dot.is-limited { background: var(--good-soft); border: 2px dashed var(--good); color: var(--good); }
+.cov-dot.is-attention { background: var(--warn-soft); border-color: var(--warn); color: var(--warn); }
+.cov-dot.is-off { background: var(--muted-soft); }
+.cov-dot.is-na, .cov-dot.is-unknown { border-style: dotted; border-color: var(--border-strong); background: none; color: var(--text-3); }
+.cov-legend { display: flex; flex-wrap: wrap; gap: 6px 16px; list-style: none; margin: 10px 0 0; padding: 0; color: var(--text-2); }
+.cov-legend li { display: inline-flex; align-items: center; gap: 6px; }
+.cov-legend .cov-dot { width: 16px; height: 16px; }
+.mod-layout { display: grid; gap: 14px; grid-template-columns: minmax(0, 1fr) 380px; align-items: start; }
+.mod-layout > * { min-width: 0; }
+@media (max-width: 1280px) { .mod-layout { grid-template-columns: minmax(0, 1fr) 320px; } }
+@media (max-width: 1080px) { .mod-layout { grid-template-columns: minmax(0, 1fr); } }
+@media (min-width: 1920px) {
+  .mod-layout { grid-template-columns: minmax(0, 1fr) 520px; }
+  .mod-detail { position: sticky; top: 60px; max-height: calc(100vh - 76px); overflow-y: auto; }
+}
+@media (min-width: 2560px) { .mod-layout { grid-template-columns: minmax(0, 1fr) 720px; } }
+.dep-note { margin: 0; color: var(--text-2); font-size: var(--fs-sm); line-height: 1.5; }
+
+/* ---- systems: health bar ---------------------------------------------- */
+.health-bar { display: inline-flex; width: 96px; height: 8px; border-radius: 4px; overflow: hidden; background: var(--panel-3); vertical-align: middle; border: 1px solid var(--border); }
+.health-bar > i { display: block; height: 100%; }
+.health-bar .hb-on { background: var(--good); }
+.health-bar .hb-off { background: var(--warn); }
+.health-cell { display: inline-flex; align-items: center; gap: 8px; white-space: nowrap; }
+.sys-tree-note { margin: 8px 0 0; color: var(--text-2); font-size: var(--fs-sm); }
+@media (min-width: 1920px) {
+  .sys-main .split-wide { grid-template-columns: minmax(0, 1fr); }
+}
+
+/* ---- prose and fields on wide screens --------------------------------- */
+.enroll-lead, .enroll-note, .layer-note, .dep-note, .enroll-cmd-hint { max-width: var(--measure, 68ch); }
+.enroll-steps .field input:not([type='checkbox']):not([type='radio']), .enroll-steps .field select, .enroll-steps .input, .enroll-steps .select { max-width: 480px; }
+.enroll-steps .form-grid { grid-template-columns: minmax(0, 1fr); }
+.rule-fit-problem { margin: 0; line-height: 1.5; max-width: var(--measure, 68ch); }
+.modules-page .field input:not([type='checkbox']):not([type='radio']):not([type='file']), .modules-page .field select, .modules-page .field .select, .modules-page .field .input { max-width: 480px; }
+.modules-page .field textarea { max-width: 720px; }
+.modules-page .scope-bar select, .modules-page .row > select { max-width: 480px; }
+@media (min-width: 1600px) { .show-lt-xl { display: none; } }
+@media (min-width: 2560px) {
+  .mod-main.has-map { display: grid; grid-template-columns: fit-content(860px) minmax(0, 1fr); gap: 14px; align-items: start; }
+  .mod-main.has-map > * { min-width: 0; }
+}
+.finding-summary { cursor: pointer; line-height: 1.5; }
+.finding-body { padding: 8px 0 4px 18px; max-width: var(--measure, 68ch); }
+.finding-details > summary:focus-visible { outline: 2px solid var(--focus, currentColor); outline-offset: 2px; }
+
+/* every help, hint and note paragraph on these pages stays at a readable line length */
+.agent-page p, .modules-page p, .enroll-page p, .sys-main p, .field-hint,
+.agent-page .field-hint, .modules-page .field-hint { max-width: var(--measure, 68ch); }
+.agent-page .dash-grid p { max-width: none; }
+.agent-page .dash-grid .panel-body > p { max-width: var(--measure, 68ch); }
+.flow.collects-flow { --flow-col-max: 480px; }

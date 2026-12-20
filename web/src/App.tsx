@@ -10,6 +10,7 @@ import SetupPage from './pages/auth/SetupPage';
 import ChangePasswordPage from './pages/auth/ChangePasswordPage';
 
 const Overview = lazy(() => import('./pages/overview/OverviewPage'));
+const HowItWorks = lazy(() => import('./pages/help/HowItWorksPage'));
 const Systems = lazy(() => import('./pages/systems/SystemsPage'));
 const SystemDetail = lazy(() => import('./pages/systems/SystemDetailPage'));
 const Agents = lazy(() => import('./pages/agents/AgentsPage'));
@@ -30,6 +31,9 @@ const Settings = lazy(() => import('./pages/settings/SettingsPage'));
 const Profile = lazy(() => import('./pages/profile/ProfilePage'));
 const Reports = lazy(() => import('./pages/reports/ReportsPage'));
 const ReportView = lazy(() => import('./pages/reports/ReportViewPage'));
+// development only: the UI kit (`/dev/kit`). `import.meta.env.DEV` is a build-time constant: the chunk is not emitted in production.
+const DevKit = import.meta.env.DEV ? lazy(() => import('./pages/dev/KitPage')) : null;
+const DevKitReading = import.meta.env.DEV ? lazy(() => import('./pages/dev/KitPage').then((m) => ({ default: m.KitReadingPage }))) : null;
 
 function RequireAuth({ children }: { children: ReactNode }) {
   const { me, needsSetup, signedOut } = useAuth();
@@ -113,8 +117,11 @@ export function App() {
         <Route path="audit" element={<P perm="audit:read"><Audit /></P>} />
         <Route path="settings" element={<P perm={['settings:read', 'users:manage', 'remediation:read', 'agents:read']}><Settings /></P>} />
         <Route path="profile" element={<Profile />} />
+        <Route path="how-it-works" element={<HowItWorks />} />
         <Route path="reports" element={<P perm="reports:read"><Reports /></P>} />
         <Route path="reports/:id" element={<P perm="reports:read"><ReportView /></P>} />
+        {DevKit ? <Route path="dev/kit" element={<DevKit />} /> : null}
+        {DevKitReading ? <Route path="dev/kit/reading" element={<DevKitReading />} /> : null}
         <Route path="*" element={<NotFound />} />
       </Route>
     </Routes>

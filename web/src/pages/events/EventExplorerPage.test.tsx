@@ -156,51 +156,35 @@ describe('Event explorer', () => {
     expect(screen.queryByRole('searchbox', { name: /not command line/ })).not.toBeInTheDocument();
   });
 
-  describe('"Top values" below 1900px', () => {
-    function viewport(wide: boolean) {
-      vi.stubGlobal('matchMedia', (q: string) => ({ matches: wide, media: q, addEventListener: () => {}, removeEventListener: () => {} }));
-    }
-    afterEach(() => window.localStorage.removeItem('ilios.events.topValuesOpen'));
-
-    it('is a closed section above the table that makes no facet requests until opened, and remembers being opened', async () => {
-      viewport(false);
+  describe('the "what happened" strip', () => {
+    it('shows one compact row above the table: the sparkline and the top values as chips that filter; the cards are behind "Details"', async () => {
+      localStorage.removeItem('ilios.events.stripOpen');
       const { calls } = mockServer(routes());
-      const first = renderPage(<EventExplorerPage view="processes" />, { url: '/processes?host=web-01' });
-      const toggle = await screen.findByRole('button', { name: 'Top values' });
-      expect(toggle).toHaveAttribute('aria-expanded', 'false');
+      renderPage(<EventExplorerPage view="processes" />, { url: '/processes?host=web-01' });
+      const strip = await screen.findByRole('group', { name: 'Most common values' });
       expect(screen.queryByRole('group', { name: 'Top values' })).not.toBeInTheDocument();
-      expect(screen.queryByRole('heading', { name: 'Top processes' })).not.toBeInTheDocument();
-      // above the table, after the histogram
-      const hist = screen.getByText('Event volume');
+      await waitFor(() => expect(within(strip).getByRole('group', { name: 'Top actions' })).toBeInTheDocument());
+      expect(within(strip).getAllByRole('group').map((g) => g.getAttribute('aria-label'))).toEqual(['Top processes', 'Top users', 'Top hosts', 'Top actions']);
+      // one row of chips per facet, three at most: the strip stays about 104px high
+      for (const g of within(strip).getAllByRole('group')) expect(within(g).queryAllByRole('button').length).toBeLessThanOrEqual(3);
       const events = screen.getByText(/^Events/, { selector: '.panel-title, h2, h3' });
-      expect(hist.compareDocumentPosition(toggle) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
-      expect(toggle.compareDocumentPosition(events) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
-      // the action filter suggestions still work: the "Top actions" request is made by the page itself
-      await waitFor(() => expect(calls.some((c) => c.path === '/events/top' && c.query.get('field') === 'action')).toBe(true));
-      const fields = () => new Set(calls.filter((c) => c.path === '/events/top').map((c) => c.query.get('field')));
-      expect(fields()).toEqual(new Set(['action']));
-      await userEvent.click(toggle);
-      expect(toggle).toHaveAttribute('aria-expanded', 'true');
-      await waitFor(() => expect(fields().size).toBeGreaterThan(1));
-      expect(window.localStorage.getItem('ilios.events.topValuesOpen')).toBe('1');
-      first.unmount();
-      renderPage(<EventExplorerPage view="processes" />, { url: '/processes?host=web-01' });
-      expect(await screen.findByRole('button', { name: 'Top values' })).toHaveAttribute('aria-expanded', 'true');
+      expect(strip.compareDocumentPosition(events) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+      const fields = new Set(calls.filter((c) => c.path === '/events/top').map((c) => c.query.get('field')));
+      expect(fields).toEqual(new Set(['process_name', 'actor_user', 'host', 'action']));
+      expect(strip.closest('.events-strip')!.querySelectorAll('.panel').length).toBe(0);
+      // "Details" opens the bar lists and remembers it
+      const details = screen.getByRole('button', { name: 'Details' });
+      expect(details).toHaveAttribute('aria-expanded', 'false');
+      await userEvent.click(details);
+      const cards = await screen.findByRole('group', { name: 'Top values' });
+      await waitFor(() => expect(within(cards).getByRole('heading', { name: 'Top actions' })).toBeInTheDocument());
+      expect(localStorage.getItem('ilios.events.stripOpen')).toBe('1');
+      await userEvent.click(screen.getByRole('button', { name: 'Hide details' }));
+      expect(screen.queryByRole('group', { name: 'Top values' })).not.toBeInTheDocument();
+      expect(localStorage.getItem('ilios.events.stripOpen')).toBe('0');
     });
 
-    it('stays beside the table (no toggle) from 1900px', async () => {
-      viewport(true);
-      mockServer(routes());
-      renderPage(<EventExplorerPage view="processes" />, { url: '/processes?host=web-01' });
-      expect(await screen.findByRole('group', { name: 'Top values' })).toBeInTheDocument();
-      expect(screen.queryByRole('button', { name: 'Top values' })).not.toBeInTheDocument();
-    });
-  });
-
-  it('requests every "Top values" facet once, also under StrictMode and after opening the section', async () => {
-    vi.stubGlobal('matchMedia', (q: string) => ({ matches: false, media: q, addEventListener: () => {}, removeEventListener: () => {} }));
-    window.localStorage.setItem('ilios.events.topValuesOpen', '1');
-    try {
+    it('requests every facet once, also under StrictMode', async () => {
       const { calls } = mockServer(routes());
       renderPage(
         <StrictMode>
@@ -208,14 +192,55 @@ describe('Event explorer', () => {
         </StrictMode>,
         { url: '/processes?host=web-01' },
       );
-      await screen.findByRole('heading', { name: 'Top processes' });
+      await screen.findByRole('group', { name: 'Top processes' });
       await waitFor(() => expect(calls.filter((c) => c.path === '/events/top').length).toBeGreaterThanOrEqual(4));
       const perField: Record<string, number> = {};
       for (const c of calls.filter((x) => x.path === '/events/top')) perField[c.query.get('field') ?? ''] = (perField[c.query.get('field') ?? ''] ?? 0) + 1;
       expect(perField).toEqual({ process_name: 1, actor_user: 1, host: 1, action: 1 });
-    } finally {
-      window.localStorage.removeItem('ilios.events.topValuesOpen');
-    }
+    });
+  });
+
+  it('opens with a sentence about what is shown, and says what an active filter means', async () => {
+    mockServer([
+      { path: '/events/histogram', body: { buckets: ['2026-12-17T10:00:00Z', '2026-12-17T11:00:00Z'], series: [{ key: 'process', values: [5, 40] }] } },
+      { path: '/events/top', body: [{ value: 'login_failed', count: 40 }, { value: 'x', count: 5 }] },
+      ...routes(),
+    ]);
+    renderPage(<EventExplorerPage view="logs" />, { url: '/logs?action=login_failed&host=DESKTOP-1' });
+    expect(await screen.findByText((_, el) => el?.classList.contains('summary-text') === true && /45 failed sign-ins on DESKTOP-1 in the last 24 hours/.test(el.textContent ?? ''))).toBeInTheDocument();
+    expect(screen.queryByText(/Showing/)).not.toBeInTheDocument();
+    expect(await screen.findByText(/Busiest hour/)).toBeInTheDocument();
+  });
+
+  it('offers named questions that set filters, and the guide explains where events come from', async () => {
+    mockServer(routes());
+    renderPage(<EventExplorerPage view="logs" />, { url: '/logs?range=7d' });
+    const nav = await screen.findByRole('navigation', { name: 'Quick questions' });
+    const href = within(nav).getByRole('link', { name: 'Failed sign-ins' }).getAttribute('href') ?? '';
+    expect(href.startsWith('/logs?')).toBe(true);
+    const sp = new URLSearchParams(href.split('?')[1]);
+    expect(sp.get('action')).toBe('login_failed,auth_failure,account_locked');
+    expect(sp.get('range')).toBe('7d');
+    // the guide is the short form: one paragraph, the pipeline behind a closed <details>
+    const more = screen.getByRole('button', { name: 'Where events come from' });
+    expect(more).toHaveAttribute('aria-expanded', 'false');
+    expect(screen.queryByRole('list', { name: 'Where events come from' })).not.toBeInTheDocument();
+    await userEvent.click(more);
+    expect(await screen.findByRole('list', { name: 'Where events come from' })).toBeInTheDocument();
+  });
+
+  it('has a Table | Tree switch on Processes only, and "Group repeats" on by default, remembered in the URL', async () => {
+    mockServer(routes());
+    const first = renderPage(<EventExplorerPage view="processes" />, { url: '/processes' });
+    expect(await screen.findByRole('button', { name: 'Table' })).toHaveAttribute('aria-pressed', 'true');
+    expect(screen.getByRole('switch', { name: 'Group repeats' })).toHaveAttribute('aria-checked', 'true');
+    await userEvent.click(screen.getByRole('button', { name: 'Tree' }));
+    expect(await screen.findByText(/No process starts to draw a tree from/)).toBeInTheDocument();
+    first.unmount();
+    mockServer(routes());
+    renderPage(<EventExplorerPage view="logs" />, { url: '/logs?repeats=0' });
+    expect(await screen.findByRole('switch', { name: 'Group repeats' })).toHaveAttribute('aria-checked', 'false');
+    expect(screen.queryByRole('button', { name: 'Tree' })).not.toBeInTheDocument();
   });
 
   it('renders the table inside the width budget (custom properties for the stylesheet)', async () => {
@@ -230,6 +255,8 @@ describe('Event explorer', () => {
     expect(tbl.style.getPropertyValue('--ev-base')).toBe('418px');
     expect(tbl.style.getPropertyValue('--ev-lg')).toBe('140px');
     expect(tbl.style.getPropertyValue('--ev-xl')).toBe('260px');
+    expect(tbl.style.getPropertyValue('--ev-2xl')).toBe('150px');
+    expect(tbl.style.getPropertyValue('--ev-3xl')).toBe('220px');
     expect(tbl.style.getPropertyValue('--ev-key')).toBe('420px');
   });
 });

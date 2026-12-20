@@ -4,7 +4,7 @@
 // not rendered here (one place per setting); likewise the four-eyes approval rule,
 // which lives on the Remediation tab.
 
-import { useEffect, useMemo, useState, type ReactNode } from 'react';
+import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { Link } from 'react-router';
 import { RotateCcw, ShieldCheck, Sparkles } from 'lucide-react';
 import { api, errorMessage } from '../../api/client';
@@ -14,6 +14,7 @@ import { useAuth } from '../../auth/AuthContext';
 import { QueryState } from '../../components/QueryState';
 import { useToast } from '../../components/Toasts';
 import { Badge, Button, Input, Panel, SearchInput, Select, Switch, Textarea, Toolbar } from '../../components/ui';
+import { sectionState } from './settingsText';
 import '../../styles/settings.css';
 
 /** `GET /settings` entry; the server also sends the value schema. */
@@ -28,7 +29,7 @@ type Draft = string | boolean;
 
 const SECTIONS = [
   { id: 'agents', title: 'Agents', blurb: 'How agents are monitored and which certificates they get.' },
-  { id: 'enrollment', title: 'Enrollment', blurb: 'Joining new agents to this server.' },
+  { id: 'enrollment', title: 'Install commands', blurb: 'The command that joins a new host to this server.' },
   { id: 'retention', title: 'Retention', blurb: 'How long collected data is kept.' },
   { id: 'signin', title: 'Sign-in & sessions', blurb: 'Who may sign in and how.' },
   { id: 'notifications', title: 'Notifications', blurb: 'Links and behaviour of outgoing notifications.' },
@@ -39,7 +40,7 @@ const SECTIONS = [
   { id: 'ai', title: 'AI', blurb: 'Additional AI settings.' },
   { id: 'other', title: 'Other', blurb: 'Settings that have no dedicated group yet.' },
 ] as const;
-type SectionId = (typeof SECTIONS)[number]['id'];
+export type SectionId = (typeof SECTIONS)[number]['id'];
 
 const PREFIX_SECTION: Record<string, SectionId> = {
   agents: 'agents',
@@ -62,7 +63,7 @@ const PREFIX_SECTION: Record<string, SectionId> = {
 const LABELS: Record<string, string> = {
   'agents.offline_after_secs': 'Mark an agent offline after',
   'agents.certificate_days': 'Agent certificate validity',
-  'enrollment.default_expiry_hours': 'Enrollment token lifetime',
+  'enrollment.default_expiry_hours': 'Install command lifetime',
   'retention.events_days': 'Keep events for',
   'retention.metrics_days': 'Keep metrics for',
   'security.require_mfa_for_admins': 'Require two-step sign-in for administrators',
@@ -93,7 +94,7 @@ const LABELS: Record<string, string> = {
 const HELP: Record<string, string> = {
   'agents.offline_after_secs': 'How long an agent may stay silent before it is shown as offline. 0 means three times the agent’s own check-in interval.',
   'agents.certificate_days': 'How long the certificate an agent receives stays valid. Agents renew it before it expires.',
-  'enrollment.default_expiry_hours': 'How long a new enrollment token can be used when you do not choose a lifetime yourself.',
+  'enrollment.default_expiry_hours': 'How long a new install command can be used when you do not choose a lifetime yourself.',
   'retention.events_days': 'Events older than this are deleted automatically (whole days at a time).',
   'retention.metrics_days': 'Performance measurements older than this are deleted automatically.',
   'security.require_mfa_for_admins': 'When on, administrators who have not set up two-step sign-in can only do that (and sign out) until they have.',
@@ -341,7 +342,7 @@ function AiPageCard() {
         <Sparkles size={18} aria-hidden />
         <div style={{ flex: 1 }}>
           <strong>AI analysis settings are on the AI page</strong>
-          <div className="small muted">Switching analysis on, local-only mode, severity thresholds, token budget and the data policy are edited together there.</div>
+          <div className="small muted settings-prose">Switching analysis on, local-only mode, thresholds, budget and data policy are edited together there.</div>
         </div>
         <Link to="/ai" className="btn btn-secondary btn-sm">Open AI settings</Link>
       </div>
@@ -356,7 +357,7 @@ function ApprovalRuleCard() {
         <ShieldCheck size={18} aria-hidden />
         <div style={{ flex: 1 }}>
           <strong>The approval rule is on the Remediation tab</strong>
-          <div className="small muted">Whether a different person must approve a remediation (four-eyes rule) is changed there, with a confirmation.</div>
+          <div className="small muted settings-prose">Whether a different person must approve a remediation (the four-eyes rule) is changed there.</div>
         </div>
         <Link to="/settings?tab=remediation" className="btn btn-secondary btn-sm">Open Remediation settings</Link>
       </div>
@@ -366,7 +367,7 @@ function ApprovalRuleCard() {
 
 type SaveResult = { key: string; ok: boolean; message?: string };
 
-export function GeneralSettings() {
+export function GeneralSettings({ onSection }: { onSection?: (id: SectionId) => void } = {}) {
   const { can } = useAuth();
   const toast = useToast();
   const canWrite = can('settings:write');
@@ -401,6 +402,27 @@ export function GeneralSettings() {
     window.addEventListener('beforeunload', h);
     return () => window.removeEventListener('beforeunload', h);
   }, [dirtyCount]);
+
+  // tell the page which section is in view (its explanation sits in the aside)
+  const rootRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (!onSection || typeof IntersectionObserver === 'undefined' || !rootRef.current) return;
+    const seen = new Map<string, number>();
+    const io = new IntersectionObserver(
+      (entries) => {
+        for (const e of entries) {
+          const id = (e.target as HTMLElement).dataset.section ?? '';
+          if (e.isIntersecting) seen.set(id, e.boundingClientRect.top);
+          else seen.delete(id);
+        }
+        const first = [...seen.entries()].sort((a, b) => a[1] - b[1])[0];
+        if (first) onSection(first[0] as SectionId);
+      },
+      { rootMargin: '-60px 0px -55% 0px' },
+    );
+    rootRef.current.querySelectorAll('[data-section]').forEach((el) => io.observe(el));
+    return () => io.disconnect();
+  });
 
   const grouped = useMemo(() => {
     const by = new Map<SectionId, Item[]>();
@@ -473,12 +495,26 @@ export function GeneralSettings() {
     }
   }
 
+  /** The section's sentence as it will read once the unsaved edits are saved (null when nothing readable changed). */
+  function editedState(id: string, items: Item[]): string | null {
+    const get = (k: string): unknown => {
+      const it = items.find((i) => i.key === k);
+      if (it && k in drafts) {
+        const p = parseDraft(it.kind, drafts[k]!);
+        if (p.ok) return p.value;
+      }
+      return q.data?.[k]?.value;
+    };
+    const after = sectionState(id, get);
+    return after && after !== sectionState(id, (k) => q.data?.[k]?.value) ? after : null;
+  }
+
   const needle = filter.trim().toLowerCase();
   const matches = (i: Item) =>
     !needle || i.label.toLowerCase().includes(needle) || i.key.toLowerCase().includes(needle) || (i.entry.description ?? '').toLowerCase().includes(needle);
 
   return (
-    <div className="stack">
+    <div className="stack" ref={rootRef}>
       <Toolbar>
         <SearchInput value={filter} onChange={setFilter} placeholder="Filter settings…" />
         {!canWrite ? <span className="small muted">Read-only: changing settings requires settings:write.</span> : null}
@@ -496,7 +532,7 @@ export function GeneralSettings() {
                 const dirty = s.all.filter((i) => i.key in drafts);
                 const isDirty = dirty.length > 0;
                 return (
-                  <section key={s.id} className="panel settings-section" aria-labelledby={`settings-${s.id}`}>
+                  <section key={s.id} className="panel settings-section" data-section={s.id} aria-labelledby={`settings-${s.id}`} onFocusCapture={() => onSection?.(s.id)} onMouseEnter={() => onSection?.(s.id)}>
                     <div className="panel-head">
                       <h2 className="panel-title settings-section-head" id={`settings-${s.id}`}>
                         {s.title}
@@ -504,7 +540,9 @@ export function GeneralSettings() {
                       </h2>
                     </div>
                     <div className="panel-body">
-                      <p className="small muted" style={{ marginTop: 0 }}>{s.blurb}</p>
+                      <p className="settings-state">{sectionState(s.id, (k) => q.data?.[k]?.value) ?? s.blurb}</p>
+                      {isDirty && editedState(s.id, s.all) ? <p className="settings-after">After saving: {editedState(s.id, s.all)}</p> : null}
+                      {sectionState(s.id, (k) => q.data?.[k]?.value) ? <p className="small muted" style={{ marginTop: 0 }}>{s.blurb}</p> : null}
                       {s.shown.map((i) => (
                         <SettingRow key={i.key} item={i} draft={drafts[i.key]} error={errors[i.key]} canWrite={canWrite} onChange={onChange} />
                       ))}

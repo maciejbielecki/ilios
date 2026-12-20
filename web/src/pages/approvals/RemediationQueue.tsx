@@ -3,14 +3,17 @@
 // recently decided actions. Owns the decide / record-outcome dialogs and the
 // row-detail dialog.
 
+import '../../styles/incident.css';
 import { useState, type ReactNode } from 'react';
 import { Time } from '../../components/badges';
 import { DataTable, type Column } from '../../components/DataTable';
 import { IncidentRef } from '../../components/refs';
 import { AgentLink } from '../incidents/EntityRef';
+import { JsonView } from '../../components/JsonView';
 import { Modal } from '../../components/ui';
+import { actionSentence } from './approvalModel';
 import type { RemediationAction } from '../../api/types';
-import { proposerLabel } from '../../lib/format';
+import { humanize, proposerLabel } from '../../lib/format';
 import {
   DecideModal,
   RecordOutcomeModal,
@@ -34,12 +37,20 @@ export function RemediationQueue({
   variant,
   empty,
   actions,
+  onSelect,
+  selectedId,
+  wide,
 }: {
   rows: readonly RemediationAction[];
   variant: QueueVariant;
   empty: ReactNode;
   /** Row controls; `open` starts a decision or outcome dialog. */
   actions?: (a: RemediationAction, open: (m: QueueModal) => void) => ReactNode;
+  /** Docked page: a click on a row selects it for the side pane instead of opening the details dialog. */
+  onSelect?: (a: RemediationAction) => void;
+  selectedId?: string | null;
+  /** Room for the target, proposer and risk as columns of their own (the sentence already says them). */
+  wide?: boolean;
 }) {
   const [modal, setModal] = useState<QueueModal | null>(null);
   const [detailId, setDetailId] = useState<string | null>(null);
@@ -50,26 +61,47 @@ export function RemediationQueue({
     {
       id: 'action',
       header: 'Action',
-      cell: (a) => (
-        <div style={{ minWidth: 0 }}>
-          <div className="truncate">{a.label ?? a.action_type}</div>
-          <span className="mono small faint">{a.action_type}</span>
-        </div>
-      ),
+      className: 'cell-grow',
+      maxWidth: variant === 'decided' ? undefined : 700,
+      cell: (a) =>
+        variant === 'decided' ? (
+          <div style={{ minWidth: 0 }}>
+            <div className="truncate">{a.label ?? a.action_type}</div>
+            <span className="mono small faint">{a.action_type}</span>
+          </div>
+        ) : (
+          // the sentence first; the raw parameters stay one click away
+          <div className="stack-sm" style={{ minWidth: 0 }} onClick={(e) => (e.target as HTMLElement).closest('details') && e.stopPropagation()}>
+            <span className="approval-sentence">{actionSentence(a)}</span>
+            <details className="approval-params">
+              <summary className="small muted">
+                Parameters <span className="mono">{a.action_type}</span>
+              </summary>
+              <JsonView value={a.params} />
+            </details>
+          </div>
+        ),
     },
     { id: 'incident', header: 'Incident', width: 120, nowrap: true, cell: (a) => <IncidentRef id={a.incident_id} ref={a.incident_ref ?? undefined} /> },
-    { id: 'agent', header: 'Agent', hideBelow: 'md', cell: (a) => <AgentLink id={a.agent_id} name={a.agent_name} os={a.os_family} /> },
-    {
-      id: 'by',
-      header: 'Proposed by',
-      width: 120,
-      hideBelow: 'lg',
-      cell: (a) => (
-        <span className="small truncate" title={proposerLabel(a)}>
-          {proposerLabel(a)}
-        </span>
-      ),
-    },
+    ...(variant === 'decided' || wide
+      ? [
+          { id: 'agent', header: 'Agent', width: 160, hideBelow: 'md' as const, cell: (a: RemediationAction) => <AgentLink id={a.agent_id} name={a.agent_name} os={a.os_family} /> },
+          {
+            id: 'by',
+            header: 'Proposed by',
+            width: 120,
+            hideBelow: 'lg' as const,
+            cell: (a: RemediationAction) => (
+              <span className="small truncate" title={proposerLabel(a)}>
+                {proposerLabel(a)}
+              </span>
+            ),
+          },
+        ]
+      : []),
+    ...(variant !== 'decided' && wide
+      ? [{ id: 'risk', header: 'Risk', width: 90, nowrap: true, cell: (a: RemediationAction) => <span className="small">{a.risk ? humanize(a.risk) : '—'}</span> }]
+      : []),
   ];
   if (variant === 'proposed') {
     columns.push({ id: 'exp', header: 'Expires', width: 110, nowrap: true, hideBelow: 'lg', cell: (a) => <Time value={a.expires_at} /> });
@@ -96,7 +128,7 @@ export function RemediationQueue({
 
   return (
     <>
-      <DataTable columns={columns} rows={rows} rowKey={(a) => a.id} onRowClick={(a) => setDetailId(a.id)} empty={empty} pageSize={25} />
+      <DataTable columns={columns} rows={rows} rowKey={(a) => a.id} onRowClick={(a) => (onSelect ? onSelect(a) : setDetailId(a.id))} activeKey={selectedId} empty={empty} pageSize={25} />
       {modal?.kind === 'outcome' ? <RecordOutcomeModal action={modal.action} onClose={() => setModal(null)} /> : null}
       {modal && modal.kind !== 'outcome' ? <DecideModal action={modal.action} kind={modal.kind} onClose={() => setModal(null)} /> : null}
       <Modal open={detail !== null} onOpenChange={(o) => !o && setDetailId(null)} title={detail ? detail.label ?? detail.action_type : 'Remediation'} wide>

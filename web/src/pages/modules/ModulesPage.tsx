@@ -33,6 +33,14 @@ import { DataTable, type Column } from '../../components/DataTable';
 import { AgentSelect, OsSelect, SystemSelect } from '../../components/filters';
 import { CodeBlock, JsonView } from '../../components/JsonView';
 import { Markdown } from '../../components/Markdown';
+import { FlowDiagram } from '../../components/FlowDiagram';
+import { PageGuide, PageGuideTrigger } from '../../components/PageGuide';
+import { useKnownTab } from '../agents/useKnownTab';
+import { InSummarySlot, SummarySlotProvider } from './SummarySlot';
+import { Summary } from '../../components/Summary';
+import { CoverageMap } from './CoverageMap';
+import { cellState, coverageSummary, type CoverageColumn, type CoverageRow } from './coverage';
+import { CATEGORY_PAGE, categoriesOfModule, categoryLabel, liveAgents } from './dataSources';
 import { ErrorPanel, QueryState } from '../../components/QueryState';
 import { SchemaForm } from '../../components/SchemaForm';
 import { useToast } from '../../components/Toasts';
@@ -383,7 +391,9 @@ export function explainReason(detail: string, subject?: string): Reason {
     if (w) {
       const pre = seg.slice(0, w.index).replace(/[\s:]+$/, '');
       const code = summaryOfCode(w[2] ?? '');
-      lead = pre ? `${pre}: ${code.toLowerCase()}` : code;
+      // "Sysmon is not installed (Win32 error …: <local text>)": the OS error sits inside the sentence's own brackets
+      const inBracket = /\(\s*$/.test(pre);
+      lead = inBracket ? `${pre.replace(/\s*\(\s*$/, '')} (${code.toLowerCase()})` : pre ? `${pre}: ${code.toLowerCase()}` : code;
       restFrom = i + 1;
     } else if (n) {
       lead = summaryOfCode(n[1] ?? '');
@@ -654,6 +664,58 @@ export function entryForAgents(e: ModuleCatalogEntry, moduleId: string, agents: 
   return { ...e, agents_reporting: n, capability_summary: summary, health_summary: undefined };
 }
 
+/** Up to this many hosts the coverage map has a column per host; above it, one per OS from the catalog's counts. */
+export const HOST_COLUMNS_MAX = 16;
+
+/**
+ * The coverage map from what the page already loaded: one cell per data source and host, each the stage 1
+ * verdict (`catalogHealth` over that agent's own report) named by `cellState`; or, for a large fleet, one cell per
+ * OS from the catalog's `health_summary`. `reports` holds each host's module reports once its detail has loaded.
+ */
+export function buildCoverage(
+  entries: ModuleCatalogEntry[],
+  allAgents: Agent[],
+  reports: Map<string, ModuleReport[] | undefined>,
+  configs: ModuleConfig[],
+  systems: SystemRecord[] = [],
+): { columns: CoverageColumn[]; rows: CoverageRow[] } {
+  void systems;
+  const hosts = liveAgents(allAgents);
+  const perHost = hosts.length <= HOST_COLUMNS_MAX;
+  const oses = (['windows', 'linux'] as OsFamily[]).filter((o) => hosts.some((a) => a.os_family === o));
+  const columns: CoverageColumn[] = perHost
+    ? hosts.map((a) => ({ key: a.id, label: a.name || a.hostname || shortId(a.id), kind: 'host' as const, agentId: a.id, os: a.os_family }))
+    : oses.map((o) => ({ key: o, label: OS_NAME[o] ?? o, kind: 'os' as const, os: o, hosts: hosts.filter((a) => a.os_family === o).length }));
+  const rows: CoverageRow[] = entries.map((e) => {
+    const m = catalogManifest(e);
+    const cells: CoverageRow['cells'] = {};
+    for (const c of columns) {
+      const os = c.os as OsFamily;
+      if (m.platforms.length > 0 && !m.platforms.includes(os)) {
+        cells[c.key] = { state: 'na', text: 'Not available on this OS' };
+        continue;
+      }
+      if (c.kind === 'host') {
+        const list = reports.get(c.key as string);
+        if (!list) {
+          cells[c.key] = { state: 'unknown', text: 'No report yet' };
+          continue;
+        }
+        const eff = effectiveEnabled(m.id, 'agent', c.agentId ?? null, configs, hosts, m.enabled_by_default);
+        const mine = list.filter((r) => r.manifest.id === m.id);
+        const h = catalogHealth(e, os, { enabled: eff.enabled, scoped: { agents: 1, reports: mine } });
+        cells[c.key] = { state: cellState(h), text: h.text, detail: h.detail };
+      } else {
+        const eff = effectiveEnabled(m.id, 'global', null, configs, hosts, m.enabled_by_default);
+        const h = catalogHealth(e, os, { enabled: eff.enabled });
+        cells[c.key] = { state: cellState(h), text: h.text, detail: h.detail };
+      }
+    }
+    return { id: m.id, name: m.name, cells };
+  });
+  return { columns, rows };
+}
+
 function CapSummary({ entry, os, ctx, onShowFix }: { entry: ModuleCatalogEntry; os: OsFamily | ''; ctx?: HealthContext; onShowFix?: (moduleId: string) => void }) {
   const h = catalogHealth(entry, os, ctx);
   const moduleId = catalogManifest(entry).id;
@@ -808,26 +870,49 @@ interface FindingGroup {
   explained: Reason;
   capabilities: string[];
   hosts: string[];
+  /** Every distinct fix command of the merged findings (one per channel, for instance). */
+  commands: string[];
 }
 
-/** The findings of every reporting agent, identical ones grouped ("on web-01, web-02"). */
+/**
+ * A reason reduced to what it says: without the capability or event-id prefix ("Sysmon 1/3/5: …"), without
+ * brackets (the OS error detail) and without case or end punctuation. Equal after this = the same root cause.
+ */
+export function normalizeReason(short: string): string {
+  let t = short.trim();
+  for (let prev = ''; prev !== t; ) {
+    prev = t;
+    t = t.replace(/\s*\([^()]*\)/g, '');
+  }
+  const m = /^[^:]{1,60}:\s+(\S.{7,})$/.exec(t);
+  if (m) t = m[1] as string;
+  return t.toLowerCase().replace(/\s+/g, ' ').replace(/[\s.;:,!—-]+$/, '');
+}
+
+/** The findings of every reporting agent, merged by root cause: the same normalised reason or the same fix command. */
 export function groupFindings(moduleId: string, agents: Agent[]): FindingGroup[] {
-  const groups = new Map<string, FindingGroup>();
+  const groups: (FindingGroup & { norms: Set<string> })[] = [];
   for (const a of agents) {
     const r = a.modules?.find((x) => x.manifest.id === moduleId);
     if (!r || !r.enabled) continue;
     const host = a.name || a.hostname || shortId(a.id);
     for (const f of reportFindings(r)) {
       if (!f.reason) continue;
-      const key = `${f.impact}|${f.reason}`;
-      const g = groups.get(key) ?? { key, impact: f.impact, reason: f.reason, explained: explainReason(f.reason), capabilities: [], hosts: [] };
+      const x = explainReason(f.reason);
+      const norm = normalizeReason(x.short);
+      let g = groups.find((y) => y.impact === f.impact && (y.norms.has(norm) || (!!x.command && y.commands.includes(x.command))));
+      if (!g) {
+        g = { key: `${f.impact}|${groups.length}|${norm}`, impact: f.impact, reason: f.reason, explained: x, capabilities: [], hosts: [], commands: [], norms: new Set() };
+        groups.push(g);
+      }
+      g.norms.add(norm);
+      if (x.command && !g.commands.includes(x.command)) g.commands.push(x.command);
       if (!g.capabilities.includes(f.capId)) g.capabilities.push(f.capId);
       if (!g.hosts.includes(host)) g.hosts.push(host);
-      groups.set(key, g);
     }
   }
-  for (const g of groups.values()) g.explained = explainReason(g.reason, subjectOf(g.capabilities));
-  return [...groups.values()].sort((x, y) => Number(y.impact === 'problem') - Number(x.impact === 'problem'));
+  for (const g of groups) g.explained = explainReason(g.reason, subjectOf(g.capabilities));
+  return groups.sort((x, y) => Number(y.impact === 'problem') - Number(x.impact === 'problem'));
 }
 
 function ModuleFindings({ moduleId, agents, scrollTo, onScrolled }: { moduleId: string; agents: Agent[]; scrollTo?: boolean; onScrolled?: () => void }) {
@@ -853,25 +938,36 @@ function ModuleFindings({ moduleId, agents, scrollTo, onScrolled }: { moduleId: 
           const hosts = g.hosts.length > 4 ? `${g.hosts.slice(0, 4).join(', ')} and ${g.hosts.length - 4} more` : g.hosts.join(', ');
           return (
             <li key={g.key} className="finding">
-              <div className="row finding-head">
-                <Badge tone={g.impact === 'problem' ? 'warn' : 'muted'}>{g.impact === 'problem' ? 'Needs attention' : 'Limited'}</Badge>
-                <span className="small faint">On {hosts}</span>
-              </div>
-              <div>{x.sentence}</div>
-              {x.action ? <div className="small muted">What to do: {x.action}</div> : null}
-              {x.command ? (
-                <div className="finding-command">
-                  <div className="small faint">Run this on the host:</div>
-                  <CodeBlock copy maxHeight={160}>{x.command}</CodeBlock>
+              <details className="finding-details">
+                <summary className="finding-summary">
+                  <Badge tone={g.impact === 'problem' ? 'warn' : 'muted'}>{g.impact === 'problem' ? 'Needs attention' : 'Limited'}</Badge>{' '}
+                  <span>{sentenceCase(x.short)}</span>
+                  <span className="small faint">
+                    {' '}
+                    · {g.capabilities.length === 1 ? 'affects 1 capability' : `affects ${g.capabilities.length} capabilities`} · on {hosts}
+                    {x.action || x.command ? ' · how to fix' : ''}
+                  </span>
+                </summary>
+                <div className="stack-sm finding-body">
+                  <span className="small faint">On {hosts}</span>
+                  <div>{x.sentence}</div>
+                  {x.action ? <div className="small muted">What to do: {x.action}</div> : null}
+                  {g.commands.map((cmd) => (
+                    <div className="finding-command" key={cmd}>
+                      <div className="small faint">Run this on the host:</div>
+                      <CodeBlock copy maxHeight={160}>{cmd}</CodeBlock>
+                    </div>
+                  ))}
+                  <div className="small faint">Capabilities affected:</div>
+                  <div className="mono small faint finding-caps">{g.capabilities.join(', ')}</div>
+                  {x.full !== x.short ? (
+                    <details className="small">
+                      <summary className="faint" style={{ cursor: 'pointer' }}>Message from the agent</summary>
+                      <div className="mono small finding-raw">{x.full}</div>
+                    </details>
+                  ) : null}
                 </div>
-              ) : null}
-              <div className="mono small faint finding-caps">{g.capabilities.join(', ')}</div>
-              {x.full !== x.short ? (
-                <details className="small">
-                  <summary className="faint" style={{ cursor: 'pointer' }}>Message from the agent</summary>
-                  <div className="mono small finding-raw">{x.full}</div>
-                </details>
-              ) : null}
+              </details>
             </li>
           );
         })}
@@ -887,6 +983,49 @@ function ModuleFindings({ moduleId, agents, scrollTo, onScrolled }: { moduleId: 
 /** The module switch names its state and who it applies to: "Turned off for all agents", "Turned on for web-01". */
 export function switchLabel(enabled: boolean, audience: string): string {
   return `${enabled ? 'Turned on' : 'Turned off'} for ${audience}`;
+}
+
+/**
+ * What depends on a module: the kinds of events it feeds, and, when it is off or failing, which hosts those events
+ * stop coming from. How many detection rules read them is not known here: `GET /rules` does not say which events a
+ * rule reads (that is in the rule's own definition), so the count is left to the rule editor's "How this rule fits".
+ */
+export function dependencyLines(moduleId: string, off: { enabled: boolean; audience: string }, problemHosts: string[]): { feeds: string[]; warning: string | null } {
+  const feeds = categoriesOfModule(moduleId);
+  if (feeds.length === 0) return { feeds, warning: null };
+  const what = feeds.slice(0, 3).map(categoryLabel).join(', ');
+  if (!off.enabled) return { feeds, warning: `Turned off for ${off.audience}: detection rules that read ${what} cannot fire there unless another data source supplies them.` };
+  if (problemHosts.length) {
+    const shown = problemHosts.length > 3 ? `${problemHosts.slice(0, 3).join(', ')} and ${problemHosts.length - 3} more` : problemHosts.join(', ');
+    return { feeds, warning: `Not working on ${shown}: detection rules that read ${what} may not fire there.` };
+  }
+  return { feeds, warning: null };
+}
+
+function ModuleDependents({ moduleId, enabled, audience, agents, agentId }: { moduleId: string; enabled: boolean; audience: string; agents: Agent[]; agentId?: string | null }) {
+  const problemHosts = useMemo(() => [...new Set(groupFindings(moduleId, agents).filter((g) => g.impact === 'problem').flatMap((g) => g.hosts))], [moduleId, agents]);
+  const { feeds, warning } = dependencyLines(moduleId, { enabled, audience }, problemHosts);
+  if (feeds.length === 0) return null;
+  return (
+    <div className="stack-sm">
+      <div className="section-title">What depends on this</div>
+      <p className="dep-note">
+        Feeds{' '}
+        {feeds.map((c, i) => (
+          <span key={c}>
+            {i > 0 ? ', ' : ''}
+            {CATEGORY_PAGE[c] ? <Link to={`${CATEGORY_PAGE[c]}?module=${encodeURIComponent(moduleId)}${agentId ? `&agent=${encodeURIComponent(agentId)}` : ''}`}>{categoryLabel(c)}</Link> : categoryLabel(c)}
+          </span>
+        ))}
+        , which detection rules read. <Link to="/rules">Open the rules</Link>.
+      </p>
+      {warning ? (
+        <div className="banner banner-warn" role="status">
+          {warning}
+        </div>
+      ) : null}
+    </div>
+  );
 }
 
 function ModuleConfigEditor({
@@ -982,7 +1121,7 @@ function ModuleConfigEditor({
       <div>
         <div className="row-between">
           <div>
-            <h3 style={{ fontSize: 15 }}>{m.name}</h3>
+            <h3 style={{ fontSize: 'calc(var(--fs) + 2px)' }}>{m.name}</h3>
             <div className="mono small faint">
               {m.id} · v{m.version}
             </div>
@@ -995,6 +1134,7 @@ function ModuleConfigEditor({
       </div>
 
       <ModuleFindings moduleId={m.id} agents={reporters ?? []} scrollTo={scrollToFindings} onScrolled={onScrolledToFindings} />
+      <ModuleDependents moduleId={m.id} enabled={effectiveEnabled(m.id, scopeType, scopeId, overrides, agents, m.enabled_by_default).enabled} audience={audience} agents={reporters ?? []} agentId={scopeType === 'agent' ? scopeId : null} />
 
       {needsScopeId ? (
         <div className="banner banner-info" role="status">
@@ -1302,7 +1442,7 @@ function AgentPolicyEditor({ scopeType, scopeId, canWrite }: { scopeType: ScopeT
               <Select id="ap-raw" disabled={dis} value={f.collect_raw} onChange={(e) => setF({ ...f, collect_raw: e.target.value as Tri })} options={triOptions(triInherit('collect_raw'))} />
             </Field>
             {numField('max_field_len', 'Longest text kept per field (characters)')}
-            <Field label="Redaction patterns" htmlFor="ap-redact" className="full" hint="Case-insensitive regular expressions, one per line; matching text is blanked before it leaves the host. Empty = inherit (defaults redact passwords, tokens and URL credentials)." error={fe.redact_patterns}>
+            <Field label="Redaction patterns" htmlFor="ap-redact" className="full" hint="One regular expression per line, case-insensitive. Matching text is blanked before it leaves the host. Empty = inherited (by default passwords, tokens and URL credentials)." error={fe.redact_patterns}>
               <Textarea id="ap-redact" mono rows={4} disabled={dis} value={f.redact_patterns} onChange={(e) => setF({ ...f, redact_patterns: e.target.value })} />
             </Field>
           </div>
@@ -1344,6 +1484,9 @@ function PolicyTab({ canWrite }: { canWrite: boolean }) {
   const agQ = useApiQuery<ListResponse<Agent>>('/agents', { limit: 500 });
   return (
     <div className="stack">
+      <InSummarySlot>
+        <Summary tone="neutral">These settings decide what agents may collect and send: command lines, user names, raw records and what is redacted. They apply to the level you choose below.</Summary>
+      </InSummarySlot>
       <Panel>
         <div className="stack-sm">
           <ScopeBar scopeType={scopeType} scopeId={u.scope_id} onChange={(t, id) => setU({ scope_type: t, scope_id: id })} />
@@ -1417,6 +1560,21 @@ function AgentModulesTab({ canWrite }: { canWrite: boolean }) {
     return ctx;
   };
   const scopedPending = scoped && detailPending;
+  // coverage map: a column per host (reports shared with the agent pages' cache keys), else one per OS
+  const mapIds = useMemo(() => {
+    const live = liveAgents(agents);
+    return live.length > 0 && live.length <= HOST_COLUMNS_MAX ? live.map((a) => a.id) : [];
+  }, [agents]);
+  const mapQs = useQueries({
+    queries: mapIds.map((id) => ({
+      queryKey: apiKey(`/agents/${id}`),
+      queryFn: () => api.get<Agent>(`/agents/${id}`),
+      staleTime: 30_000,
+    })),
+  });
+  const reportMap = new Map<string, ModuleReport[] | undefined>(mapIds.map((id, i) => [id, mapQs[i]?.data?.modules]));
+  const coverage = buildCoverage(entries, agents, reportMap, allConfigs, systems);
+  const covSummary = coverageSummary(coverage.rows, coverage.columns);
   const [fixFor, setFixFor] = useState<string | null>(null);
   const clearFix = useCallback(() => setFixFor(null), []);
   const showFix = (moduleId: string) => {
@@ -1466,6 +1624,15 @@ function AgentModulesTab({ canWrite }: { canWrite: boolean }) {
       hideBelow: 'sm',
     },
     {
+      id: 'feeds',
+      header: 'Feeds',
+      hideBelow: '2xl',
+      cell: (e) => {
+        const cats = categoriesOfModule(catalogManifest(e).id);
+        return cats.length ? <span className="small">{cats.slice(0, 3).map(categoryLabel).join(', ')}{cats.length > 3 ? ` and ${cats.length - 3} more` : ''}</span> : <span className="faint small">—</span>;
+      },
+    },
+    {
       id: 'scope',
       header: 'At this level',
       cell: (e) => {
@@ -1477,8 +1644,27 @@ function AgentModulesTab({ canWrite }: { canWrite: boolean }) {
     },
   ];
 
+  const openCell = (row: CoverageRow, col: CoverageColumn) => {
+    if (col.kind === 'host') {
+      setU({ scope_type: 'agent', scope_id: col.agentId ?? '', module: row.id, os: '' });
+      if (row.cells[col.key]?.state === 'attention') setFixFor(row.id);
+    } else {
+      setU({ scope_type: 'global', scope_id: '', module: row.id, os: col.os ?? '' });
+    }
+  };
+  const activeCol = scopeType === 'agent' && scopeId ? scopeId : u.os || null;
+
   return (
     <div className="stack">
+      <InSummarySlot>
+        {coverage.columns.length > 0 ? (
+          <Summary tone={covSummary.tone}>{covSummary.sentence}</Summary>
+        ) : agQ.isSuccess ? (
+          <Summary tone="neutral">
+            No host is reporting yet, so there is nothing to show coverage for. <Link to="/agents/enroll">Add a host</Link>.
+          </Summary>
+        ) : null}
+      </InSummarySlot>
       <Panel>
         <div className="stack-sm">
           <div className="row-between">
@@ -1490,7 +1676,18 @@ function AgentModulesTab({ canWrite }: { canWrite: boolean }) {
           <p className="layer-note">{LAYER_NOTE}</p>
         </div>
       </Panel>
-      <div className="split-wide">
+      <div className="mod-layout">
+        <div className={`stack mod-main${coverage.columns.length > 0 ? ' has-map' : ''}`}>
+        {coverage.columns.length > 0 ? (
+          <Panel title="What is collected where">
+            <CoverageMap rows={coverage.rows} columns={coverage.columns} onOpen={openCell} activeModule={u.module || null} activeColumn={activeCol} />
+            {coverage.columns[0]?.kind === 'os' ? (
+              <p className="dep-note" style={{ marginTop: 8 }}>
+                With more than {HOST_COLUMNS_MAX} hosts the map shows one column per operating system, from the server’s counts. Choose a system or an agent above to see single hosts.
+              </p>
+            ) : null}
+          </Panel>
+        ) : null}
         <Panel title="Agent module catalog" flush>
           <QueryState
             query={catQ}
@@ -1508,7 +1705,8 @@ function AgentModulesTab({ canWrite }: { canWrite: boolean }) {
             )}
           </QueryState>
         </Panel>
-        <Panel title="Configuration">
+        </div>
+        <Panel title="Configuration" className="mod-detail">
           {selected ? (
             <ModuleConfigEditor
               entry={viewEntry(selected)}
@@ -1815,6 +2013,11 @@ function ServerModulesTab({ canWrite }: { canWrite: boolean }) {
 
   return (
     <div className="stack">
+      {q.data ? (
+        <InSummarySlot>
+          <Summary tone="neutral">{`${q.data.filter((m) => m.enabled).length} of ${q.data.length} server modules are on. They run on the server (detection, notifications, AI); the data sources on hosts are under Agent modules.`}</Summary>
+        </InSummarySlot>
+      ) : null}
       {canWrite ? (
         <Panel title="Install plugin">
           <form
@@ -1841,9 +2044,9 @@ function ServerModulesTab({ canWrite }: { canWrite: boolean }) {
                 Upload
               </Button>
             </div>
-            <span className="small muted">
+            <p className="small muted" style={{ margin: 0 }}>
               Packages are verified against trusted signers and stored disabled. Only plugins with a verified signature can be enabled; they run in a WebAssembly sandbox.
-            </span>
+            </p>
             {upload.error ? (
               <div className="banner banner-error" role="alert">
                 <div>
@@ -1932,6 +2135,9 @@ function SignersTab({ canManage }: { canManage: boolean }) {
   ];
   return (
     <div className="stack">
+      <InSummarySlot>
+        <Summary tone="neutral">{q.data ? `${q.data.length} ${q.data.length === 1 ? 'signer is' : 'signers are'} trusted: plugins signed by anyone else are not enabled.` : 'Plugins must be signed by a trusted signer before they can be enabled.'}</Summary>
+      </InSummarySlot>
       <Panel title="Trusted plugin signers" flush>
         <QueryState query={q}>{(d) => <DataTable columns={cols} rows={d} rowKey={(s) => s.id} empty="No trusted signers. Unsigned or untrusted plugins cannot be enabled." />}</QueryState>
       </Panel>
@@ -1969,15 +2175,37 @@ export default function ModulesPage() {
   const { can } = useAuth();
   const canWrite = can('modules:write');
   const [u, setU] = useUrlState({ tab: 'agent' });
+  const tab = useKnownTab(u.tab, ['agent', 'policy', 'server', 'signers'], (v) => setU({ tab: v }));
   return (
-    <div className="stack">
+    <SummarySlotProvider>
+      {(slot) => (
+    <div className="stack modules-page">
       <PageHeader
         title="Modules"
         icon={<Puzzle size={20} />}
-        subtitle="What each agent collects and how well it works on each host, privacy settings, server modules and signed plugins. Settings can be made for all agents, one system or one agent."
+        subtitle="What each host collects and how well it works. Settings apply to all agents, one system or one agent."
+        actions={<PageGuideTrigger id="page-modules" />}
       />
+      {slot}
+      <PageGuide id="page-modules" title="How modules fit in">
+        <p>
+          A module is a data source on a host: it watches one thing (processes, a log, files…) and turns it into events. Detection rules read those events,
+          so a rule can only fire where the module that feeds it is on and working. The map shows, per host, which data sources do.
+        </p>
+        <FlowDiagram
+          label="From host to detection"
+          layout="pipeline"
+          nodes={[
+            { id: 'host', label: 'Host', sublabel: 'a Windows or Linux computer', to: '/agents' },
+            { id: 'agent', label: 'Agent', sublabel: 'the service ILIOS installs there' },
+            { id: 'mod', label: 'Modules', sublabel: 'data sources you switch on or off' },
+            { id: 'ev', label: 'Events', sublabel: 'what happened', to: '/logs' },
+            { id: 'rules', label: 'Rules', sublabel: 'decide what is suspicious', to: '/rules' },
+          ]}
+        />
+      </PageGuide>
       <Tabs
-        value={u.tab}
+        value={tab}
         onValueChange={(v) => setU({ tab: v })}
         tabs={[
           { value: 'agent', label: 'Agent modules', content: <AgentModulesTab canWrite={canWrite} /> },
@@ -1987,5 +2215,7 @@ export default function ModulesPage() {
         ]}
       />
     </div>
+      )}
+    </SummarySlotProvider>
   );
 }

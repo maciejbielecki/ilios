@@ -1,0 +1,164 @@
+/* "How ILIOS works" page. Tokens from app.css; sizes follow the type tokens. */
+.help-lead {
+  margin: 0 0 10px;
+  max-width: 68ch;
+}
+.help-stages {
+  list-style: none;
+  margin: 14px 0 0;
+  padding: 0;
+  display: grid;
+  gap: 12px;
+  grid-template-columns: repeat(auto-fit, minmax(min(360px, 100%), 1fr));
+}
+.help-stage {
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  padding: 10px 12px;
+  background: var(--panel);
+  min-width: 0;
+}
+.help-stage h3 {
+  margin: 0 0 4px;
+  font-size: var(--fs);
+}
+.help-stage p {
+  margin: 0 0 6px;
+  max-width: 68ch;
+  font-size: var(--fs-sm);
+  color: var(--text-2);
+}
+.help-stage p strong {
+  color: var(--text);
+}
+.help-story + .help-story {
+  margin-top: 16px;
+}
+.help-story h3 {
+  margin: 0 0 6px;
+  font-size: var(--fs);
+}
+.help-story p {
+  margin: 6px 0 0;
+  max-width: 68ch;
+  color: var(--text-2);
+}
+.help-glossary {
+  display: grid;
+  gap: 10px 22px;
+  grid-template-columns: repeat(auto-fit, minmax(min(380px, 100%), 1fr));
+  margin: 0;
+}
+.help-glossary dt {
+  font-weight: 600;
+}
+.help-glossary dd {
+  margin: 2px 0 0;
+  color: var(--text-2);
+  font-size: var(--fs-sm);
+  max-width: 68ch;
+}
+.help-toc,
+.help-next {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  gap: 6px;
+}
+.help-page .panel-title {
+  scroll-margin-top: calc(var(--topbar-h) + 14px);
+}
+
+/* Layout: index (sticky, left) + main. Diagram sections use the whole main column; prose keeps readable measures. */
+.help-layout {
+  display: block;
+}
+.help-index {
+  margin-bottom: 14px;
+  padding: 10px 14px;
+  background: var(--panel);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+}
+.help-index-title {
+  margin: 0 0 6px;
+  font-size: var(--fs-xs);
+  text-transform: uppercase;
+  letter-spacing: 0.07em;
+  color: var(--text-2);
+}
+.help-index-title:not(:first-child) {
+  margin-top: 12px;
+}
+.help-toc,
+.help-next {
+  gap: 4px;
+}
+.help-main {
+  min-width: 0;
+}
+/* three stories side by side when there is room; each pipeline needs about 880 px, so cards are at least that wide */
+.help-stories {
+  display: grid;
+  gap: 18px 22px;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 880px), 1fr));
+}
+.help-story {
+  min-width: 0;
+}
+.help-story + .help-story {
+  margin-top: 0;
+}
+.help-story > .flow {
+  max-width: 1000px;
+}
+@media (min-width: 1440px) {
+  .help-layout {
+    display: grid;
+    grid-template-columns: 220px minmax(0, 1fr);
+    gap: 24px;
+    align-items: start;
+  }
+  .help-index {
+    position: sticky;
+    top: calc(var(--topbar-h) + 14px);
+    max-height: calc(100vh - var(--topbar-h) - 28px);
+    overflow-y: auto;
+    margin-bottom: 0;
+  }
+}
+@media (min-width: 2560px) {
+  .help-glossary {
+    grid-template-columns: repeat(auto-fit, minmax(min(420px, 100%), 1fr));
+  }
+}
+
+.help-graph {
+  max-width: 1600px;
+}
+/* tighter column gap than the kit's 9 %: at a 1380 px container the five columns get about 220 px instead of 171 */
+.help-graph .flow-cols {
+  column-gap: clamp(48px, 5%, 90px);
+}
+/* dependency graph and glossary side by side from 2560: the graph does not leave a 1250 px hole beside it */
+.help-pair {
+  display: grid;
+  gap: 14px;
+  min-width: 0;
+}
+.help-pair > * {
+  min-width: 0;
+}
+@media (min-width: 2560px) {
+  .help-pair {
+    grid-template-columns: minmax(0, 1.35fr) minmax(0, 1fr);
+    align-items: start;
+  }
+  .help-graph {
+    max-width: none;
+  }
+  .help-pair .help-glossary {
+    grid-template-columns: repeat(auto-fit, minmax(min(360px, 100%), 1fr));
+  }
+}
