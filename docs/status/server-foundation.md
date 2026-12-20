@@ -46,6 +46,7 @@ update: 2026-12-17.
 | E. gRPC over tokio-rustls (`server_config(chain, key, agent CA, optional)`), peer certificate → agent | verified | `full_agent_path` | |
 | F. Enrollment (strict rate limit, atomic token use, audited, returns the update public key) | verified | `full_agent_path` (a token is single-use) | |
 | F. AgentLink Hello / Heartbeat / SendEvents / GetConfig / RenewCertificate / CheckUpdate / DownloadUpdate | verified | `full_agent_path` | Identity comes only from the verified certificate; disabled → PERMISSION_DENIED, revoked → PERMISSION_DENIED, foreign CA → handshake refused |
+| F2. AgentLink Retire | verified | `re_enrollment_retires_the_previous_agent` | An agent can only retire itself, in favour of an active agent of the same system that enrolled in the last 15 minutes; audited as `agent.replace` |
 | G. Ingestion (validation, idempotent bulk insert, counts, identity stamping, metrics, inventory, pipeline channel) | verified | `full_agent_path` (accepted/duplicates/rejected counts, spoofed ids overwritten, re-send idempotent) | Inventory upsert: implemented, not verified |
 | H. Effective config layering global→system→agent, version bump of affected agents only, JSON Schema validation | verified | `full_agent_path` | Pure-Rust validator (`boon`); external `$ref` is refused |
 | H. Liveness online/offline + bus events | verified | `liveness_goes_offline` | |

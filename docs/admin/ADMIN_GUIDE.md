@@ -426,6 +426,13 @@ Enable or disable on a revoked agent returns 409 `agent_revoked` ("the agent ide
 revoked; it must re-enroll"). To reinstall an agent on a host whose identity was revoked, run
 `enroll` again with a new token; `--force` replaces an existing local identity.
 
+When a host whose agent is still `active` enrolls anew (`enroll --force`, or the Windows Setup
+wizard with a pasted bundle), the agent tells the server and the previous entry becomes `revoked`
+by itself, with the reason "replaced by agent …" on its certificate and an `agent.replace` entry in
+the audit log. The revoked entry keeps its history; delete it when you no longer need it. If the
+old entry stays `active` (the server could not be told, or the agent is older than this feature),
+revoke it by hand.
+
 ### 3.5 Liveness
 
 An agent is **online** when its status is `active` and its last contact is within the offline

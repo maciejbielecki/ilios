@@ -292,7 +292,10 @@ rated the unit 1.1 ("OK") in the DEVOPS run.
 
 ## 6. Server: native Windows
 
-All Windows installation paths need an elevated **PowerShell 7** (`pwsh`).
+The simplest path is the MSI wizard (section 6.2): double-click, answer three
+pages, done. It has not been run end to end yet; the install script below has.
+
+The install scripts need an elevated **PowerShell 7** (`pwsh`).
 Windows PowerShell 5.1, the blue console a fresh Windows opens by default,
 refuses to load scripts ("running scripts is disabled on this system"): start
 `pwsh` inside the elevated window first, or prefix the script with `pwsh` as
@@ -301,8 +304,8 @@ without elevation.
 
 The install scripts were run once, on 2026-12-19, on Windows 10 Home in an
 elevated PowerShell 7: the server and both agent services were installed and
-started, the server reported ready and the agent connected. The MSI packages
-and the uninstall scripts have **not been run**.
+started, the server reported ready and the agent connected. The MSI wizards
+(sections 6.2 and 9.2) and the uninstall scripts have **not been run**.
 
 ### 6.1 Install script (run once, see above)
 
@@ -338,20 +341,76 @@ file = 'C:\ProgramData\ILIOS\server\logs\ilios-server.log'
 The MSI creates the same `logs` folder and its example configuration carries the
 same line; for a by-hand installation add it yourself.
 
-### 6.2 MSI (built, not verified)
+### 6.2 MSI: a setup wizard (built, pages checked, installation not verified)
+
+Double-click `ilios-server-<v>-x64.msi`. Windows asks for administrator
+approval by itself; no PowerShell is needed. PostgreSQL 14 or newer must be
+installed already, on this computer or on another one: Setup does not install
+PostgreSQL.
+
+The wizard has three pages between Welcome and Install:
+
+1. **Database.** The PostgreSQL server's address and port, then one of
+   * *Create the ILIOS database for me*: the PostgreSQL administrator's name
+     (default `postgres`) and password. Setup creates the role and the
+     database `ilios` with a generated password; the administrator's password
+     is used once and not stored. A role `ilios` that exists already gets a
+     new password and an existing database `ilios` is taken over, so do not
+     choose this on a PostgreSQL that another ILIOS server uses.
+   * *Use a database and a user that exist already*: database, user, password.
+2. **Server address.** The name agents and browsers use to reach this server
+   (default: the computer's name). It goes into the TLS certificate and into
+   every enrollment bundle; `localhost` always works on the server itself.
+3. **Ready to install.**
+
+Setup then copies the files, registers the service `ilios-server`
+(LocalSystem, automatic start, restart after a failure), adds the firewall
+rule for TCP 8443 and 8444 (domain and private profiles), creates the
+database (if asked), applies the migrations, writes
+`%ProgramData%\ILIOS\server\server.toml`, starts the service and waits until
+it runs. The last page offers to open `https://localhost:8443`, where the
+first administrator is created (section 7); the Start menu gets an
+"ILIOS console" link.
+
+If any step fails, Setup shows an error, rolls everything back and leaves the
+reason in `%ProgramData%\ILIOS\setup-error.txt` — for example a rejected
+password, or "no PostgreSQL server answers at localhost:5432".
+
+Reinstalling or updating: tick "ILIOS Server is set up on this computer
+already" on the database page. An existing `server.toml` is never changed,
+with or without the box; Setup only replaces the program and starts the
+service with it. With the box ticked on a computer that has no configuration,
+Setup stops with an error and installs nothing.
+
+Unattended (a password on a command line is visible in process lists while
+`msiexec` runs):
 
 ```powershell
-msiexec /i ilios-server-<v>-x64.msi /qn
+msiexec /i ilios-server-<v>-x64.msi /qn DB_ADMIN_PASSWORD=... SERVER_ADDRESS=ilios.example.org
+msiexec /i ilios-server-<v>-x64.msi /qn DB_MODE=existing DB_NAME=ilios DB_USER=ilios DB_PASSWORD=...
 ```
 
-Installs `%ProgramFiles%\ILIOS\ilios-server.exe` and `web\`, the service
-`ilios-server` (LocalSystem, automatic start, runs
-`ilios-server.exe --config "%ProgramData%\ILIOS\server\server.toml" service run`),
-`%ProgramData%\ILIOS\server\server.example.toml`, the data folders (SYSTEM +
-Administrators only) and a firewall rule for TCP 8443 and 8444 (domain and
-private profiles). On a first install the service is **not** started: create
-`server.toml` from the example (database URL, hostnames,
-`public_grpc_url`), then `Start-Service ilios-server`.
+Other properties: `DB_HOST` (default `localhost`), `DB_PORT` (`5432`),
+`DB_ADMIN_USER` (`postgres`). Unattended **without** database properties
+nothing is configured and the service is not started: create `server.toml`
+from `server.example.toml`, then `Start-Service ilios-server`.
+
+What has been checked: both MSIs build and pass `wix msi validate`; every
+wizard page was opened and walked through without installing; the commands
+the installer runs for the database and `server.toml` were run by hand
+against a real PostgreSQL, with answer files written the way Windows
+Installer writes them: right and wrong passwords, no password, an unreachable
+server, an existing configuration. On 2026-12-20 the wizard was installed on
+Windows 10 Home over a server that was set up already, twice: it kept
+`server.toml`, replaced the program and started the service, and the server
+answered ready.
+What has **not** been checked: a first installation where the wizard itself
+creates the database and the configuration (only the commands behind it were
+run), its rollback, and uninstalling. The first MSI of 0.1.0 (no
+wizard) was installed on 2026-12-20 on Windows 10 Home: it copied the files
+and registered the service, but showed no window and did not start the
+service, which is what this wizard replaces. The MSIs are not signed, so
+Windows shows "unknown publisher".
 
 ### 6.3 By hand (service registration not verified)
 
@@ -502,7 +561,8 @@ separated` as `ilios-agent`. Both are `Type=notify`.
 
 The install script was run once on a real installation (2026-12-19, Windows 10
 Home, elevated PowerShell 7): both services registered and started and the
-agent connected. The MSI path has not been run. Use PowerShell 7 (section 6).
+agent connected. The MSI wizard (section 9.2) is the simpler path but has not
+been run end to end. The scripts need PowerShell 7 (section 6).
 
 The enrollment page of the UI shows commands for a host where the agent is
 **already installed**. On a host without the agent, run the install script
@@ -515,6 +575,14 @@ first lines of the command block in the UI say the same.
 pwsh .\install\install-agent.ps1 -BundleFile .\bundle.txt -WhatIf
 pwsh .\install\install-agent.ps1 -BundleFile .\bundle.txt -Name web-01
 ```
+
+On a computer that is enrolled already the script keeps the identity and does
+not use the bundle; it says so. Add `-Force` to enroll with the bundle anyway
+and replace the identity, for example after the agent was revoked or deleted
+in the console. This was done once on a real installation (2026-12-20,
+Windows 10 Home): the agent had been revoked and deleted in the console and
+stayed "not connected"; with `-Force` and a new bundle it enrolled as a new
+agent, connected, and delivered the events it had buffered meanwhile.
 
 Parameters: `-From`, `-InstallDir` (default `%ProgramFiles%\ILIOS`),
 `-Bundle`, `-BundleFile`, `-Name`, `-NoEnroll`, `-NoStart`.
@@ -533,41 +601,77 @@ Administrators, `NT SERVICE\ilios-agent` modify) so the service account can
 read the identity written by the elevated enrollment, and starts both
 services.
 
-### 9.2 MSI (built, not verified)
+### 9.2 MSI: a setup wizard (built, pages checked, installation not verified)
+
+1. In the ILIOS console open **Agents → Enroll an agent**, create a token and
+   copy the enrollment bundle (one line starting with `ILIOS1.`).
+2. On the computer to monitor, double-click `ilios-agent-<v>-x64.msi`
+   (Windows asks for administrator approval by itself) and paste the bundle
+   on the page "Connect this computer to ILIOS".
+
+Setup copies `%ProgramFiles%\ILIOS\ilios-agent.exe`, registers both services
+(automatic start, restart on failure after 5 s), writes `agent.toml` (never
+overwritten, kept on uninstall, `update.package = "msi"`), enrolls the agent
+with the bundle, starts the services and waits until they run. The bundle is
+used once and not stored. If a step fails — a used or expired token, a server
+that cannot be reached — Setup shows an error, rolls everything back and
+leaves the reason in `%ProgramData%\ILIOS\setup-error.txt`.
+
+A bundle pasted in the wizard always wins: if this computer had a connection
+before, it is replaced. That is also how to reconnect an agent that was
+revoked or deleted in the console (its old identity is refused by the server
+and `ilios-agent status` shows "not connected"): create a new token and run
+Setup again with the new bundle.
+
+Reinstalling or updating an agent that is connected and should stay so: tick
+"No bundle: this computer is connected to ILIOS already" instead of pasting a
+bundle; the agent keeps its identity.
+
+Unattended, for deployment tools:
 
 ```powershell
-msiexec /i ilios-agent-<v>-x64.msi /qn
-& "$env:ProgramFiles\ILIOS\ilios-agent.exe" enroll --bundle-file .\bundle.txt
-$state = "$env:ProgramData\ILIOS\agent\state"
-icacls $state /inheritance:r /grant:r "*S-1-5-18:(OI)(CI)F" /grant:r "*S-1-5-32-544:(OI)(CI)F" /grant:r "NT SERVICE\ilios-agent:(OI)(CI)M"
-icacls "$state\*" /reset /T /C /Q
-& "$env:ProgramFiles\ILIOS\ilios-agent.exe" service start
+msiexec /i ilios-agent-<v>-x64.msi /qn ENROLL_BUNDLE_FILE=C:\path\bundle.txt
 ```
 
-The MSI installs `%ProgramFiles%\ILIOS\ilios-agent.exe`, both services
-(automatic start, restart on failure after 5 s), `agent.toml` (never
-overwritten, kept on uninstall, `update.package = "msi"`) and the `state` and
-`logs` folders. It starts the services only if the agent is already enrolled
-(upgrades). The two `icacls` lines are the same ACL step that
-`install-agent.ps1` performs after enrollment; they are taken from that
-script and have not been verified.
+`ENROLL_BUNDLE=ILIOS1…` works too, but a value on a command line is visible
+in process lists. Unattended, an agent that is enrolled already keeps its
+identity and the bundle is not used, so a deployment tool can repeat the same
+command. Unattended without a bundle the MSI installs the files and
+the services and starts them only if the agent is enrolled already; enroll
+later with
+`& "$env:ProgramFiles\ILIOS\ilios-agent.exe" enroll --bundle-file C:\path\bundle.txt`
+and `Start-Service ilios-agent-helper, ilios-agent`.
 
-Since the agent's state-ACL rework (`crates/ilios-agent/src/secure_state.rs`),
-an elevated `enroll` with the `ilios-agent` service installed grants
-`NT SERVICE\ilios-agent` Modify on the state directory and `agent.key` by
-itself. Through `install-agent.ps1`, which also re-applies the ACL, the
-service account could read the identity and the agent connected (2026-12-19).
-The elevated `enroll` on its own, as in the MSI path, has **not been run**,
-so keep the `icacls` step there. Unelevated, or without the service
-installed, the state stays owner-only (SYSTEM, Administrators, current user).
+What has been checked: the MSI builds and passes `wix msi validate`; every
+wizard page was opened and walked through without installing; the command the
+installer runs was run by hand with no bundle and with a damaged one (both
+stop with a plain reason). On 2026-12-20 an earlier build of this wizard was
+installed on Windows 10 Home over an agent set up by the install script: the
+first attempt stopped with error 1722 and rolled back; the second installed
+and started both services, but kept the computer's old identity although a
+new bundle had been pasted, so an agent that had been revoked in the console
+stayed disconnected. The current build replaces the identity when a bundle is
+pasted, and replaces program files that have the same version number (the
+likely cause of the first failure: the old `ilios-agent.exe` was kept and did
+not know the installer's options). The current build was then installed the
+same day over the installed agent, with a new bundle pasted: Setup replaced
+the program, enrolled the computer as a new agent, started both services, and
+the agent connected and delivered events; no answers file was left behind.
+What has **not** been checked: an installation on a computer that never had
+the agent, a rollback of the current build, and uninstalling. The MSI is not
+signed.
+
+After a computer is enrolled anew, the agent tells the server, and the
+computer's previous entry is revoked by itself (it stays in the console as
+"Revoked" until you delete it). The installation of 2026-12-20 described
+above was made before this existed, which is why it left a second, active
+entry behind.
 
 The command lines shown by the server for Windows (`install.windows` in the
-enrollment-token response, `crates/ilios-server/src/api/enrollment.rs`) use
-`%ProgramFiles%\ILIOS\ilios-agent.exe`, pipe the bundle into
-`enroll --bundle-stdin`, set the ACL of the state folder with the same
-`icacls … /inheritance:r /grant:r …` line as above (with the path written out
-instead of `$state`), run `icacls "%ProgramData%\ILIOS\agent\state\*" /reset /T /C /Q`
-and then `service start`.
+enrollment-token response, `crates/ilios-server/src/api/enrollment.rs`) are
+for a computer where the agent is installed already: they pipe the bundle
+into `enroll --bundle-stdin`, set the ACL of the state folder and run
+`service start`.
 
 ### 9.3 Foreground / development
 

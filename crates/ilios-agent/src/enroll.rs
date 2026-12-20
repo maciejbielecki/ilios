@@ -18,8 +18,8 @@ use std::path::PathBuf;
 use anyhow::{Context, Result, anyhow, bail};
 use chrono::Utc;
 use ilios_pki::{EnrollmentBundle, Zeroizing};
-use ilios_proto::EnrollmentClient;
-use ilios_proto::v1::EnrollRequest;
+use ilios_proto::v1::{EnrollRequest, RetireRequest};
+use ilios_proto::{AgentLinkClient, EnrollmentClient};
 use uuid::Uuid;
 
 use crate::identity::{Identity, Material};
@@ -85,6 +85,46 @@ pub fn read_bundle_file(path: &std::path::Path) -> Result<String> {
         bail!("{} is larger than {MAX_BUNDLE_FILE_BYTES} bytes; it is not an enrollment bundle file", path.display());
     }
     normalize_bundle_text(&raw, &path.display().to_string())
+}
+
+/// Read the bundle from an installer's answers file and delete that file.
+///
+/// The Windows installer cannot hand a secret to a program on standard input,
+/// so it writes `bundle=ILIOS1…` into a file inside the ACL-protected agent
+/// folder. Lines other than `bundle=` (a `[section]` header, other keys) are
+/// ignored. The file holds a secret, so it is removed whether or not it could
+/// be used.
+pub fn read_installer_answers(path: &std::path::Path) -> Result<String> {
+    const NO_BUNDLE: &str = "no enrollment bundle was entered and this computer is not connected to an ILIOS server yet. \
+                             Run Setup again and paste the bundle from the ILIOS console (Agents, Enroll an agent)";
+    let raw = std::fs::read(path);
+    let _ = std::fs::remove_file(path);
+    // No file at all: the installer had nothing to write.
+    let raw = match raw {
+        Ok(r) => r,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => bail!("{NO_BUNDLE}"),
+        Err(e) => return Err(e).with_context(|| format!("cannot read the installer answers file {}", path.display())),
+    };
+    if raw.len() as u64 > MAX_BUNDLE_FILE_BYTES {
+        bail!("{} is larger than {MAX_BUNDLE_FILE_BYTES} bytes; it is not an installer answers file", path.display());
+    }
+    // Same decoding as a bundle file, but applied line by line.
+    let text = match raw.as_slice() {
+        [0xFF, 0xFE, rest @ ..] => {
+            String::from_utf16_lossy(&rest.as_chunks::<2>().0.iter().map(|c| u16::from_le_bytes(*c)).collect::<Vec<_>>())
+        }
+        other => String::from_utf8_lossy(other.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(other)).into_owned(),
+    };
+    let value = text
+        .lines()
+        .filter_map(|l| l.trim().split_once('='))
+        .find(|(k, _)| k.trim().eq_ignore_ascii_case("bundle"))
+        .map(|(_, v)| v.trim().to_string())
+        .unwrap_or_default();
+    if value.is_empty() {
+        bail!("{NO_BUNDLE}");
+    }
+    normalize_bundle_text(value.as_bytes(), "the enrollment bundle")
 }
 
 /// Read one line from `input` and normalize it (see [`normalize_bundle_text`]).
@@ -194,6 +234,27 @@ pub fn check_issued(
     Ok((info.not_before, info.not_after))
 }
 
+const RETIRE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
+
+/// With the identity about to be replaced, tell its server that `successor`
+/// takes over (`AgentLink.Retire` over mutual TLS). `Ok(None)` when the old
+/// identity belongs to a different server than the new one.
+async fn retire_previous(state: &std::path::Path, new_url: &str, new_ca_fingerprint: &str, successor: Uuid) -> Result<Option<Uuid>> {
+    let (old, m) = Identity::load_material(state)?;
+    if old.ca_fingerprint != new_ca_fingerprint {
+        return Ok(None);
+    }
+    let tls =
+        ilios_pki::tls::client_config_mtls(&m.ca_pem, &m.cert_pem, &m.key_pem).map_err(|e| anyhow!("previous identity unusable: {e}"))?;
+    // Same CA, so the same server: reach it the way the new enrollment just did.
+    let channel = conn::connect(new_url, tls, &ChannelOptions::default()).await?;
+    AgentLinkClient::new(channel)
+        .retire(RetireRequest { replaced_by: successor.to_string() })
+        .await
+        .map_err(|s| anyhow!("the server refused: {}", explain_status(&s)))?;
+    Ok(Some(old.agent_id))
+}
+
 /// Run enrollment. Returns the stored identity.
 pub async fn enroll(params: &EnrollParams) -> Result<Identity> {
     let state = &params.state_dir;
@@ -245,6 +306,18 @@ pub async fn enroll(params: &EnrollParams) -> Result<Identity> {
     }
 
     if params.force && Identity::exists(state) {
+        // Give the old identity up on the server first, so this computer does not stay behind
+        // there as a second agent. Best effort: the new identity is valid either way.
+        match tokio::time::timeout(RETIRE_TIMEOUT, retire_previous(state, &r.url, &r.fingerprint, agent_id)).await {
+            Ok(Ok(Some(old))) => {
+                tracing::info!(retired = %old, replaced_by = %agent_id, "the previous agent identity was retired on the server")
+            }
+            Ok(Ok(None)) => tracing::info!("the previous identity belongs to another server; it was not retired"),
+            Ok(Err(e)) => {
+                tracing::warn!(error = %format!("{e:#}"), "the previous agent identity could not be retired; revoke it in the console if it is still listed")
+            }
+            Err(_) => tracing::warn!("retiring the previous agent identity timed out; revoke it in the console if it is still listed"),
+        }
         Identity::remove(state)?;
     }
     let ident = Identity {
@@ -349,6 +422,20 @@ mod tests {
         assert_eq!(read_bundle_file(&f).unwrap(), b);
         std::fs::write(&f, utf16(&format!("{b}\r\n"), true)).unwrap();
         assert_eq!(read_bundle_file(&f).unwrap(), b);
+        // installer answers: the bundle is found among other lines, and the file never survives
+        let ini = dir.path().join("enroll.ini");
+        std::fs::write(&ini, format!("[enroll]\r\nother=1\r\nBundle = {b}\r\n")).unwrap();
+        assert_eq!(read_installer_answers(&ini).unwrap(), b);
+        assert!(!ini.exists());
+        std::fs::write(&ini, "[enroll]\r\nbundle=two words\r\n").unwrap();
+        let e = read_installer_answers(&ini).unwrap_err().to_string();
+        assert!(e.contains("exactly one") && !e.contains("two words"), "{e}");
+        assert!(!ini.exists());
+        for empty in ["[enroll]\r\n", "[enroll]\r\nbundle=\r\n"] {
+            std::fs::write(&ini, empty).unwrap();
+            assert!(read_installer_answers(&ini).unwrap_err().to_string().contains("no enrollment bundle was entered"));
+        }
+        assert!(read_installer_answers(&ini).unwrap_err().to_string().contains("no enrollment bundle was entered"), "missing file");
         let missing = read_bundle_file(&dir.path().join("nope.txt")).unwrap_err();
         assert!(format!("{missing:#}").contains("cannot read the bundle file"), "{missing:#}");
         std::fs::write(&f, vec![b'A'; MAX_BUNDLE_FILE_BYTES as usize + 1]).unwrap();

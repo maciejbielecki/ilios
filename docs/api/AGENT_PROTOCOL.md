@@ -59,6 +59,7 @@ service AgentLink {                // mutual TLS
   rpc RenewCertificate(RenewCertificateRequest) returns (RenewCertificateResponse);
   rpc CheckUpdate(UpdateCheckRequest) returns (UpdateCheckResponse);
   rpc DownloadUpdate(UpdateDownloadRequest) returns (stream UpdateChunk);
+  rpc Retire(RetireRequest) returns (RetireResponse);
 }
 ```
 
@@ -79,6 +80,8 @@ service AgentLink {                // mutual TLS
 | `RenewCertificateResponse` | `certificate_pem`, `ca_chain_pem`, `not_after_unix` |
 | `UpdateCheckRequest` | `current_version`, `os`, `arch`, `package` |
 | `UpdateCheckResponse` | `available`, `version`, `artifact_id`, `size_bytes`, `sha256`, `signature`, `file_name`, `release_notes` |
+| `RetireRequest` | `replaced_by` (UUID of the agent that takes over) |
+| `RetireResponse` | (empty) |
 | `UpdateDownloadRequest` | `artifact_id`, `offset` |
 | `UpdateChunk` | `offset`, `data` |
 
@@ -196,6 +199,30 @@ certificates. Identities are cached per serial.
 
 Status file `docs/status/agent-core.md`: renewal on the server flag is
 verified; the agent-side 1/3 trigger is unit-tested only.
+
+### Retire: a computer that enrolls anew
+
+`ilios-agent enroll --force` (and the Windows Setup wizard with a pasted
+bundle) gives a computer a new identity. Without more, the server would keep
+the old agent as a second, silent entry for the same computer. So, once the
+server has issued the new identity and before the old files are removed, the
+agent connects once more with the **old** certificate and calls `Retire` with
+the id of the new agent.
+
+* Server (`grpc/link.rs`): the caller is identified from its client
+  certificate as on every `AgentLink` call, so an agent can retire only
+  itself and only while it is `active`. `replaced_by` must be another agent
+  that is `active`, belongs to the **same system** and enrolled within the
+  last 15 minutes; otherwise `FAILED_PRECONDITION` and nothing changes. On
+  success the caller's status becomes `revoked`, its certificates are revoked
+  with the reason `replaced by agent <id> (the computer enrolled anew)`, and
+  `agent.replace` is audited with the agent as actor. The revoked entry is
+  kept, with its history, until an administrator deletes it.
+* Agent (`enroll.rs`): best effort, 10 seconds at most. It is skipped when the
+  old identity was issued by a different CA than the new one (another
+  server). When the call fails, for example because the old agent was already
+  revoked or deleted in the console, the enrollment still succeeds and a
+  warning is logged.
 
 ---
 

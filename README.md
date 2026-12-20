@@ -146,10 +146,16 @@ then set `hostnames` / `public_grpc_url` in `/etc/ilios/server.toml` and
 
 ### 3. Server on Windows (native service)
 
-Needs an elevated PowerShell 7 (`pwsh`; Windows PowerShell 5.1 refuses to
-load the scripts) and an existing PostgreSQL database. The install scripts
-were run once on Windows 10 (server and agent services up, agent connected);
-the MSI packages are built but **not verified**.
+Needs PostgreSQL 14 or newer, on this computer or another one. Two ways:
+
+* **MSI wizard**: double-click `ilios-server-0.1.0-x64.msi`, enter the
+  PostgreSQL administrator's password (Setup creates the database) and the
+  server's address. Setup starts the service and opens the console. Built and
+  validated, every page checked, but a complete installation has **not been
+  verified** yet; the installers are not signed.
+* **Install script**, run once on Windows 10 (server and agent services up,
+  agent connected). Needs an elevated PowerShell 7 (`pwsh`; Windows
+  PowerShell 5.1 refuses to load the scripts) and an existing database:
 
 ```powershell
 Expand-Archive .\ilios-0.1.0-windows-x86_64.zip -DestinationPath C:\Temp
@@ -184,7 +190,9 @@ pwsh .\install\install-server.ps1 -DbUrl "postgres://ilios:SECRET@127.0.0.1:5432
    sudo ilios-agent status
    ```
 
-   Windows (elevated PowerShell 7; the script install was run once, the MSI not):
+   Windows: double-click `ilios-agent-0.1.0-x64.msi` and paste the bundle
+   (wizard not verified end to end yet), or use the script, which was run once
+   (elevated PowerShell 7):
 
    ```powershell
    pwsh .\install\install-agent.ps1 -BundleFile .\bundle.txt

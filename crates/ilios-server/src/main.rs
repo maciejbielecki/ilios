@@ -49,6 +49,35 @@ enum Cmd {
     /// Operating-system service management.
     #[command(subcommand)]
     Service(ServiceCmd),
+    /// First-time setup from an installer's answers file: prepares the
+    /// database (creating it when the answers carry the PostgreSQL
+    /// administrator's password), applies the migrations and writes the
+    /// configuration file given with --config. The answers file is deleted.
+    Setup {
+        /// `key=value` file written by the installer (db_host, db_port,
+        /// db_name, db_user, db_admin_user, db_admin_password or db_password,
+        /// hostnames, http_port, grpc_port, data_dir, static_dir, log_file).
+        #[arg(long, value_name = "PATH")]
+        answers: PathBuf,
+        /// Write the reason of a failure to this file (removed on success).
+        #[arg(long, value_name = "PATH")]
+        error_file: Option<PathBuf>,
+        /// Keep an existing configuration file and succeed (reinstall, update).
+        #[arg(long)]
+        keep_existing: bool,
+        /// Succeed without configuring anything when the answers carry no
+        /// database password (unattended installation, configured later).
+        #[arg(long)]
+        optional: bool,
+    },
+    /// Used by the Windows installer after it copied the files: start the
+    /// service when a configuration exists and wait until it runs.
+    #[command(hide = true)]
+    InstallerStart {
+        /// Write the reason of a failure to this file (removed on success).
+        #[arg(long, value_name = "PATH")]
+        error_file: Option<PathBuf>,
+    },
 }
 
 #[derive(Subcommand)]
@@ -168,7 +197,57 @@ fn real_main(cli: Cli) -> anyhow::Result<()> {
             }
         }
         Cmd::Service(cmd) => service(cli.config, cmd),
+        Cmd::Setup { answers, error_file, keep_existing, optional } => {
+            let target = cli.config.unwrap_or_else(config::default_config_path);
+            let options = ilios_server::setup::Options { keep_existing, optional };
+            let summary = ilios_server::setup::run(target, &answers, error_file.as_deref(), options)?;
+            println!("{summary}");
+            Ok(())
+        }
+        Cmd::InstallerStart { error_file } => {
+            let result = installer_start(cli.config);
+            if let Some(f) = &error_file {
+                ilios_server::setup::record_outcome(
+                    f,
+                    "ILIOS server setup could not start the ILIOS service.",
+                    "The server's own log is C:\\ProgramData\\ILIOS\\server\\logs\\ilios-server.log; the usual cause is a \
+                     database that cannot be reached. Run the installer again after correcting the cause.",
+                    &result,
+                );
+            }
+            result
+        }
     }
+}
+
+/// `ilios-server installer-start`: see [`Cmd::InstallerStart`].
+fn installer_start(config: Option<PathBuf>) -> anyhow::Result<()> {
+    let path = config.unwrap_or_else(config::default_config_path);
+    if !path.exists() {
+        println!("no configuration at {}: the service is installed but not started", path.display());
+        return Ok(());
+    }
+    #[cfg(windows)]
+    {
+        ilios_server::service::windows::start_and_wait(std::time::Duration::from_secs(60))?;
+        // Running is not yet "answers requests": give the first start a moment, without failing the installation for it.
+        let cfg = load_config(&Some(path))?;
+        let rt = tokio::runtime::Builder::new_current_thread().enable_all().build()?;
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(45);
+        let ready = loop {
+            if rt.block_on(ilios_server::healthcheck::check(&cfg, std::time::Duration::from_secs(3))).is_ok() {
+                break true;
+            }
+            if std::time::Instant::now() >= deadline {
+                break false;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(500));
+        };
+        println!("service started{}", if ready { " and ready" } else { " (not ready yet: see the server log)" });
+        Ok(())
+    }
+    #[cfg(not(windows))]
+    anyhow::bail!("installer-start is for the Windows installer; on Linux the package scripts start the systemd unit")
 }
 
 #[cfg(windows)]

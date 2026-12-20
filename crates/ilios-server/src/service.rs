@@ -215,6 +215,35 @@ pub mod windows {
         Ok(())
     }
 
+    /// Start the installed service and wait until it reports Running and
+    /// still does a moment later. A service that stops again is an error
+    /// that names its exit code: an installer must not report success for a
+    /// server that is not running.
+    pub fn start_and_wait(timeout: std::time::Duration) -> anyhow::Result<()> {
+        use std::time::{Duration, Instant};
+        let svc = open(ServiceAccess::START | ServiceAccess::QUERY_STATUS)?;
+        if svc.query_status()?.current_state == ServiceState::Stopped {
+            svc.start(&[] as &[&str]).context("starting the service")?;
+        }
+        let deadline = Instant::now() + timeout;
+        let mut running_since: Option<Instant> = None;
+        loop {
+            let st = svc.query_status()?;
+            match st.current_state {
+                ServiceState::Running => {
+                    let since = *running_since.get_or_insert_with(Instant::now);
+                    if since.elapsed() >= Duration::from_secs(3) {
+                        return Ok(());
+                    }
+                }
+                ServiceState::Stopped => anyhow::bail!("the service stopped while starting (exit code {:?})", st.exit_code),
+                _ if Instant::now() >= deadline => anyhow::bail!("the service did not start within {} seconds", timeout.as_secs()),
+                _ => {}
+            }
+            std::thread::sleep(Duration::from_millis(250));
+        }
+    }
+
     /// Stop the installed service.
     pub fn stop() -> anyhow::Result<()> {
         open(ServiceAccess::STOP)?.stop().context("stopping the service")?;

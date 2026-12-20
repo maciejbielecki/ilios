@@ -333,6 +333,63 @@ async fn full_agent_path() {
     srv.stop().await;
 }
 
+/// A computer that enrolls anew retires its previous identity (`AgentLink.Retire`):
+/// the old agent is revoked with a reason that names its successor, and an agent
+/// can retire only itself, only for a fresh agent of its own system.
+#[tokio::test]
+async fn re_enrollment_retires_the_previous_agent() {
+    let Some(srv) = server!() else { return };
+    let admin = srv.admin().await;
+    let (_, sys) = admin.post("/systems", json!({ "name": "prod" })).await;
+    let sid = sys["id"].as_str().unwrap().to_string();
+    let (_, sys2) = admin.post("/systems", json!({ "name": "lab" })).await;
+    let sid2 = sys2["id"].as_str().unwrap().to_string();
+
+    let old = enroll(&srv, &admin, &sid, "web-01").await;
+    let new = enroll(&srv, &admin, &sid, "web-01").await;
+    let elsewhere = enroll(&srv, &admin, &sid2, "lab-01").await;
+    let mut l = link(&srv, &old).await;
+    l.hello(HelloRequest { hello_json: hello_json() }).await.expect("old identity works");
+
+    // Refused: no client certificate, itself, an unknown agent, an agent of another system, a stale enrollment.
+    let mut anon = AgentLinkClient::new(channel(&srv, None).await.unwrap());
+    assert_eq!(anon.retire(RetireRequest { replaced_by: new.id.to_string() }).await.unwrap_err().code(), Code::Unauthenticated);
+    assert_eq!(l.retire(RetireRequest { replaced_by: "nonsense".into() }).await.unwrap_err().code(), Code::InvalidArgument);
+    assert_eq!(l.retire(RetireRequest { replaced_by: old.id.to_string() }).await.unwrap_err().code(), Code::InvalidArgument);
+    for other in [Uuid::now_v7(), elsewhere.id] {
+        assert_eq!(l.retire(RetireRequest { replaced_by: other.to_string() }).await.unwrap_err().code(), Code::FailedPrecondition);
+    }
+    sqlx::query("UPDATE agents SET enrolled_at = now() - interval '1 hour' WHERE id = $1")
+        .bind(new.id)
+        .execute(&srv.state.db)
+        .await
+        .unwrap();
+    assert_eq!(l.retire(RetireRequest { replaced_by: new.id.to_string() }).await.unwrap_err().code(), Code::FailedPrecondition);
+    sqlx::query("UPDATE agents SET enrolled_at = now() WHERE id = $1").bind(new.id).execute(&srv.state.db).await.unwrap();
+    let (_, still) = admin.get(&format!("/agents/{}", old.id)).await;
+    assert_eq!(still["status"], "active", "refused calls change nothing");
+
+    // Accepted: the old agent is revoked, its certificate says why, the successor is untouched.
+    l.retire(RetireRequest { replaced_by: new.id.to_string() }).await.expect("retire");
+    let (_, gone) = admin.get(&format!("/agents/{}", old.id)).await;
+    assert_eq!(gone["status"], "revoked");
+    let reason = gone["certificates"][0]["revoke_reason"].as_str().unwrap_or_default().to_string();
+    assert!(reason.contains(&new.id.to_string()), "{reason}");
+    let (_, successor) = admin.get(&format!("/agents/{}", new.id)).await;
+    assert_eq!(successor["status"], "active");
+    link(&srv, &new).await.hello(HelloRequest { hello_json: hello_json() }).await.expect("the successor works");
+
+    // The retired identity is finished: no call, no second retire.
+    assert_eq!(l.hello(HelloRequest { hello_json: hello_json() }).await.unwrap_err().code(), Code::PermissionDenied);
+    assert_eq!(l.retire(RetireRequest { replaced_by: new.id.to_string() }).await.unwrap_err().code(), Code::PermissionDenied);
+    // It can be deleted like any revoked agent, and the change is in the audit trail.
+    assert_eq!(admin.delete(&format!("/agents/{}", old.id)).await.0, StatusCode::NO_CONTENT);
+    let details: Value =
+        sqlx::query_scalar("SELECT details FROM audit_log WHERE action = 'agent.replace'").fetch_one(&srv.state.db).await.unwrap();
+    assert_eq!(details["replaced_by"], new.id.to_string());
+    srv.stop().await;
+}
+
 /// `q` on the event filters also matches the process command line (projected column
 /// `process_cmdline`), including rows stored before that column existed.
 #[tokio::test]

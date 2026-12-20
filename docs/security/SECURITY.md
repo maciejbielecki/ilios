@@ -250,6 +250,14 @@ Alternatives: `--ca-file ca.pem` trusts the given CA file instead of a pin.
   it expires.
 * Verified: renewal on the server flag (agent-core.md lifecycle test). The
   1/3-lifetime trigger is unit-tested only.
+* `Retire` lets an agent give up its own identity when its computer enrolls
+  anew. It can only revoke the caller, never another agent, and only in
+  favour of an active agent of the same system that enrolled in the last
+  15 minutes; it is audited as `agent.replace`. What it does not prevent:
+  somebody who holds both an agent's private key and an unused enrollment
+  token for the same system can make that agent `revoked` instead of merely
+  offline. The audit entry and the revoke reason on the certificate name the
+  successor, and the successor is a visible new agent.
 
 ### Key files on the agent
 

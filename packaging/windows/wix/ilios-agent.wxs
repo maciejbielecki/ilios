@@ -16,13 +16,31 @@
     %ProgramData%\ILIOS\agent\agent.toml (never overwritten, kept on uninstall)
     %ProgramData%\ILIOS\agent\state and \logs: SYSTEM + Administrators full, the service account modify
       (the services write logs\agent.log and logs\helper.log; ilios-agent service install does not create logs\)
-  The services are started by the MSI only when the agent is already enrolled
-  (state\identity.json exists, e.g. on upgrades). First install:
-    msiexec /i ilios-agent-<v>-x64.msi /qn
+  Wizard (double click): Welcome, "Connect this computer to ILIOS" (paste the enrollment bundle),
+  Install, Finish. The MSI then enrolls the agent, starts both services and waits until they run.
+  A step that fails rolls the installation back; its reason is in %ProgramData%\ILIOS\setup-error.txt.
+  A bundle pasted in the wizard always wins: it replaces an identity this computer already has (the
+  way to reconnect an agent that was revoked or deleted in the console). Without a bundle, tick the
+  box on that page and an enrolled computer keeps its identity (reinstall, update).
+  Unattended:
+    msiexec /i ilios-agent-<v>-x64.msi /qn ENROLL_BUNDLE_FILE=C:\path\bundle.txt
+  (ENROLL_BUNDLE=ILIOS1... works too, but a value on a command line is visible in process lists.)
+  Unattended, an agent that is enrolled already keeps its identity and the bundle is not used, so a
+  deployment tool can run the same command again. Unattended without a bundle the MSI installs the
+  files and the services and starts them only when the agent is enrolled already; enroll later with
     "%ProgramFiles%\ILIOS\ilios-agent.exe" enroll (double-dash)bundle-file C:\path\bundle.txt
-    then re-apply the state ACL (see docs/status/devops.md) and: ilios-agent service start
-  (XML comments cannot contain a double dash; "(double-dash)bundle-file" means the CLI option.
-  Do not pass the bundle itself on the command line: it is a secret and visible in process lists.)
+  (XML comments cannot contain a double dash; "(double-dash)bundle-file" means the CLI option.)
+
+  Who decides what: the installer's own process runs without elevation and cannot look into the
+  protected agent folder, so it does not try to find out whether the agent is enrolled. The three
+  deferred custom actions below run ilios-agent.exe as LocalSystem, and the agent decides:
+    EnrollAgentReplace   wizard with a bundle: enroll with it, replacing an existing identity
+    EnrollAgent          otherwise: enroll, or keep an existing identity, or fail when there is neither
+    EnrollAgentFromFile  the same for ENROLL_BUNDLE_FILE
+    StartAgent           start both services when enrolled, wait until they run
+  The wizard's bundle is written by WriteIniValues to agent\enroll.ini (the folder is SYSTEM +
+  Administrators only) and deleted by the agent. It is never on a command line and the property is
+  hidden from the installer log.
 -->
 <Wix xmlns="http://wixtoolset.org/schemas/v4/wxs"
      xmlns:util="http://wixtoolset.org/schemas/v4/wxs/util">
@@ -30,18 +48,26 @@
            UpgradeCode="CEA8283A-C189-467F-98F2-CA0310BA70B3" Scope="perMachine" InstallerVersion="500"
            Language="1033">
     <SummaryInformation Description="ILIOS infrastructure security monitoring - agent" />
-    <MajorUpgrade DowngradeErrorMessage="A newer version of [ProductName] is already installed." />
+    <!-- AllowSameVersionUpgrades: a rebuilt installer of the same version replaces the installed one instead of installing beside it. -->
+    <MajorUpgrade AllowSameVersionUpgrades="yes" DowngradeErrorMessage="A newer version of [ProductName] is already installed." />
+    <!-- Replace every file, also one of the same version: a copy left by the install script or by an
+         earlier build has the same version number, and Windows Installer would otherwise keep it and
+         then run the old program with this installer's options. -->
+    <Property Id="REINSTALLMODE" Value="amus" />
     <MediaTemplate EmbedCab="yes" CompressionLevel="high" />
     <Property Id="ARPCOMMENTS" Value="AGPL-3.0-or-later" />
     <Property Id="ARPURLINFOABOUT" Value="https://github.com/maciejbielecki/ilios" />
     <Property Id="ARPHELPLINK" Value="https://github.com/maciejbielecki/ilios/issues" />
 
-    <!-- Already enrolled? Then (re)start the services at the end of the installation. -->
-    <Property Id="AGENT_ENROLLED">
-      <DirectorySearch Id="SearchState" Path="[CommonAppDataFolder]ILIOS\agent\state" Depth="0">
-        <FileSearch Id="SearchIdentity" Name="identity.json" />
-      </DirectorySearch>
-    </Property>
+    <!-- Wizard input. Secure: passed from the wizard to the elevated installation. Hidden: not logged. -->
+    <Property Id="ENROLL_BUNDLE" Secure="yes" Hidden="yes" />
+    <Property Id="ENROLL_BUNDLE_FILE" Secure="yes" />
+    <Property Id="ARPNOMODIFY" Value="1" />
+    <UIRef Id="IliosAgentUI" />
+    <UI>
+      <Error Id="1722" Message="ILIOS Agent could not be set up, so nothing was installed. The reason is in the file C:\ProgramData\ILIOS\setup-error.txt (step: [2])." />
+    </UI>
+
 
     <StandardDirectory Id="ProgramFiles64Folder">
       <Directory Id="INSTALLFOLDER" Name="ILIOS">
@@ -76,11 +102,7 @@
           <File Id="AgentLicensesFile" Name="THIRD-PARTY-LICENSES-ilios-agent.txt" Source="$(var.LicensesFile)" KeyPath="yes" />
         </Component>
 
-        <Component Id="StartWhenEnrolled" Condition="AGENT_ENROLLED" Bitness="always64">
-          <RegistryValue Root="HKLM" Key="SOFTWARE\ILIOS\Agent" Name="StartOnInstall" Type="integer" Value="1" KeyPath="yes" />
-          <ServiceControl Id="StartHelper" Name="ilios-agent-helper" Start="install" Wait="no" />
-          <ServiceControl Id="StartMain" Name="ilios-agent" Start="install" Wait="no" />
-        </Component>
+
       </Directory>
     </StandardDirectory>
 
@@ -94,6 +116,11 @@
             <File Id="AgentToml" Name="agent.toml" Source="$(var.AgentToml)" KeyPath="yes">
               <PermissionEx Sddl="D:PAI(A;;FA;;;SY)(A;;FA;;;BA)(A;;FR;;;$(var.ServiceSid))" />
             </File>
+          </Component>
+          <!-- The wizard's bundle, for the EnrollAgent action (which deletes the file). -->
+          <Component Id="EnrollAnswers" Bitness="always64">
+            <RegistryValue Root="HKLM" Key="SOFTWARE\ILIOS\Agent" Name="EnrolledByInstaller" Type="integer" Value="1" KeyPath="yes" />
+            <IniFile Id="EnrollBundle" Action="addLine" Directory="AgentDataDir" Name="enroll.ini" Section="enroll" Key="bundle" Value="[ENROLL_BUNDLE]" />
           </Component>
           <Directory Id="AgentStateDir" Name="state">
             <Component Id="AgentStateFolder" Permanent="yes" Bitness="always64" Guid="5C4C1E5E-3E0B-4F0E-9E25-6B1C4A7D2E01">
@@ -118,10 +145,94 @@
       <ComponentRef Id="AgentLicense" />
       <ComponentRef Id="AgentNotices" />
       <ComponentRef Id="AgentLicenses" />
-      <ComponentRef Id="StartWhenEnrolled" />
       <ComponentRef Id="AgentConfig" />
       <ComponentRef Id="AgentStateFolder" />
       <ComponentRef Id="AgentLogFolder" />
+      <ComponentRef Id="EnrollAnswers" />
     </Feature>
+
+    <!-- After the services exist (the agent grants its service account access to the identity it
+         writes). All three run as LocalSystem without a window; see the header for who decides what.
+         With the wizard (UILevel 4 or 5) EnrollAgent always runs, so "no bundle and not enrolled" is
+         an error instead of an agent that silently does nothing. -->
+    <CustomAction Id="EnrollAgentReplace" FileRef="AgentExeFile" Execute="deferred" Impersonate="no" Return="check"
+                  ExeCommand="enroll --force --installer-answers &quot;[AgentDataDir]enroll.ini&quot; --error-file &quot;[IliosData]setup-error.txt&quot;" />
+    <CustomAction Id="EnrollAgent" FileRef="AgentExeFile" Execute="deferred" Impersonate="no" Return="check"
+                  ExeCommand="enroll --keep-existing --installer-answers &quot;[AgentDataDir]enroll.ini&quot; --error-file &quot;[IliosData]setup-error.txt&quot;" />
+    <CustomAction Id="EnrollAgentFromFile" FileRef="AgentExeFile" Execute="deferred" Impersonate="no" Return="check"
+                  ExeCommand="enroll --keep-existing --bundle-file &quot;[ENROLL_BUNDLE_FILE]&quot; --error-file &quot;[IliosData]setup-error.txt&quot;" />
+    <CustomAction Id="StartAgent" FileRef="AgentExeFile" Execute="deferred" Impersonate="no" Return="check"
+                  ExeCommand="installer-start --error-file &quot;[IliosData]setup-error.txt&quot;" />
+    <InstallExecuteSequence>
+      <Custom Action="EnrollAgentReplace" After="InstallServices" Condition="NOT REMOVE AND UILevel &gt;= 4 AND ENROLL_BUNDLE" />
+      <Custom Action="EnrollAgent" After="EnrollAgentReplace" Condition="NOT REMOVE AND ((UILevel &lt; 4 AND ENROLL_BUNDLE) OR (UILevel &gt;= 4 AND NOT ENROLL_BUNDLE AND NOT ENROLL_BUNDLE_FILE))" />
+      <Custom Action="EnrollAgentFromFile" After="EnrollAgent" Condition="NOT REMOVE AND ENROLL_BUNDLE_FILE AND NOT ENROLL_BUNDLE" />
+      <Custom Action="StartAgent" After="EnrollAgentFromFile" Condition="NOT REMOVE" />
+    </InstallExecuteSequence>
   </Package>
+
+  <Fragment>
+    <UI Id="IliosAgentUI">
+      <TextStyle Id="WixUI_Font_Normal" FaceName="Tahoma" Size="8" />
+      <TextStyle Id="WixUI_Font_Bigger" FaceName="Tahoma" Size="12" />
+      <TextStyle Id="WixUI_Font_Title" FaceName="Tahoma" Size="9" Bold="yes" />
+      <Property Id="DefaultUIFont" Value="WixUI_Font_Normal" />
+
+      <DialogRef Id="ErrorDlg" />
+      <DialogRef Id="FatalError" />
+      <DialogRef Id="FilesInUse" />
+      <DialogRef Id="MsiRMFilesInUse" />
+      <DialogRef Id="PrepareDlg" />
+      <DialogRef Id="ProgressDlg" />
+      <DialogRef Id="ResumeDlg" />
+      <DialogRef Id="UserExit" />
+      <DialogRef Id="WelcomeDlg" />
+
+      <Dialog Id="IliosEnrollDlg" Width="370" Height="270" Title="[ProductName] Setup">
+        <Control Id="BannerBitmap" Type="Bitmap" X="0" Y="0" Width="370" Height="44" TabSkip="no" Text="WixUI_Bmp_Banner" />
+        <Control Id="Title" Type="Text" X="15" Y="6" Width="300" Height="15" Transparent="yes" NoPrefix="yes" Text="{\WixUI_Font_Title}Connect this computer to ILIOS" />
+        <Control Id="Description" Type="Text" X="25" Y="23" Width="300" Height="15" Transparent="yes" NoPrefix="yes" Text="The agent needs an enrollment bundle from your ILIOS server." />
+        <Control Id="BannerLine" Type="Line" X="0" Y="44" Width="370" Height="0" />
+        <Control Id="How" Type="Text" X="25" Y="56" Width="320" Height="36" NoPrefix="yes" Text="In the ILIOS console open Agents, choose &quot;Enroll an agent&quot; and copy the enrollment bundle. It is one long line that starts with ILIOS1. Paste it below (Ctrl+V)." />
+        <Control Id="BundleLabel" Type="Text" X="25" Y="98" Width="320" Height="10" NoPrefix="yes" Text="Enrollment bundle:" />
+        <Control Id="BundleEdit" Type="Edit" X="25" Y="110" Width="320" Height="62" Multiline="yes" Property="ENROLL_BUNDLE" Text="{8192}" />
+        <Control Id="Note" Type="Text" X="25" Y="177" Width="320" Height="20" NoPrefix="yes" Text="Setup uses the bundle once to register this computer, then starts the ILIOS agent. A connection this computer had before is replaced. The server must be reachable now." />
+        <Control Id="Keep" Type="CheckBox" X="25" Y="205" Width="320" Height="20" Property="ILIOS_KEEP" CheckBoxValue="1" Text="No bundle: this computer is connected to ILIOS already and keeps that connection (reinstalling or updating the agent)" />
+        <Control Id="BottomLine" Type="Line" X="0" Y="234" Width="370" Height="0" />
+        <Control Id="Back" Type="PushButton" X="180" Y="243" Width="56" Height="17" Text="!(loc.WixUIBack)">
+          <Publish Event="NewDialog" Value="WelcomeDlg" />
+        </Control>
+        <Control Id="Next" Type="PushButton" X="236" Y="243" Width="56" Height="17" Default="yes" Text="!(loc.WixUINext)">
+          <!-- Exactly one of the two fires: Windows Installer runs only one dialog event per click. -->
+          <Publish Event="SpawnDialog" Value="IliosBundleInvalidDlg" Condition="NOT ILIOS_KEEP AND NOT (ENROLL_BUNDLE &gt;&lt; &quot;ILIOS1.&quot;)" />
+          <Publish Event="NewDialog" Value="VerifyReadyDlg" Condition="ILIOS_KEEP OR (ENROLL_BUNDLE &gt;&lt; &quot;ILIOS1.&quot;)" />
+        </Control>
+        <Control Id="Cancel" Type="PushButton" X="304" Y="243" Width="56" Height="17" Cancel="yes" Text="!(loc.WixUICancel)">
+          <Publish Event="SpawnDialog" Value="CancelDlg" />
+        </Control>
+      </Dialog>
+
+      <Dialog Id="IliosBundleInvalidDlg" Width="270" Height="95" Title="[ProductName] Setup">
+        <Control Id="Text" Type="Text" X="20" Y="15" Width="230" Height="45" NoPrefix="yes" Text="Paste the enrollment bundle first: the whole line that starts with ILIOS1., copied from the ILIOS console (Agents, Enroll an agent)." />
+        <Control Id="OK" Type="PushButton" X="107" Y="68" Width="56" Height="17" Default="yes" Cancel="yes" Text="!(loc.WixUIOK)">
+          <Publish Event="EndDialog" Value="Return" />
+        </Control>
+      </Dialog>
+
+      <Publish Dialog="WelcomeDlg" Control="Next" Event="NewDialog" Value="IliosEnrollDlg" Condition="NOT Installed" />
+      <Publish Dialog="WelcomeDlg" Control="Next" Event="NewDialog" Value="VerifyReadyDlg" Condition="Installed" />
+      <Publish Dialog="VerifyReadyDlg" Control="Back" Event="NewDialog" Value="IliosEnrollDlg" Order="1" Condition="NOT Installed" />
+      <Publish Dialog="VerifyReadyDlg" Control="Back" Event="NewDialog" Value="MaintenanceTypeDlg" Order="2" Condition="Installed" />
+      <Publish Dialog="MaintenanceWelcomeDlg" Control="Next" Event="NewDialog" Value="MaintenanceTypeDlg" />
+      <Publish Dialog="MaintenanceTypeDlg" Control="RepairButton" Event="NewDialog" Value="VerifyReadyDlg" />
+      <Publish Dialog="MaintenanceTypeDlg" Control="RemoveButton" Event="NewDialog" Value="VerifyReadyDlg" />
+      <Publish Dialog="MaintenanceTypeDlg" Control="Back" Event="NewDialog" Value="MaintenanceWelcomeDlg" />
+      <Publish Dialog="ExitDialog" Control="Finish" Event="EndDialog" Value="Return" Order="999" />
+    </UI>
+    <UIRef Id="WixUI_Common" />
+    <!-- The project logo instead of the WiX artwork (bitmaps drawn by build-msi.ps1). -->
+    <WixVariable Id="WixUIBannerBmp" Value="$(var.BannerBmp)" />
+    <WixVariable Id="WixUIDialogBmp" Value="$(var.DialogBmp)" />
+    <Property Id="WIXUI_EXITDIALOGOPTIONALTEXT" Value="The ILIOS agent runs in the background and starts with Windows. This computer appears in the ILIOS console under Agents within a minute." />
+  </Fragment>
 </Wix>

@@ -18,9 +18,28 @@
       the service manager discards stdout, so keep that line in server.toml)
     %ProgramData%\ILIOS\server\logs\: SYSTEM + Administrators only (ilios-server.log, rotated at 10 MiB, 5 kept)
     firewall rule "ILIOS Server" (TCP 8443, 8444 for ilios-server.exe; domain + private profiles)
-  The service is started by the MSI only if server.toml already exists (upgrades).
-  First install: create server.toml from the example (database URL, hostnames),
-  then: Start-Service ilios-server. Or use install\install-server.ps1 instead of the MSI.
+  Wizard (double click): Welcome, Database, Server address, Install, Finish (opens the console).
+  PostgreSQL 14+ must be installed already (on this computer or another one). With the PostgreSQL
+  administrator's password the MSI creates the ILIOS database and its user itself; otherwise it
+  takes an existing database, user and password. It then applies the migrations, writes
+  server.toml, starts the service and waits until it runs. A step that fails rolls the
+  installation back; its reason is in %ProgramData%\ILIOS\setup-error.txt.
+  An existing server.toml is never changed (reinstall, update): tick the box on the database page.
+  Unattended (a password on a command line is visible in process lists while msiexec runs):
+    msiexec /i ilios-server-<v>-x64.msi /qn DB_ADMIN_PASSWORD=... [DB_HOST=localhost DB_PORT=5432 SERVER_ADDRESS=srv01.example.org]
+    msiexec /i ilios-server-<v>-x64.msi /qn DB_MODE=existing DB_NAME=ilios DB_USER=ilios DB_PASSWORD=...
+  Unattended without database properties nothing is configured: create server.toml from the
+  example, then Start-Service ilios-server.
+
+  Who decides what: the installer's own process runs without elevation and cannot look into the
+  protected configuration folder, so it does not try to find out whether the server is configured.
+  The deferred custom actions below run ilios-server.exe as LocalSystem, and the server decides:
+    ConfigureServer / ConfigureServerQuiet   keep server.toml, or create it from the settings, or
+                                             fail (wizard) / do nothing (unattended) without settings
+    StartServer                              start the service when server.toml exists, wait until it runs
+  The settings are written by WriteIniValues to server\setup.ini (the folder is SYSTEM +
+  Administrators only) and deleted by the server. Passwords are never on a command line the MSI
+  builds and the password properties are hidden from the installer log.
 -->
 <Wix xmlns="http://wixtoolset.org/schemas/v4/wxs"
      xmlns:fw="http://wixtoolset.org/schemas/v4/wxs/firewall"
@@ -29,17 +48,33 @@
            UpgradeCode="1BA66199-D22D-4174-BBF1-5C219F5243C5" Scope="perMachine" InstallerVersion="500"
            Language="1033">
     <SummaryInformation Description="ILIOS infrastructure security monitoring - management server" />
-    <MajorUpgrade DowngradeErrorMessage="A newer version of [ProductName] is already installed." />
+    <!-- AllowSameVersionUpgrades: a rebuilt installer of the same version replaces the installed one instead of installing beside it. -->
+    <MajorUpgrade AllowSameVersionUpgrades="yes" DowngradeErrorMessage="A newer version of [ProductName] is already installed." />
+    <!-- Replace every file, also one of the same version: a copy left by the install script or by an
+         earlier build has the same version number, and Windows Installer would otherwise keep it and
+         then run the old program with this installer's options. -->
+    <Property Id="REINSTALLMODE" Value="amus" />
     <MediaTemplate EmbedCab="yes" CompressionLevel="high" />
     <Property Id="ARPCOMMENTS" Value="AGPL-3.0-or-later" />
     <Property Id="ARPURLINFOABOUT" Value="https://github.com/maciejbielecki/ilios" />
     <Property Id="ARPHELPLINK" Value="https://github.com/maciejbielecki/ilios/issues" />
 
-    <Property Id="SERVER_CONFIGURED">
-      <DirectorySearch Id="SearchServerDir" Path="[CommonAppDataFolder]ILIOS\server" Depth="0">
-        <FileSearch Id="SearchServerToml" Name="server.toml" />
-      </DirectorySearch>
-    </Property>
+    <!-- Wizard input. Secure: passed from the wizard to the elevated installation. Hidden: not logged. -->
+    <Property Id="DB_MODE" Value="create" Secure="yes" />
+    <Property Id="DB_HOST" Value="localhost" Secure="yes" />
+    <Property Id="DB_PORT" Value="5432" Secure="yes" />
+    <Property Id="DB_ADMIN_USER" Value="postgres" Secure="yes" />
+    <Property Id="DB_ADMIN_PASSWORD" Secure="yes" Hidden="yes" />
+    <Property Id="DB_NAME" Value="ilios" Secure="yes" />
+    <Property Id="DB_USER" Value="ilios" Secure="yes" />
+    <Property Id="DB_PASSWORD" Secure="yes" Hidden="yes" />
+    <Property Id="SERVER_ADDRESS" Secure="yes" />
+    <SetProperty Id="SERVER_ADDRESS" Value="[ComputerName]" After="AppSearch" Sequence="both" Condition="NOT SERVER_ADDRESS" />
+    <Property Id="ARPNOMODIFY" Value="1" />
+    <UIRef Id="IliosServerUI" />
+    <UI>
+      <Error Id="1722" Message="ILIOS Server could not be set up, so nothing was installed. The reason is in the file C:\ProgramData\ILIOS\setup-error.txt (step: [2])." />
+    </UI>
 
     <StandardDirectory Id="ProgramFiles64Folder">
       <Directory Id="INSTALLFOLDER" Name="ILIOS">
@@ -72,11 +107,6 @@
           <File Id="ServerLicensesFile" Name="THIRD-PARTY-LICENSES-ilios-server.txt" Source="$(var.LicensesFile)" KeyPath="yes" />
         </Component>
 
-        <Component Id="StartWhenConfigured" Condition="SERVER_CONFIGURED" Bitness="always64">
-          <RegistryValue Root="HKLM" Key="SOFTWARE\ILIOS\Server" Name="StartOnInstall" Type="integer" Value="1" KeyPath="yes" />
-          <ServiceControl Id="StartServer" Name="ilios-server" Start="install" Wait="no" />
-        </Component>
-
         <Directory Id="WebDir" Name="web" />
       </Directory>
     </StandardDirectory>
@@ -89,6 +119,27 @@
               <PermissionEx Sddl="D:PAI(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)" />
             </CreateFolder>
             <File Id="ServerExampleToml" Name="server.example.toml" Source="$(var.ExampleToml)" KeyPath="yes" />
+          </Component>
+          <!-- The wizard's settings, for the ConfigureServer action (which deletes the file). -->
+          <Component Id="SetupAnswers" Bitness="always64">
+            <RegistryValue Root="HKLM" Key="SOFTWARE\ILIOS\Server" Name="ConfiguredByInstaller" Type="integer" Value="1" KeyPath="yes" />
+            <IniFile Id="AnsDbHost" Action="addLine" Directory="ServerConfigDir" Name="setup.ini" Section="setup" Key="db_host" Value="[DB_HOST]" />
+            <IniFile Id="AnsDbPort" Action="addLine" Directory="ServerConfigDir" Name="setup.ini" Section="setup" Key="db_port" Value="[DB_PORT]" />
+            <IniFile Id="AnsHostnames" Action="addLine" Directory="ServerConfigDir" Name="setup.ini" Section="setup" Key="hostnames" Value="[SERVER_ADDRESS]" />
+            <IniFile Id="AnsDataDir" Action="addLine" Directory="ServerConfigDir" Name="setup.ini" Section="setup" Key="data_dir" Value="[ServerDataDir]" />
+            <IniFile Id="AnsStaticDir" Action="addLine" Directory="ServerConfigDir" Name="setup.ini" Section="setup" Key="static_dir" Value="[WebDir]" />
+            <IniFile Id="AnsLogFile" Action="addLine" Directory="ServerConfigDir" Name="setup.ini" Section="setup" Key="log_file" Value="[ServerLogDir]ilios-server.log" />
+          </Component>
+          <Component Id="SetupAnswersCreate" Condition="DB_MODE = &quot;create&quot;" Transitive="yes" Bitness="always64">
+            <RegistryValue Root="HKLM" Key="SOFTWARE\ILIOS\Server" Name="DatabaseCreatedByInstaller" Type="integer" Value="1" KeyPath="yes" />
+            <IniFile Id="AnsAdminUser" Action="addLine" Directory="ServerConfigDir" Name="setup.ini" Section="setup" Key="db_admin_user" Value="[DB_ADMIN_USER]" />
+            <IniFile Id="AnsAdminPassword" Action="addLine" Directory="ServerConfigDir" Name="setup.ini" Section="setup" Key="db_admin_password" Value="[DB_ADMIN_PASSWORD]" />
+          </Component>
+          <Component Id="SetupAnswersExisting" Condition="DB_MODE = &quot;existing&quot;" Transitive="yes" Bitness="always64">
+            <RegistryValue Root="HKLM" Key="SOFTWARE\ILIOS\Server" Name="DatabaseGivenToInstaller" Type="integer" Value="1" KeyPath="yes" />
+            <IniFile Id="AnsDbName" Action="addLine" Directory="ServerConfigDir" Name="setup.ini" Section="setup" Key="db_name" Value="[DB_NAME]" />
+            <IniFile Id="AnsDbUser" Action="addLine" Directory="ServerConfigDir" Name="setup.ini" Section="setup" Key="db_user" Value="[DB_USER]" />
+            <IniFile Id="AnsDbPassword" Action="addLine" Directory="ServerConfigDir" Name="setup.ini" Section="setup" Key="db_password" Value="[DB_PASSWORD]" />
           </Component>
           <Directory Id="ServerDataDir" Name="data">
             <Component Id="ServerDataFolder" Permanent="yes" Bitness="always64" Guid="9D2A7C61-0B7E-4C35-8E61-3F0A2B9C4D01">
@@ -113,13 +164,156 @@
       <ComponentRef Id="ServerLicense" />
       <ComponentRef Id="ServerNotices" />
       <ComponentRef Id="ServerLicenses" />
-      <ComponentRef Id="StartWhenConfigured" />
       <ComponentGroupRef Id="WebFiles" />
       <ComponentRef Id="ServerExample" />
       <ComponentRef Id="ServerDataFolder" />
       <ComponentRef Id="ServerLogFolder" />
+      <ComponentRef Id="SetupAnswers" />
+      <ComponentRef Id="SetupAnswersCreate" />
+      <ComponentRef Id="SetupAnswersExisting" />
+      <ComponentRef Id="ConsoleShortcut" />
     </Feature>
+
+    <StandardDirectory Id="ProgramMenuFolder">
+      <Component Id="ConsoleShortcut" Bitness="always64">
+        <!-- Start menu items need a per-user key path (ICE38), also in a per-machine package. -->
+        <RegistryValue Root="HKCU" Key="Software\ILIOS\Server" Name="ConsoleShortcut" Type="integer" Value="1" KeyPath="yes" />
+        <util:InternetShortcut Id="ConsoleLink" Name="ILIOS console" Target="https://localhost:8443/" Type="url" />
+      </Component>
+    </StandardDirectory>
+
+    <!-- After the files and the service exist. All run as LocalSystem without a window; see the
+         header for who decides what. With the wizard (UILevel 4 or 5) missing settings on an
+         unconfigured computer are an error instead of a server that silently does nothing. -->
+    <CustomAction Id="ConfigureServer" FileRef="ServerExeFile" Execute="deferred" Impersonate="no" Return="check"
+                  ExeCommand="--config &quot;[ServerConfigDir]server.toml&quot; setup --keep-existing --answers &quot;[ServerConfigDir]setup.ini&quot; --error-file &quot;[IliosData]setup-error.txt&quot;" />
+    <CustomAction Id="ConfigureServerQuiet" FileRef="ServerExeFile" Execute="deferred" Impersonate="no" Return="check"
+                  ExeCommand="--config &quot;[ServerConfigDir]server.toml&quot; setup --keep-existing --optional --answers &quot;[ServerConfigDir]setup.ini&quot; --error-file &quot;[IliosData]setup-error.txt&quot;" />
+    <CustomAction Id="StartServer" FileRef="ServerExeFile" Execute="deferred" Impersonate="no" Return="check"
+                  ExeCommand="--config &quot;[ServerConfigDir]server.toml&quot; installer-start --error-file &quot;[IliosData]setup-error.txt&quot;" />
+    <InstallExecuteSequence>
+      <Custom Action="ConfigureServer" After="InstallServices" Condition="NOT REMOVE AND UILevel &gt;= 4" />
+      <Custom Action="ConfigureServerQuiet" After="ConfigureServer" Condition="NOT REMOVE AND UILevel &lt; 4" />
+      <Custom Action="StartServer" After="ConfigureServerQuiet" Condition="NOT REMOVE" />
+    </InstallExecuteSequence>
+
+    <!-- "Open the ILIOS console" on the last page. -->
+    <Property Id="WixShellExecTarget" Value="https://localhost:8443/" />
+    <CustomAction Id="OpenConsole" BinaryRef="Wix4UtilCA_X64" DllEntry="WixShellExec" Impersonate="yes" Return="ignore" />
   </Package>
+
+  <Fragment>
+    <UI Id="IliosServerUI">
+      <TextStyle Id="WixUI_Font_Normal" FaceName="Tahoma" Size="8" />
+      <TextStyle Id="WixUI_Font_Bigger" FaceName="Tahoma" Size="12" />
+      <TextStyle Id="WixUI_Font_Title" FaceName="Tahoma" Size="9" Bold="yes" />
+      <Property Id="DefaultUIFont" Value="WixUI_Font_Normal" />
+
+      <DialogRef Id="ErrorDlg" />
+      <DialogRef Id="FatalError" />
+      <DialogRef Id="FilesInUse" />
+      <DialogRef Id="MsiRMFilesInUse" />
+      <DialogRef Id="PrepareDlg" />
+      <DialogRef Id="ProgressDlg" />
+      <DialogRef Id="ResumeDlg" />
+      <DialogRef Id="UserExit" />
+      <DialogRef Id="WelcomeDlg" />
+
+      <Dialog Id="IliosDatabaseDlg" Width="370" Height="270" Title="[ProductName] Setup">
+        <Control Id="BannerBitmap" Type="Bitmap" X="0" Y="0" Width="370" Height="44" TabSkip="no" Text="WixUI_Bmp_Banner" />
+        <Control Id="Title" Type="Text" X="15" Y="6" Width="300" Height="15" Transparent="yes" NoPrefix="yes" Text="{\WixUI_Font_Title}Database" />
+        <Control Id="Description" Type="Text" X="25" Y="23" Width="300" Height="15" Transparent="yes" NoPrefix="yes" Text="ILIOS keeps its data in PostgreSQL." />
+        <Control Id="BannerLine" Type="Line" X="0" Y="44" Width="370" Height="0" />
+        <Control Id="Intro" Type="Text" X="25" Y="54" Width="320" Height="26" NoPrefix="yes" Text="PostgreSQL 14 or newer must be installed already, on this computer or on another one. Setup does not install PostgreSQL." />
+        <Control Id="Keep" Type="CheckBox" X="25" Y="209" Width="320" Height="20" Property="ILIOS_KEEP" CheckBoxValue="1" Text="ILIOS Server is set up on this computer already (reinstalling or updating): keep its configuration and database" />
+        <Control Id="HostLabel" Type="Text" X="25" Y="87" Width="80" Height="10" NoPrefix="yes" Text="PostgreSQL server:" />
+        <Control Id="HostEdit" Type="Edit" X="110" Y="84" Width="140" Height="16" Property="DB_HOST" Text="{253}" />
+        <Control Id="PortLabel" Type="Text" X="262" Y="87" Width="22" Height="10" NoPrefix="yes" Text="Port:" />
+        <Control Id="PortEdit" Type="Edit" X="286" Y="84" Width="40" Height="16" Property="DB_PORT" Text="{5}" />
+        <Control Id="Mode" Type="RadioButtonGroup" X="25" Y="108" Width="320" Height="34" Property="DB_MODE">
+          <RadioButtonGroup Property="DB_MODE">
+            <RadioButton Value="create" X="0" Y="0" Width="320" Height="15" Text="Create the ILIOS database for me (recommended)" />
+            <RadioButton Value="existing" X="0" Y="17" Width="320" Height="15" Text="Use a database and a user that exist already" />
+          </RadioButtonGroup>
+        </Control>
+
+        <Control Id="CreateHelp" Type="Text" X="25" Y="145" Width="320" Height="20" NoPrefix="yes" Text="Enter the PostgreSQL administrator's password: the one chosen when PostgreSQL was installed. Setup uses it once and does not keep it." ShowCondition="DB_MODE = &quot;create&quot;" HideCondition="DB_MODE &lt;&gt; &quot;create&quot;" />
+        <Control Id="AdminUserLabel" Type="Text" X="25" Y="171" Width="80" Height="10" NoPrefix="yes" Text="Administrator:" ShowCondition="DB_MODE = &quot;create&quot;" HideCondition="DB_MODE &lt;&gt; &quot;create&quot;" />
+        <Control Id="AdminUserEdit" Type="Edit" X="110" Y="168" Width="140" Height="16" Property="DB_ADMIN_USER" Text="{63}" ShowCondition="DB_MODE = &quot;create&quot;" HideCondition="DB_MODE &lt;&gt; &quot;create&quot;" />
+        <Control Id="AdminPasswordLabel" Type="Text" X="25" Y="190" Width="80" Height="10" NoPrefix="yes" Text="Password:" ShowCondition="DB_MODE = &quot;create&quot;" HideCondition="DB_MODE &lt;&gt; &quot;create&quot;" />
+        <Control Id="AdminPasswordEdit" Type="Edit" X="110" Y="187" Width="140" Height="16" Property="DB_ADMIN_PASSWORD" Password="yes" Text="{200}" ShowCondition="DB_MODE = &quot;create&quot;" HideCondition="DB_MODE &lt;&gt; &quot;create&quot;" />
+
+        <Control Id="NameLabel" Type="Text" X="25" Y="150" Width="80" Height="10" NoPrefix="yes" Text="Database:" ShowCondition="DB_MODE = &quot;existing&quot;" HideCondition="DB_MODE &lt;&gt; &quot;existing&quot;" />
+        <Control Id="NameEdit" Type="Edit" X="110" Y="147" Width="140" Height="16" Property="DB_NAME" Text="{63}" ShowCondition="DB_MODE = &quot;existing&quot;" HideCondition="DB_MODE &lt;&gt; &quot;existing&quot;" />
+        <Control Id="UserLabel" Type="Text" X="25" Y="170" Width="80" Height="10" NoPrefix="yes" Text="User:" ShowCondition="DB_MODE = &quot;existing&quot;" HideCondition="DB_MODE &lt;&gt; &quot;existing&quot;" />
+        <Control Id="UserEdit" Type="Edit" X="110" Y="167" Width="140" Height="16" Property="DB_USER" Text="{63}" ShowCondition="DB_MODE = &quot;existing&quot;" HideCondition="DB_MODE &lt;&gt; &quot;existing&quot;" />
+        <Control Id="PasswordLabel" Type="Text" X="25" Y="190" Width="80" Height="10" NoPrefix="yes" Text="Password:" ShowCondition="DB_MODE = &quot;existing&quot;" HideCondition="DB_MODE &lt;&gt; &quot;existing&quot;" />
+        <Control Id="PasswordEdit" Type="Edit" X="110" Y="187" Width="140" Height="16" Property="DB_PASSWORD" Password="yes" Text="{200}" ShowCondition="DB_MODE = &quot;existing&quot;" HideCondition="DB_MODE &lt;&gt; &quot;existing&quot;" />
+
+        <Control Id="BottomLine" Type="Line" X="0" Y="234" Width="370" Height="0" />
+        <Control Id="Back" Type="PushButton" X="180" Y="243" Width="56" Height="17" Text="!(loc.WixUIBack)">
+          <Publish Event="NewDialog" Value="WelcomeDlg" />
+        </Control>
+        <Control Id="Next" Type="PushButton" X="236" Y="243" Width="56" Height="17" Default="yes" Text="!(loc.WixUINext)">
+          <!-- Exactly one of the three fires: Windows Installer runs only one dialog event per click. -->
+          <Publish Event="SpawnDialog" Value="IliosPasswordMissingDlg" Condition="NOT ILIOS_KEEP AND NOT ((DB_MODE = &quot;create&quot; AND DB_ADMIN_PASSWORD) OR (DB_MODE = &quot;existing&quot; AND DB_PASSWORD))" />
+          <Publish Event="NewDialog" Value="IliosAddressDlg" Condition="NOT ILIOS_KEEP AND ((DB_MODE = &quot;create&quot; AND DB_ADMIN_PASSWORD) OR (DB_MODE = &quot;existing&quot; AND DB_PASSWORD))" />
+          <Publish Event="NewDialog" Value="VerifyReadyDlg" Condition="ILIOS_KEEP" />
+        </Control>
+        <Control Id="Cancel" Type="PushButton" X="304" Y="243" Width="56" Height="17" Cancel="yes" Text="!(loc.WixUICancel)">
+          <Publish Event="SpawnDialog" Value="CancelDlg" />
+        </Control>
+      </Dialog>
+
+      <Dialog Id="IliosAddressDlg" Width="370" Height="270" Title="[ProductName] Setup">
+        <Control Id="BannerBitmap" Type="Bitmap" X="0" Y="0" Width="370" Height="44" TabSkip="no" Text="WixUI_Bmp_Banner" />
+        <Control Id="Title" Type="Text" X="15" Y="6" Width="300" Height="15" Transparent="yes" NoPrefix="yes" Text="{\WixUI_Font_Title}Server address" />
+        <Control Id="Description" Type="Text" X="25" Y="23" Width="300" Height="15" Transparent="yes" NoPrefix="yes" Text="How other computers reach this server." />
+        <Control Id="BannerLine" Type="Line" X="0" Y="44" Width="370" Height="0" />
+        <Control Id="Intro" Type="Text" X="25" Y="56" Width="320" Height="36" NoPrefix="yes" Text="Agents on other computers and your browser connect to this name or IP address. It is written into the server's certificate and into every enrollment bundle, so it must be reachable from the computers you want to monitor." />
+        <Control Id="AddressLabel" Type="Text" X="25" Y="103" Width="80" Height="10" NoPrefix="yes" Text="Name or IP address:" />
+        <Control Id="AddressEdit" Type="Edit" X="110" Y="100" Width="200" Height="16" Property="SERVER_ADDRESS" Text="{253}" />
+        <Control Id="Note" Type="Text" X="25" Y="128" Width="320" Height="46" NoPrefix="yes" Text="The name of this computer is filled in. Keep it if you only monitor computers on the same network. ILIOS listens on port 8443 (console) and 8444 (agents); Setup opens both in Windows Firewall for domain and private networks." />
+        <Control Id="BottomLine" Type="Line" X="0" Y="234" Width="370" Height="0" />
+        <Control Id="Back" Type="PushButton" X="180" Y="243" Width="56" Height="17" Text="!(loc.WixUIBack)">
+          <Publish Event="NewDialog" Value="IliosDatabaseDlg" />
+        </Control>
+        <Control Id="Next" Type="PushButton" X="236" Y="243" Width="56" Height="17" Default="yes" Text="!(loc.WixUINext)">
+          <Publish Event="NewDialog" Value="VerifyReadyDlg" />
+        </Control>
+        <Control Id="Cancel" Type="PushButton" X="304" Y="243" Width="56" Height="17" Cancel="yes" Text="!(loc.WixUICancel)">
+          <Publish Event="SpawnDialog" Value="CancelDlg" />
+        </Control>
+      </Dialog>
+
+      <Dialog Id="IliosPasswordMissingDlg" Width="270" Height="85" Title="[ProductName] Setup">
+        <Control Id="Text" Type="Text" X="20" Y="15" Width="230" Height="35" NoPrefix="yes" Text="Enter the password. Without it Setup cannot reach PostgreSQL and ILIOS has nowhere to keep its data." />
+        <Control Id="OK" Type="PushButton" X="107" Y="58" Width="56" Height="17" Default="yes" Cancel="yes" Text="!(loc.WixUIOK)">
+          <Publish Event="EndDialog" Value="Return" />
+        </Control>
+      </Dialog>
+
+      <!-- Welcome, Database, Address, Ready. "Set up already" skips the address page. -->
+      <Publish Dialog="WelcomeDlg" Control="Next" Event="NewDialog" Value="IliosDatabaseDlg" Condition="NOT Installed" />
+      <Publish Dialog="WelcomeDlg" Control="Next" Event="NewDialog" Value="VerifyReadyDlg" Condition="Installed" />
+      <Publish Dialog="VerifyReadyDlg" Control="Back" Event="NewDialog" Value="IliosAddressDlg" Order="1" Condition="NOT Installed AND NOT ILIOS_KEEP" />
+      <Publish Dialog="VerifyReadyDlg" Control="Back" Event="NewDialog" Value="IliosDatabaseDlg" Order="2" Condition="NOT Installed AND ILIOS_KEEP" />
+      <Publish Dialog="VerifyReadyDlg" Control="Back" Event="NewDialog" Value="MaintenanceTypeDlg" Order="3" Condition="Installed" />
+      <Publish Dialog="MaintenanceWelcomeDlg" Control="Next" Event="NewDialog" Value="MaintenanceTypeDlg" />
+      <Publish Dialog="MaintenanceTypeDlg" Control="RepairButton" Event="NewDialog" Value="VerifyReadyDlg" />
+      <Publish Dialog="MaintenanceTypeDlg" Control="RemoveButton" Event="NewDialog" Value="VerifyReadyDlg" />
+      <Publish Dialog="MaintenanceTypeDlg" Control="Back" Event="NewDialog" Value="MaintenanceWelcomeDlg" />
+      <Publish Dialog="ExitDialog" Control="Finish" Event="DoAction" Value="OpenConsole" Order="1" Condition="WIXUI_EXITDIALOGOPTIONALCHECKBOX = 1 AND NOT Installed" />
+      <Publish Dialog="ExitDialog" Control="Finish" Event="EndDialog" Value="Return" Order="999" />
+    </UI>
+    <UIRef Id="WixUI_Common" />
+    <!-- The project logo instead of the WiX artwork (bitmaps drawn by build-msi.ps1). -->
+    <WixVariable Id="WixUIBannerBmp" Value="$(var.BannerBmp)" />
+    <WixVariable Id="WixUIDialogBmp" Value="$(var.DialogBmp)" />
+    <Property Id="WIXUI_EXITDIALOGOPTIONALCHECKBOXTEXT" Value="Open the ILIOS console (https://localhost:8443)" />
+    <Property Id="WIXUI_EXITDIALOGOPTIONALCHECKBOX" Value="1" />
+    <Property Id="WIXUI_EXITDIALOGOPTIONALTEXT" Value="ILIOS Server runs in the background and starts with Windows. The console is also in the Start menu as &quot;ILIOS console&quot;. The first time, the browser warns about the certificate: ILIOS issues its own. The first page creates the administrator account." />
+  </Fragment>
 
   <Fragment>
     <ComponentGroup Id="WebFiles" Directory="WebDir">

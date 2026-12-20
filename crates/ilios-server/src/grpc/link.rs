@@ -277,6 +277,59 @@ impl ilios_proto::AgentLink for AgentLinkService {
         }))
     }
 
+    async fn retire(&self, request: Request<RetireRequest>) -> Result<Response<RetireResponse>, Status> {
+        let st = &self.state;
+        // Only an active agent with a valid certificate gets here, and only for itself.
+        let (agent, peer) = identify(st, &request).await?;
+        let successor: Uuid = request.get_ref().replaced_by.parse().map_err(|_| Status::invalid_argument("replaced_by is not a UUID"))?;
+        if successor == agent.agent_id {
+            return Err(Status::invalid_argument("an agent cannot replace itself"));
+        }
+        let mut tx = st.db.begin().await.map_err(internal)?;
+        // The successor must be what the caller says: a working agent of the same system that enrolled just now.
+        let successor_name: Option<String> = sqlx::query_scalar(
+            "SELECT name FROM agents
+             WHERE id = $1 AND system_id = $2 AND status = 'active' AND enrolled_at > now() - interval '15 minutes'",
+        )
+        .bind(successor)
+        .bind(agent.system_id)
+        .fetch_optional(&mut *tx)
+        .await
+        .map_err(internal)?;
+        let Some(successor_name) = successor_name else {
+            return Err(Status::failed_precondition("replaced_by is not an agent of this system that enrolled in the last 15 minutes"));
+        };
+        let was_active: Option<bool> = sqlx::query_scalar("SELECT status = 'active' FROM agents WHERE id = $1 FOR UPDATE")
+            .bind(agent.agent_id)
+            .fetch_optional(&mut *tx)
+            .await
+            .map_err(internal)?;
+        if was_active != Some(true) {
+            return Err(Status::permission_denied("agent is not active"));
+        }
+        sqlx::query("UPDATE agents SET status = 'revoked', updated_at = now() WHERE id = $1")
+            .bind(agent.agent_id)
+            .execute(&mut *tx)
+            .await
+            .map_err(internal)?;
+        sqlx::query("UPDATE agent_certificates SET revoked_at = now(), revoke_reason = $2 WHERE agent_id = $1 AND revoked_at IS NULL")
+            .bind(agent.agent_id)
+            .bind(format!("replaced by agent {successor} (the computer enrolled anew)"))
+            .execute(&mut *tx)
+            .await
+            .map_err(internal)?;
+        let e = AuditEntry::new("agent.replace")
+            .actor(ActorType::Agent, Some(agent.agent_id.to_string()), agent.name.clone())
+            .target("agent", agent.agent_id)
+            .ip(Some(peer.remote.ip().to_string()))
+            .details(json!({ "from": "active", "to": "revoked", "replaced_by": successor, "replaced_by_name": successor_name }));
+        audit::append(&mut tx, &e).await.map_err(internal)?;
+        tx.commit().await.map_err(internal)?;
+        st.agents.invalidate_agent(agent.agent_id);
+        st.bus.publish(DomainEvent::AgentUpdated { agent_id: agent.agent_id });
+        Ok(Response::new(RetireResponse {}))
+    }
+
     async fn check_update(&self, request: Request<UpdateCheckRequest>) -> Result<Response<UpdateCheckResponse>, Status> {
         let st = &self.state;
         let (agent, _) = identify(st, &request).await?;

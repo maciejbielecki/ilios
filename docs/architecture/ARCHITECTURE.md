@@ -230,6 +230,10 @@ CRL/OCSP; revocation is the server-side serial lookup.
 * `RenewCertificate` — rotation, requested by the server flag or by the agent
   when less than 1/3 of the lifetime remains. The previous certificate is not
   revoked when a new one is issued.
+* `Retire` — sent with the old certificate by a computer that has just
+  enrolled anew: the server revokes the calling agent in favour of a named
+  agent of the same system that enrolled in the last 15 minutes, so the
+  computer is not listed twice.
 * `CheckUpdate` / `DownloadUpdate` — signed agent builds, resumable download;
   the agent verifies SHA-256 and the Ed25519 signature against the key pinned
   at enrollment before anything is applied. Builds are published by an

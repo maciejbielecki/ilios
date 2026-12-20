@@ -7,8 +7,8 @@
   WiX: uses `wix` from PATH, otherwise installs the WiX .NET tool (version
   -WixVersion, default 5.0.2, MS-RL licensed, no EULA acceptance needed) from
   nuget.org into <repo>\dist\.tools\wix with `dotnet tool install --tool-path`
-  (no elevation). The Firewall and Util extensions (same version, nuget.org) are
-  cached in that tool folder as well.
+  (no elevation). The Firewall and Util extensions (same version, nuget.org)
+  and the UI extension (the wizard dialogs) are cached in that tool folder as well.
   Requires the .NET SDK (dotnet 6+).
 
 .EXAMPLE
@@ -49,7 +49,7 @@ New-Item -ItemType Directory -Force $tools | Out-Null
 Push-Location $tools   # extensions are cached in <cwd>\.wix\extensions
 try {
     $extList = & $wix extension list 2>$null
-    foreach ($ext in "WixToolset.Firewall.wixext", "WixToolset.Util.wixext") {
+    foreach ($ext in "WixToolset.Firewall.wixext", "WixToolset.Util.wixext", "WixToolset.UI.wixext") {
         if (-not ($extList -match [regex]::Escape($ext))) {
             & $wix extension add "$ext/$wixV"
             if ($LASTEXITCODE -ne 0) { throw "wix extension add $ext/$wixV failed" }
@@ -72,6 +72,44 @@ try {
 
     $gen = Join-Path $OutDir ".msi-work"
     New-Item -ItemType Directory -Force $gen | Out-Null
+
+    # Wizard artwork: the project logo, drawn from assets\logo\ilios-logo.svg (straight-line paths
+    # only, so no SVG renderer is needed) onto the two bitmaps the WiX dialogs use. The logo is
+    # scaled uniformly; nothing else is drawn.
+    function New-LogoBitmap([string] $Path, [int] $Width, [int] $Height, [double] $LogoSize, [double] $CenterX, [double] $CenterY) {
+        Add-Type -AssemblyName System.Drawing
+        $svg = Get-Content -Raw (Join-Path $repo "assets\logo\ilios-logo.svg")
+        $d = [regex]::Match($svg, '<path[^>]*\sd="([^"]+)"').Groups[1].Value
+        if ($d -match '[^MLZ\d\s.,-]') { throw "ilios-logo.svg uses path commands other than M, L and Z" }
+        $figures = @(); $cur = $null
+        foreach ($m in [regex]::Matches($d, '([MLZ])\s*([\d.-]+)?[\s,]*([\d.-]+)?')) {
+            switch ($m.Groups[1].Value) {
+                "M" { $cur = [System.Collections.Generic.List[System.Drawing.PointF]]::new(); $figures += , $cur
+                    $cur.Add([System.Drawing.PointF]::new([single]$m.Groups[2].Value, [single]$m.Groups[3].Value)) }
+                "L" { $cur.Add([System.Drawing.PointF]::new([single]$m.Groups[2].Value, [single]$m.Groups[3].Value)) }
+            }
+        }
+        $all = $figures | ForEach-Object { $_ }
+        $minX = ($all | Measure-Object X -Minimum).Minimum; $maxX = ($all | Measure-Object X -Maximum).Maximum
+        $minY = ($all | Measure-Object Y -Minimum).Minimum; $maxY = ($all | Measure-Object Y -Maximum).Maximum
+        $scale = $LogoSize / [Math]::Max($maxX - $minX, $maxY - $minY)
+        $gp = [System.Drawing.Drawing2D.GraphicsPath]::new([System.Drawing.Drawing2D.FillMode]::Alternate)   # = SVG evenodd
+        foreach ($f in $figures) { $gp.AddPolygon($f.ToArray()) }
+        $mx = [System.Drawing.Drawing2D.Matrix]::new()
+        $mx.Translate([single]($CenterX - $scale * ($minX + $maxX) / 2), [single]($CenterY - $scale * ($minY + $maxY) / 2))
+        $mx.Scale([single]$scale, [single]$scale)
+        $gp.Transform($mx)
+        $bmp = [System.Drawing.Bitmap]::new($Width, $Height, [System.Drawing.Imaging.PixelFormat]::Format24bppRgb)
+        $g = [System.Drawing.Graphics]::FromImage($bmp)
+        $g.SmoothingMode = [System.Drawing.Drawing2D.SmoothingMode]::AntiAlias
+        $g.Clear([System.Drawing.Color]::White)
+        $g.FillPath([System.Drawing.Brushes]::Black, $gp)
+        $g.Dispose(); $bmp.Save($Path, [System.Drawing.Imaging.ImageFormat]::Bmp); $bmp.Dispose()
+    }
+    $bannerBmp = Join-Path $gen "banner.bmp"   # 493 x 58: top of the inner pages, logo at the right
+    $dialogBmp = Join-Path $gen "dialog.bmp"   # 493 x 312: first and last page, logo in the left third
+    New-LogoBitmap $bannerBmp 493 58 46 462 29
+    New-LogoBitmap $dialogBmp 493 312 124 82 128
     $agentToml = Join-Path $gen "agent.toml"
     $t = (Get-Content -Raw (Join-Path $Release "config\agent.toml.example")) -replace '(?m)^package = "binary"', 'package = "msi"'
     if ($t -notmatch '(?m)^package = "msi"') { throw "could not set update.package = msi" }
@@ -87,7 +125,8 @@ try {
     $common = @("-arch", "x64", "-d", "Version=$version", "-d", "SourceDir=$Release", "-d", "LicenseFile=$(Join-Path $Release 'LICENSE')",
         "-d", "NoticesFile=$(Join-Path $Release 'THIRD-PARTY-NOTICES.md')",
         "-d", "LicensesFile=$(Join-Path $Release 'THIRD-PARTY-LICENSES.txt')",
-        "-ext", "WixToolset.Util.wixext")
+        "-d", "BannerBmp=$bannerBmp", "-d", "DialogBmp=$dialogBmp",
+        "-ext", "WixToolset.Util.wixext", "-ext", "WixToolset.UI.wixext")
 
     $agentMsi = Join-Path $OutDir "ilios-agent-$version-x64.msi"
     Write-Host "==> $agentMsi"

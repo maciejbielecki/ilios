@@ -84,6 +84,12 @@ service AgentLink {
 
   // Download a signed update artifact in chunks.
   rpc DownloadUpdate(UpdateDownloadRequest) returns (stream UpdateChunk);
+
+  // The computer behind this identity has enrolled anew and gives this
+  // identity up. The server revokes the calling agent and its certificates,
+  // so the computer is not left behind as a second, silent agent. An agent
+  // can only retire itself: the identity is the caller's client certificate.
+  rpc Retire(RetireRequest) returns (RetireResponse);
 }
 
 message HelloRequest {
@@ -194,6 +200,14 @@ message UpdateCheckResponse {
   string file_name = 7;
   string release_notes = 8;
 }
+
+message RetireRequest {
+  // UUID of the agent that replaces the caller: same system, enrolled a
+  // moment ago.
+  string replaced_by = 1;
+}
+
+message RetireResponse {}
 
 message UpdateDownloadRequest {
   string artifact_id = 1;

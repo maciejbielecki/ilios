@@ -18,11 +18,15 @@
     visible in process listings), then re-applies
     the state\ ACL so the service account can read the identity written by the
     elevated enrollment
+  * a computer that is enrolled already keeps its identity and the bundle is not used; -Force
+    enrolls with the bundle anyway and replaces the identity (after the agent was revoked or
+    deleted in the console)
   * starts both services (unless -NoStart or not enrolled)
 
 .EXAMPLE
   pwsh .\install\install-agent.ps1 -BundleFile .\bundle.txt -WhatIf
   pwsh .\install\install-agent.ps1 -BundleFile .\bundle.txt -Name web-01
+  pwsh .\install\install-agent.ps1 -BundleFile .\bundle.txt -Force
 #>
 [CmdletBinding(SupportsShouldProcess)]
 param(
@@ -31,6 +35,9 @@ param(
     [string] $Bundle = "",
     [string] $BundleFile = "",
     [string] $Name = "",
+    # Enroll with the bundle although this computer is enrolled already: replaces its identity
+    # (needed after the agent was revoked or deleted in the console).
+    [switch] $Force,
     [switch] $NoEnroll,
     [switch] $NoStart
 )
@@ -101,13 +108,24 @@ if ($PSCmdlet.ShouldProcess($agentDir, "grant $svcAccount read on agent.toml and
 }
 
 # 4. enrollment (as Administrator), then hand the identity to the service account
-$enrolled = Test-Path (Join-Path $stateDir "identity.json")
+# Without elevation (-WhatIf) the state folder of an installed agent cannot be read.
+$enrolled = try { Test-Path (Join-Path $stateDir "identity.json") -ErrorAction Stop } catch {
+    Write-Host "==> cannot look into $stateDir without elevation: assuming this computer is enrolled"; $true
+}
+$bundleIgnored = $false
 $how = if ($BundleFile) { "--bundle-file '$BundleFile'" } else { "the bundle on stdin (--bundle-stdin)" }
 if (-not $NoEnroll) {
-    if ($enrolled) {
-        Write-Host "==> already enrolled ($stateDir\identity.json); use 'ilios-agent enroll --force' to re-enroll"
-    } elseif ($PSCmdlet.ShouldProcess("ilios-agent", "enroll with $how$(if ($Name) { " as $Name" })")) {
+    $haveBundle = [bool]($Bundle -or $BundleFile)
+    if ($enrolled -and -not ($Force -and $haveBundle)) {
+        Write-Host "==> already enrolled ($stateDir\identity.json): the identity is kept$(if ($haveBundle) { ' and the bundle was NOT used' })"
+        $bundleIgnored = $haveBundle
+    } elseif ($PSCmdlet.ShouldProcess("ilios-agent", "enroll with $how$(if ($Name) { " as $Name" })$(if ($enrolled) { ', replacing the existing identity' })")) {
         $a = if ($BundleFile) { @("enroll", "--bundle-file", $BundleFile) } else { @("enroll", "--bundle-stdin") }
+        if ($enrolled) {
+            # The running agent holds the old identity: stop it, replace the identity, start again below.
+            Stop-Service ilios-agent, ilios-agent-helper -Force -ErrorAction SilentlyContinue
+            $a += "--force"
+        }
         if ($Name) { $a += @("--name", $Name) }
         if ($BundleFile) { & $exe @a } else { $Bundle.Trim() | & $exe @a }
         if ($LASTEXITCODE -ne 0) { throw "enrollment failed" }
@@ -132,4 +150,10 @@ if (-not $NoStart) {
         Get-Service ilios-agent-helper, ilios-agent | Format-Table Name, Status, StartType -AutoSize | Out-String | Write-Host
         & $exe status
     }
+}
+# Last, so it is not lost above the status: a bundle was given but not used.
+if ($bundleIgnored) {
+    Write-Host ""
+    Write-Warning "THE BUNDLE WAS NOT USED: this computer already has an ILIOS identity, and it was kept."
+    Write-Warning "If the status above says 'not connected' (the agent was revoked or deleted in the console, or the server was reinstalled), run the same command again with -Force at the end to connect it with the bundle."
 }

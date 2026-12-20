@@ -44,6 +44,7 @@ pub mod pki;
 pub mod realtime;
 pub mod service;
 pub mod settings;
+pub mod setup;
 pub mod state;
 
 // Reserved entry points of other work packages.

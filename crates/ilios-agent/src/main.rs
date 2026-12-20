@@ -70,11 +70,19 @@ enum Cmd {
     },
     /// Print version information.
     Version,
+    /// Used by the Windows installer after it copied the files: start the
+    /// services when this agent is enrolled and wait until they run.
+    #[command(hide = true)]
+    InstallerStart {
+        /// Write the reason of a failure to this file (removed on success).
+        #[arg(long, value_name = "PATH")]
+        error_file: Option<PathBuf>,
+    },
 }
 
 #[derive(Args)]
 #[command(
-    group(clap::ArgGroup::new("bundle_source").args(["bundle", "bundle_file", "bundle_stdin"]).multiple(false)),
+    group(clap::ArgGroup::new("bundle_source").args(["bundle", "bundle_file", "bundle_stdin", "installer_answers"]).multiple(false)),
     after_help = "The bundle is a secret. Prefer --bundle-file or --bundle-stdin: a value given with --bundle \
                   is visible to other users in process listings and is kept in shell history.\n\
                   Examples:\n  ilios-agent enroll --bundle-file bundle.txt\n  \
@@ -89,6 +97,14 @@ struct EnrollArgs {
     /// Read the enrollment bundle as one line from standard input (recommended).
     #[arg(long, conflicts_with_all = ["server", "token", "ca_fingerprint", "ca_file"])]
     bundle_stdin: bool,
+    /// Used by the Windows installer: read `bundle=ILIOS1…` from this file
+    /// and delete the file.
+    #[arg(long, value_name = "PATH", hide = true, conflicts_with_all = ["server", "token", "ca_fingerprint", "ca_file"])]
+    installer_answers: Option<PathBuf>,
+    /// Write the reason of a failure to this file (removed on success); for
+    /// installers, which cannot show this command's output.
+    #[arg(long, value_name = "PATH", hide = true)]
+    error_file: Option<PathBuf>,
     /// Enrollment bundle `ILIOS1.…` on the command line (visible in process
     /// listings and shell history; prefer --bundle-file or --bundle-stdin).
     #[arg(long, value_name = "ILIOS1...", conflicts_with_all = ["server", "token", "ca_fingerprint", "ca_file"])]
@@ -111,6 +127,10 @@ struct EnrollArgs {
     /// Replace an existing identity.
     #[arg(long)]
     force: bool,
+    /// Succeed without doing anything when this agent is enrolled already
+    /// (installers: reinstalling or updating must not need a new bundle).
+    #[arg(long, conflicts_with = "force")]
+    keep_existing: bool,
 }
 
 fn init_logging(cfg: &AgentConfig, log_file: Option<PathBuf>) {
@@ -122,6 +142,9 @@ fn init_logging(cfg: &AgentConfig, log_file: Option<PathBuf>) {
 fn bundle_from_args(a: &EnrollArgs) -> Result<Option<String>> {
     if let Some(p) = &a.bundle_file {
         return enroll::read_bundle_file(p).map(Some);
+    }
+    if let Some(p) = &a.installer_answers {
+        return enroll::read_installer_answers(p).map(Some);
     }
     if a.bundle_stdin {
         let stdin = std::io::stdin();
@@ -155,19 +178,82 @@ fn main() {
     }
 }
 
+/// `ilios-agent enroll`: resolve the bundle or the manual parameters and enroll.
+fn enroll_command(cfg: &AgentConfig, a: EnrollArgs) -> Result<i32> {
+    if a.keep_existing && ilios_agent::identity::Identity::exists(&cfg.state_dir) {
+        if let Some(p) = &a.installer_answers {
+            let _ = std::fs::remove_file(p); // it may hold a bundle: do not leave it behind
+        }
+        println!("already enrolled: keeping the identity in {}", cfg.state_dir.display());
+        return Ok(0);
+    }
+    let source = match bundle_from_args(&a)? {
+        Some(b) => EnrollSource::Bundle(b),
+        None => EnrollSource::Manual {
+            server: a.server.ok_or_else(|| {
+                anyhow!("an enrollment bundle (--bundle-file, --bundle-stdin or --bundle) or --server/--token is required")
+            })?,
+            token: a.token.ok_or_else(|| anyhow!("--token is required"))?,
+            ca_fingerprint: a.ca_fingerprint,
+            ca_file: a.ca_file,
+        },
+    };
+    let params = EnrollParams { source, name: a.name, force: a.force, state_dir: cfg.state_dir.clone() };
+    let ident = runtime()?.block_on(enroll::enroll(&params))?;
+    println!("enrolled: agent {} in system {}", ident.agent_id, ident.system_id);
+    println!("server:   {}", ident.server_url);
+    println!("identity: {} (certificate valid until {})", cfg.state_dir.display(), ident.cert_not_after);
+    println!("next:     start the agent (`ilios-agent service start` or `ilios-agent run`)");
+    Ok(0)
+}
+
+/// Record the outcome of an installer-driven step where the person installing
+/// can read it: an installer cannot show a child process's output.
+fn record_outcome(error_file: &std::path::Path, headline: &str, advice: &str, result: &Result<i32>) {
+    match result {
+        Ok(_) => {
+            let _ = std::fs::remove_file(error_file);
+        }
+        Err(e) => {
+            let text = format!("{headline}\r\n\r\nReason: {e:#}\r\n\r\nNothing was installed. {advice}\r\n");
+            let _ = error_file.parent().map(std::fs::create_dir_all);
+            let _ = std::fs::write(error_file, text);
+        }
+    }
+}
+
+/// `ilios-agent installer-start`: see [`Cmd::InstallerStart`].
+fn installer_start(cfg: &AgentConfig) -> Result<i32> {
+    if !ilios_agent::identity::Identity::exists(&cfg.state_dir) {
+        println!("not enrolled: the services are installed but not started (enroll with `ilios-agent enroll`)");
+        return Ok(0);
+    }
+    #[cfg(windows)]
+    {
+        ilios_agent::service::windows::start_and_wait(std::time::Duration::from_secs(30))?;
+        println!("services started");
+        Ok(0)
+    }
+    #[cfg(not(windows))]
+    bail!("installer-start is for the Windows installer; on Linux the package scripts start the systemd units")
+}
+
 fn real_main(cli: Cli) -> Result<i32> {
+    // The version needs no configuration: an installed agent's agent.toml is
+    // unreadable for ordinary users, and `version` must still answer them.
+    if matches!(cli.cmd, Cmd::Version) {
+        println!(
+            "ilios-agent {} (contract {}, {} {})",
+            ilios_agent::VERSION,
+            ilios_core::CONTRACT_VERSION,
+            std::env::consts::OS,
+            std::env::consts::ARCH
+        );
+        return Ok(0);
+    }
     let (mut cfg, cfg_path) = AgentConfig::load(cli.config.as_deref())?;
     match cli.cmd {
-        Cmd::Version => {
-            println!(
-                "ilios-agent {} (contract {}, {} {})",
-                ilios_agent::VERSION,
-                ilios_core::CONTRACT_VERSION,
-                std::env::consts::OS,
-                std::env::consts::ARCH
-            );
-            Ok(0)
-        }
+        Cmd::Version => unreachable!("handled above"),
         Cmd::Run { service, privilege_mode } => {
             if let Some(m) = privilege_mode {
                 cfg.privilege_mode = m.parse()?;
@@ -177,24 +263,31 @@ fn real_main(cli: Cli) -> Result<i32> {
         Cmd::Helper { service } => run_helper(cfg, service),
         Cmd::Enroll(a) => {
             init_logging(&cfg, None);
-            let source = match bundle_from_args(&a)? {
-                Some(b) => EnrollSource::Bundle(b),
-                None => EnrollSource::Manual {
-                    server: a.server.ok_or_else(|| {
-                        anyhow!("an enrollment bundle (--bundle-file, --bundle-stdin or --bundle) or --server/--token is required")
-                    })?,
-                    token: a.token.ok_or_else(|| anyhow!("--token is required"))?,
-                    ca_fingerprint: a.ca_fingerprint,
-                    ca_file: a.ca_file,
-                },
-            };
-            let params = EnrollParams { source, name: a.name, force: a.force, state_dir: cfg.state_dir.clone() };
-            let ident = runtime()?.block_on(enroll::enroll(&params))?;
-            println!("enrolled: agent {} in system {}", ident.agent_id, ident.system_id);
-            println!("server:   {}", ident.server_url);
-            println!("identity: {} (certificate valid until {})", cfg.state_dir.display(), ident.cert_not_after);
-            println!("next:     start the agent (`ilios-agent service start` or `ilios-agent run`)");
-            Ok(0)
+            let error_file = a.error_file.clone();
+            let result = enroll_command(&cfg, a);
+            if let Some(f) = &error_file {
+                record_outcome(
+                    f,
+                    "ILIOS agent setup could not connect this computer to the ILIOS server.",
+                    "Check that the enrollment bundle is complete and has not been used or expired, and that this \
+                     computer can reach the ILIOS server; then run the installer again.",
+                    &result,
+                );
+            }
+            result
+        }
+        Cmd::InstallerStart { error_file } => {
+            init_logging(&cfg, None);
+            let result = installer_start(&cfg);
+            if let Some(f) = &error_file {
+                record_outcome(
+                    f,
+                    "ILIOS agent setup could not start the agent services.",
+                    "The agent's own log is in C:\\ProgramData\\ILIOS\\agent\\logs. Run the installer again after correcting the cause.",
+                    &result,
+                );
+            }
+            result
         }
         Cmd::Status { json } => status(&cfg, &cfg_path, json),
         Cmd::Modules { json } => {

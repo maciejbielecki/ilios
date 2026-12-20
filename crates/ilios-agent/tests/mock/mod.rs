@@ -43,6 +43,8 @@ pub struct State {
     pub validity_days: u32,
     pub reject_module: Option<String>,
     pub gzip_requests: u64,
+    /// `(retired agent, its successor)` from `AgentLink.Retire`.
+    pub retired: Vec<(Uuid, Uuid)>,
 }
 
 #[derive(Clone)]
@@ -391,6 +393,20 @@ impl AgentLink for Svc {
             ca_chain_pem: self.m.ca.cert_pem().to_string(),
             not_after_unix: cert.not_after.timestamp(),
         }))
+    }
+
+    async fn retire(&self, req: Request<RetireRequest>) -> Result<Response<RetireResponse>, Status> {
+        let (id, _) = self.agent(&req)?;
+        let successor: Uuid = req.get_ref().replaced_by.parse().map_err(|_| Status::invalid_argument("replaced_by"))?;
+        let mut st = self.m.st();
+        if !st.agents.contains_key(&successor) {
+            return Err(Status::failed_precondition("unknown successor"));
+        }
+        if let Some(rec) = st.agents.get_mut(&id) {
+            rec.revoked = true;
+        }
+        st.retired.push((id, successor));
+        Ok(Response::new(RetireResponse {}))
     }
 
     async fn check_update(&self, req: Request<UpdateCheckRequest>) -> Result<Response<UpdateCheckResponse>, Status> {

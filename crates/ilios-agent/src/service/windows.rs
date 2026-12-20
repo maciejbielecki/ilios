@@ -184,6 +184,44 @@ pub fn start() -> Result<()> {
     Ok(())
 }
 
+/// Start both services and wait until each reports Running. A service that
+/// stops again while starting is an error that names its exit code: an
+/// installer must not report success for an agent that is not running.
+pub fn start_and_wait(timeout: Duration) -> Result<()> {
+    use std::time::Instant;
+    let mgr =
+        ServiceManager::local_computer(None::<&str>, ServiceManagerAccess::CONNECT).context("cannot open the Service Control Manager")?;
+    let mut opened = Vec::new();
+    for name in [HELPER_SERVICE, MAIN_SERVICE] {
+        let svc = mgr
+            .open_service(name, ServiceAccess::START | ServiceAccess::QUERY_STATUS)
+            .with_context(|| format!("cannot open service {name}"))?;
+        if svc.query_status()?.current_state == ServiceState::Stopped {
+            svc.start::<&str>(&[]).with_context(|| format!("cannot start service {name}"))?;
+        }
+        let deadline = Instant::now() + timeout;
+        loop {
+            let st = svc.query_status()?;
+            match st.current_state {
+                ServiceState::Running => break,
+                ServiceState::Stopped => anyhow::bail!("service {name} stopped while starting (exit code {:?})", st.exit_code),
+                _ if Instant::now() >= deadline => anyhow::bail!("service {name} did not start within {} seconds", timeout.as_secs()),
+                _ => std::thread::sleep(Duration::from_millis(250)),
+            }
+        }
+        opened.push((name, svc));
+    }
+    // A service that fails during initialisation reports Running first: look again a moment later.
+    std::thread::sleep(Duration::from_secs(2));
+    for (name, svc) in &opened {
+        let st = svc.query_status()?;
+        if st.current_state != ServiceState::Running {
+            anyhow::bail!("service {name} stopped right after starting (exit code {:?})", st.exit_code);
+        }
+    }
+    Ok(())
+}
+
 pub fn stop() -> Result<()> {
     let mgr =
         ServiceManager::local_computer(None::<&str>, ServiceManagerAccess::CONNECT).context("cannot open the Service Control Manager")?;

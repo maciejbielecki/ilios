@@ -163,6 +163,18 @@ async fn enrollment_pinning_and_errors() {
     let forced = EnrollParams { source: EnrollSource::Bundle(m.bundle("t2")), name: None, force: true, state_dir: st.clone() };
     let new = enroll(&forced).await.unwrap();
     assert_ne!(new.agent_id, ident.agent_id);
+    // ... and gives the old identity up on the server, naming its successor.
+    assert_eq!(m.st().retired, vec![(ident.agent_id, new.agent_id)]);
+    assert!(m.st().agents[&ident.agent_id].revoked);
+
+    // An identity the server no longer accepts cannot retire itself; the enrollment still succeeds.
+    m.st().agents.get_mut(&new.agent_id).unwrap().revoked = true;
+    m.add_token("t3");
+    let third = EnrollParams { source: EnrollSource::Bundle(m.bundle("t3")), name: None, force: true, state_dir: st.clone() };
+    let newest = enroll(&third).await.unwrap();
+    assert_ne!(newest.agent_id, new.agent_id);
+    assert_eq!(m.st().retired.len(), 1, "a revoked identity retires nothing");
+    assert_eq!(Identity::load(&st).unwrap().agent_id, newest.agent_id);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
