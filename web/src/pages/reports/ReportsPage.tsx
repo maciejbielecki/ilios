@@ -11,10 +11,58 @@ import { DataTable, type Column } from '../../components/DataTable';
 import { SystemSelect, TimeRangeSelect } from '../../components/filters';
 import { QueryState } from '../../components/QueryState';
 import { useToast } from '../../components/Toasts';
+import { FlowDiagram } from '../../components/FlowDiagram';
+import { PageGuide, PageGuideTrigger } from '../../components/PageGuide';
+import { useMeasuredWidth } from '../../lib/useElementWidth';
+import { SplitView } from '../../components/SplitView';
+import { Summary } from '../../components/Summary';
+import '../../styles/settings.css';
 import { Badge, Button, Checkbox, ConfirmButton, Field, IconButton, InlineError, Input, Modal, PageHeader, Panel, Select, Toolbar } from '../../components/ui';
 import { humanize, incidentRef } from '../../lib/format';
 import { REPORT_KIND_HINT as KIND_HINT, REPORT_KIND_LABEL } from './kinds';
 import { formatReportSize } from './size';
+import { reportsSummary } from './outline';
+
+const GUIDE = 'page-reports';
+
+/** Nominal widths (px) of the list's columns, in the order they are dropped last to first. */
+export const REPORT_COLUMN_WIDTHS = { title: 200, created: 110, act: 130, kind: 150, size: 90, ai: 170, by: 120, format: 90, period: 190, audience: 130 } as const;
+const ALWAYS: (keyof typeof REPORT_COLUMN_WIDTHS)[] = ['title', 'created', 'act'];
+const BY_PRIORITY: (keyof typeof REPORT_COLUMN_WIDTHS)[] = ['kind', 'size', 'ai', 'by', 'format', 'period', 'audience'];
+const COLUMN_MARGIN = 24;
+
+/** Columns that fit the list's own width (the sum of their nominal widths plus a margin never exceeds it); all when unmeasured. */
+export function reportColumnIds(width: number | null): Set<string> {
+  const ids = new Set<string>(ALWAYS);
+  let sum = ALWAYS.reduce((n, k) => n + REPORT_COLUMN_WIDTHS[k], 0);
+  for (const k of BY_PRIORITY) {
+    if (width !== null && width > 0 && sum + REPORT_COLUMN_WIDTHS[k] + COLUMN_MARGIN > width) break;
+    sum += REPORT_COLUMN_WIDTHS[k];
+    ids.add(k);
+  }
+  return ids;
+}
+
+function ReportsGuide() {
+  return (
+    <PageGuide id={GUIDE} title="How reports work">
+      <p>
+        A report is a readable summary written from the data ILIOS already stores: one incident, one system, or everything in a period. It is a snapshot: it does not change later.
+        An AI-written narrative can be added as a separate, labelled section.
+      </p>
+      <FlowDiagram
+        label="From a request to a report"
+        layout="pipeline"
+        nodes={[
+          { id: 'choose', label: 'You choose', sublabel: 'a kind, a system or incident, a period' },
+          { id: 'build', label: 'The server builds it', sublabel: 'from stored incidents, events and audit data' },
+          { id: 'ai', label: 'Optional: AI narrative', sublabel: 'only if AI is on and routed for reports' },
+          { id: 'read', label: 'You read or download it', sublabel: 'it stays in this list' },
+        ]}
+      />
+    </PageGuide>
+  );
+}
 
 
 /** Subset of `GET /ai/status` used to explain whether a narrative can be produced. */
@@ -40,11 +88,11 @@ export function reportBody(f: { kind: ReportKind; title: string; incident_id: st
   };
 }
 
-function GenerateDialog({ open, onOpenChange }: { open: boolean; onOpenChange: (o: boolean) => void }) {
+function GenerateDialog({ open, onOpenChange, initialKind = 'security_overview' }: { open: boolean; onOpenChange: (o: boolean) => void; initialKind?: ReportKind }) {
   const toast = useToast();
   const navigate = useNavigate();
   const { can } = useAuth();
-  const [f, setF] = useState({ kind: 'security_overview' as ReportKind, title: '', incident_id: '', system_id: '', range: '7d', use_ai: false, audience: '' });
+  const [f, setF] = useState({ kind: initialKind, title: '', incident_id: '', system_id: '', range: '7d', use_ai: false, audience: '' });
   const canIncidents = can('incidents:read');
   const incidents = useApiQuery<ListResponse<IncidentSummary>>(open && f.kind === 'incident' && canIncidents ? '/incidents' : null, {
     limit: 200,
@@ -138,13 +186,40 @@ function GenerateDialog({ open, onOpenChange }: { open: boolean; onOpenChange: (
   );
 }
 
+/** Beside the list on very wide screens: the report kinds, each one click from the generate dialog. */
+function GeneratePane({ canWrite, onPick }: { canWrite: boolean; onPick: (k: ReportKind) => void }) {
+  return (
+    <div className="stack">
+      <h2 className="pane-title">Generate a report</h2>
+      <p className="muted small prose">Pick a kind to start. You choose the system or incident and the period in the next step.</p>
+      <ul className="report-kinds">
+        {REPORT_KINDS.map((k) => (
+          <li key={k}>
+            <strong>{REPORT_KIND_LABEL[k]}</strong>
+            <span className="muted small">{KIND_HINT[k]}</span>
+            {canWrite ? (
+              <Button size="sm" onClick={() => onPick(k)}>
+                Generate {REPORT_KIND_LABEL[k].toLowerCase()}
+              </Button>
+            ) : null}
+          </li>
+        ))}
+      </ul>
+      {canWrite ? null : <p className="muted small">Your role can read reports but not generate them.</p>}
+    </div>
+  );
+}
+
 export default function ReportsPage() {
   const { can } = useAuth();
   const toast = useToast();
   const navigate = useNavigate();
   const [kind, setKind] = useState('');
   const q = useApiQuery<ListResponse<Report>>('/reports', { kind, limit: 500 });
-  const [generating, setGenerating] = useState(false);
+  const [generating, setGenerating] = useState<ReportKind | null>(null);
+  const PANE_FROM = 2200;
+  const [setBox, boxWidth] = useMeasuredWidth<HTMLDivElement>();
+  const shown = reportColumnIds(boxWidth);
   const del = useApiMutation((id: string) => api.del(`/reports/${id}`), {
     invalidate: ['/reports'],
     onSuccess: () => toast.success('Report deleted'),
@@ -152,13 +227,12 @@ export default function ReportsPage() {
   });
   const canWrite = can('reports:write');
   const columns: Column<Report>[] = [
-    { id: 'title', header: 'Title', className: 'cell-grow', sortValue: (r) => r.title, cell: (r) => <span className="truncate">{r.title}</span> },
+    { id: 'title', header: 'Title', grow: true, sortValue: (r) => r.title, cell: (r) => <span className="truncate">{r.title}</span> },
     { id: 'kind', header: 'Kind', width: 150, sortValue: (r) => r.kind, cell: (r) => REPORT_KIND_LABEL[r.kind] ?? humanize(r.kind) },
     {
       id: 'ai',
       header: 'AI narrative',
       width: 170,
-      hideBelow: 'lg',
       cell: (r) =>
         r.ai_generated ? (
           <Badge tone="info" title={`AI-generated narrative by ${r.ai_model}`}>
@@ -172,8 +246,16 @@ export default function ReportsPage() {
           <span className="muted">—</span>
         ),
     },
-    { id: 'by', header: 'Created by', width: 120, hideBelow: 'lg', sortValue: (r) => r.created_by_name ?? '', cell: (r) => r.created_by_name ?? <span className="muted">—</span> },
-    { id: 'size', header: 'Size', width: 90, align: 'right', hideBelow: 'sm', sortValue: (r) => r.size ?? 0, cell: (r) => <span className="mono small">{r.size != null ? formatReportSize(r.size) : '—'}</span> },
+    { id: 'by', header: 'Created by', width: 120, sortValue: (r) => r.created_by_name ?? '', cell: (r) => r.created_by_name ?? <span className="muted">—</span> },
+    { id: 'format', header: 'Format', width: 90, cell: (r) => <span className="mono small">{r.format}</span> },
+    {
+      id: 'period',
+      header: 'Covers',
+      width: 190,
+      cell: (r) => (r.params?.from && r.params?.to ? <span className="small"><Time value={r.params.from} /> – <Time value={r.params.to} /></span> : r.params?.incident_id ? <span className="small muted">one incident</span> : <span className="muted">—</span>),
+    },
+    { id: 'audience', header: 'Audience', width: 130, cell: (r) => r.params?.audience ?? <span className="muted">—</span> },
+    { id: 'size', header: 'Size', width: 90, align: 'right', sortValue: (r) => r.size ?? 0, cell: (r) => <span className="mono small">{r.size != null ? formatReportSize(r.size) : '—'}</span> },
     { id: 'created', header: 'Created', width: 110, sortValue: (r) => r.created_at, cell: (r) => <Time value={r.created_at} /> },
     {
       id: 'act',
@@ -193,6 +275,7 @@ export default function ReportsPage() {
       ),
     },
   ];
+  const visible = columns.filter((c) => c.id === 'act' || shown.has(c.id));
   return (
     <>
       <PageHeader
@@ -200,14 +283,28 @@ export default function ReportsPage() {
         icon={<FileText size={20} />}
         subtitle="Incident, system, security and compliance reports generated from stored data."
         actions={
-          canWrite ? (
-            <Button variant="primary" icon={<FilePlus2 size={14} />} onClick={() => setGenerating(true)}>
-              Generate report
-            </Button>
-          ) : null
+          <>
+            <PageGuideTrigger id={GUIDE} />
+            {canWrite ? (
+              <Button variant="primary" icon={<FilePlus2 size={14} />} onClick={() => setGenerating('security_overview')}>
+                Generate report
+              </Button>
+            ) : null}
+          </>
         }
       />
-      <Panel flush>
+      {q.data ? <Summary tone="neutral">{reportsSummary(asItems(q.data), totalOf(q.data))}</Summary> : null}
+      <ReportsGuide />
+      <SplitView
+        open={false}
+        onClose={() => undefined}
+        title="Generate a report"
+        detail={null}
+        keepPaneFrom={PANE_FROM}
+        placeholder={<GeneratePane canWrite={canWrite} onPick={setGenerating} />}
+      >
+      <div ref={setBox}>
+      <Panel flush className="reports-panel">
         <div style={{ padding: '10px 14px 0' }}>
           <Toolbar>
             <Select
@@ -223,7 +320,7 @@ export default function ReportsPage() {
           {(d) => (
             <>
               <DataTable
-                columns={columns}
+                columns={visible}
                 rows={asItems(d)}
                 rowKey={(r) => r.id}
                 onRowClick={(r) => navigate(`/reports/${r.id}`)}
@@ -239,7 +336,9 @@ export default function ReportsPage() {
           )}
         </QueryState>
       </Panel>
-      {generating ? <GenerateDialog open onOpenChange={setGenerating} /> : null}
+      </div>
+      </SplitView>
+      {generating ? <GenerateDialog open initialKind={generating} onOpenChange={(o) => setGenerating(o ? generating : null)} /> : null}
     </>
   );
 }

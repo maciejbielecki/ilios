@@ -9,7 +9,7 @@
   border-radius: 999px;
   background: var(--panel-3);
   color: var(--text-2);
-  font-size: 12px;
+  font-size: var(--fs-sm);
   font-weight: 500;
 }
 
@@ -23,7 +23,7 @@
 }
 .settings-unsaved {
   color: var(--warn);
-  font-size: 12px;
+  font-size: var(--fs-sm);
   font-weight: 600;
 }
 .settings-row {
@@ -42,7 +42,7 @@
 }
 .settings-row-key {
   font-family: var(--font-mono);
-  font-size: 11px;
+  font-size: var(--fs-xs);
   font-weight: 400;
   color: var(--text-3);
   overflow-wrap: anywhere;
@@ -63,7 +63,7 @@
   max-width: 280px;
 }
 .settings-unit {
-  font-size: 13px;
+  font-size: var(--fs);
   color: var(--text-2);
 }
 .settings-actions {
@@ -81,7 +81,7 @@
 
 .settings-tech {
   margin-top: 2px;
-  font-size: 12px;
+  font-size: var(--fs-sm);
 }
 .settings-tech summary {
   cursor: pointer;
@@ -104,7 +104,138 @@
 .settings-inactive-note {
   display: block;
   margin-top: 2px;
-  font-size: 11px;
+  font-size: var(--fs-xs);
   color: var(--text-3);
   line-height: 1.3;
+}
+
+/* Sentence that opens a section, and the explanation in the aside */
+.settings-state {
+  margin: 0 0 4px;
+  font-weight: 500;
+  max-width: 90ch;
+}
+.settings-aside {
+  margin: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.settings-aside dt {
+  margin-top: 8px;
+  font-size: var(--fs-xs);
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--text-2);
+}
+.settings-aside dt:first-child {
+  margin-top: 0;
+}
+.settings-aside dd {
+  margin: 0;
+  max-width: 70ch;
+}
+/* a form field never stretches across a wide screen */
+.settings-row-control .input,
+.settings-row-control .select {
+  max-width: 420px;
+}
+.rem-flow-pick {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 10px;
+}
+
+/* Reports: outline of the report in the aside */
+.report-outline {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.report-outline-link {
+  background: none;
+  border: 0;
+  padding: 3px 0;
+  text-align: left;
+  color: var(--link, var(--accent-text, inherit));
+  cursor: pointer;
+  font: inherit;
+  text-decoration: underline;
+  text-decoration-color: var(--border-strong);
+}
+.report-outline-link:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 1px;
+}
+.report-doc {
+  min-width: 0;
+  max-width: 100%;
+}
+
+/* form controls in reading pages and the picker above the remediation picture stay a sensible width */
+.page-reading .field:not(.is-wide) .input,
+.page-reading .field:not(.is-wide) .select,
+.rem-flow-pick .select {
+  max-width: 480px;
+}
+.page-reading .field:not(.is-wide) textarea.input {
+  max-width: 720px;
+}
+.prose,
+.settings-prose {
+  max-width: var(--measure, 68ch);
+}
+.settings-after {
+  margin: 0 0 4px;
+  color: var(--warn);
+  font-weight: 500;
+  max-width: var(--measure, 68ch);
+}
+.report-doc p,
+.report-doc li,
+.report-doc blockquote {
+  max-width: var(--measure, 68ch);
+}
+
+/* The reports list is capped (not stretched across 3000 px): its widest meaningful width is the sum of its columns */
+.reports-panel {
+  min-width: 0; /* the list fills its box up to the pane: no cap, no gutter */
+}
+
+/* Running text keeps a readable line length at every width (same rule as in ai.css, for pages that load only this file) */
+.field-hint,
+p.small.muted,
+p.muted.small,
+.lc-caption,
+.flow + p {
+  max-width: var(--measure, 68ch);
+}
+.report-kinds {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  gap: 12px;
+}
+.report-kinds li {
+  display: grid;
+  gap: 4px;
+  justify-items: start;
+  padding-bottom: 12px;
+  border-bottom: 1px solid var(--border);
+}
+.rem-intro {
+  max-width: var(--measure, 68ch);
+}
+.settings-state,
+.settings-after,
+.settings-prose,
+.settings-aside p {
+  max-width: var(--measure, 68ch);
 }

@@ -45,6 +45,11 @@ import {
 import { formatBytes, formatDuration, formatNumber, humanize } from '../../lib/format';
 import { useUrlState } from '../../lib/urlState';
 import { capabilityRows, type CapRow } from './capabilities';
+import { useKnownTab } from './useKnownTab';
+import { agentSentence, collectsGraph } from './collects';
+import { Summary } from '../../components/Summary';
+import { FlowDiagram } from '../../components/FlowDiagram';
+import { PageGuide, PageGuideTrigger } from '../../components/PageGuide';
 import '../../styles/agents.css';
 
 // ---------------------------------------------------------------------------
@@ -62,7 +67,7 @@ function certificateOf(a: Agent): AgentCertificate | null {
   return certs[0] ?? a.certificates?.[0] ?? null;
 }
 
-function OverviewTab({ a }: { a: Agent }) {
+function OverviewTab({ a, modules, healthMap }: { a: Agent; modules: ModuleReport[]; healthMap: Record<string, ModuleReport['health']> }) {
   const h = a.host_info ?? {};
   const hl = a.health ?? {};
   const cert = certificateOf(a);
@@ -74,9 +79,16 @@ function OverviewTab({ a }: { a: Agent }) {
   const dropped = hl.dropped_events ?? 0;
   const droppedBase = dropped > 0 ? 'buffer limit reached' : 'none dropped';
   const droppedHint = stale ? <span>{droppedBase} · as of {a.last_seen_at ? <Time value={a.last_seen_at} /> : 'its last report'}</span> : droppedBase;
+  const graph = collectsGraph(modules, healthMap, { stale: a.status === 'active' && !a.online });
+  const perHour = hl.uptime_secs && hl.uptime_secs > 600 && typeof hl.sent_events === 'number' ? Math.round((hl.sent_events / hl.uptime_secs) * 3600) : null;
+  const recent = modules
+    .map((m) => ({ id: m.manifest?.id ?? '', name: m.manifest?.name ?? m.manifest?.id ?? '', h: healthMap[m.manifest?.id ?? ''] ?? m.health }))
+    .filter((x) => x.h?.last_event_at)
+    .sort((x, y) => (y.h?.last_event_at ?? '').localeCompare(x.h?.last_event_at ?? ''))
+    .slice(0, 6);
   return (
-    <div className="stack">
-      <div className="grid-stats">
+    <div className="dash-grid">
+      <div className="grid-stats col-12">
         <Stat label="Uptime" value={<span className={cx('small', stale && 'muted')}>{formatDuration(hl.uptime_secs)}</span>} hint={stale ? staleHint : undefined} />
         <Stat label="Buffered events" value={formatNumber(hl.buffered_events)} hint={stale ? <span>{formatBytes(hl.buffer_bytes)} · as of <Time value={a.last_seen_at} /></span> : formatBytes(hl.buffer_bytes)} tone={(hl.buffered_events ?? 0) > 10000 ? 'warn' : 'default'} />
         <Stat label="Sent events" value={formatNumber(hl.sent_events)} hint={stale ? <span>since agent start · as of {a.last_seen_at ? <Time value={a.last_seen_at} /> : 'its last report'}</span> : 'since agent start'} />
@@ -84,12 +96,11 @@ function OverviewTab({ a }: { a: Agent }) {
         <Stat label="Agent CPU / RSS" value={<span className={cx('small', stale && 'muted')}>{typeof hl.cpu_pct === 'number' ? `${hl.cpu_pct.toFixed(1)}%` : '—'} · {formatBytes(hl.rss_bytes)}</span>} hint={stale ? staleHint : undefined} />
       </div>
       {hl.last_error ? (
-        <div className="banner banner-error" role="alert">
+        <div className="banner banner-error col-12" role="alert">
           <strong>Last agent error:</strong> <span className="mono">{hl.last_error}</span>
         </div>
       ) : null}
-      <div className="grid-2">
-        <Panel title="Host">
+        <Panel title="Host" className="col-6 col-2xl-4">
           <KeyValue
             items={[
               ['Hostname', <span className="mono">{h.hostname || a.hostname}</span>],
@@ -103,7 +114,7 @@ function OverviewTab({ a }: { a: Agent }) {
             ]}
           />
         </Panel>
-        <Panel title="Agent">
+        <Panel title="Agent" className="col-6 col-2xl-4">
           <KeyValue
             items={[
               ['Agent id', <span className="mono small">{a.id}</span>],
@@ -130,8 +141,7 @@ function OverviewTab({ a }: { a: Agent }) {
             ]}
           />
         </Panel>
-      </div>
-      <Panel title="Certificate">
+      <Panel title="Certificate" className="col-12 col-2xl-4">
         {cert ? (
           <KeyValue
             cols={2}
@@ -161,6 +171,48 @@ function OverviewTab({ a }: { a: Agent }) {
                 { id: 'rev', header: 'Revoked', cell: (c) => (c.revoked_at ? <Time value={c.revoked_at} /> : <span className="muted">—</span>) },
               ]}
             />
+          </div>
+        ) : null}
+      </Panel>
+        <Panel title="What this agent collects" className="col-12 col-2xl-8">
+          {graph.nodes.length === 0 ? (
+            <p className="muted">The agent has not reported any module that produces events yet.</p>
+          ) : (
+            <>
+              {a.status === 'active' && !a.online ? (
+                <p className="small muted" role="status" style={{ marginTop: 0 }}>
+                  This agent is not reporting{a.last_seen_at ? <> (last seen <Time value={a.last_seen_at} />)</> : null}: this is what it was collecting when it last reported.
+                </p>
+              ) : null}
+              <FlowDiagram className="collects-flow" label="Modules of this agent and the kinds of events they produce" layout="columns" columns={['Module', 'Produces']} nodes={graph.nodes} edges={graph.edges} maxHeight="none" />
+              {graph.skipped + graph.more > 0 ? (
+                <p className="small muted" style={{ marginBottom: 0 }}>
+                  {graph.more > 0 ? `${graph.more} more modules are not drawn. ` : ''}
+                  {graph.skipped > 0 ? `${graph.skipped} modules produce no events of their own (health and housekeeping). ` : ''}All of them are on the Modules tab.
+                </p>
+              ) : null}
+            </>
+          )}
+        </Panel>
+      <Panel title="Recent activity" className="col-12 col-2xl-4">
+        <KeyValue
+          items={[
+            ['Last event', <Time value={a.last_event_at} key="le" />],
+            ['Last seen', <Time value={a.last_seen_at} key="ls" />],
+            ['Events per hour', perHour === null ? null : <span className="mono" key="ph">about {formatNumber(perHour)}{stale ? ' (before it went silent)' : ''}</span>],
+          ]}
+        />
+        {recent.length ? (
+          <div style={{ marginTop: 10 }}>
+            <div className="section-title">Latest event per module</div>
+            <ul className="stack-sm" style={{ listStyle: 'none', margin: 0, padding: 0 }}>
+              {recent.map((r) => (
+                <li key={r.id} className="row-between small">
+                  <span>{r.name}</span>
+                  <Time value={r.h?.last_event_at} />
+                </li>
+              ))}
+            </ul>
           </div>
         ) : null}
       </Panel>
@@ -626,6 +678,7 @@ export default function AgentDetailPage() {
   const { id = '' } = useParams();
   const { can } = useAuth();
   const [f, setF] = useUrlState({ tab: 'overview' });
+  const tab = useKnownTab(f.tab, ['overview', 'capabilities', 'modules', 'metrics', 'config', 'software'], (v) => setF({ tab: v }));
   const q = useApiQuery<Agent>(`/agents/${id}`, undefined, { placeholderData: undefined, refetchInterval: 30_000 });
 
   return (
@@ -657,6 +710,7 @@ export default function AgentDetailPage() {
               }
               actions={
                 <>
+                  <PageGuideTrigger id="page-agent" />
                   <Link className="btn" to={`/logs?agent=${encodeURIComponent(a.id)}`}>
                     <ScrollText size={14} aria-hidden />
                     <span>Events from this host</span>
@@ -669,16 +723,35 @@ export default function AgentDetailPage() {
                 </>
               }
             />
+            {(() => {
+              const sm = agentSentence(a, modules, healthMap);
+              return <Summary tone={sm.tone}>{sm.text}</Summary>;
+            })()}
             {a.status === 'revoked' ? (
               <div className="banner banner-error">This agent's identity has been revoked. It can no longer connect.</div>
             ) : a.status === 'disabled' ? (
               <div className="banner banner-warn">This agent is administratively disabled and blocked from connecting.</div>
             ) : null}
+            <PageGuide id="page-agent" title="How to read an agent page">
+              <p>
+                An agent is the service on one computer. This page says whether it is connected, what it collects (its modules) and what it has sent lately.
+                If something is off, open the Modules tab: each module says why, and links to where it is changed.
+              </p>
+              <FlowDiagram
+                label="Where to look"
+                layout="pipeline"
+                nodes={[
+                  { id: 'conn', label: 'Connected?', sublabel: 'status, last seen' },
+                  { id: 'mods', label: 'Collecting?', sublabel: 'modules and their state' },
+                  { id: 'ev', label: 'Sending?', sublabel: 'events per hour, dropped', to: `/logs?agent=${encodeURIComponent(a.id)}` },
+                ]}
+              />
+            </PageGuide>
             <Tabs
-              value={f.tab}
+              value={tab}
               onValueChange={(v) => setF({ tab: v })}
               tabs={[
-                { value: 'overview', label: 'Overview', content: <OverviewTab a={a} /> },
+                { value: 'overview', label: 'Overview', content: <OverviewTab a={a} modules={modules} healthMap={healthMap} /> },
                 { value: 'capabilities', label: 'Capabilities', content: <CapabilitiesTab modules={modules} /> },
                 { value: 'modules', label: `Modules (${modules.length})`, content: <ModulesTab modules={modules} healthMap={healthMap} agentId={a.id} /> },
                 { value: 'metrics', label: 'Metrics', content: <MetricsTab agentId={a.id} /> },

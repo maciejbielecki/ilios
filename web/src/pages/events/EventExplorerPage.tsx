@@ -1,26 +1,38 @@
-// Event explorer: one page with six views (Logs / Processes / Network / Files /
-// Databases / Applications), each a filtered view over GET /events,
-// /events/histogram and /events/top. The view tabs carry the shared filters.
+// Event explorer: one page with six views (Logs / Processes / Network / Files / Databases / Applications), each a
+// filtered view over GET /events, /events/histogram and /events/top. The view tabs carry the shared filters.
+//
+// Reading order: one sentence saying what is in front of you (and what the filters mean), the "what happened"
+// strip (activity over time + top values that filter the table), then the table. The open event is in the URL
+// (`event=`): beside the list from the docking width of SplitView, in the stage 1 drawer below it.
 
-import { useCallback, useEffect, useId, useMemo, useRef, useState, useSyncExternalStore, type CSSProperties, type ReactNode } from 'react';
-import { useInfiniteQuery, useQuery } from '@tanstack/react-query';
+import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
+import { useInfiniteQuery, useQueries, useQuery } from '@tanstack/react-query';
 import { useLocation } from 'react-router';
-import { Activity, ChevronRight, Pause, Play, RefreshCw, X } from 'lucide-react';
-import { api, ApiError, type QueryParams } from '../../api/client';
-import type { CursorPage, EventRow, TimeSeries, TopValue, WsFrame } from '../../api/types';
-import { BarList, TimeSeriesChart } from '../../components/charts';
+import { Activity, Pause, Play, RefreshCw, X } from 'lucide-react';
+import { api, ApiError, asItems, totalOf, type QueryParams } from '../../api/client';
+import { useApiQuery } from '../../api/hooks';
+import { useAuth } from '../../auth/AuthContext';
+import type { CursorPage, Detection, EventRow, ListResponse, TimeSeries, TopValue, WsFrame } from '../../api/types';
 import { DataTable } from '../../components/DataTable';
 import { AgentSelect, BUCKET_FOR_RANGE, MoreFilters, OsSelect, SeveritySelect, SystemSelect, TimeRangeSelect } from '../../components/filters';
-import { ErrorPanel, QueryState } from '../../components/QueryState';
-import { Button, Input, LinkTabs, Panel, PageHeader, SearchInput, Skeleton, Toolbar } from '../../components/ui';
+import { PageGuideTrigger } from '../../components/PageGuide';
+import { ErrorPanel } from '../../components/QueryState';
+import { SplitView, useSplitDocked } from '../../components/SplitView';
+import { Summary } from '../../components/Summary';
+import { Button, Input, LinkTabs, Panel, PageHeader, SearchInput, Skeleton, Switch, Toolbar } from '../../components/ui';
 import { formatNumber, humanize, isoToLocalInput, localInputToIso } from '../../lib/format';
+import { useElementWidth } from '../../lib/useElementWidth';
+import { useIsWide } from '../../lib/useMediaQuery';
 import { useUrlState } from '../../lib/urlState';
 import '../../styles/events.css';
 import { useRealtimeFrames } from '../../realtime/RealtimeProvider';
 import { ActionFilterInput } from './ActionFilterInput';
+import { EventDetailBody } from './EventDetailBody';
 import { EventDrawer } from './EventDrawer';
-import { columnBudget, KEY_MIN, viewColumns, type ColumnBudget } from './eventColumns';
+import { EventOverview, EventsGuide, ProcessTreeView, QuickQuestions, type FacetCard } from './EventBlocks';
+import { columnBudget, displayColumns, DOCK_KEY_MIN, DOCK_MIN_WIDTH, KEY_MIN, tierForWidth, viewColumns, viewportTier, type ColumnBudget } from './eventColumns';
 import { ExplorerEmpty } from './ExplorerEmpty';
+import { useOpenEvent } from './useOpenEvent';
 import {
   carryCommonFilters,
   filterChipText,
@@ -35,6 +47,10 @@ import {
   VIEW_TOP_FIELDS,
   type ExplorerView,
 } from './eventFields';
+import { actionLabel, eventText, moduleLabel } from './eventReadable';
+import { detectionCounts, detectionsByEvent } from './eventRelated';
+import { buildHeadline, histogramTotal } from './eventSummary';
+import { flattenGroups, groupRepeats, plainRows, type DisplayRow } from './groupRepeats';
 
 const VIEW_SUBTITLE: Record<ExplorerView, string> = {
   logs: 'Authentication, accounts, services, scheduled tasks, registry, kernel, configuration, malware and agent events',
@@ -61,16 +77,29 @@ const FILTER_DEFAULTS = {
   range: '24h',
   from: '',
   to: '',
+  // view state, remembered in the URL like the filters (`event` is handled by useOpenEvent: it takes part in history)
+  repeats: '1',
+  layout: 'table',
 };
 type Filters = typeof FILTER_DEFAULTS;
 
 /** The width budget of the table as custom properties (see events.css). */
-function budgetStyle(b: ColumnBudget): CSSProperties {
-  return { '--ev-base': `${b.base}px`, '--ev-lg': `${b.lg}px`, '--ev-xl': `${b.xl}px`, '--ev-key': `${KEY_MIN}px` } as CSSProperties;
+function budgetStyle(b: ColumnBudget, keyMin: number): CSSProperties {
+  return {
+    '--ev-base': `${b.base}px`,
+    '--ev-lg': `${b.lg}px`,
+    '--ev-xl': `${b.xl}px`,
+    '--ev-2xl': `${b.xxl}px`,
+    '--ev-3xl': `${b.xxxl}px`,
+    '--ev-key': `${keyMin}px`,
+  } as CSSProperties;
 }
 
 const PAGE_SIZE = 100;
 const LIVE_CAP = 2000;
+const DETECTIONS_LIMIT = 200;
+/** Page width (px) from which the detail pane is always present. */
+const PERMANENT_PANE_WIDTH = 2200;
 
 const TOP_LABEL: Record<string, string> = {
   process_name: 'Top processes',
@@ -83,61 +112,6 @@ const TOP_LABEL: Record<string, string> = {
   host: 'Top hosts',
 };
 
-// From this width the "Top …" facets sit beside the table; below it they are a collapsible section above it.
-const WIDE_QUERY = '(min-width: 1900px)';
-function subscribeWide(cb: () => void) {
-  const mq = window.matchMedia?.(WIDE_QUERY);
-  mq?.addEventListener?.('change', cb);
-  return () => mq?.removeEventListener?.('change', cb);
-}
-// without matchMedia (tests) the wide layout applies
-function useWideLayout(): boolean {
-  return useSyncExternalStore(subscribeWide, () => window.matchMedia?.(WIDE_QUERY).matches ?? true, () => true);
-}
-
-const TOP_OPEN_KEY = 'ilios.events.topValuesOpen';
-function readTopOpen(): boolean {
-  try {
-    return window.localStorage.getItem(TOP_OPEN_KEY) === '1';
-  } catch {
-    return false;
-  }
-}
-
-/** Collapsible "Top values" section (closed by default; open state is remembered). Children are not mounted while closed. */
-function TopValuesSection({ children }: { children: ReactNode }) {
-  const id = useId();
-  const [open, setOpen] = useState(readTopOpen);
-  const toggle = () => {
-    const next = !open;
-    setOpen(next);
-    try {
-      window.localStorage.setItem(TOP_OPEN_KEY, next ? '1' : '0');
-    } catch {
-      /* storage unavailable: the state just is not remembered */
-    }
-  };
-  return (
-    <section className={`panel disclosure${open ? ' open' : ''}`} aria-label="Top values">
-      <div className="disclosure-head">
-        <button type="button" className="disclosure-toggle" aria-expanded={open} aria-controls={open ? `${id}-body` : undefined} onClick={toggle}>
-          <ChevronRight size={14} className="disclosure-chevron" aria-hidden />
-          <span className="disclosure-title">Top values</span>
-        </button>
-      </div>
-      {open ? (
-        <div className="panel-body events-rail-body" id={`${id}-body`}>
-          {children}
-        </div>
-      ) : null}
-    </section>
-  );
-}
-
-// ---------------------------------------------------------------------------
-// page
-// ---------------------------------------------------------------------------
-
 function bucketForSpan(ms: number): string {
   if (ms <= 3_600_000) return '1m';
   if (ms <= 6 * 3_600_000) return '5m';
@@ -146,12 +120,33 @@ function bucketForSpan(ms: number): string {
   return '1d';
 }
 
+type TopResponse = TopValue[] | { items: TopValue[] };
+
+function topValueList(d: TopResponse | undefined): TopValue[] {
+  const list = Array.isArray(d) ? d : Array.isArray(d?.items) ? d.items : [];
+  return list.filter((x) => x.value !== null && x.value !== '');
+}
+
+function useTopValues(field: string, params: QueryParams, anchor: number, live: boolean) {
+  return useQuery<TopResponse, ApiError>({
+    queryKey: ['explorer', '/events/top', field, params, anchor],
+    // No abort signal and a staleTime equal to the live refresh: a facet is requested once (an abort makes
+    // React Query cancel and re-send the request whenever the last observer unmounts, e.g. StrictMode's double mount).
+    queryFn: () => api.get('/events/top', { ...params, field, limit: 10 }),
+    staleTime: 30_000,
+    refetchInterval: live ? 30_000 : false,
+  });
+}
+
 export default function EventExplorerPage({ view }: { view: string }) {
   const v: ExplorerView = (view in VIEW_CATEGORIES ? view : 'logs') as ExplorerView;
   const viewLabel = VIEW_LABEL[v];
   const location = useLocation();
+  const { can } = useAuth();
   const category = VIEW_CATEGORIES[v];
   const [f, setF] = useUrlState<keyof Filters>(FILTER_DEFAULTS);
+  const groupOn = f.repeats !== '0';
+  const treeOn = v === 'processes' && f.layout === 'tree';
 
   // anchor "now" for relative ranges; refreshed explicitly, so query keys are stable
   const [anchor, setAnchor] = useState(() => Date.now());
@@ -276,7 +271,7 @@ export default function EventExplorerPage({ view }: { view: string }) {
   const histRange = f.from ? undefined : f.range;
   const bucket = f.from ? bucketForSpan((toIso ? Date.parse(toIso) : anchor) - Date.parse(f.from)) : BUCKET_FOR_RANGE[f.range] ?? '1h';
   // /events/top and /events/histogram accept the same filters as /events (docs/api/REST.md), so the
-  // side panels and the histogram describe exactly the rows of the table.
+  // strip and the histogram describe exactly the rows of the table.
   const filterParams: QueryParams = {
     category,
     system_id: f.system || undefined,
@@ -304,11 +299,6 @@ export default function EventExplorerPage({ view }: { view: string }) {
   const topActions = useTopValues('action', { ...topParams, action: undefined }, anchor, live);
   const actionSuggestions = useMemo(() => topValueList(topActions.data).map((x) => String(x.value)), [topActions.data]);
 
-  const wide = useWideLayout();
-  const [selected, setSelected] = useState<EventRow | null>(null);
-  const columns = useMemo(() => viewColumns(v), [v]);
-  const budget = useMemo(() => columnBudget(columns), [columns]);
-
   // chips for filters that are not editable in the primary row (facet picks and the hidden text filters)
   const activeChips = (['action', 'user', 'host', 'process', 'ip', 'path', 'module'] as const).filter((k) => f[k]);
   // filters that live in the "More filters" row
@@ -320,23 +310,142 @@ export default function EventExplorerPage({ view }: { view: string }) {
       setF({ q: '', system: '', agent: '', os: '', severity_min: '', action: '', user: '', host: '', process: '', ip: '', path: '', module: '', from: '', to: '' }),
     [setF],
   );
-  // nothing stored for this view and nothing narrowing it: the "Top …" panels would all be empty
+  // nothing stored for this view and nothing narrowing it: the strip would be empty
   const noEventsAtAll = !events.isPending && !events.isError && pageRows.length === 0 && liveRows.length === 0 && !narrowing;
   const viewTabs = VIEW_ORDER.map((k) => ({ to: `${VIEW_PATH[k]}${carryCommonFilters(location.search)}`, label: VIEW_LABEL[k] }));
 
-  const topPanels = VIEW_TOP_FIELDS[v].map((field) => (
-    <TopPanel
-      key={field}
-      field={field}
-      params={topParams}
-      anchor={anchor}
-      live={live}
-      onPick={(value) => {
-        const key = TOP_FIELD_FILTER[field] as keyof Filters | undefined;
-        if (key) setF({ [key]: value });
-      }}
+  // the top-value cards of the strip: one request per field, each field once
+  const facetFields = VIEW_TOP_FIELDS[v];
+  const facetResults = useQueries({
+    queries: facetFields.map((field) => ({
+      queryKey: ['explorer', '/events/top', field, topParams, anchor],
+      queryFn: () => api.get<TopResponse>('/events/top', { ...topParams, field, limit: 10 }),
+      staleTime: 30_000,
+      refetchInterval: live ? 30_000 : false,
+      enabled: !noEventsAtAll,
+    })),
+  });
+  const wideCards = useIsWide(2560);
+  const cards: FacetCard[] = facetFields.map((field, i) => ({
+    field,
+    title: TOP_LABEL[field] ?? humanize(field),
+    label: field === 'action' ? actionLabel : field === 'module' ? moduleLabel : undefined,
+    query: facetResults[i] as unknown as FacetCard['query'],
+    onPick: (value) => {
+      const key = TOP_FIELD_FILTER[field] as keyof Filters | undefined;
+      if (key) setF({ [key]: value });
+    },
+  }));
+
+  // detections of the period: their event ids tell which rows a rule matched
+  const detQuery = useApiQuery<ListResponse<Detection>>(
+    can('incidents:read') ? '/detections' : null,
+    { range: f.from ? undefined : f.range, from: f.from || undefined, to: toIso, system_id: f.system || undefined, agent_id: f.agent || undefined, suppressed: 'false', limit: DETECTIONS_LIMIT },
+    { retry: false },
+  );
+  const detItems = detQuery.data ? asItems(detQuery.data) : undefined;
+  const detTotal = detQuery.data ? totalOf(detQuery.data) : undefined;
+  const byEvent = useMemo(() => (detItems ? detectionsByEvent(detItems) : undefined), [detItems]);
+  const counts = useMemo(() => (byEvent ? detectionCounts(byEvent) : new Map<string, number>()), [byEvent]);
+  const detNote = detItems && detTotal !== undefined && detTotal > detItems.length ? `Only the newest ${detItems.length} of ${formatNumber(detTotal)} detections of this period were checked.` : null;
+
+  // the sentence above the table
+  const hostsList = facetFields.includes('host') ? topValueList(facetResults[facetFields.indexOf('host')]?.data as TopResponse | undefined) : [];
+  const hostsKnown = facetFields.includes('host') && facetResults[facetFields.indexOf('host')]?.isSuccess === true;
+  const actionCard = facetFields.indexOf('action');
+  const topActionList = topValueList((f.action ? (actionCard >= 0 ? facetResults[actionCard]?.data : undefined) : topActions.data) as TopResponse | undefined);
+  const total = histogramTotal(histogram.data);
+  const headline = noEventsAtAll
+    ? null
+    : buildHeadline({
+        view: v,
+        filters: f,
+        total,
+        hostCount: hostsKnown ? hostsList.length : null,
+        hostsCapped: hostsList.length >= 10,
+        topAction: topActionList[0] ? { value: String(topActionList[0].value), count: topActionList[0].count } : null,
+        detections: detTotal !== undefined ? { count: detTotal } : null,
+      });
+
+  // table rows: repeats folded (or not), the open groups unfolded
+  const [expanded, setExpanded] = useState<ReadonlySet<string>>(new Set());
+  const toggleGroup = useCallback(
+    (id: string) =>
+      setExpanded((cur) => {
+        const next = new Set(cur);
+        if (next.has(id)) next.delete(id);
+        else next.add(id);
+        return next;
+      }),
+    [],
+  );
+  const display: DisplayRow[] = useMemo(() => (groupOn ? flattenGroups(groupRepeats(allRows), expanded) : plainRows(allRows)), [groupOn, allRows, expanded]);
+  const baseColumns = useMemo(() => viewColumns(v), [v]);
+  const columns = useMemo(() => displayColumns(baseColumns, toggleGroup), [baseColumns, toggleGroup]);
+  const budget = useMemo(() => columnBudget(baseColumns), [baseColumns]);
+
+  // the open event: in the URL; beside the list when the page is wide enough, in the drawer otherwise
+  const { id: selectedId, open: openEvent, close: closeDetail } = useOpenEvent();
+  const selectedRow = useMemo(() => allRows.find((r) => r.id === selectedId) ?? null, [allRows, selectedId]);
+  const splitRef = useRef<HTMLDivElement>(null);
+  const open = selectedId !== '';
+  const measured = useSplitDocked(splitRef, DOCK_MIN_WIDTH);
+  // beside the list only from a 1920px viewport (below it the stage 1 drawer, exactly as before)
+  const wideViewport = useIsWide(1920);
+  const docked = measured === null ? null : measured && wideViewport;
+  // from about 2200px of page width the pane is always there (a mail-client layout), empty until an event is picked
+  const splitWidth = useElementWidth(splitRef);
+  const permanent = docked === true && (splitWidth ?? 0) >= PERMANENT_PANE_WIDTH;
+  const paneShown = docked === true && (open || permanent);
+  const selectRow = useCallback((r: EventRow) => openEvent(r.id), [openEvent]);
+
+  // beside the list the table is narrower than the viewport: show only the column tiers that still fit
+  const tblRef = useRef<HTMLDivElement>(null);
+  const tblWidth = useElementWidth(tblRef);
+  const tier = paneShown && tblWidth ? tierForWidth(budget, tblWidth, viewportTier(typeof window === 'undefined' ? 0 : window.innerWidth), DOCK_KEY_MIN) : undefined;
+
+  // arrow keys move the focus between rows (DataTable); beside the list the open event follows the focused row
+  function onTableKeyDown(e: React.KeyboardEvent) {
+    if (!paneShown || (e.key !== 'ArrowDown' && e.key !== 'ArrowUp')) return;
+    queueMicrotask(() => {
+      const tr = document.activeElement;
+      if (!(tr instanceof HTMLElement) || tr.tagName !== 'TR') return;
+      const id = Array.from(tr.classList).find((c) => c.startsWith('ev-row-'))?.slice(7);
+      if (id && id !== selectedId) openEvent(id);
+    });
+  }
+
+  const shownCount = display.length;
+  const tableBody = events.isPending ? (
+    <div style={{ padding: 12 }}>
+      <Skeleton rows={10} />
+    </div>
+  ) : events.isError && pageRows.length === 0 ? (
+    <ErrorPanel error={events.error} onRetry={() => void events.refetch()} />
+  ) : treeOn ? (
+    <ProcessTreeView rows={allRows} detections={counts} loading={false} />
+  ) : (
+    <DataTable
+      columns={columns}
+      rows={display}
+      rowKey={(d) => d.row.id}
+      onRowClick={(d) => selectRow(d.row)}
+      activeKey={selectedId || null}
+      rowClassName={(d) => [`ev-row-${d.row.id}`, newIds.has(d.row.id) ? 'row-new' : '', d.child ? 'ev-child' : ''].filter(Boolean).join(' ')}
+      empty={
+        <ExplorerEmpty
+          view={v}
+          range={f.range}
+          customFrom={f.from}
+          filtersActive={narrowing}
+          osOnly={!!f.os && pageRows.length > 0}
+          onClear={clearFilters}
+        />
+      }
+      caption={`${viewLabel} events`}
+      maxHeight="64vh"
     />
-  ));
+  );
 
   return (
     <div className="stack">
@@ -346,6 +455,7 @@ export default function EventExplorerPage({ view }: { view: string }) {
         icon={<Activity size={20} />}
         actions={
           <>
+            <PageGuideTrigger id="page-events" />
             {live ? <span className="live-pill">Live</span> : null}
             <Button
               icon={live ? <Pause size={14} /> : <Play size={14} />}
@@ -372,6 +482,18 @@ export default function EventExplorerPage({ view }: { view: string }) {
       />
 
       <LinkTabs tabs={viewTabs} ariaLabel="Event views" />
+
+      {headline ? (
+        <Summary tone="neutral">
+          <strong>{headline.lead}</strong>
+          {headline.rest}
+        </Summary>
+      ) : null}
+
+      <EventsGuide id="page-events" />
+
+      <div className="events-controls">
+      <QuickQuestions view={v} filters={f} />
 
       <Toolbar>
         <SearchInput
@@ -425,138 +547,79 @@ export default function EventExplorerPage({ view }: { view: string }) {
           </button>
         ))}
       </Toolbar>
+      </div>
 
-      <div className="events-split">
-        <div className="stack" style={{ minWidth: 0 }}>
-          <Panel title="Event volume" id="ev-hist">
-            <QueryState query={histogram} compact skeletonRows={4}>
-              {(d) => <TimeSeriesChart data={d} groupBy={v === 'logs' ? 'category' : 'severity'} height={170} label={`${viewLabel} event volume`} />}
-            </QueryState>
-          </Panel>
+      {noEventsAtAll ? null : (
+        <EventOverview histogram={histogram} bucket={bucket} groupBy={v === 'logs' ? 'category' : 'severity'} label={`${viewLabel} event volume`} cards={cards} limit={wideCards ? 5 : 3} />
+      )}
 
-          {noEventsAtAll || wide ? null : <TopValuesSection>{topPanels}</TopValuesSection>}
-
+      <div ref={splitRef}>
+        <SplitView
+          open={open && docked === true}
+          keepPaneFrom={PERMANENT_PANE_WIDTH}
+          placeholder={
+            <div className="events-pane-empty">
+              <p className="events-empty-title">Select an event to see it here.</p>
+              <p className="events-empty-text">Click a row, or use the arrow keys on a focused row. You get the sentence, the facts that matter, where a process came from and any detection that matched, with the raw fields underneath.</p>
+            </div>
+          }
+          onClose={closeDetail}
+          minWidth={DOCK_MIN_WIDTH}
+          title={selectedRow ? eventText(selectedRow) : 'Event'}
+          detail={
+            open ? (
+              <EventDetailBody eventId={selectedId} ts={selectedRow?.ts} row={selectedRow} rows={allRows} detections={byEvent ?? (detQuery.isError || !can('incidents:read') ? undefined : new Map())} detectionsNote={detNote} />
+            ) : null
+          }
+        >
           <Panel
-            title={`Events${allRows.length ? ` · ${formatNumber(allRows.length)} shown` : ''}`}
+            title={`Events${shownCount ? ` · ${formatNumber(allRows.length)} shown` : ''}`}
             flush
-            actions={liveError ? <span className="small" style={{ color: 'var(--bad)' }}>Live update failed: {liveError}</span> : null}
-          >
-            {events.isPending ? (
-              <div style={{ padding: 12 }}>
-                <Skeleton rows={10} />
-              </div>
-            ) : events.isError && pageRows.length === 0 ? (
-              <ErrorPanel error={events.error} onRetry={() => void events.refetch()} />
-            ) : (
+            actions={
               <>
-                <div className="events-tbl" style={budgetStyle(budget)}>
-                <DataTable
-                  columns={columns}
-                  rows={allRows}
-                  rowKey={(r) => r.id}
-                  onRowClick={setSelected}
-                  activeKey={selected?.id ?? null}
-                  rowClassName={(r) => (newIds.has(r.id) ? 'row-new' : undefined)}
-                  empty={
-                    <ExplorerEmpty
-                      view={v}
-                      range={f.range}
-                      customFrom={f.from}
-                      filtersActive={narrowing}
-                      osOnly={!!f.os && pageRows.length > 0}
-                      onClear={clearFilters}
-                    />
-                  }
-                  caption={`${viewLabel} events`}
-                  maxHeight="64vh"
-                />
-                </div>
-                <div className="load-more">
-                  {events.hasNextPage ? (
-                    <Button size="sm" loading={events.isFetchingNextPage} onClick={() => void events.fetchNextPage()}>
-                      Load more
-                    </Button>
-                  ) : pageRows.length ? (
-                    <span className="muted small">End of results.</span>
-                  ) : null}
-                  {events.isError && pageRows.length ? <span className="small" style={{ color: 'var(--bad)' }}>{events.error.message}</span> : null}
-                </div>
+                {liveError ? <span className="small" style={{ color: 'var(--bad)' }}>Live update failed: {liveError}</span> : null}
+                {v === 'processes' ? (
+                  <div className="events-seg" role="group" aria-label="Show processes as">
+                    <button type="button" aria-pressed={!treeOn} onClick={() => setF({ layout: 'table' })}>
+                      Table
+                    </button>
+                    <button type="button" aria-pressed={treeOn} onClick={() => setF({ layout: 'tree' })}>
+                      Tree
+                    </button>
+                  </div>
+                ) : null}
+                {treeOn ? null : (
+                  <Switch checked={groupOn} onChange={(on) => setF({ repeats: on ? '1' : '0' })} label="Group repeats" />
+                )}
               </>
+            }
+          >
+            <div className="events-tbl" ref={tblRef} style={budgetStyle(budget, tier ? DOCK_KEY_MIN : KEY_MIN)} data-tier={tier} onKeyDown={onTableKeyDown}>
+              {tableBody}
+            </div>
+            {events.isPending || (events.isError && pageRows.length === 0) ? null : (
+              <div className="load-more">
+                {events.hasNextPage ? (
+                  <Button size="sm" loading={events.isFetchingNextPage} onClick={() => void events.fetchNextPage()}>
+                    Load more
+                  </Button>
+                ) : pageRows.length ? (
+                  <span className="muted small">End of results.</span>
+                ) : null}
+                {events.isError && pageRows.length ? <span className="small" style={{ color: 'var(--bad)' }}>{events.error.message}</span> : null}
+              </div>
             )}
           </Panel>
-        </div>
-
-        {noEventsAtAll || !wide ? null : (
-          <div className="stack events-rail" role="group" aria-label="Top values">
-            {topPanels}
-          </div>
-        )}
+        </SplitView>
       </div>
 
       <EventDrawer
-        open={selected !== null}
-        onOpenChange={(o) => !o && setSelected(null)}
-        eventId={selected?.id ?? null}
-        ts={selected?.ts}
-        fallbackRow={selected}
+        open={open && docked === false}
+        onOpenChange={(o) => !o && closeDetail()}
+        eventId={selectedId || null}
+        ts={selectedRow?.ts}
+        fallbackRow={selectedRow}
       />
     </div>
-  );
-}
-
-type TopResponse = TopValue[] | { items: TopValue[] };
-
-function topValueList(d: TopResponse | undefined): TopValue[] {
-  const list = Array.isArray(d) ? d : Array.isArray(d?.items) ? d.items : [];
-  return list.filter((x) => x.value !== null && x.value !== '');
-}
-
-function useTopValues(field: string, params: QueryParams, anchor: number, live: boolean) {
-  return useQuery<TopResponse, ApiError>({
-    queryKey: ['explorer', '/events/top', field, params, anchor],
-    // No abort signal and a staleTime equal to the live refresh: a facet is requested once. Passing the
-    // signal makes React Query cancel and re-send the request whenever the last observer unmounts
-    // (StrictMode's double mount, opening the "Top values" section), i.e. every facet fired twice.
-    queryFn: () => api.get('/events/top', { ...params, field, limit: 10 }),
-    staleTime: 30_000,
-    refetchInterval: live ? 30_000 : false,
-  });
-}
-
-function TopPanel({
-  field,
-  params,
-  anchor,
-  live,
-  onPick,
-}: {
-  field: string;
-  params: QueryParams;
-  anchor: number;
-  live: boolean;
-  onPick: (v: string) => void;
-}) {
-  const q = useTopValues(field, params, anchor, live);
-  return (
-    <Panel title={TOP_LABEL[field] ?? humanize(field)}>
-      <QueryState query={q} compact skeletonRows={5}>
-        {(d) => {
-          const items = topValueList(d);
-          return (
-            <BarList
-              mono
-              empty="No values in this range."
-              items={items.map((x) => ({
-                key: String(x.value),
-                label: String(x.value),
-                title: `Filter by ${String(x.value)}`,
-                value: x.count,
-                onClick: () => onPick(String(x.value)),
-              }))}
-            />
-          );
-        }}
-      </QueryState>
-    </Panel>
   );
 }

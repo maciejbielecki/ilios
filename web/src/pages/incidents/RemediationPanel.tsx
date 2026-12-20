@@ -8,7 +8,8 @@
 // become operator tasks with per-OS instructions — ILIOS has no command
 // channel to agents, the operator performs them and records the outcome.
 
-import { useMemo, useState } from 'react';
+import { useMemo, useRef, useState } from 'react';
+import { useElementWidth } from '../../lib/useElementWidth';
 import { Link } from 'react-router';
 import { Check, ClipboardCheck, Loader2, Plus, Wrench, X } from 'lucide-react';
 import { api, asItems } from '../../api/client';
@@ -134,7 +135,11 @@ export function RemediationPanel({ incident }: { incident: Incident }) {
   const canApprove = can('remediation:approve');
   const canPropose = can('remediation:propose');
 
-  const cols: Column<RemediationAction>[] = [
+  // the panel's own box decides which secondary columns fit (it sits in columns of very different widths); 0 = not measured
+  const boxRef = useRef<HTMLDivElement>(null);
+  const boxWidth = useElementWidth(boxRef);
+  const roomy = !boxWidth || boxWidth >= 1000;
+  const allCols: Column<RemediationAction>[] = [
     {
       id: 'type',
       header: 'Action',
@@ -173,6 +178,7 @@ export function RemediationPanel({ incident }: { incident: Incident }) {
         ) : null,
     },
   ];
+  const cols = allCols.filter((c) => roomy || (c.id !== 'agent' && c.id !== 'by'));
 
   const title = (
     <span className="row" style={{ gap: 6 }}>
@@ -212,6 +218,7 @@ export function RemediationPanel({ incident }: { incident: Incident }) {
   return (
     <>
       <Panel title={title} actions={propose} flush={rows.length > 0 && (pending || showHistory)}>
+        <div ref={boxRef}>
         <QueryState query={q} compact>
           {() =>
             rows.length === 0 ? (
@@ -227,6 +234,7 @@ export function RemediationPanel({ incident }: { incident: Incident }) {
             )
           }
         </QueryState>
+        </div>
       </Panel>
       {dialogs}
     </>

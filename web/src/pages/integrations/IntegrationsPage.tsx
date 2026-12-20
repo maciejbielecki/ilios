@@ -1,4 +1,4 @@
-import { useMemo, useState, type FormEvent } from 'react';
+import { useMemo, useRef, useState, type FormEvent } from 'react';
 import { Link } from 'react-router';
 import { Bell, Pencil, Plus, Send, Trash2, X } from 'lucide-react';
 import { api, ApiError, asItems } from '../../api/client';
@@ -26,6 +26,8 @@ import { DataTable, Pager, type Column } from '../../components/DataTable';
 import { useSystems } from '../../components/filters';
 import { QueryState } from '../../components/QueryState';
 import { SchemaForm } from '../../components/SchemaForm';
+import { FlowDiagram } from '../../components/FlowDiagram';
+import { PageGuide, PageGuideTrigger } from '../../components/PageGuide';
 import { useToast } from '../../components/Toasts';
 import {
   Badge,
@@ -45,10 +47,12 @@ import {
   Toolbar,
 } from '../../components/ui';
 import { humanize } from '../../lib/format';
+import { useKnownTab } from '../agents/useKnownTab';
 import { cleanForSubmit, isSecret, schemaKind, SECRET_MASK, validateSchema, withDefaults } from '../../lib/schema';
 import { normalizeSeverity, SEVERITY_LABEL } from '../../lib/severity';
 import { useUrlState } from '../../lib/urlState';
-import { activePoliciesByChannel, describeThrottle, isUnusedChannel, policyScope, triggerLabel } from './notify';
+import { activePoliciesByChannel, describeThrottle, isUnusedChannel, kindAudience, policyScope, triggerLabel, useLastFailures } from './notify';
+import { RoutingOverview } from './RoutingOverview';
 import '../../styles/ai.css';
 
 const EMPTY_SCHEMA: JsonSchema = { type: 'object', properties: {} };
@@ -165,6 +169,14 @@ function ChannelDialog({
     },
   );
 
+  function chooseKind(k: string) {
+    setKind(k);
+    const info = kinds.find((x) => x.kind === k);
+    setConfig(withDefaults(info?.config_schema ?? EMPTY_SCHEMA, {}) as Record<string, unknown>);
+    setClientErrors({});
+    if (!name.trim() && info) setName(info.label);
+  }
+
   function submit(e: FormEvent) {
     e.preventDefault();
     const errs = validateSchema(schema, config, { secretsOptional: editing });
@@ -211,36 +223,44 @@ function ChannelDialog({
       }
     >
       <form id="channel-form" className="stack" onSubmit={submit} noValidate>
+        {!editing && !kind ? (
+          <fieldset className="kind-chooser">
+            <legend className="section-title">Where should notifications go?</legend>
+            <p className="small muted" style={{ margin: '0 0 8px' }}>
+              Choose a type of channel. You can only set it now: to change it later, add a new channel.
+            </p>
+            <div className="kind-grid" role="radiogroup" aria-label="Channel type">
+              {kinds.map((k) => (
+                <button key={k.kind} type="button" role="radio" aria-checked={false} className="kind-card" onClick={() => chooseKind(k.kind)}>
+                  <strong>{k.label}</strong>
+                  <span className="small muted">{kindAudience(k.kind, k.description)}</span>
+                </button>
+              ))}
+            </div>
+            {kinds.length === 0 ? <p className="small muted">No channel types are available.</p> : null}
+          </fieldset>
+        ) : (
+          <>
         <div className="form-grid">
           <Field label="Name" htmlFor="ch-name" required error={mapped.name}>
             <Input id="ch-name" value={name} onChange={(e) => setName(e.target.value)} />
           </Field>
           <Field label="Kind" htmlFor="ch-kind" required>
-            <Select
-              id="ch-kind"
-              value={kind}
-              disabled={editing}
-              placeholder="Choose a kind…"
-              onChange={(e) => {
-                const k = e.target.value;
-                setKind(k);
-                const s = kinds.find((x) => x.kind === k)?.config_schema ?? EMPTY_SCHEMA;
-                setConfig(withDefaults(s, {}) as Record<string, unknown>);
-                setClientErrors({});
-              }}
-              options={kinds.map((k) => ({ value: k.kind, label: k.label }))}
-            />
+            {editing ? (
+              <Select id="ch-kind" value={kind} disabled options={kinds.map((k) => ({ value: k.kind, label: k.label }))} />
+            ) : (
+              <div className="row" style={{ gap: 8 }}>
+                <Input id="ch-kind" readOnly value={kindInfo?.label ?? kind} />
+                <Button size="sm" variant="ghost" onClick={() => setKind('')}>
+                  Change type
+                </Button>
+              </div>
+            )}
           </Field>
           <div className="full">
             <Switch checked={enabled} onChange={setEnabled} label="Enabled" />
           </div>
         </div>
-        {!kind ? (
-          <p className="small muted" style={{ margin: 0 }}>
-            Choose a kind to see its settings.
-          </p>
-        ) : (
-          <>
         <div className="section-title">Configuration</div>
         {schemaDescription ? <p className="small muted" style={{ margin: 0 }}>{schemaDescription}</p> : null}
         {editing ? (
@@ -283,6 +303,7 @@ function ChannelsTab({ canWrite }: { canWrite: boolean }) {
   const policiesQ = useApiQuery<ListResponse<NotificationPolicy>>('/notifications/policies', { limit: 500 });
   const policies = asItems(policiesQ.data);
   const byChannel = useMemo(() => activePoliciesByChannel(policies), [policies]);
+  const failures = useLastFailures();
   const [created, setCreated] = useState<NotificationChannel | null>(null);
   const [policyDialog, setPolicyDialog] = useState<{ channelIds: string[] } | null>(null);
   const noActivePolicy = policiesQ.data !== undefined && !policies.some((p) => p.enabled);
@@ -372,21 +393,22 @@ function ChannelsTab({ canWrite }: { canWrite: boolean }) {
     },
     {
       id: 'last',
-      header: 'Last delivery',
+      header: 'Deliveries',
       hideBelow: 'lg',
-      cell: (c) =>
-        c.last_delivery_status ? (
-          <span className="row" style={{ gap: 6 }}>
-            <Badge tone={c.last_delivery_status === 'sent' ? 'good' : 'bad'}>{humanize(c.last_delivery_status)}</Badge>
-            {c.last_sent_at ? (
-              <span className="small muted">
-                last sent <Time value={c.last_sent_at} />
-              </span>
-            ) : null}
+      // `last_sent_at` is the last SUCCESSFUL delivery; the newest failure comes from the delivery log
+      cell: (c) => {
+        const failedAt = failures.get(c.id);
+        if (!c.last_delivery_status && !failedAt) return <span className="muted">None yet</span>;
+        return (
+          <span className="notif-used-by">
+            <Badge tone={c.last_delivery_status === 'sent' ? 'good' : 'bad'}>{c.last_delivery_status === 'sent' ? 'Last attempt ok' : 'Last attempt failed'}</Badge>
+            <span className="small muted">
+              {c.last_sent_at ? <>delivered <Time value={c.last_sent_at} /></> : 'never delivered'}
+              {c.last_delivery_status === 'failed' && failedAt ? <>; failed <Time value={failedAt} /></> : null}
+            </span>
           </span>
-        ) : (
-          <span className="muted">None yet</span>
-        ),
+        );
+      },
     },
     {
       id: 'actions',
@@ -577,6 +599,17 @@ function CategoryChips({ id, value, onChange, suggestions }: { id: string; value
         }}
         onBlur={() => text.trim() && add(text)}
       />
+      {suggestions.filter((c) => !value.includes(c)).length > 0 ? (
+        <ul className="notif-suggest" aria-label="Categories you can add">
+          {suggestions.filter((c) => !value.includes(c)).slice(0, 16).map((c) => (
+            <li key={c} style={{ listStyle: 'none' }}>
+              <button type="button" title={c} onClick={() => onChange([...value, c])}>
+                + {humanize(c)}
+              </button>
+            </li>
+          ))}
+        </ul>
+      ) : null}
       <datalist id={listId}>
         {suggestions.filter((c) => !value.includes(c)).map((c) => (
           <option key={c} value={c} label={humanize(c)} />
@@ -644,7 +677,9 @@ function PolicyDialog({
     },
   );
   const [clientErr, setClientErr] = useState<Record<string, string>>({});
+  const [advOpen, setAdvOpen] = useState(false);
   const fe = { ...Object.fromEntries(Object.entries(save.error?.fieldErrors() ?? {}).map(([k, v]) => [k, sentence(v)])), ...clientErr };
+  const advError = ['throttle_window_secs', 'throttle_max', 'dedup_window_secs'].some((k) => k in fe);
   const clearErr = (k: string) =>
     setClientErr((e) => {
       if (!(k in e)) return e;
@@ -728,27 +763,35 @@ function PolicyDialog({
             <CheckboxGroup options={systems.map((s) => ({ value: s.id, label: s.name }))} value={f.system_ids} onChange={(v) => setF({ ...f, system_ids: v })} />
           </div>
         </Field>
-        <Field label="Incident categories" htmlFor="np-cat" className="full" hint="Type an id such as credential_access and press Enter or comma. Empty = all categories." error={fe.categories}>
+        <Field label="Incident categories" htmlFor="np-cat" className="full" hint="Pick the categories to cover (or type one and press Enter). Empty = all categories." error={fe.categories}>
           <CategoryChips id="np-cat" value={f.categories} onChange={(v) => setF({ ...f, categories: v })} suggestions={categorySuggestions} />
         </Field>
-        <Field label="Throttle window (s)" htmlFor="np-tw" error={fe.throttle_window_secs} hint="Per channel, 0–86400. Excess notifications are summarised in one digest.">
+        <details className="full notif-advanced" open={advOpen || advError} onToggle={(e) => setAdvOpen(e.currentTarget.open)}>
+          <summary>
+            <span className="notif-advanced-title">Advanced: limits and repeats</span>
+            <span className="small muted">{describeThrottle(Number(f.throttle_max) || 0, Number(f.throttle_window_secs) || 0, Number(f.dedup_window_secs) || 0).text}</span>
+          </summary>
+          <div className="form-grid notif-advanced-body">
+          <Field label="Throttle window (s)" htmlFor="np-tw" error={fe.throttle_window_secs} hint="Per channel, 0–86400. Excess notifications are summarised in one digest.">
           <Input id="np-tw" mono type="number" inputMode="numeric" min={0} max={86400} value={f.throttle_window_secs} onChange={(e) => {
             setF({ ...f, throttle_window_secs: e.target.value });
             clearErr('throttle_window_secs');
           }} />
-        </Field>
-        <Field label="Max notifications per window" htmlFor="np-tm" error={fe.throttle_max} hint="0 disables throttling.">
+          </Field>
+          <Field label="Max notifications per window" htmlFor="np-tm" error={fe.throttle_max} hint="0 disables throttling.">
           <Input id="np-tm" mono type="number" inputMode="numeric" min={0} max={10000} value={f.throttle_max} onChange={(e) => {
             setF({ ...f, throttle_max: e.target.value });
             clearErr('throttle_max');
           }} />
-        </Field>
-        <Field label="Deduplication window (s)" htmlFor="np-dd" error={fe.dedup_window_secs} hint="Repeated notifications for the same incident are held back. 0 disables deduplication.">
+          </Field>
+          <Field label="Deduplication window (s)" htmlFor="np-dd" error={fe.dedup_window_secs} hint="Repeated notifications for the same incident are held back. 0 disables deduplication.">
           <Input id="np-dd" mono type="number" inputMode="numeric" min={0} max={604800} value={f.dedup_window_secs} onChange={(e) => {
             setF({ ...f, dedup_window_secs: e.target.value });
             clearErr('dedup_window_secs');
           }} />
-        </Field>
+          </Field>
+          </div>
+        </details>
         <div className="full">
           <InlineError error={save.error && Object.keys(fe).length === 0 ? save.error : null} />
         </div>
@@ -983,19 +1026,63 @@ function DeliveriesTab() {
   );
 }
 
+const GUIDE = 'page-notifications';
+
+/** "How this works": two sentences and the three stages, with what exists today as the numbers. */
+function NotificationsGuide() {
+  const policiesQ = useApiQuery<ListResponse<NotificationPolicy>>('/notifications/policies', { limit: 500 });
+  const channelsQ = useApiQuery<ListResponse<NotificationChannel>>('/notifications/channels', { limit: 500 });
+  const policies = asItems(policiesQ.data);
+  const channels = asItems(channelsQ.data);
+  const loaded = policiesQ.data !== undefined && channelsQ.data !== undefined;
+  const activePolicies = policies.filter((p) => p.enabled).length;
+  return (
+    <PageGuide id={GUIDE} title="How notifications work">
+      <p>A policy says when to tell someone; a channel says how. Nothing is sent until a policy points at a channel.</p>
+      <FlowDiagram
+        label="From an event to a message"
+        layout="pipeline"
+        nodes={[
+          { id: 'event', label: 'Something happens', sublabel: 'an incident is created or escalated, an agent goes offline, an action needs approval' },
+          { id: 'policy', label: 'A policy decides', sublabel: 'which events, from which severity, for which systems; it also limits floods', value: loaded ? `${activePolicies} on` : undefined, to: '?tab=policies' },
+          { id: 'channel', label: 'A channel delivers', sublabel: 'e-mail, a chat, a push message or a webhook', value: loaded ? channels.length : undefined, to: '?tab=channels' },
+        ]}
+      />
+    </PageGuide>
+  );
+}
+
+type PageDialog = { type: 'policy'; policy: NotificationPolicy | null; channelIds?: string[] } | { type: 'channel'; channel: NotificationChannel | null } | null;
+
 export default function IntegrationsPage() {
   const { can } = useAuth();
   const canWrite = can('integrations:write');
-  const [f, setF] = useUrlState({ tab: 'channels' });
+  const [f, setF] = useUrlState({ tab: 'channels', sel: '' });
+  const tab = useKnownTab(f.tab, ['channels', 'policies', 'deliveries'], (v) => setF({ tab: v }));
+  const { kinds } = useChannelKinds();
+  const { channels } = useChannels();
+  const [dialog, setDialog] = useState<PageDialog>(null);
+  const createdRef = useRef<string | null>(null);
   return (
     <div className="stack notif-tables">
       <PageHeader
         title="Notifications"
         icon={<Bell size={20} />}
         subtitle="Where alerts are sent (channels), which events go where (policies), and what was delivered (delivery log)."
+        actions={<PageGuideTrigger id={GUIDE} />}
+      />
+      <RoutingOverview
+        guide={<NotificationsGuide />}
+        canWrite={canWrite}
+        sel={f.sel}
+        onSelect={(sel) => setF({ sel })}
+        onNewChannel={() => setDialog({ type: 'channel', channel: null })}
+        onNewPolicy={() => setDialog({ type: 'policy', policy: null })}
+        onEditPolicy={(policy) => setDialog({ type: 'policy', policy })}
+        onEditChannel={(channel) => setDialog({ type: 'channel', channel })}
       />
       <Tabs
-        value={f.tab}
+        value={tab}
         onValueChange={(v) => setF({ tab: v })}
         tabs={[
           { value: 'channels', label: 'Channels', content: <ChannelsTab canWrite={canWrite} /> },
@@ -1003,6 +1090,22 @@ export default function IntegrationsPage() {
           { value: 'deliveries', label: 'Delivery log', content: <DeliveriesTab /> },
         ]}
       />
+      {dialog?.type === 'channel' ? (
+        <ChannelDialog
+          channel={dialog.channel}
+          kinds={kinds}
+          onClose={() => {
+            // a channel made here is useless without a policy: go straight to one that sends to it
+            const next = createdRef.current;
+            createdRef.current = null;
+            setDialog(next ? { type: 'policy', policy: null, channelIds: [next] } : null);
+          }}
+          onCreated={(c) => {
+            createdRef.current = c.id;
+          }}
+        />
+      ) : null}
+      {dialog?.type === 'policy' ? <PolicyDialog policy={dialog.policy} channels={channels} initialChannelIds={dialog.channelIds} onClose={() => setDialog(null)} /> : null}
     </div>
   );
 }

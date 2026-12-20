@@ -127,6 +127,55 @@ export function PageHeader({
   );
 }
 
+/**
+ * Page width wrapper. `width="full"` (default): dashboards, tables, split views: the whole content area, no cap.
+ * `width="reading"`: forms, settings, documents: a column of at most 1080 px, centred in the content area (so a
+ * form is never glued to the left edge of a wide screen); an optional `aside` sits to its right from 1440 px
+ * (380 px wide, sticky under the top bar) and below the column on narrower screens.
+ * Pages that do not use `Page` keep working: `.content` simply has no cap any more.
+ *
+ *   <Page width="reading" aside={<Panel title="What this does">…</Panel>} asideLabel="About this setting">
+ *     <PageHeader title="Notification channels" />
+ *     <Panel>…form…</Panel>
+ *   </Page>
+ */
+export function Page({
+  width = 'full',
+  aside,
+  asideLabel = 'Related information',
+  className,
+  children,
+}: {
+  width?: 'full' | 'reading';
+  aside?: ReactNode;
+  asideLabel?: string;
+  className?: string;
+  children: ReactNode;
+}) {
+  if (width === 'full') {
+    return (
+      <div className={cx('page', 'page-full', className)}>
+        {children}
+        {aside ? (
+          <aside className="page-aside-below" aria-label={asideLabel}>
+            {aside}
+          </aside>
+        ) : null}
+      </div>
+    );
+  }
+  return (
+    <div className={cx('page', 'page-reading', aside ? 'has-aside' : null, className)}>
+      <div className="page-main">{children}</div>
+      {aside ? (
+        <aside className="page-aside" aria-label={asideLabel}>
+          {aside}
+        </aside>
+      ) : null}
+    </div>
+  );
+}
+
 export function Panel({
   title,
   actions,

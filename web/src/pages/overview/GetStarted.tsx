@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { Link } from 'react-router';
-import { Check, X } from 'lucide-react';
+import { Check, ShieldCheck, X } from 'lucide-react';
 import { asItems, totalOf } from '../../api/client';
 import { useApiQuery } from '../../api/hooks';
 import type { Agent, AiStatusResponse, ListResponse, NotificationChannel, NotificationPolicy } from '../../api/types';
@@ -65,15 +65,21 @@ function readDismissed(userId: string): boolean {
   }
 }
 
-export function GetStarted() {
+/**
+ * The first-run checklist. With `only`, just those steps and a compact one-line form: the Overview's pipeline
+ * already carries "Add a host", "Set up notifications" and "Turn on AI analysis" on its own stages, so it asks
+ * for `only={['mfa']}` (MFA is about the account, not a stage). Dismissal is shared and remembered per user.
+ */
+export function GetStarted({ only }: { only?: readonly SetupStep['id'][] } = {}) {
+  const want = (id: SetupStep['id']) => !only || only.includes(id);
   const { can, user, me } = useAuth();
   const userId = user?.id ?? '';
   const [dismissed, setDismissed] = useState(() => readDismissed(userId));
 
-  const agents = useApiQuery<ListResponse<Agent>>(can('agents:read') && can('agents:enroll') && !dismissed ? '/agents' : null, { limit: 1 }, { staleTime: 60_000 });
-  const channels = useApiQuery<ListResponse<NotificationChannel>>(can('integrations:read') && !dismissed ? '/notifications/channels' : null, { limit: 500 }, { staleTime: 60_000 });
-  const policies = useApiQuery<ListResponse<NotificationPolicy>>(can('integrations:read') && !dismissed ? '/notifications/policies' : null, { limit: 500 }, { staleTime: 60_000 });
-  const ai = useApiQuery<AiStatusResponse>(can('ai:read') && !dismissed ? '/ai/status' : null, undefined, { staleTime: 60_000 });
+  const agents = useApiQuery<ListResponse<Agent>>(want('host') && can('agents:read') && can('agents:enroll') && !dismissed ? '/agents' : null, { limit: 1 }, { staleTime: 60_000 });
+  const channels = useApiQuery<ListResponse<NotificationChannel>>(want('notify') && can('integrations:read') && !dismissed ? '/notifications/channels' : null, { limit: 500 }, { staleTime: 60_000 });
+  const policies = useApiQuery<ListResponse<NotificationPolicy>>(want('notify') && can('integrations:read') && !dismissed ? '/notifications/policies' : null, { limit: 500 }, { staleTime: 60_000 });
+  const ai = useApiQuery<AiStatusResponse>(want('ai') && can('ai:read') && !dismissed ? '/ai/status' : null, undefined, { staleTime: 60_000 });
 
   if (dismissed || !userId) return null;
   if ([agents, channels, policies].some((q) => q.isLoading)) return null;
@@ -87,7 +93,7 @@ export function GetStarted() {
       ai: ai.data ?? null,
     },
     { enroll: can('agents:enroll') },
-  );
+  ).filter((st) => want(st.id));
   if (steps.length === 0 || setupComplete(steps)) return null;
 
   const dismiss = () => {
@@ -98,6 +104,29 @@ export function GetStarted() {
     }
     setDismissed(true);
   };
+
+  if (only) {
+    return (
+      <section className="ov-nudge" aria-label="Account security">
+        <ShieldCheck size={16} aria-hidden />
+        <ul className="ov-nudge-list">
+          {steps
+            .filter((st) => !st.done)
+            .map((st) => (
+              <li key={st.id}>
+                <Link to={st.to} className="get-started-title">
+                  {st.title}
+                </Link>{' '}
+                <span className="muted small">{st.why}</span>
+              </li>
+            ))}
+        </ul>
+        <Button variant="ghost" size="sm" icon={<X size={14} aria-hidden />} onClick={dismiss} aria-label="Dismiss this reminder">
+          Dismiss
+        </Button>
+      </section>
+    );
+  }
 
   return (
     <section className="panel get-started" aria-labelledby="get-started-title">

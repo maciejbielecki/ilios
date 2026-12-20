@@ -1,4 +1,5 @@
-import { useLocation, useNavigate } from 'react-router';
+import { useRef } from 'react';
+import { Link, useLocation, useNavigate } from 'react-router';
 import { Plus, ShieldAlert } from 'lucide-react';
 import { api, asItems, errorMessage, totalOf } from '../../api/client';
 import { useApiMutation, useApiQuery } from '../../api/hooks';
@@ -8,11 +9,23 @@ import { OsBadge, SeverityBadge, Time } from '../../components/badges';
 import { DataTable, type Column } from '../../components/DataTable';
 import { OsSelect, SeveritySelect } from '../../components/filters';
 import { QueryState } from '../../components/QueryState';
+import { FlowDiagram } from '../../components/FlowDiagram';
+import { PageGuide, PageGuideTrigger } from '../../components/PageGuide';
+import { Summary } from '../../components/Summary';
+import { SplitView, useSplitDocked } from '../../components/SplitView';
+import { RuleFitPanel } from './RuleFitPanel';
+import type { DetectionRule } from '../../api/types';
+import '../../styles/agents.css';
+import { useAgents } from '../../components/filters';
+import { fitColumns, type ColumnWidth } from '../agents/columnFit';
+import { useElementWidth } from '../../lib/useElementWidth';
+import { ruleReach, rulesOverview } from './rulesOverview';
 import { useToast } from '../../components/Toasts';
 import { RuleStateBadges, SourceBadge } from './SourceBadge';
-import { Button, InlineError, PageHeader, Panel, SearchInput, Select, Stat, Switch, Tabs, Tags, Term, Toolbar } from '../../components/ui';
+import { Badge, Button, InlineError, PageHeader, Panel, SearchInput, Select, Stat, Switch, Tabs, Tags, Term, Toolbar } from '../../components/ui';
 import { formatCount, formatNumber, humanize } from '../../lib/format';
 import { severityRank } from '../../lib/severity';
+import { useKnownTab } from '../agents/useKnownTab';
 import { useUrlState } from '../../lib/urlState';
 import { IndicatorsPanel } from './IndicatorsPanel';
 import { SuppressionsPanel } from './SuppressionsPanel';
@@ -55,13 +68,113 @@ function PipelineStrip() {
   );
 }
 
+const GUIDE_NODES = [
+  { id: 'src', label: 'Data source', sublabel: 'a module on the host collects it', to: '/modules' },
+  { id: 'event', label: 'Event', sublabel: 'one thing that happened', to: '/logs' },
+  { id: 'rule', label: 'Rule matches', sublabel: 'a condition on events' },
+  { id: 'det', label: 'Detection', sublabel: 'one hit of a rule' },
+  { id: 'inc', label: 'Incident', sublabel: 'related detections, grouped', to: '/incidents' },
+  { id: 'notify', label: 'Notification', sublabel: 'who is told', to: '/notifications' },
+];
+
+/** Page width (px) from which a click docks a preview, and from which the pane is always there. */
+const SPLIT_FROM = 1500;
+const PANE_ALWAYS_FROM = 2200;
+/**
+ * The columns after the rule name, in the order they are given up (last first), with the width each measured at with
+ * real content. The list shows the first ones that fit its own box (pane or not); `mitre` and `tags` are content-sized up
+ * to their 240 px cap, so the cap is their worst case.
+ */
+export const RULE_COLUMN_ORDER: ColumnWidth[] = [
+  { id: 'enabled', width: 98 },
+  { id: 'severity', width: 102 },
+  { id: 'reach', width: 150 },
+  { id: 'last', width: 100 },
+  { id: 'hits', width: 80 },
+  { id: 'os', width: 109 },
+  { id: 'source', width: 130 },
+  { id: 'kind', width: 90 },
+  { id: 'upd', width: 110 },
+  { id: 'mitre', width: 240 },
+  { id: 'cat', width: 177 },
+  { id: 'ver', width: 97 },
+  { id: 'tags', width: 240 },
+  { id: 'created', width: 110 },
+];
+/** The rule name takes what is left and truncates; it is never narrower than this. */
+export const RULE_NAME_MIN = 200;
+
+function RulesPane({ rows }: { rows: readonly DetectionRuleSummary[] }) {
+  const { agents, isSuccess } = useAgents();
+  const o = rulesOverview(rows, isSuccess ? agents : undefined);
+  const cannot = o.cannotFire.rejected + o.cannotFire.noHost;
+  return (
+    <div className="stack">
+      <p style={{ margin: 0, maxWidth: 'var(--measure, 68ch)' }}>Select a rule to see what it reads, how it fits, when it last fired and the way to edit it.</p>
+      <dl className="kv-list">
+        <dt>Rules</dt><dd>{formatNumber(o.total)}</dd>
+        <dt>On</dt><dd>{formatNumber(o.on)}</dd>
+        <dt>Off</dt><dd>{formatNumber(o.total - o.on)}</dd>
+        <dt>Cannot fire</dt><dd style={cannot > 0 ? { color: 'var(--warn)' } : undefined}>{formatNumber(cannot)}</dd>
+        <dt>Fired in 24 h</dt><dd>{formatNumber(o.firedLast24h)}</dd>
+      </dl>
+      {cannot > 0 ? <Link to="/rules?reach=cannot">Show the rules that cannot fire</Link> : null}
+    </div>
+  );
+}
+
+function RulesSummary() {
+  const q = useApiQuery<ListResponse<DetectionRuleSummary>>('/rules', { limit: 500 });
+  const { agents, isSuccess } = useAgents();
+  if (!q.data) return null;
+  const o = rulesOverview(asItems(q.data), isSuccess ? agents : undefined);
+  const cannot = o.cannotFire.rejected + o.cannotFire.noHost;
+  return (
+    <Summary tone={o.tone} actions={cannot > 0 ? <Link className="btn btn-sm" to="/rules?reach=cannot">Show the {cannot} that cannot fire</Link> : undefined}>
+      {o.sentence}
+    </Summary>
+  );
+}
+
+/** The docked preview of one rule: what it says, how it fits, when it last fired, and the way to the editor. */
+function RulePreview({ id }: { id: string }) {
+  const q = useApiQuery<DetectionRule>(`/rules/${encodeURIComponent(id)}`);
+  const { agents } = useAgents();
+  return (
+    <QueryState query={q} compact skeletonRows={4}>
+      {(r) => (
+        <div className="stack">
+          <p style={{ margin: 0, maxWidth: 'var(--measure, 68ch)' }}>{r.description || 'This rule has no description.'}</p>
+          <div className="row small">
+            <SeverityBadge value={r.severity} compact />
+            {r.os ? <OsBadge os={r.os} /> : <span className="muted">Any OS</span>}
+            <span className="muted">{r.kind ? humanize(r.kind) : ''}</span>
+          </div>
+          <p className="small" style={{ margin: 0 }}>
+            Last fired: {r.last_hit_at ? <Time value={r.last_hit_at} /> : 'never'} · {formatNumber(r.hit_count)} {r.hit_count === 1 ? 'hit' : 'hits'} in total
+          </p>
+          <RuleFitPanel yaml={r.yaml ?? ''} agents={agents} title={r.name} />
+          <Link className="btn btn-primary" to={`/rules/${encodeURIComponent(r.id)}`}>
+            Edit rule
+          </Link>
+        </div>
+      )}
+    </QueryState>
+  );
+}
+
 function RulesList() {
   const { can } = useAuth();
+  const { agents, isSuccess: agentsKnown } = useAgents();
   const toast = useToast();
   const navigate = useNavigate();
   // the editor's "All rules" link and its redirects bring the user back to this filtered list
   const location = useLocation();
-  const [f, setF] = useUrlState({ q: '', enabled: '', source: '', os: '', severity_min: '' });
+  const [f, setF] = useUrlState({ q: '', enabled: '', source: '', os: '', severity_min: '', reach: '', sel: '' });
+  const docked = useSplitDocked(SPLIT_FROM) === true;
+  // the list beside the pane: always rendered, its own width decides which optional columns fit
+  const masterRef = useRef<HTMLDivElement>(null);
+  const masterWidth = useElementWidth(masterRef);
   const q = useApiQuery<ListResponse<DetectionRuleSummary>>('/rules', {
     q: f.q,
     enabled: f.enabled,
@@ -84,11 +197,15 @@ function RulesList() {
     {
       id: 'name',
       header: 'Rule',
+      grow: true,
       sortValue: (r) => r.name,
       cell: (r) => (
         <div style={{ minWidth: 0 }}>
           <div className="truncate">{r.name}</div>
           <div className="mono faint small truncate">{r.id}</div>
+          {ruleReach(r, agentsKnown ? agents : undefined).state === 'no-host' ? (
+            <span className="show-lt-xl"><Badge tone="warn">{ruleReach(r, agents).text}</Badge></span>
+          ) : null}
         </div>
       ),
     },
@@ -107,9 +224,25 @@ function RulesList() {
     { id: 'kind', header: 'Kind', width: 90, hideBelow: 'xl', sortValue: (r) => r.kind ?? '', cell: (r) => (r.kind ? humanize(r.kind) : <span className="muted">—</span>) },
     { id: 'os', header: 'OS', width: 100, sortValue: (r) => r.os ?? '', cell: (r) => (r.os ? <OsBadge os={r.os} /> : <span className="muted">Any</span>) },
     { id: 'severity', header: 'Severity', width: 100, sortValue: (r) => severityRank(r.severity), cell: (r) => <SeverityBadge value={r.severity} compact /> },
-    { id: 'mitre', header: 'MITRE', hideBelow: 'xl', cell: (r) => <Tags tags={r.mitre} /> },
+    { id: 'mitre', header: 'MITRE', hideBelow: 'xl', maxWidth: 240, cell: (r) => <Tags tags={r.mitre} /> },
+    {
+      id: 'reach',
+      header: <Term help="Whether the rule can fire at all: it is on, accepted by the engine and a host of its OS is enrolled. Whether its data source is on is shown in the rule editor.">Can fire</Term>,
+      width: 150,
+      hideBelow: 'xl',
+      sortValue: (r) => ruleReach(r, agentsKnown ? agents : undefined).state,
+      cell: (r) => {
+        const x = ruleReach(r, agentsKnown ? agents : undefined);
+        return <span className={x.state === 'unknown' || x.state === 'off' ? 'muted' : undefined} style={x.state === 'no-host' || x.state === 'rejected' ? { color: 'var(--warn)' } : undefined}>{x.text}</span>;
+      },
+    },
     { id: 'hits', header: <Term help="How many times this rule has raised a detection.">Hits</Term>, width: 80, align: 'right', sortValue: (r) => r.hit_count, cell: (r) => <span className="mono">{formatNumber(r.hit_count)}</span> },
     { id: 'last', header: 'Last hit', width: 100, hideBelow: 'sm', sortValue: (r) => r.last_hit_at ?? '', cell: (r) => <Time value={r.last_hit_at} /> },
+    { id: 'cat', header: 'Incident category', hideBelow: '2xl', sortValue: (r) => r.category, cell: (r) => humanize(r.category) },
+    { id: 'ver', header: 'Version', width: 80, hideBelow: '2xl', align: 'right', sortValue: (r) => r.version, cell: (r) => <span className="mono">{r.version}</span> },
+    { id: 'upd', header: 'Updated', width: 110, hideBelow: '2xl', sortValue: (r) => r.updated_at, cell: (r) => <Time value={r.updated_at} /> },
+    { id: 'tags', header: 'Tags', hideBelow: '3xl', maxWidth: 240, cell: (r) => <Tags tags={r.tags} /> },
+    { id: 'created', header: 'Created', width: 110, hideBelow: '3xl', sortValue: (r) => r.created_at, cell: (r) => <Time value={r.created_at} /> },
     {
       id: 'enabled',
       header: 'Enabled',
@@ -127,6 +260,9 @@ function RulesList() {
       ),
     },
   ];
+
+  const fit = fitColumns(RULE_COLUMN_ORDER, RULE_NAME_MIN, masterWidth);
+  const shown = fit ? columns.filter((c) => c.id === 'name' || fit.has(c.id)) : columns;
 
   return (
     <>
@@ -163,15 +299,33 @@ function RulesList() {
         <QueryState query={q}>
           {(d) => (
             <>
+              {f.reach === 'cannot' ? (
+                <div className="small" style={{ padding: '8px 14px' }}>
+                  Showing only the rules that cannot fire. <button type="button" className="btn btn-ghost btn-sm" onClick={() => setF({ reach: '' })}>Show all rules</button>
+                </div>
+              ) : null}
+              <SplitView
+                open={docked && !!f.sel}
+                onClose={() => setF({ sel: '' })}
+                title={asItems(d).find((r) => r.id === f.sel)?.name ?? f.sel}
+                detail={f.sel ? <RulePreview id={f.sel} /> : null}
+                minWidth={SPLIT_FROM}
+                keepPaneFrom={PANE_ALWAYS_FROM}
+                placeholder={<RulesPane rows={asItems(d)} />}
+              >
+              <div ref={masterRef}>
               <DataTable
-                columns={columns}
-                rows={asItems(d)}
+                columns={shown}
+                rows={asItems(d).filter((r) => f.reach !== 'cannot' || ['rejected', 'no-host'].includes(ruleReach(r, agentsKnown ? agents : undefined).state))}
                 rowKey={(r) => r.id}
-                onRowClick={(r) => navigate(`/rules/${encodeURIComponent(r.id)}`, { state: { rulesSearch: location.search } })}
+                activeKey={docked ? f.sel || null : null}
+                onRowClick={(r) => (docked ? setF({ sel: r.id }) : navigate(`/rules/${encodeURIComponent(r.id)}`, { state: { rulesSearch: location.search } }))}
                 defaultSort={{ key: 'severity', dir: 'desc' }}
                 empty="No detection rules match these filters."
                 caption="Detection rules"
               />
+              </div>
+              </SplitView>
               <div className="small muted" style={{ padding: '8px 14px' }}>
                 {formatCount(totalOf(d), 'rule')}
                 {totalOf(d) > asItems(d).length ? ` (first ${asItems(d).length} shown; refine the filters)` : ''}
@@ -189,6 +343,7 @@ export default function RulesPage() {
   const navigate = useNavigate();
   const location = useLocation();
   const [t, setT] = useUrlState({ tab: 'rules' });
+  const tab = useKnownTab(t.tab, can('events:read') ? ['rules', 'suppressions', 'indicators', 'vulns'] : ['rules', 'suppressions', 'indicators'], (v) => setT({ tab: v }));
   return (
     <>
       <PageHeader
@@ -196,15 +351,26 @@ export default function RulesPage() {
         icon={<ShieldAlert size={20} />}
         subtitle="Deterministic detection: rules, suppressions, threat indicators and vulnerability findings."
         actions={
-          can('rules:write') ? (
+          <>
+          <PageGuideTrigger id="page-rules" />
+          {can('rules:write') ? (
             <Button variant="primary" icon={<Plus size={14} />} onClick={() => navigate('/rules/new', { state: { rulesSearch: location.search } })}>
               New rule
             </Button>
-          ) : null
+          ) : null}
+          </>
         }
       />
+      <RulesSummary />
+      <PageGuide id="page-rules" title="How detection rules work">
+        <p>
+          Agents collect events from their data sources. A rule is a condition on those events: when events match, the rule raises a detection, related
+          detections are grouped into one incident, and notification policies decide who is told. A rule can only fire where its data source is on.
+        </p>
+        <FlowDiagram label="From data source to notification" layout="pipeline" nodes={GUIDE_NODES} />
+      </PageGuide>
       <Tabs
-        value={t.tab}
+        value={tab}
         onValueChange={(v) => setT({ tab: v })}
         tabs={[
           { value: 'rules', label: 'Rules', content: <RulesList /> },

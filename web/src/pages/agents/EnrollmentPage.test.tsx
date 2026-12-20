@@ -199,7 +199,7 @@ describe('Add a host', () => {
     ]);
     renderPage(<EnrollmentPage />, { url: `/agents/enroll?system_id=${sysId}` });
     await user.click(await screen.findByRole('button', { name: 'Create install command' }));
-    expect(await screen.findByText(/This install command was revoked\./)).toBeInTheDocument();
+    expect((await screen.findAllByText(/This install command was revoked\./)).length).toBeGreaterThan(0);
     expect(screen.queryByText('No host has connected yet.')).not.toBeInTheDocument();
     const another = screen.getAllByRole('button', { name: 'Create another command' });
     expect(another.length).toBeGreaterThan(0);

@@ -23,7 +23,10 @@ import { OsBadge } from '../../components/badges';
 import { DataTable, type Column } from '../../components/DataTable';
 import { QueryState } from '../../components/QueryState';
 import { useToast } from '../../components/Toasts';
-import { Badge, Button, InlineError, Modal, Panel, Switch, cx } from '../../components/ui';
+import { FlowDiagram } from '../../components/FlowDiagram';
+import { Summary } from '../../components/Summary';
+import { Badge, Button, InlineError, Modal, Panel, Select, Switch, cx } from '../../components/ui';
+import { catalogHint, remediationFlow } from './settingsText';
 import { humanize } from '../../lib/format';
 import { useRemediationSettings, riskTone } from '../incidents/RemediationPanel';
 import { useApprovalQueues } from '../approvals/useApprovalQueues';
@@ -56,7 +59,7 @@ function Policies() {
         <div>
           <div>{c.label || humanize(c.action_type)}</div>
           <div className="mono small faint">{c.action_type}</div>
-          {c.description ? <div className="small muted">{c.description}</div> : null}
+          {catalogHint(c.description) ? <div className="small muted">{catalogHint(c.description)}</div> : null}
         </div>
       ),
     },
@@ -123,10 +126,9 @@ function Policies() {
 
   return (
     <Panel flush title="Remediation policies">
-      <div style={{ padding: '10px 14px' }} className="muted small">
-        Remediation is a fixed catalog of typed actions. Rules, AI and users can only propose; every action needs approval by a user with{' '}
-        <code>remediation:approve</code> (automatic remediation is not supported). A proposal for a disabled action is recorded as blocked by policy.{' '}
-        {canWrite ? null : <strong>Changing policies requires settings:write.</strong>}
+      <div style={{ padding: '10px 14px' }} className="muted small settings-prose">
+        Rules, the AI and users can only propose an action; an administrator has to approve it. A proposal for a disabled action is recorded as blocked. Actions marked “operator” are manual tasks: ILIOS gives an operator the instructions for each operating system, and nothing is sent to the agent.{' '}
+        {canWrite ? null : <strong>Only administrators can change these policies.</strong>}
       </div>
       <QueryState query={catalog}>
         {(d) => (
@@ -211,7 +213,7 @@ function FourEyesRule() {
                 label="Require a different approver (four-eyes rule)"
                 hint={
                   s.require_distinct_approver
-                    ? 'On: a user cannot approve a remediation they proposed themselves; they can still withdraw it. AI and rule proposals are unaffected.'
+                    ? 'On: you cannot approve your own proposal (you can withdraw it). AI and rule proposals are unaffected.'
                     : 'Off: the user who proposed a remediation may also approve it.'
                 }
               />
@@ -258,9 +260,43 @@ function FourEyesRule() {
   );
 }
 
+/** What will happen to a proposal of the chosen action, from the policies stored now. */
+function WhatHappens() {
+  const catalog = useApiQuery<RemediationCatalogEntry[]>('/remediation/catalog', undefined, { staleTime: 300_000 });
+  const policies = useApiQuery<ListResponse<RemediationPolicy>>('/remediation/policies');
+  const settings = useRemediationSettings();
+  const entries = asItems(catalog.data);
+  const [pick, setPick] = useState('');
+  if (!catalog.data || entries.length === 0) return null;
+  const chosen = entries.find((e) => e.action_type === pick) ?? entries.find((e) => e.action_type === 'kill_process') ?? entries[0]!;
+  const policy = asItems(policies.data).find((p) => p.action_type === chosen.action_type);
+  const flow = remediationFlow(chosen, policy, settings.data);
+  return (
+    <Panel title="What happens to a proposed action">
+      <div className="rem-flow-pick">
+        <label htmlFor="rem-flow-action">Show what happens to</label>
+        <Select
+          id="rem-flow-action"
+          value={chosen.action_type}
+          onChange={(e) => setPick(e.target.value)}
+          options={entries.map((e) => ({ value: e.action_type, label: e.label || humanize(e.action_type) }))}
+        />
+      </div>
+      <Summary tone={policy?.enabled ? 'neutral' : 'off'}>{flow.sentence}</Summary>
+      <div style={{ marginTop: 10 }}>
+        <FlowDiagram label={`What happens to a proposal of ${chosen.label || chosen.action_type}`} layout="pipeline" nodes={flow.nodes} edges={flow.edges} />
+      </div>
+      <p className="small muted" style={{ margin: '8px 0 0' }}>
+        Every action waits for a person; nothing runs automatically. The table below decides which actions are allowed and whether the AI may propose them.
+      </p>
+    </Panel>
+  );
+}
+
 export function RemediationTab() {
   return (
     <div className="stack">
+      <WhatHappens />
       <FourEyesRule />
       <WaitingLine />
       <Policies />

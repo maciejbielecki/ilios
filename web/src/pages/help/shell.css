@@ -1,0 +1,20 @@
+/* Shell bits of the help entry points (top-bar "?" button, sidebar footer link). Loaded with the shell. */
+
+/* two footer links stack: only the first keeps the separator line, like `.sidebar-source + .sidebar-collapse` */
+.sidebar-help {
+  padding-bottom: 4px;
+}
+.sidebar-help + .sidebar-source {
+  border-top: 0;
+  padding-top: 4px;
+}
+.sidebar-help.active {
+  color: var(--text);
+}
+a.icon-btn.help-btn {
+  text-decoration: none;
+}
+a.icon-btn.help-btn.active {
+  color: var(--text);
+  background: var(--panel-3);
+}

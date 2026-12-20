@@ -39,6 +39,10 @@ import {
 } from '../../components/ui';
 import { formatNumber } from '../../lib/format';
 import { AiHeader } from './AiHeader';
+import { providersSummary } from './aiFlow';
+import { FlowDiagram } from '../../components/FlowDiagram';
+import { PageGuide, PageGuideTrigger } from '../../components/PageGuide';
+import { Summary } from '../../components/Summary';
 
 // ---------------------------------------------------------------------------
 // Provider form
@@ -627,7 +631,7 @@ function ProviderCard({
     <Panel
       title={
         <span className="row" style={{ textTransform: 'none', letterSpacing: 0 }}>
-          <span style={{ color: 'var(--text)', fontSize: 14 }}>{provider.name}</span>
+          <span className="ai-provider-name">{provider.name}</span>
           <Badge tone="neutral">{kind?.label ?? provider.kind}</Badge>
           {provider.is_local ? <Badge tone="accent">Local</Badge> : <Badge tone="info">External</Badge>}
           {provider.trusted_endpoint ? (
@@ -787,6 +791,11 @@ function ProviderCard({
   );
 }
 
+function ProvidersLead({ providers, status }: { providers: LlmProvider[]; status: AiStatusResponse | undefined }) {
+  const s = providersSummary(providers, status);
+  return <Summary tone={s.tone}>{s.text}</Summary>;
+}
+
 export default function ProvidersPage() {
   const { can } = useAuth();
   const canWrite = can('ai:write');
@@ -803,16 +812,38 @@ export default function ProvidersPage() {
     <div className="stack">
       <AiHeader
         actions={
-          canWrite ? (
-            <Button variant="primary" icon={<Plus size={14} />} disabled={kinds.length === 0} onClick={() => setDialog({ provider: null })} title={kinds.length === 0 ? 'Provider catalog not loaded' : undefined}>
-              Add provider
-            </Button>
-          ) : null
+          <>
+            <PageGuideTrigger id="page-ai-providers" />
+            {canWrite ? (
+              <Button variant="primary" icon={<Plus size={14} />} disabled={kinds.length === 0} onClick={() => setDialog({ provider: null })} title={kinds.length === 0 ? 'Provider catalog not loaded' : undefined}>
+                Add provider
+              </Button>
+            ) : null}
+          </>
+        }
+        lead={
+          <>
+        {provQ.data ? <ProvidersLead providers={asItems(provQ.data)} status={statusQ.data} /> : null}
+        <PageGuide id="page-ai-providers" title="How providers and models work">
+          <p>
+            A provider is the service that runs a language model: a program on your own network, such as Ollama, or an external API. Models are what the provider offers; the
+            task routing on the Analysis settings tab says which model answers which task.
+          </p>
+          <p className="small muted">API keys and headers are encrypted at rest and never shown again.</p>
+          <FlowDiagram
+            label="Setting up a provider"
+            layout="pipeline"
+            nodes={[
+              { id: 'add', label: 'Add the provider', sublabel: 'its kind and address' },
+              { id: 'test', label: 'Test it', sublabel: 'ILIOS connects and lists its models' },
+              { id: 'models', label: 'Its models appear', sublabel: 'turn on the ones you want' },
+              { id: 'route', label: 'Route tasks to a model', sublabel: 'on the Analysis settings tab', to: '/ai' },
+            ]}
+          />
+        </PageGuide>
+          </>
         }
       />
-      <p className="small muted" style={{ margin: 0 }}>
-        Model endpoints used for AI analysis. API keys and headers are encrypted at rest and never returned.
-      </p>
       {kindsQ.isError ? (
         <div className="banner banner-warn">The provider catalog (/ai/provider-kinds) could not be loaded: {kindsQ.error.message}</div>
       ) : null}

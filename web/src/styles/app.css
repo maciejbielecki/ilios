@@ -13,6 +13,12 @@
   --fs: 13px;
   --fs-sm: 12px;
   --fs-xs: 11px;
+  /* Text measure: `ch` is the width of "0", which in IBM Plex Sans is much wider than an average letter, so
+     68ch is about 90 characters of running text. Use `max-width: var(--measure)` on prose. */
+  --measure: 68ch;
+  /* Default caps of form controls inside `.field` (opt out with `.field.is-wide`) */
+  --field-max: 480px;
+  --field-max-text: 720px;
 }
 
 :root,
@@ -394,7 +400,7 @@ kbd,
   color: var(--text-3);
   padding: 10px 18px;
   text-decoration: none;
-  font-size: 12.5px;
+  font-size: calc(var(--fs-sm) + 0.5px);
 }
 .sidebar-source:hover {
   color: var(--text);
@@ -408,7 +414,7 @@ kbd,
   padding-top: 12px;
   border-top: 1px solid var(--border);
   color: var(--text-3);
-  font-size: 12px;
+  font-size: var(--fs-sm);
   text-align: center;
 }
 .nav-collapsed .nav-label,
@@ -491,7 +497,6 @@ kbd,
 }
 .content {
   padding: 18px 22px 40px;
-  max-width: 1720px;
   width: 100%;
   outline: none;
 }
@@ -551,6 +556,7 @@ kbd,
   color: var(--accent-strong);
 }
 .page-subtitle {
+  max-width: var(--measure);
   margin: 2px 0 0;
   color: var(--text-2);
 }
@@ -559,6 +565,10 @@ kbd,
   gap: 8px;
   flex-wrap: wrap;
   align-items: center;
+}
+.page-actions .select {
+  width: auto;
+  min-width: 140px;
 }
 
 .panel {
@@ -925,6 +935,7 @@ kbd,
   min-height: 0;
 }
 .table {
+  --cell-px: 20px; /* horizontal padding of a cell, see `.cell-box` */
   width: 100%;
   border-collapse: separate;
   border-spacing: 0;
@@ -2311,4 +2322,250 @@ a.stat:focus-visible {
    several series: the label is body text, the swatch beside it keeps the series colour. */
 .recharts-legend-item-text {
   color: var(--text-2) !important;
+}
+
+/* ------------------------------------------------------------------ wide screens (stage 2)
+
+   Breakpoint vocabulary (viewport widths):
+     (default)   everything below 1440 px, laid out exactly as in stage 1
+     lg          < 1440 px   `.hide-lg`    hides below 1440      DataTable `hideBelow: 'lg'`
+     xl          < 1600 px   `.hide-xl`    hides below 1600      DataTable `hideBelow: 'xl'`
+     2xl         >= 1920 px  `.hide-2xl`   hides below 1920 (i.e. visible from 2xl)   `hideBelow: '2xl'`
+     3xl         >= 2560 px  `.hide-3xl`   hides below 2560 (i.e. visible from 3xl)   `hideBelow: '3xl'`
+   Naming rule for all of them: `hide-<size>` = hidden *below* that size, shown from it up.
+   Wide-only rules use `min-width` media queries, so nothing here can reach a viewport under 1920 px
+   except the fluid/dashboard grids and `Page` (which only add classes pages must opt into).
+
+   Content width: `.content` has no cap. Its horizontal padding grows 22 -> 28 px (>= 1920) -> 36 px (>= 2560).
+   Type scale: the three tokens go up one step from 1920 px (14 / 13 / 12) and another from 2560 px
+   (15 / 14 / 13); every font-size in this file that is 10-13 px is expressed through them, so it follows.
+   Shell: --sidebar-w is 232 px, 260 px from 2560 px (the collapsed 56 px rail and the <= 860 px drawer are not
+   affected: the drawer uses the same variable and is never shown on a 2560 px viewport).
+   Grids:  .grid-fluid (+ --min)             auto-fill columns of at least --min (default 320px), 1fr each
+           .grid-fluid-fit                   same with auto-fit: fewer items stretch to fill the row
+           .dash-grid > .col-N               12-column dashboard grid; a child spans N (1-12) columns
+           .col-2xl-N / .col-3xl-N           span N from 1920 / 2560 px (inherits the smaller breakpoint's span)
+           Below 1080 px every dash-grid child is full width (like .split).
+   Page:   .page-reading centres a 1080 px column (+ a 380 px sticky aside from 1440 px). */
+
+@media (min-width: 1920px) {
+  :root {
+    --fs: 14px;
+    --fs-sm: 13px;
+    --fs-xs: 12px;
+  }
+  .content {
+    padding-left: 28px;
+    padding-right: 28px;
+  }
+}
+@media (min-width: 2560px) {
+  .content {
+    padding-left: 36px;
+    padding-right: 36px;
+  }
+  :root {
+    --fs: 15px;
+    --fs-sm: 14px;
+    --fs-xs: 13px;
+    --sidebar-w: 260px;
+  }
+}
+
+@media (max-width: 1919px) {
+  .hide-2xl {
+    display: none;
+  }
+}
+@media (max-width: 2559px) {
+  .hide-3xl {
+    display: none;
+  }
+}
+
+.grid-fluid,
+.grid-fluid-fit {
+  display: grid;
+  gap: 14px;
+}
+.grid-fluid {
+  grid-template-columns: repeat(auto-fill, minmax(min(var(--min, 320px), 100%), 1fr));
+}
+.grid-fluid-fit {
+  grid-template-columns: repeat(auto-fit, minmax(min(var(--min, 320px), 100%), 1fr));
+}
+
+.dash-grid {
+  display: grid;
+  grid-template-columns: repeat(12, minmax(0, 1fr));
+  gap: 14px;
+}
+.dash-grid > * {
+  grid-column: span var(--span, 12);
+  min-width: 0;
+}
+@media (min-width: 1920px) {
+  .dash-grid > * {
+    grid-column: span var(--span-2xl, var(--span, 12));
+  }
+}
+@media (min-width: 2560px) {
+  .dash-grid > * {
+    grid-column: span var(--span-3xl, var(--span-2xl, var(--span, 12)));
+  }
+}
+@media (max-width: 1080px) {
+  .dash-grid > * {
+    grid-column: 1 / -1;
+  }
+}
+.col-1 { --span: 1; }
+.col-2 { --span: 2; }
+.col-3 { --span: 3; }
+.col-4 { --span: 4; }
+.col-5 { --span: 5; }
+.col-6 { --span: 6; }
+.col-7 { --span: 7; }
+.col-8 { --span: 8; }
+.col-9 { --span: 9; }
+.col-10 { --span: 10; }
+.col-11 { --span: 11; }
+.col-12 { --span: 12; }
+.col-2xl-1 { --span-2xl: 1; }
+.col-2xl-2 { --span-2xl: 2; }
+.col-2xl-3 { --span-2xl: 3; }
+.col-2xl-4 { --span-2xl: 4; }
+.col-2xl-5 { --span-2xl: 5; }
+.col-2xl-6 { --span-2xl: 6; }
+.col-2xl-7 { --span-2xl: 7; }
+.col-2xl-8 { --span-2xl: 8; }
+.col-2xl-9 { --span-2xl: 9; }
+.col-2xl-10 { --span-2xl: 10; }
+.col-2xl-11 { --span-2xl: 11; }
+.col-2xl-12 { --span-2xl: 12; }
+.col-3xl-1 { --span-3xl: 1; }
+.col-3xl-2 { --span-3xl: 2; }
+.col-3xl-3 { --span-3xl: 3; }
+.col-3xl-4 { --span-3xl: 4; }
+.col-3xl-5 { --span-3xl: 5; }
+.col-3xl-6 { --span-3xl: 6; }
+.col-3xl-7 { --span-3xl: 7; }
+.col-3xl-8 { --span-3xl: 8; }
+.col-3xl-9 { --span-3xl: 9; }
+.col-3xl-10 { --span-3xl: 10; }
+.col-3xl-11 { --span-3xl: 11; }
+.col-3xl-12 { --span-3xl: 12; }
+
+/* Page: width modes. `full` has no rules (it only avoids a cap); `reading` is a centred column with an aside. */
+.page {
+  width: 100%;
+  min-width: 0;
+}
+.page-reading {
+  display: grid;
+  grid-template-columns: minmax(0, 1080px);
+  justify-content: center;
+  align-items: start; /* the aside is sticky: it must not be stretched to the row height */
+  column-gap: 24px;
+  row-gap: 18px;
+}
+.page-main,
+.page-aside {
+  min-width: 0;
+}
+.page-aside-below {
+  margin-top: 18px;
+}
+@media (min-width: 1440px) {
+  .page-reading.has-aside {
+    grid-template-columns: minmax(0, 1080px) 380px;
+  }
+  .page-reading .page-aside {
+    position: sticky;
+    top: calc(var(--topbar-h) + 14px);
+    max-height: calc(100vh - var(--topbar-h) - 28px);
+    overflow-y: auto;
+    overscroll-behavior: contain;
+  }
+}
+
+/* Form controls in the standard field wrapper (`Field` renders `.field`) are capped: an input or select is not
+   useful at 2684 px. Only direct children of `.field` are touched, so toolbar search boxes, inputs in table
+   cells, inline filters (`.incident-controls .field` sets its own width: auto), `.input-group`s and the rule
+   editor's own textarea are not. `.field.is-wide` opts out. */
+.field:not(.is-wide) > .input:not(.textarea) {
+  max-width: var(--field-max);
+}
+.field:not(.is-wide) > .textarea {
+  max-width: var(--field-max-text);
+}
+
+/* In-page navigation (#hash, scrollIntoView) must not land a heading under the sticky top bar. */
+.content :is(h1, h2, h3, h4, h5, h6, [id]) {
+  scroll-margin-top: calc(var(--topbar-h) + 16px);
+}
+
+/* Prose in the reading column keeps a readable measure (zero specificity: a page can override it). Diagrams,
+   steppers, trees and tables are not prose. */
+:where(.page-reading .page-main :is(p, li):not(:is(.flow, .lc, .tree, .table-wrap, .summary, .page-guide-steps) *)) {
+  max-width: var(--measure);
+}
+
+/* DataTable columns with `maxWidth` or a px `width` (see Column.maxWidth). Chrome's auto table layout ignores
+   max-width on cells and hands excess width to whichever column it likes (even a `cell-grow` one past its cap), so
+   no column is ever handed any:
+   - the cap and the floor live on a box inside the cell (`.cell-box`, in the header too): `width: max-content`
+     clamped by `max-width` = the cell minus its 20 px padding, overflow cut with an ellipsis;
+   - a table with a capped column (`table-shrink`) is `width: auto; max-width: 100%`: as wide as its columns need;
+   - `table-grow` (Column.grow): 100% wide, the grow cell is `width: 100%; max-width: 0` (the old `cell-grow`
+     trick) and every other column is a content-sized box, so only the grow column moves;
+   - `has-table-max` (DataTable `maxWidth`): `--table-max` bounds the table and its header.
+   The doubled classes beat page rules like `.events-tbl .table` (0,2,0) whatever the stylesheet order. */
+.table .cell-box {
+  min-width: calc(var(--col-min, 0px) - var(--cell-px));
+  max-width: calc(var(--col-max, 100000px) - var(--cell-px));
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.table .cell-box.is-capped {
+  width: max-content;
+}
+.table .cell-box.nowrap {
+  white-space: nowrap;
+}
+/* break-word, not anywhere: an unbreakable string breaks only once it overflows the cap, and does not shrink min-content */
+.table .cell-box:not(.nowrap) {
+  overflow-wrap: break-word;
+}
+.table .cell-box > .truncate {
+  max-width: 100%;
+}
+.table.table-shrink.table-shrink {
+  width: auto;
+  max-width: 100%;
+}
+/* a page's `cell-grow` (width: 100%) would stretch a shrink-to-fit table to its wrapper: it is for tables without caps */
+.table.table-shrink td.cell-grow:not(.is-grow) {
+  width: auto;
+  max-width: none;
+  min-width: 0;
+}
+.table.table-grow.table-grow {
+  width: 100%;
+}
+.table.table-grow td.is-grow {
+  width: 100%;
+  max-width: 0;
+  min-width: 160px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.table.has-table-max.has-table-max {
+  max-width: min(var(--table-max), 100%);
+}
+
+/* Help text keeps the measure everywhere (zero specificity: a page can override). Not in table cells or toolbars,
+   where a cap makes no sense. */
+:where(.field-hint, p.small.muted, p.muted.small, .lc-caption, .flow + p):not(:is(td, th, .table, .toolbar) *) {
+  max-width: var(--measure);
 }

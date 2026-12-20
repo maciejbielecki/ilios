@@ -1,6 +1,6 @@
 import { Suspense, useEffect, useState } from 'react';
 import { NavLink, Outlet, useLocation, useNavigate } from 'react-router';
-import { ChevronsLeft, ChevronsRight, LogOut, Menu, Monitor, Moon, Sun, UserRound } from 'lucide-react';
+import { ChevronsLeft, ChevronsRight, CircleHelp, LogOut, Menu, Monitor, Moon, Sun, UserRound } from 'lucide-react';
 import { asItems } from '../api/client';
 import { useApiQuery } from '../api/hooks';
 import type { ListResponse, RemediationAction } from '../api/types';
@@ -13,7 +13,8 @@ import { confirmSignOut } from '../lib/unsavedWork';
 import { useRealtime } from '../realtime/RealtimeProvider';
 import type { WsStatus } from '../realtime/ws';
 import { useThemePref, type ThemePref } from '../lib/theme';
-import { NAV, type NavItem } from './nav';
+import { HELP_LABEL, HELP_ROUTE, NAV, type NavItem } from './nav';
+import '../pages/help/shell.css';
 
 const COLLAPSE_KEY = 'ilios.nav.collapsed';
 
@@ -124,6 +125,10 @@ export function AppShell() {
             );
           })}
         </nav>
+        <NavLink to={HELP_ROUTE} className="sidebar-source sidebar-help" title={HELP_LABEL}>
+          <CircleHelp size={16} aria-hidden />
+          <span className="nav-label">{HELP_LABEL}</span>
+        </NavLink>
         <SourceLink variant="sidebar" />
         <button type="button" className="sidebar-collapse" onClick={() => setCollapsed((c) => !c)} aria-label={collapsed ? 'Expand navigation' : 'Collapse navigation'}>
           {collapsed ? <ChevronsRight size={16} /> : <ChevronsLeft size={16} />}
@@ -141,6 +146,9 @@ export function AppShell() {
           </span>
           <div className="topbar-spacer" />
           <ConnectionIndicator status={status} />
+          <NavLink to={HELP_ROUTE} className="icon-btn help-btn" aria-label={HELP_LABEL} title={HELP_LABEL}>
+            <CircleHelp size={16} aria-hidden />
+          </NavLink>
           <ThemeToggle />
           <NavLink to="/profile" className="topbar-user" title="Profile & security">
             <UserRound size={16} aria-hidden />

@@ -60,3 +60,15 @@ describe('Sign out with unsaved work', () => {
     expect(confirm).not.toHaveBeenCalled();
   });
 });
+
+describe('help entry points', () => {
+  afterEach(() => vi.unstubAllGlobals());
+
+  it('offers "How ILIOS works" in the top bar and in the sidebar footer', async () => {
+    mockServer([{ path: '/remediations', body: { items: [], total: 0 } }]);
+    renderPage(<AppShell />, { url: '/' });
+    const links = await screen.findAllByRole('link', { name: 'How ILIOS works' });
+    expect(links).toHaveLength(2);
+    for (const l of links) expect(l).toHaveAttribute('href', '/how-it-works');
+  });
+});

@@ -1,6 +1,6 @@
 // Related events (snapshots taken when they were linked) and detections of an incident.
 
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 import { Link } from 'react-router';
 import { asItems, totalOf } from '../../api/client';
 import { useApiQuery } from '../../api/hooks';
@@ -10,6 +10,7 @@ import { DataTable, type Column, type SortState } from '../../components/DataTab
 import { JsonView } from '../../components/JsonView';
 import { QueryState } from '../../components/QueryState';
 import { Badge, KeyValue, Modal, Mono, Panel } from '../../components/ui';
+import { useElementWidth } from '../../lib/useElementWidth';
 import { formatConfidence, formatNumber, humanize } from '../../lib/format';
 import { EventDrawer } from '../events/EventDrawer';
 import { AgentLink } from './EntityRef';
@@ -26,7 +27,8 @@ function countTitle(label: string, shown: number, total: number): string {
   return total > shown ? `${label} (${formatNumber(shown)} of ${formatNumber(total)})` : `${label} (${formatNumber(total)})`;
 }
 
-export function RelatedEvents({ incident }: { incident: Incident }) {
+/** `compact`: the table sits in a narrow column of a wide page, so the optional columns are left out. */
+export function RelatedEvents({ incident, compact }: { incident: Incident; compact?: boolean }) {
   const q = useApiQuery<Page<IncidentEventRow>>(`/incidents/${incident.id}/events`, { limit: MAX_ROWS }, { placeholderData: undefined });
   const [sel, setSel] = useState<IncidentEventRow | null>(null);
   const cols: Column<IncidentEventRow>[] = [
@@ -54,6 +56,7 @@ export function RelatedEvents({ incident }: { incident: Incident }) {
     { id: 'action', header: 'Action', width: 150, hideBelow: 'md', nowrap: true, cell: (l) => <span className="mono small">{l.action ?? '—'}</span> },
     { id: 'msg', header: 'Message', cell: (l) => <span className="truncate" title={l.message ?? undefined}>{l.message || humanize(l.category ?? '')}</span> },
   ];
+  if (compact) cols.splice(cols.findIndex((c) => c.id === 'host'), 2);
   const shown = asItems(q.data).length;
   return (
     <Panel title={q.data ? countTitle('Related events', shown, totalOf(q.data)) : 'Related events'} flush>
@@ -77,7 +80,7 @@ export function RelatedEvents({ incident }: { incident: Incident }) {
   );
 }
 
-export function Detections({ incident }: { incident: Incident }) {
+export function Detections({ incident, compact }: { incident: Incident; compact?: boolean }) {
   const q = useApiQuery<Page<Detection>>(`/incidents/${incident.id}/detections`, { limit: MAX_ROWS }, { placeholderData: undefined });
   const [sel, setSel] = useState<Detection | null>(null);
   // detections carry no OS; it is the OS of the agent, which is the incident's when they share the agent
@@ -91,13 +94,13 @@ export function Detections({ incident }: { incident: Incident }) {
       cell: (d) => (
         <div style={{ minWidth: 0 }}>
           {d.source === 'rule' ? (
-            <Link to={`/rules/${encodeURIComponent(d.rule_id)}`} onClick={(e) => e.stopPropagation()} className="truncate">
+            <Link to={`/rules/${encodeURIComponent(d.rule_id)}`} onClick={(e) => e.stopPropagation()} className="break">
               {d.rule_name || d.rule_id}
             </Link>
           ) : (
-            <span className="truncate">{d.rule_name || d.rule_id}</span>
+            <span className="break">{d.rule_name || d.rule_id}</span>
           )}
-          <span className="faint small truncate">{d.title}</span>
+          <span className="faint small break" style={{ display: 'block' }}>{d.title}</span>
         </div>
       ),
     },
@@ -113,12 +116,19 @@ export function Detections({ incident }: { incident: Incident }) {
     { id: 'ev', header: 'Events', width: 64, align: 'right', hideBelow: 'xl', nowrap: true, cell: (d) => <span className="mono small">{d.event_ids.length}</span> },
     { id: 'sup', header: '', width: 90, nowrap: true, cell: (d) => (d.suppressed ? <Badge tone="muted">suppressed</Badge> : null) },
   ];
+  // the table's own box decides, not the viewport: in a narrow column the secondary columns go (0 = not measured, e.g. jsdom)
+  const boxRef = useRef<HTMLDivElement>(null);
+  const boxWidth = useElementWidth(boxRef);
+  const roomy = !compact && (!boxWidth || boxWidth >= 760);
+  const slim = !roomy ? cols.filter((c) => !['agent', 'src', 'conf', 'ev'].includes(c.id)) : cols;
   const shown = asItems(q.data).length;
   return (
     <Panel title={q.data ? countTitle('Detections', shown, totalOf(q.data)) : 'Detections'} flush>
+      <div ref={boxRef}>
       <QueryState query={q} compact>
-        {(d) => <DataTable columns={cols} rows={asItems(d)} rowKey={(x) => x.id} onRowClick={setSel} dense defaultSort={NEWEST_FIRST} pageSize={PAGE_SIZE} empty="No detections." />}
+        {(d) => <DataTable columns={slim} rows={asItems(d)} rowKey={(x) => x.id} onRowClick={setSel} dense defaultSort={NEWEST_FIRST} pageSize={PAGE_SIZE} empty="No detections." />}
       </QueryState>
+      </div>
       <Modal open={sel !== null} onOpenChange={(o) => !o && setSel(null)} title={sel?.title ?? 'Detection'} wide>
         {sel ? (
           <div className="stack">

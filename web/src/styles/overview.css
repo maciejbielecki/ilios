@@ -1,4 +1,4 @@
-/* Overview page: "Needs attention" and "Get started". Tokens come from app.css. */
+/* Overview page: pipeline, "Needs attention", account nudge, dashboard grid. Tokens come from app.css. */
 
 .attention {
   padding: 0;
@@ -101,4 +101,88 @@
 .is-done .get-started-title {
   color: var(--text-2);
   text-decoration: line-through;
+}
+
+/* ---------------------------------------------------------------- account nudge (what is left of "Get started") */
+
+.ov-nudge {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 14px;
+  background: var(--panel);
+  border: 1px solid var(--border);
+  border-left: 3px solid var(--accent);
+  border-radius: var(--radius-lg);
+}
+.ov-nudge > svg {
+  flex: none;
+  color: var(--accent);
+}
+.ov-nudge-list {
+  flex: 1;
+  min-width: 0;
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+.ov-nudge .btn {
+  flex: none;
+}
+
+/* ---------------------------------------------------------------- dashboard grid (.dash-grid, spans on the panels) */
+
+/* Extras (what the sentence did not say, the nudge) stack; with nothing in them they take no room at all. */
+.ov-extras {
+  display: grid;
+  gap: 14px;
+  align-content: start;
+}
+.ov-extras:empty {
+  display: none;
+}
+.ov-note {
+  margin: 8px 0 0;
+}
+.ov-row-note {
+  font-size: var(--fs-xs);
+}
+
+/* Below 1920 the five panels keep the order they are written in (events, incidents, rules, hosts, recent).
+   From 1920 px they are rearranged with `order`; the spans come from the col-* classes on the panels. */
+@media (min-width: 1920px) {
+  .ov-events { order: 1; }
+  .ov-incidents { order: 2; }
+  .ov-rules { order: 3; }
+  .ov-recent { order: 4; }
+  .ov-hosts { order: 5; }
+}
+/* From 2560 px "Recent incidents" sits beside the two charts and spans the two rows (charts, then the two lists). */
+@media (min-width: 2560px) {
+  .ov-recent {
+    order: 3;
+    grid-row: span 2;
+  }
+  .ov-rules { order: 4; }
+  .ov-hosts { order: 5; }
+  /* the tiles use the whole row when there is nothing to put beside them */
+  .ov-tiles:has(+ .ov-extras:empty) {
+    grid-column: span 12;
+  }
+}
+
+/* ---------------------------------------------------------------- header controls: one row, compact selects */
+.ov-header-actions {
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.ov-header-actions .select {
+  width: auto;
+  min-width: 130px;
+  max-width: 200px;
+}
+@media (max-width: 480px) {
+  .ov-header-actions .select {
+    flex: 1 1 130px;
+  }
 }

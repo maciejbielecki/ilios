@@ -1,10 +1,11 @@
 import { Link } from 'react-router';
-import { Check } from 'lucide-react';
 import { api, asItems } from '../../api/client';
 import { useApiMutation, useApiQuery } from '../../api/hooks';
 import type { AiPolicy, AiStatusResponse, ListResponse, LlmModel, LlmRoute } from '../../api/types';
 import { useToast } from '../../components/Toasts';
-import { Button, InlineError, Panel, cx } from '../../components/ui';
+import { Lifecycle, type LifecycleStep } from '../../components/Lifecycle';
+import { Button, InlineError, Panel } from '../../components/ui';
+import { SETUP_LABEL } from './aiFlow';
 import { policyBody } from './policyBody';
 import { setupSteps } from './routing';
 
@@ -66,23 +67,23 @@ export function SetupGuide({ canWrite }: { canWrite: boolean }) {
     }
   }
 
+  const lcSteps: LifecycleStep[] = steps.map((s, i) => ({
+    id: s.id,
+    label: SETUP_LABEL[s.id],
+    state: s.done ? 'done' : i === current ? 'current' : 'upcoming',
+    caption: s.done ? undefined : s.title,
+    next:
+      i === current ? (
+        <span className="ai-guide-next">
+          <span className="small muted">{s.hint}</span>
+          {action(s.id)}
+        </span>
+      ) : undefined,
+  }));
+
   return (
     <Panel title="Set up AI analysis" id="ai-setup">
-      <ol className="ai-guide-steps">
-        {steps.map((s, i) => (
-          <li key={s.id} className={cx('ai-guide-step', s.done && 'done', i === current && 'current')} aria-current={i === current ? 'step' : undefined}>
-            <span className="ai-guide-num" aria-hidden>
-              {s.done ? <Check size={14} /> : i + 1}
-            </span>
-            <div className="ai-guide-text">
-              <strong>{s.title}</strong>
-              <span className="sr-only">{s.done ? ' (done)' : ' (not done yet)'}</span>
-              {!s.done ? <span className="small muted">{s.hint}</span> : null}
-            </div>
-            {!s.done ? <div className="ai-guide-action">{action(s.id)}</div> : null}
-          </li>
-        ))}
-      </ol>
+      <Lifecycle label="Steps to set up AI analysis" steps={lcSteps} />
       <InlineError error={enable.error} />
     </Panel>
   );

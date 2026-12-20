@@ -1,4 +1,6 @@
-import type { NotificationChannel, NotificationPolicy } from '../../api/types';
+import { useMemo } from 'react';
+import { useApiQuery } from '../../api/hooks';
+import type { NotificationChannel, NotificationDelivery, NotificationPolicy, Page } from '../../api/types';
 import { humanize } from '../../lib/format';
 
 const TRIGGER_LABEL: Record<string, string> = {
@@ -73,4 +75,40 @@ export function policyScope(
   // same wording as `text`, with every system and category listed
   const title = `${sys.length ? sys.map(sysName).join(', ') : 'All systems'} · ${cats.length ? cats.map(humanize).join(', ') : 'all categories'}`;
   return { text: `${systems} · ${categories}`, title };
+}
+
+const KIND_AUDIENCE: Record<string, string> = {
+  email: 'to people, by e-mail',
+  smtp: 'to people, by e-mail',
+  webhook: 'to another system',
+  telegram: 'to a chat',
+  discord: 'to a chat',
+  slack: 'to a chat',
+  matrix: 'to a chat',
+  ntfy: 'a push message to phones',
+  gotify: 'a push message to phones',
+};
+
+/** One line saying who a channel type reaches ("to people, by e-mail"); falls back to the server's description. */
+export function kindAudience(kind: string, description = ''): string {
+  const known = KIND_AUDIENCE[kind];
+  if (known) return known;
+  const first = description.split(/(?<=[.!?])\s/)[0] ?? '';
+  return first.replace(/\.$/, '');
+}
+
+/** Newest failed delivery per channel id, from the newest 100 failures (the channel row itself only knows the last success). */
+export function lastFailures(items: readonly Pick<NotificationDelivery, 'channel_id' | 'ts'>[]): Map<string, string> {
+  const out = new Map<string, string>();
+  for (const d of items) {
+    if (!d.channel_id) continue;
+    const prev = out.get(d.channel_id);
+    if (!prev || d.ts > prev) out.set(d.channel_id, d.ts);
+  }
+  return out;
+}
+
+export function useLastFailures(enabled = true): Map<string, string> {
+  const q = useApiQuery<Page<NotificationDelivery>>(enabled ? '/notifications/deliveries' : null, { status: 'failed', limit: 100 });
+  return useMemo(() => lastFailures(q.data?.items ?? []), [q.data]);
 }

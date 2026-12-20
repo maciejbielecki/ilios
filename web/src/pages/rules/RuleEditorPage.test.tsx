@@ -88,7 +88,7 @@ describe('Rule editor', () => {
     renderPage(<RuleEditorPage />, { url: '/rules/windows-powershell-encoded', routePath: '/rules/:id' });
     await screen.findByRole('heading', { name: 'PowerShell with encoded command' });
     expect(screen.queryByRole('button', { name: /Delete rule/ })).not.toBeInTheDocument();
-    expect(screen.getByText(/builtin_rule/)).toBeInTheDocument();
+    expect(screen.getByText(/Built-in rules cannot be deleted/)).toBeInTheDocument();
     expect(screen.getByText('Shipped version')).toBeInTheDocument();
     await userEvent.click(screen.getByRole('button', { name: /Reset to shipped version/ }));
     await userEvent.click(await screen.findByRole('button', { name: 'Reset rule' }));

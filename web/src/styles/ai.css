@@ -31,7 +31,7 @@
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  font-size: 12px;
+  font-size: var(--fs-sm);
   font-weight: 600;
   border: 1px solid var(--border);
   color: var(--text-muted, var(--text));
@@ -79,13 +79,14 @@
 .ai-routing-table {
   table-layout: fixed;
   width: 100%;
+  min-width: 880px; /* real column widths; the .table-wrap around it scrolls on a narrow screen */
 }
 .ai-routing-table td,
 .ai-routing-table th {
   vertical-align: top;
 }
 .ai-routing-table .select {
-  max-width: 100%;
+  max-width: 480px;
 }
 .ai-route-row.dirty {
   box-shadow: inset 3px 0 0 var(--accent);
@@ -96,7 +97,7 @@
 .ai-route-warning {
   margin-top: 4px;
   color: var(--warn);
-  font-size: 12px;
+  font-size: var(--fs-sm);
   overflow-wrap: anywhere;
 }
 .ai-route-row td input[type='number'] {
@@ -106,7 +107,7 @@
 .ai-route-error {
   margin-top: 4px;
   color: var(--bad);
-  font-size: 12px;
+  font-size: var(--fs-sm);
   overflow-wrap: anywhere;
 }
 .ai-routing-footer {
@@ -243,7 +244,7 @@
   border: 1px solid var(--border);
   border-radius: 999px;
   background: var(--surface-2, transparent);
-  font-size: 12px;
+  font-size: var(--fs-sm);
 }
 .cat-chip-remove {
   display: inline-flex;
@@ -263,4 +264,184 @@
 }
 .cat-chip-remove:focus-visible {
   outline: 2px solid var(--focus);
+}
+
+/* ---- Notifications: routing picture, channel type chooser, advanced limits ------------------------------------ */
+/* the picture and what is selected sit side by side only when the page content is wide (RoutingOverview measures
+   its own box: >= 2200 px); narrower, the detail goes under the picture */
+.notif-top {
+  min-width: 0;
+}
+.notif-overview {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 14px;
+  min-width: 0;
+}
+.notif-overview.is-wide {
+  grid-template-columns: minmax(0, 1fr) minmax(420px, 640px);
+  align-items: start;
+}
+.notif-overview-main,
+.notif-overview-side {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  min-width: 0;
+}
+.notif-recent {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.notif-recent li {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  gap: 8px;
+  align-items: center;
+}
+.notif-recent-what {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.kind-chooser {
+  border: 0;
+  margin: 0;
+  padding: 0;
+  min-width: 0;
+}
+.kind-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(200px, 100%), 1fr));
+  gap: 8px;
+}
+.kind-card {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+  padding: 10px 12px;
+  text-align: left;
+  color: var(--text);
+  background: var(--panel);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius);
+  cursor: pointer;
+}
+.kind-card:hover {
+  border-color: var(--accent);
+  background: var(--panel-2);
+}
+.kind-card:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 1px;
+}
+.notif-advanced {
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  padding: 8px 12px;
+}
+.notif-advanced > summary {
+  cursor: pointer;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 12px;
+  align-items: baseline;
+}
+.notif-advanced-title {
+  font-weight: 500;
+}
+.notif-advanced-body {
+  margin-top: 10px;
+}
+
+/* ---- AI: setup next step, overview picture --------------------------------------------------------------------- */
+.ai-guide-next {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 12px;
+}
+.ai-top {
+  min-width: 0;
+}
+.ai-provider-name {
+  color: var(--text);
+  font-size: var(--fs);
+}
+
+/* ---- Field widths: short things stay short (the kit's default cap is 480 px; these hold without it) ------------- */
+/* a URL or a body may be wide; a method, a severity or a number may not */
+#channel-form .select,
+#policy-form .select {
+  max-width: 320px;
+}
+#channel-form input[type='number'],
+#policy-form input[type='number'] {
+  max-width: 200px;
+}
+#ch-name,
+#np-name,
+#ch-kind {
+  max-width: 480px;
+}
+.chip-input .input {
+  max-width: 480px;
+}
+.notif-suggest {
+  list-style: none;
+  padding: 0;
+  margin: 6px 0 0;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin-top: 6px;
+}
+.notif-suggest button {
+  border: 1px dashed var(--border-strong);
+  border-radius: 999px;
+  background: none;
+  color: var(--text-2);
+  padding: 1px 8px;
+  font: inherit;
+  font-size: var(--fs-sm);
+  cursor: pointer;
+}
+.notif-suggest button:hover {
+  color: var(--text);
+  border-color: var(--accent);
+}
+.notif-suggest button:focus-visible {
+  outline: 2px solid var(--focus);
+}
+.ai-prose {
+  max-width: var(--measure, 68ch);
+}
+
+/* ---- Running text keeps a readable line length at every width (hints, help, captions) ---------------------------- */
+.field-hint,
+p.small.muted,
+p.muted.small,
+.lc-caption,
+.flow + p {
+  max-width: var(--measure, 68ch);
+}
+/* the signing secret / long text fields of the channel dialog: wide enough for a secret, not for a page */
+#channel-form .input:not(textarea),
+#policy-form .input:not(textarea) {
+  max-width: 480px;
+}
+#channel-form textarea.input,
+#policy-form textarea.input {
+  max-width: 720px;
+}
+
+.ai-policy-words p,
+#ai-routes .small.muted,
+#ai-policy .small.muted {
+  max-width: var(--measure, 68ch);
 }

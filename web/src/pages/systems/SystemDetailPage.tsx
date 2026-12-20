@@ -1,8 +1,16 @@
 import { useState } from 'react';
+import { useQueries } from '@tanstack/react-query';
 import { Link, useNavigate, useParams } from 'react-router';
 import { Boxes, Pencil, Puzzle, Trash2 } from 'lucide-react';
 import { api, asItems, errorMessage } from '../../api/client';
-import { useApiMutation, useApiQuery } from '../../api/hooks';
+import { Summary } from '../../components/Summary';
+import { TreeDiagram } from '../../components/TreeDiagram';
+import { PageGuide, PageGuideTrigger } from '../../components/PageGuide';
+import { hostAgents } from '../agents/agentGroups';
+import { countsBySystem, countsOf, systemSentence } from './systemSummary';
+import { systemTree, TREE_AGENTS_DETAILED } from './systemTree';
+import '../../styles/agents.css';
+import { apiKey, useApiMutation, useApiQuery } from '../../api/hooks';
 import type { Agent, IncidentSummary, ListResponse, SystemRecord, TimeSeries } from '../../api/types';
 import { useAuth } from '../../auth/AuthContext';
 import { IncidentStatusBadge, OnlineBadge, OsBadge, SeverityBadge, Time } from '../../components/badges';
@@ -35,6 +43,14 @@ export default function SystemDetailPage() {
   });
   const hist = useApiQuery<TimeSeries>(can('events:read') ? '/events/histogram' : null, { system_id: id, range, bucket: BUCKET_FOR_RANGE[range] });
 
+  // the first agents' detail (module reports) for the tree; same keys as the agent pages, so they are shared
+  const agentList = asItems(agents.data);
+  const hosts = hostAgents(agentList);
+  const detailIds = hosts.slice(0, TREE_AGENTS_DETAILED).map((a) => a.id);
+  const by = agents.data ? countsBySystem(agentList) : undefined;
+  const detailQs = useQueries({ queries: detailIds.map((aid) => ({ queryKey: apiKey(`/agents/${aid}`), queryFn: () => api.get<Agent>(`/agents/${aid}`), staleTime: 30_000 })) });
+  const details = new Map<string, Agent | undefined>(detailIds.map((aid, i) => [aid, detailQs[i]?.data]));
+
   const del = useApiMutation(() => api.del(`/systems/${id}`), {
     invalidate: ['/systems', '/dashboard'],
     onSuccess: () => {
@@ -55,6 +71,7 @@ export default function SystemDetailPage() {
             subtitle={s.description || 'System'}
             actions={
               <>
+                <PageGuideTrigger id="page-system" />
                 <Link className="btn" to={`/modules?scope_type=system&scope_id=${s.id}`}>
                   <Puzzle size={14} aria-hidden />
                   <span>Module configuration</span>
@@ -78,8 +95,28 @@ export default function SystemDetailPage() {
               </>
             }
           />
+          <Summary tone={systemSentence(s, by).tone}>{systemSentence(s, by).sentence}</Summary>
+          <PageGuide id="page-system" title="How a system page reads">
+            <p>
+              A system is a group of hosts managed together. The picture lists its hosts and, under each, the data sources it collects; the rest of the page is what
+              happened there: events, incidents and the hosts’ details.
+            </p>
+          </PageGuide>
+          <div className="dash-grid">
+          <div className="col-12 col-2xl-5">
+          {agents.data ? (
+            <Panel title="Hosts and what they collect">
+              <TreeDiagram label={`${s.name}: agents and their data sources`} nodes={systemTree(s, agentList, details)} defaultOpenDepth={2} maxChildren={12} />
+              <p className="sys-tree-note">
+                Hosts are listed first; open one to see its data sources. Problems are marked and listed first.
+                {hosts.length > TREE_AGENTS_DETAILED ? ` Data sources are loaded for the first ${TREE_AGENTS_DETAILED} agents only; open the others from the list below.` : ''}
+              </p>
+            </Panel>
+          ) : null}
+          </div>
+          <div className="col-12 col-2xl-7 sys-main stack">
           <div className="grid-stats">
-            <Stat label="Agents online" value={<>{formatNumber(s.online_count)}<span className="faint small"> / {formatNumber(s.agent_count)}</span></>} tone={(s.agent_count ?? 0) > (s.online_count ?? 0) ? 'warn' : 'good'} />
+            <Stat label="Hosts reporting" value={<>{formatNumber(countsOf(s, by).reporting)}<span className="faint small"> / {formatNumber(countsOf(s, by).total)}</span></>} tone={countsOf(s, by).total > countsOf(s, by).reporting ? 'warn' : 'good'} />
             <Stat label="Open incidents" value={formatNumber(s.open_incidents)} tone={(s.open_incidents ?? 0) > 0 ? 'bad' : 'default'} />
             <Stat label="Criticality" value={<span className="small">{criticalityLabel(s.criticality)}</span>} />
             <Stat label="Environment" value={<span className="small">{s.environment}</span>} />
@@ -103,7 +140,7 @@ export default function SystemDetailPage() {
                       columns={[
                         { id: 'ref', header: 'Ref', width: 110, nowrap: true, cell: (i) => <IncidentRef id={i.id} ref={i.ref} number={i.number} /> },
                         { id: 'sev', header: 'Severity', width: 100, nowrap: true, cell: (i) => <SeverityBadge value={i.severity} compact /> },
-                        { id: 'title', header: 'Title', className: 'cell-grow', cell: (i) => <span className="truncate" title={i.title}>{i.title}</span> },
+                        { id: 'title', header: 'Title', grow: true, cell: (i) => <span className="truncate" title={i.title}>{i.title}</span> },
                         { id: 'status', header: 'Status', width: 120, nowrap: true, cell: (i) => <IncidentStatusBadge status={i.status} /> },
                         { id: 'when', header: 'Last activity', width: 110, nowrap: true, cell: (i) => <Time value={i.last_event_at ?? i.created_at} /> },
                       ]}
@@ -141,7 +178,7 @@ export default function SystemDetailPage() {
                   // + Last seen 110 = 620 -> Name (flexible) 367 @1280, 527 @1440, 687 @1600.
                   columns={[
                     { id: 'os', header: 'OS', width: 100, nowrap: true, sortValue: (a) => a.os_family, cell: (a) => <OsBadge os={a.os_family} detail={a.os_name} /> },
-                    { id: 'name', header: 'Name', className: 'cell-grow', sortValue: (a) => a.name, cell: (a) => <strong className="truncate" title={a.name || a.hostname}>{a.name || a.hostname}</strong> },
+                    { id: 'name', header: 'Name', grow: true, sortValue: (a) => a.name, cell: (a) => <strong className="truncate" title={a.name || a.hostname}>{a.name || a.hostname}</strong> },
                     { id: 'host', header: 'Hostname', width: 200, nowrap: true, hideBelow: 'md', cell: (a) => <span className="mono truncate" style={{ display: 'block', maxWidth: 180 }} title={a.hostname}>{a.hostname}</span> },
                     { id: 'state', header: 'State', width: 110, nowrap: true, sortValue: (a) => (a.online ? 1 : 0), cell: (a) => <OnlineBadge online={a.online} status={a.status} /> },
                     { id: 'ver', header: 'Version', width: 100, nowrap: true, hideBelow: 'sm', cell: (a) => <span className="mono">{a.agent_version || '—'}</span> },
@@ -151,6 +188,8 @@ export default function SystemDetailPage() {
               )}
             </QueryState>
           </Panel>
+          </div>
+          </div>
           <SystemFormModal open={editOpen} onOpenChange={setEditOpen} system={s} />
         </div>
       )}

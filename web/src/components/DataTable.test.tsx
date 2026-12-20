@@ -1,5 +1,5 @@
-import { describe, expect, it } from 'vitest';
-import { render, screen } from '@testing-library/react';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { fireEvent, render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { DataTable, SpacerRow, type Column } from './DataTable';
 
@@ -93,5 +93,152 @@ describe('DataTable layout with responsive columns', () => {
   it('defaults the empty text', () => {
     render(<DataTable columns={cols} rows={[]} rowKey={(r) => String(r.id)} />);
     expect(screen.getByText('No entries.')).toBeInTheDocument();
+  });
+});
+
+describe('DataTable column maxWidth', () => {
+  interface R2 { id: string; title: string; tags: string }
+  const rows: R2[] = [{ id: 'a', title: 'A very long title that would take 2699 px in a stretched table', tags: 'one' }];
+  const base: Column<R2>[] = [
+    { id: 'title', header: 'Title', cell: (r) => r.title, maxWidth: 480, nowrap: true },
+    { id: 'tags', header: 'Tags', cell: (r) => r.tags, maxWidth: 160 },
+  ];
+  afterEach(() => vi.unstubAllGlobals());
+
+  it('caps header and cells with an inline max-width and marks the cells', () => {
+    const { container } = render(<DataTable columns={base} rows={rows} rowKey={(r) => r.id} />);
+    const th = container.querySelectorAll('th');
+    expect(th[0]).toHaveStyle({ maxWidth: '480px' });
+    expect(th[1]).toHaveStyle({ maxWidth: '160px' });
+    const td = container.querySelectorAll('td');
+    expect(td[0]).toHaveStyle({ maxWidth: '480px' });
+    expect(td[0]).toHaveClass('has-max', 'nowrap');
+    expect(td[1]).toHaveClass('has-max');
+    expect(td[1]).not.toHaveClass('nowrap');
+  });
+
+  it('does not cap columns without maxWidth', () => {
+    const { container } = render(<DataTable columns={[{ id: 'x', header: 'X', cell: () => 'x' }]} rows={rows} rowKey={(r) => r.id} />);
+    expect(container.querySelector('td')).not.toHaveClass('has-max');
+    expect(container.querySelector('td')!.style.maxWidth).toBe('');
+  });
+
+  it('ends at the sum of its columns (table-fit) when every visible column is capped or fixed', () => {
+    const { container, rerender } = render(<DataTable columns={base} rows={rows} rowKey={(r) => r.id} />);
+    expect(container.querySelector('table')).toHaveClass('table-fit');
+    rerender(<DataTable columns={[...base, { id: 'w', header: 'W', cell: () => 'w', width: 90 }]} rows={rows} rowKey={(r) => r.id} />);
+    expect(container.querySelector('table')).toHaveClass('table-fit');
+    rerender(<DataTable columns={[...base, { id: 'w', header: 'W', cell: () => 'w', width: '20%' }]} rows={rows} rowKey={(r) => r.id} />);
+    expect(container.querySelector('table')).not.toHaveClass('table-fit');
+    rerender(<DataTable columns={[...base, { id: 'u', header: 'U', cell: () => 'u' }]} rows={rows} rowKey={(r) => r.id} />);
+    expect(container.querySelector('table')).not.toHaveClass('table-fit'); // the uncapped column takes what is left over
+  });
+
+  it('ignores an uncapped column that is hidden at this viewport', () => {
+    vi.stubGlobal('matchMedia', (q: string) => ({ matches: q === '(max-width: 2559px)' || q === '(max-width: 1919px)' || q === '(max-width: 1599px)' || q === '(max-width: 1439px)', media: q, addEventListener: () => {}, removeEventListener: () => {} }));
+    const cols: Column<R2>[] = [...base, { id: 'u', header: 'U', cell: () => 'u', hideBelow: '3xl' }];
+    const { container } = render(<DataTable columns={cols} rows={rows} rowKey={(r) => r.id} />);
+    expect(container.querySelector('table')).toHaveClass('table-fit');
+  });
+
+  it('puts the full text into the title on hover when the cell box is cut, and not otherwise', () => {
+    const { container } = render(<DataTable columns={base} rows={rows} rowKey={(r) => r.id} />);
+    const td = container.querySelector('td') as HTMLElement;
+    const box = td.querySelector('.cell-box') as HTMLElement;
+    Object.defineProperty(box, 'scrollWidth', { configurable: true, value: 900 });
+    Object.defineProperty(box, 'clientWidth', { configurable: true, value: 460 });
+    fireEvent.mouseEnter(td);
+    expect(td).toHaveAttribute('title', rows[0]!.title);
+    Object.defineProperty(box, 'scrollWidth', { configurable: true, value: 300 });
+    fireEvent.mouseEnter(td);
+    expect(td).not.toHaveAttribute('title');
+  });
+
+  it('carries the cap (and the floor of a px width) on a box inside the cell, in the header too', () => {
+    const cols: Column<R2>[] = [
+      { id: 'title', header: 'Title', cell: (r) => r.title, maxWidth: 240, nowrap: true },
+      { id: 'tags', header: 'Tags', cell: (r) => r.tags, maxWidth: 160 },
+      { id: 'st', header: 'Status', cell: () => 'ok', width: 128, nowrap: true },
+      { id: 'free', header: 'Free', cell: () => 'free' },
+    ];
+    const { container } = render(<DataTable columns={cols} rows={rows} rowKey={(r) => r.id} />);
+    const box = (sel: string) => container.querySelector(sel + ' .cell-box') as HTMLElement | null;
+    expect(box('td[data-col="title"]')!.style.getPropertyValue('--col-max')).toBe('240px');
+    expect(box('td[data-col="title"]')).toHaveClass('nowrap');
+    expect(box('td[data-col="tags"]')).not.toHaveClass('nowrap'); // wraps inside its cap
+    expect(box('td[data-col="st"]')!.style.getPropertyValue('--col-min')).toBe('128px');
+    expect(box('td[data-col="st"]')!.style.getPropertyValue('--col-max')).toBe('');
+    expect(box('th[data-col="title"]')).toHaveClass('th-box', 'nowrap');
+    expect(box('th[data-col="title"]')!.style.getPropertyValue('--col-max')).toBe('240px');
+    expect(container.querySelector('td[data-col="free"] .cell-box')).toBeNull(); // nothing wrapped without cap or px width
+  });
+
+  it('is shrink-to-fit (table-shrink) whenever a visible column is capped, and hands no header cell a width', () => {
+    const { container, rerender } = render(<DataTable columns={[...base, { id: 'u', header: 'U', cell: () => 'u' }]} rows={rows} rowKey={(r) => r.id} />);
+    const table = container.querySelector('table')!;
+    expect(table).toHaveClass('table-shrink');
+    expect(table).not.toHaveClass('table-fit'); // one column is uncapped
+    expect(container.querySelector<HTMLElement>('th[data-col="title"]')!.style.width).toBe('');
+    rerender(<DataTable columns={base} rows={rows} rowKey={(r) => r.id} />);
+    expect(table).toHaveClass('table-shrink', 'table-fit');
+    rerender(<DataTable columns={[{ id: 'u', header: 'U', cell: () => 'u' }]} rows={rows} rowKey={(r) => r.id} />);
+    expect(table).not.toHaveClass('table-shrink'); // no cap: the table is 100% wide as before
+  });
+
+  it('content-sizes capped boxes (is-capped) so a wrapping column is not squeezed to its longest word', () => {
+    const { container } = render(<DataTable columns={base} rows={rows} rowKey={(r) => r.id} />);
+    expect(container.querySelector('td[data-col="tags"] .cell-box')).toHaveClass('is-capped');
+  });
+
+  it('a grow column: 100% wide table, only that column takes the excess, every other column is a content box', () => {
+    const cols: Column<R2>[] = [
+      { id: 'a', header: 'A', cell: () => 'a', width: 110 },
+      { id: 'title', header: 'Title', cell: (r) => <span className="truncate">{r.title}</span>, grow: true, maxWidth: 50, className: 'cell-grow' },
+      { id: 'u', header: 'Uncapped', cell: () => 'short' },
+      { id: 'tags', header: 'Tags', cell: (r) => r.tags, maxWidth: 120 },
+    ];
+    const { container } = render(<DataTable columns={cols} rows={rows} rowKey={(r) => r.id} />);
+    const table = container.querySelector('table')!;
+    expect(table).toHaveClass('table-grow');
+    expect(table).not.toHaveClass('table-shrink');
+    expect(container.querySelector<HTMLElement>('th[data-col="title"]')!.style.width).toBe('100%');
+    expect(container.querySelector('th[data-col="title"]')).toHaveClass('is-grow');
+    expect(container.querySelector('td[data-col="title"]')).toHaveClass('is-grow');
+    expect(container.querySelector('td[data-col="title"] .cell-box')).toBeNull(); // its own cap is ignored
+    expect(container.querySelector('td[data-col="u"] .cell-box')).toHaveClass('is-capped'); // hugs its content
+    expect(container.querySelector('td[data-col="a"] .cell-box')!.getAttribute('style')).toContain('--col-min: 110px');
+    expect(container.querySelector('td[data-col="tags"] .cell-box')!.getAttribute('style')).toContain('--col-max: 120px');
+  });
+
+  it('only the first grow column grows', () => {
+    const cols: Column<R2>[] = [
+      { id: 'a', header: 'A', cell: () => 'a', grow: true },
+      { id: 'b', header: 'B', cell: () => 'b', grow: true },
+    ];
+    const { container } = render(<DataTable columns={cols} rows={rows} rowKey={(r) => r.id} />);
+    expect(container.querySelectorAll('th.is-grow')).toHaveLength(1);
+    expect(container.querySelector('th[data-col="a"]')).toHaveClass('is-grow');
+  });
+
+  it('applies the table-level maxWidth as --table-max and names the table and its columns for tests', () => {
+    render(<DataTable columns={base} rows={rows} rowKey={(r) => r.id} maxWidth={1800} testId="t1" />);
+    const table = screen.getByTestId('t1');
+    expect(table.style.getPropertyValue('--table-max')).toBe('1800px');
+    expect(table).toHaveClass('has-table-max');
+    expect(screen.getByTestId('t1-col-title')).toHaveAttribute('data-col', 'title');
+    expect(screen.getByTestId('t1-col-tags')).toBeInTheDocument();
+  });
+
+  it('has no table max-width by default', () => {
+    const { container } = render(<DataTable columns={base} rows={rows} rowKey={(r) => r.id} />);
+    expect(container.querySelector('table')!.style.getPropertyValue('--table-max')).toBe('');
+    expect(container.querySelector('table')).not.toHaveClass('has-table-max');
+  });
+
+  it('keeps virtualisation spacers free of caps so header and cell offsets stay at 0', () => {
+    const { container } = render(
+      <table><tbody><SpacerRow columns={base} height={100} /></tbody></table>,
+    );
+    container.querySelectorAll('td').forEach((c) => expect(c.style.maxWidth).toBe(''));
   });
 });

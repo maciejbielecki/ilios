@@ -1,0 +1,933 @@
+/* ILIOS diagram and explanation components: FlowDiagram, TreeDiagram, Lifecycle, PageGuide, SplitView, Summary.
+   Imported once (main.tsx). Themed only through the tokens of app.css, so light and dark follow. Sizing is by
+   the component's own container (JS width observer / container-sized grids), never by viewport media
+   queries, because these sit in panes of very different widths. Motion is limited to opacity/colour
+   transitions, and only when the user has not asked for reduced motion. */
+
+/* ------------------------------------------------------------------ tones */
+
+:is(.flow-node, .flow-edge, .flow-arrow, .flow-marker, .tree-row, .tone-glyph, .summary).tone-ok {
+  --tone: var(--good);
+  --tone-soft: var(--good-soft);
+}
+:is(.flow-node, .flow-edge, .flow-arrow, .flow-marker, .tree-row, .tone-glyph, .summary).tone-warn {
+  --tone: var(--warn);
+  --tone-soft: var(--warn-soft);
+}
+:is(.flow-node, .flow-edge, .flow-arrow, .flow-marker, .tree-row, .tone-glyph, .summary).tone-bad {
+  --tone: var(--bad);
+  --tone-soft: var(--bad-soft);
+}
+:is(.flow-node, .flow-edge, .flow-arrow, .flow-marker, .tree-row, .tone-glyph, .summary).tone-off {
+  --tone: var(--text-3);
+  --tone-soft: var(--muted-soft);
+}
+:is(.flow-node, .flow-edge, .flow-arrow, .flow-marker, .tree-row, .tone-glyph, .summary).tone-neutral {
+  --tone: var(--text-2);
+  --tone-soft: var(--panel-2);
+}
+:is(.flow-edge, .flow-arrow, .flow-marker).tone-neutral {
+  --tone: var(--text-3);
+}
+
+.tone-glyph {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  width: 16px;
+  height: 16px;
+  border-radius: 50%;
+  background: var(--tone);
+  color: var(--panel);
+}
+
+/* ------------------------------------------------------------------ FlowDiagram */
+
+.flow {
+  /* caps (px): a pipeline node, a column of the columns layout, a node of the vertical pipeline */
+  --flow-node-max: 240px;
+  --flow-col-max: 360px;
+  --flow-vertical-max: 420px;
+  width: 100%;
+  min-width: 0;
+}
+.flow-nodes {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.flow-item {
+  min-width: 0;
+}
+.flow-node {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  padding: 9px 11px;
+  background: var(--panel);
+  border: 1px solid var(--border-strong);
+  border-left: 3px solid var(--tone, var(--border-strong));
+  border-radius: var(--radius);
+  color: var(--text);
+  text-decoration: none;
+  /* never break inside a word; a word that does not fit is cut with an ellipsis (full text in `title`) */
+  overflow-wrap: normal;
+  hyphens: none;
+}
+a.flow-node:hover {
+  background: var(--row-hover);
+  text-decoration: none;
+}
+.flow-node:focus-visible,
+.flow-action:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 2px;
+}
+.flow-node-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.flow-node-head .tone-glyph {
+  margin-left: auto;
+}
+.flow-node-icon {
+  flex: none;
+  color: var(--text-2);
+}
+.flow-node-label {
+  font-weight: 600;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  overflow-wrap: normal;
+  hyphens: none;
+}
+.flow-node-value {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font-size: calc(var(--fs) * 1.75);
+  font-weight: 600;
+  line-height: 1.15;
+}
+.flow-node-sub {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  color: var(--text-2);
+  font-size: var(--fs-sm);
+}
+.flow-node.is-unlinked {
+  border-style: dashed;
+  background: transparent;
+}
+.flow-unlinked-tag {
+  color: var(--text-3);
+  font-size: var(--fs-xs);
+  font-style: italic;
+}
+.flow-action {
+  display: inline-block;
+  align-self: flex-start; /* in a flex column (vertical pipeline) it must not stretch to the node's width */
+  margin-top: 4px;
+  font-size: var(--fs-sm);
+}
+
+/* pipeline: one row, arrows between consecutive nodes; a vertical list when the container is too narrow.
+   Every node is the same width: each .flow-item shares the free space equally (flex 1 1 0) up to
+   --flow-node-max. The arrow of an edge lives in the item's right margin (--gap: 28 px, 76 px when that
+   edge has a label), absolutely placed, so it takes no share of the node width and the last item has no
+   margin. Strip width = n * node + sum of gaps; a wider container centres the strip (or left-aligns it with
+   `align="start"`). JS switches to vertical below n * 124 + the same gaps (FlowDiagram.tsx, pipelineMinWidth). */
+.flow-pipeline {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  align-items: stretch;
+  justify-content: center;
+}
+.flow.is-start .flow-pipeline {
+  justify-content: flex-start;
+}
+.flow-pipeline > .flow-item {
+  --gap: 28px;
+  position: relative;
+  flex: 1 1 0;
+  max-width: var(--flow-node-max);
+  margin-right: var(--gap);
+  display: flex;
+  align-items: center;
+}
+.flow-pipeline > .flow-item.has-arrow-label {
+  --gap: 76px;
+}
+.flow-pipeline > .flow-item:last-child {
+  margin-right: 0;
+}
+.flow-cell {
+  flex: 1 1 0;
+  min-width: 0;
+  align-self: stretch;
+  display: flex;
+  flex-direction: column;
+}
+.flow-cell > .flow-node {
+  flex: 1;
+}
+.flow-arrow {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 100%;
+  width: var(--gap);
+  display: inline-flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  color: var(--tone, var(--text-3));
+}
+.flow-arrow svg {
+  display: block;
+  flex: none;
+}
+.flow-arrow-line,
+.flow-arrow-head {
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.75;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+.flow-arrow.is-dashed .flow-arrow-line {
+  stroke-dasharray: 3 3;
+}
+/* muted: a thinner line at 80 % (>= 3:1 on every surface, see wide.test.ts); the label text keeps full colour */
+.flow-arrow.is-muted svg {
+  opacity: 0.8;
+}
+.flow-arrow.is-muted .flow-arrow-line,
+.flow-arrow.is-muted .flow-arrow-head {
+  stroke-width: 1.1;
+}
+.flow-arrow-label {
+  max-width: 100%;
+  margin-bottom: 2px;
+  padding: 0 3px;
+  color: var(--text-2);
+  font-size: var(--fs-xs);
+  line-height: 1.2;
+  text-align: center;
+  overflow-wrap: anywhere;
+}
+.flow-pipeline.is-vertical {
+  flex-direction: column;
+  align-items: center;
+  justify-content: flex-start;
+}
+.flow.is-start .flow-pipeline.is-vertical {
+  align-items: flex-start;
+}
+.flow-pipeline.is-vertical > .flow-item {
+  flex: none;
+  width: 100%;
+  max-width: var(--flow-vertical-max);
+  margin-right: 0;
+  flex-direction: column;
+  align-items: stretch;
+}
+.flow-pipeline.is-vertical .flow-cell {
+  flex: none;
+}
+.flow-pipeline.is-vertical .flow-arrow {
+  position: static;
+  width: auto;
+  height: 30px;
+  flex-direction: row;
+  gap: 8px;
+}
+.flow-pipeline.is-vertical .flow-arrow svg {
+  transform: rotate(90deg);
+}
+.flow-pipeline.is-vertical .flow-arrow-label {
+  margin: 0;
+  text-align: left;
+}
+
+/* compact: between n * 100 + (n - 1) * 20 and the full need (pipelineCompactMinWidth / pipelineMinWidth in
+   FlowDiagram.tsx) the strip stays horizontal with narrower nodes (100 px up to the usual cap), 20 px arrows
+   without their label (the label is in the source node's tooltip and in the screen-reader text), no icon, the
+   status glyph on the node's corner, a smaller value and a two-line sublabel. */
+.flow-pipeline.is-compact > .flow-item,
+.flow-pipeline.is-compact > .flow-item.has-arrow-label {
+  --gap: 20px;
+}
+.flow-pipeline.is-compact .flow-node {
+  position: relative;
+  padding: 7px 6px;
+}
+/* a node that has a status glyph reserves a 16 px strip at its top for it: the glyph is inside the node box, on
+   the right, and does not overlap the label (it used to stick out 8 px past the last node: scrollWidth - clientWidth = 7) */
+.flow-pipeline.is-compact .flow-node:has(.tone-glyph) {
+  padding-top: 22px;
+}
+.flow-pipeline.is-compact .flow-node-icon {
+  display: none;
+}
+.flow-pipeline.is-compact .flow-node-head .tone-glyph {
+  position: absolute;
+  top: 3px;
+  right: 3px;
+  margin: 0;
+}
+.flow-pipeline.is-compact .flow-node-value {
+  font-size: calc(var(--fs) * 1.35);
+}
+.flow-pipeline.is-compact .flow-node-sub {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  line-clamp: 2;
+}
+.flow-pipeline.is-compact .flow-arrow svg {
+  width: 18px;
+  height: auto;
+}
+
+/* columns: a layered graph. The SVG overlay fills .flow-inner (position: relative, sized by its content),
+   so it scrolls with the nodes inside .flow-scroll and its user units are the same CSS pixels the node
+   positions were measured in. */
+.flow-wrap {
+  position: relative;
+}
+.flow-scroll {
+  overflow: auto;
+  overscroll-behavior: contain;
+}
+.flow-scroll:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: -2px;
+}
+.flow-inner {
+  position: relative;
+  padding: 2px;
+}
+.flow-edges {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  overflow: visible;
+  pointer-events: none;
+  z-index: 0;
+}
+.flow-cols {
+  position: relative;
+  z-index: 1;
+  display: grid;
+  align-items: start;
+  /* tracks are `repeat(--cols, minmax(0, --flow-col-max))` (inline): equal, filling the width up to 360 px each.
+     The gap is 9 % of the width (as before), or what is left over when the columns are at their cap
+     ((W - cols * 360) / (cols - 1)), at least 36 and at most 220 px; what is still left is split on both sides. */
+  column-gap: clamp(36px, max(9%, calc((100% - var(--cols, 3) * var(--flow-col-max)) / var(--gaps, 2))), 220px);
+  justify-content: center;
+}
+.flow.is-start .flow-cols {
+  justify-content: flex-start;
+}
+.flow-col {
+  min-width: 0;
+}
+.flow-col-title {
+  margin: 0 0 8px;
+  color: var(--text-2);
+  font-size: var(--fs-xs);
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+}
+.flow-edge path {
+  fill: none;
+  stroke: var(--tone);
+  stroke-width: 1.6;
+}
+.flow-marker path {
+  fill: var(--tone);
+}
+.flow-edge.is-dashed path {
+  stroke-dasharray: 5 4;
+}
+.flow-edge.is-muted path {
+  stroke-width: 1.2;
+  opacity: 0.8; /* the path (and its arrowhead) only, never the label text; >= 3:1, see wide.test.ts */
+}
+.flow-edge.is-hot path {
+  stroke-width: 2.6;
+}
+.flow-edge.is-muted.is-hot path {
+  opacity: 1; /* a highlighted edge is always fully opaque */
+}
+.flow-edge.is-dim {
+  opacity: 0.12;
+}
+.flow-edge-label {
+  fill: var(--text-2);
+  font-size: var(--fs-xs);
+  paint-order: stroke;
+  stroke: var(--panel);
+  stroke-width: 4px;
+  stroke-linejoin: round;
+}
+.flow-item.is-dim {
+  opacity: 0.35;
+}
+.flow-item.is-active .flow-node {
+  box-shadow: 0 0 0 2px var(--focus);
+}
+
+/* narrow fallback: grouped list, "X → sends to A and B" */
+.flow-groups {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+.flow-group .flow-nodes {
+  gap: 8px;
+}
+.flow-sends {
+  margin: 3px 0 0 4px;
+  color: var(--text-2);
+  font-size: var(--fs-sm);
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .flow-item,
+  .flow-edge,
+  .flow-edge path {
+    transition:
+      opacity 0.14s ease-out,
+      stroke-width 0.14s ease-out;
+  }
+}
+
+/* ------------------------------------------------------------------ TreeDiagram */
+
+.tree {
+  /* connector lines: 85 % text-3 over the panel is >= 3:1 on panel, panel-2 and bg in both themes (was 70 %) */
+  --tree-line: color-mix(in srgb, var(--text-3) 85%, var(--panel));
+  --tree-row-h: 28px;
+  --tree-chev-w: 20px;
+  --tree-icon: 14px;
+  display: flex;
+  flex-direction: column;
+}
+.tree-row {
+  display: flex;
+  align-items: center;
+  min-height: var(--tree-row-h);
+  padding-right: 8px;
+  border-radius: var(--radius);
+  min-width: 0;
+}
+.tree-row:hover {
+  background: var(--row-hover);
+}
+.tree-row:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: -2px;
+}
+.tree-row.is-highlight {
+  background: var(--row-active);
+}
+.tree-row.is-highlight .tree-label {
+  font-weight: 600;
+}
+/* Connectors. A segment is 18 px; the chevron box of the parent starts where its children's elbow segment
+   starts and is 20 px wide, so its centre is 10 px in: the vertical line is a 1 px line centred there
+   (left: 9.5px), it starts at the bottom edge of the parent's chevron (the first child's line reaches up into
+   the parent's row by (row - chevron) / 2 = 7 px) and the horizontal part runs to the chevron box, or, on a
+   leaf (empty chevron box), through it up to 4 px before the label. */
+.tree-guide,
+.tree-elbow {
+  position: relative;
+  flex: none;
+  width: 18px;
+  align-self: stretch;
+}
+.tree-guide.cont::before,
+.tree-elbow::before {
+  content: '';
+  position: absolute;
+  left: 9.5px;
+  top: 0;
+  bottom: 0;
+  border-left: 1px solid var(--tree-line);
+}
+.tree-elbow.first::before {
+  top: calc((var(--tree-icon) - var(--tree-row-h)) / 2);
+}
+.tree-elbow.last::before {
+  bottom: calc(50% - 0.5px);
+}
+.tree-elbow::after {
+  content: '';
+  position: absolute;
+  left: 9.5px;
+  right: 0;
+  top: calc(50% - 0.5px);
+  border-top: 1px solid var(--tree-line);
+}
+.tree-chev {
+  position: relative;
+  display: inline-flex;
+  flex: none;
+  align-self: stretch; /* full row height: the leaf's connector is centred on the row like the elbow's */
+  align-items: center;
+  justify-content: center;
+  width: var(--tree-chev-w);
+  color: var(--text-3);
+}
+.tree-elbow + .tree-chev:not(.has-kids)::before {
+  content: '';
+  position: absolute;
+  left: 0;
+  width: calc(var(--tree-chev-w) - 4px);
+  top: calc(50% - 0.5px);
+  border-top: 1px solid var(--tree-line);
+}
+.tree-chev.has-kids {
+  cursor: pointer;
+}
+.tree-chev svg {
+  display: block;
+}
+.tree-chev.open svg {
+  transform: rotate(90deg);
+}
+.tree-icon {
+  flex: none;
+  margin-right: 6px;
+  color: var(--text-2);
+}
+/* one line: a long label or meta is cut with an ellipsis (the full text is in `title`), the row stays 28 px */
+.tree-label {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text);
+}
+a.tree-label {
+  color: var(--link);
+}
+.tree-meta {
+  flex: 0 2 auto; /* gives way before the label does */
+  min-width: 0;
+  margin-left: 8px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text-2);
+  font-family: var(--font-mono);
+  font-size: var(--fs-sm);
+}
+.tree-badge {
+  flex: none;
+  margin-left: 8px;
+  padding: 0 7px;
+  border: 1px solid var(--border-strong);
+  border-radius: 999px;
+  color: var(--text-2);
+  font-size: var(--fs-xs);
+  white-space: nowrap;
+}
+.tree-row .tone-glyph {
+  margin-left: 8px;
+}
+.tree-more {
+  cursor: pointer;
+  color: var(--link);
+}
+
+/* ------------------------------------------------------------------ Lifecycle */
+
+.lc {
+  --lc-step-max: 240px;
+  width: 100%;
+  min-width: 0;
+}
+/* The strip is at most n steps of 240 px: a wider container does not spread the steps 700 px apart. */
+.lc-strip {
+  width: 100%;
+  max-width: calc(var(--lc-n, 1) * var(--lc-step-max));
+}
+.lc.is-center .lc-strip {
+  margin-inline: auto;
+}
+.lc-steps {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+}
+.lc-step {
+  position: relative;
+  flex: 1 1 0;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 8px;
+  padding-right: 10px;
+}
+/* connector: --text-3 is >= 3:1 on panel, panel-2 and bg in both themes (--border-strong was 1.6:1) */
+.lc-step::after {
+  content: '';
+  position: absolute;
+  top: 10px;
+  left: 30px;
+  right: 4px;
+  height: 2px;
+  background: var(--text-3);
+}
+.lc-step:last-child::after {
+  display: none;
+}
+.lc-step.is-done::after {
+  background: var(--good);
+}
+.lc-marker {
+  position: relative;
+  z-index: 1;
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  border: 2px solid var(--text-3);
+  border-radius: 50%;
+  background: var(--panel);
+  color: var(--text-2);
+  font-size: var(--fs-xs);
+  font-weight: 600;
+}
+.lc-marker.is-done {
+  border-color: var(--good);
+  background: var(--good);
+  color: var(--panel);
+}
+/* current: filled (upcoming is a hollow ring) with a halo; --accent-text is >= 3:1 as a ring and 4.5:1 as the fill behind the number */
+.lc-marker.is-current {
+  border-color: var(--accent-text);
+  background: var(--accent-text);
+  color: var(--panel);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent-text) 28%, transparent);
+}
+.lc-marker.is-failed {
+  border-color: var(--bad);
+  background: var(--bad);
+  color: var(--panel);
+}
+.lc-marker.is-skipped {
+  border-style: dashed;
+  color: var(--text-3);
+}
+.lc-text {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+.lc-label {
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+.lc-step.is-upcoming .lc-label,
+.lc-step.is-skipped .lc-label {
+  color: var(--text-2);
+  font-weight: 500;
+}
+.lc-step.is-skipped .lc-label {
+  text-decoration: line-through;
+}
+.lc-caption {
+  color: var(--text-3);
+  font-size: var(--fs-sm);
+  overflow-wrap: anywhere;
+}
+.lc-next {
+  position: relative;
+  margin-top: 14px;
+  padding: 10px 12px;
+  border: 1px solid color-mix(in srgb, var(--accent-strong) 40%, transparent);
+  border-radius: var(--radius);
+  background: var(--accent-soft);
+  color: var(--text);
+}
+.lc-next.is-failed {
+  /* solid --bad: >= 3:1 against the page surfaces as a border, 4.5:1 on --bad-soft as the text colour (wide.test.ts) */
+  border-color: var(--bad);
+  background: var(--bad-soft);
+  color: var(--bad);
+}
+/* caret of the horizontal block: a rotated square on its top border, centred on the current step's marker.
+   Step i starts at i/n of the strip (equal shares) and its marker is 22 px wide: centre = i/n * W + 11 px from
+   the strip's left. `left` is relative to the block's padding box (1 px inside the border box, and 100% = W - 2 px),
+   so W is (100% + 2px), the centre is 1 px less (+10 px) and the 10 px square's own half (-5 px) leaves +5 px. */
+.lc-strip > .lc-next::before {
+  content: '';
+  position: absolute;
+  top: -6px;
+  left: calc(var(--lc-i, 0) / var(--lc-n, 1) * (100% + 2px) + 5px);
+  width: 10px;
+  height: 10px;
+  border-top: 1px solid color-mix(in srgb, var(--accent-strong) 40%, transparent);
+  border-left: 1px solid color-mix(in srgb, var(--accent-strong) 40%, transparent);
+  background: var(--accent-soft);
+  transform: rotate(45deg);
+}
+.lc-strip > .lc-next.is-failed::before {
+  border-color: var(--bad);
+  background: var(--bad-soft);
+}
+.lc-next-inline {
+  margin-top: 6px;
+}
+.lc.is-vertical .lc-strip {
+  max-width: none;
+}
+.lc.is-vertical .lc-steps {
+  flex-direction: column;
+}
+.lc.is-vertical .lc-step {
+  flex: none;
+  flex-direction: row;
+  gap: 10px;
+  padding: 0 0 16px;
+}
+.lc.is-vertical .lc-step::after {
+  top: 26px;
+  bottom: 2px;
+  left: 10px;
+  right: auto;
+  width: 2px;
+  height: auto;
+}
+.lc.is-vertical .lc-step:last-child {
+  padding-bottom: 0;
+}
+
+/* ------------------------------------------------------------------ PageGuide */
+
+.page-guide {
+  margin-bottom: 16px;
+  padding: 14px 16px;
+  border: 1px solid var(--border);
+  border-left: 3px solid var(--accent);
+  border-radius: var(--radius);
+  background: var(--panel);
+}
+.page-guide-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 6px;
+}
+.page-guide-icon {
+  flex: none;
+  color: var(--accent-text);
+}
+.page-guide-title {
+  margin: 0;
+  font-size: calc(var(--fs) + 2px);
+}
+.page-guide-body {
+  color: var(--text-2);
+  line-height: 1.55;
+}
+.page-guide-body > p {
+  max-width: var(--measure);
+  margin: 0 0 10px;
+}
+.page-guide-steps {
+  max-width: calc(var(--measure) * 1.6); /* the steps stay a reading block: ~4 columns of 240 px, not 4 x 750 px */
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 240px), 1fr));
+  gap: 8px 18px;
+  margin: 10px 0 0;
+  padding: 0;
+  list-style: none;
+  counter-reset: guide;
+}
+.page-guide-steps li {
+  position: relative;
+  padding-left: 26px;
+  counter-increment: guide;
+}
+.page-guide-steps li::before {
+  content: counter(guide);
+  position: absolute;
+  left: 0;
+  top: 1px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  background: var(--accent-soft);
+  color: var(--accent-text);
+  font-size: var(--fs-xs);
+  font-weight: 600;
+}
+.page-guide-steps strong {
+  color: var(--text);
+}
+.page-guide-foot {
+  /* "Got it" sits under the text at its left edge, not 3000 px away at the right edge of a wide guide */
+  display: flex;
+  justify-content: flex-start;
+  margin-top: 12px;
+}
+
+/* ------------------------------------------------------------------ SplitView */
+
+.split-view {
+  scroll-margin-top: calc(var(--topbar-h) + 14px); /* scrollIntoView puts the split right under the top bar */
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 14px;
+  align-items: start; /* sticky needs a grid item that is not stretched to the row */
+  min-width: 0;
+}
+.split-view.has-pane {
+  grid-template-columns: minmax(0, 1fr) clamp(520px, 40%, 960px);
+}
+/* docked with a pane open: tall enough that the page can always be scrolled until the split is under the top bar
+   (a short list would otherwise stop the scroll with the pane still low on the screen) */
+.split-view.has-open-pane {
+  min-height: calc(100vh - var(--topbar-h) - 14px);
+}
+.split-master {
+  min-width: 0;
+}
+.split-pane {
+  position: sticky;
+  top: calc(var(--topbar-h) + 14px);
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  max-height: calc(100vh - var(--topbar-h) - 28px);
+  overflow: hidden;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  background: var(--panel);
+  box-shadow: var(--shadow);
+}
+.split-pane.is-placeholder {
+  border-style: dashed;
+  background: transparent;
+  box-shadow: none;
+  color: var(--text-2);
+}
+.split-pane-head {
+  display: flex;
+  flex: none;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 10px 14px;
+  border-bottom: 1px solid var(--border);
+}
+.split-pane-title {
+  min-width: 0;
+  margin: 0;
+  font-size: calc(var(--fs) + 2px);
+  overflow-wrap: anywhere;
+}
+.split-pane-actions {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 6px;
+}
+.split-pane-body {
+  flex: 1;
+  min-height: 0;
+  padding: 14px;
+  overflow: auto;
+}
+
+/* ------------------------------------------------------------------ Summary */
+
+.summary {
+  --summary-line: calc((var(--fs) + 1px) * 1.45); /* height of one text line */
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+  margin-bottom: 14px;
+  padding: 10px 14px;
+  border: 1px solid color-mix(in srgb, var(--tone) 30%, transparent);
+  border-radius: var(--radius);
+  background: var(--tone-soft);
+}
+/* as tall as the first line of text, so the icon is centred on that line and not on the whole block */
+.summary-icon {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  height: var(--summary-line);
+  color: var(--tone);
+}
+/* text and actions: actions follow the text; when they do not fit beside it they wrap under the text */
+.summary-body {
+  display: flex;
+  flex: 1 1 0;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 12px;
+  min-width: 0;
+}
+.summary-text {
+  flex: 0 1 auto; /* intrinsic width, at most the measure: the actions follow the text directly */
+  min-width: 0;
+  max-width: var(--measure);
+  margin: 0;
+  color: var(--text);
+  font-size: calc(var(--fs) + 1px);
+  line-height: 1.45;
+}
+.summary-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+/* PageGuide below 600 px: the lead paragraph, a "Show more" disclosure for the rest (see PageGuide.tsx) */
+.page-guide-more {
+  margin: 4px 0 0;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--link);
+  font: inherit;
+  cursor: pointer;
+}
+.page-guide-more:hover {
+  text-decoration: underline;
+}
+.page-guide-more:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 2px;
+}
+.page-guide-rest {
+  margin-top: 8px;
+}

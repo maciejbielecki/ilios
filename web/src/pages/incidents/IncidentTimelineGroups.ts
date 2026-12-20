@@ -335,3 +335,23 @@ export function groupTimeline(entries: TimelineEntry[], ctx?: TimelineContext): 
   }
   return out;
 }
+
+/** Kinds that are the machinery working rather than something a person needs to read. */
+const ROUTINE_WHEN_AUTOMATIC: ReadonlySet<string> = new Set(['status_change', 'severity_change', 'field_change']);
+
+/**
+ * System noise: repeated detections, and status / severity changes the server made by itself. Hidden behind
+ * "Show N routine entries" in a long history; decisions, comments, AI and remediation entries never are.
+ */
+export function isRoutine(g: Pick<TimelineGroup, 'kind' | 'entries'>): boolean {
+  const first = g.entries[0];
+  if (!first) return false;
+  if (g.kind === 'detection') return true;
+  if (ROUTINE_WHEN_AUTOMATIC.has(g.kind) && first.actor_type === 'system') return true;
+  return false;
+}
+
+/** Number of records inside the groups. */
+export function recordCount(groups: readonly TimelineGroup[]): number {
+  return groups.reduce((n, g) => n + g.entries.length, 0);
+}

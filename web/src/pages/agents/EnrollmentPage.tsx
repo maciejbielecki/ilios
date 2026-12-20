@@ -1,4 +1,4 @@
-import { useRef, useState, type FormEvent, type ReactNode } from 'react';
+import { useEffect, useRef, useState, type FormEvent, type ReactNode } from 'react';
 import { Link, useSearchParams } from 'react-router';
 import { ArrowLeft, CheckCircle2, LoaderCircle, Plus, TriangleAlert } from 'lucide-react';
 import { api, asItems } from '../../api/client';
@@ -6,8 +6,11 @@ import { useApiMutation, useApiQuery } from '../../api/hooks';
 import type { Agent, EnrollmentCreateResponse, EnrollmentToken, ListResponse, SystemRecord } from '../../api/types';
 import { OsBadge, Time } from '../../components/badges';
 import { CodeBlock } from '../../components/JsonView';
+import { Lifecycle, type LifecycleStep } from '../../components/Lifecycle';
 import { useToast } from '../../components/Toasts';
-import { Button, CopyButton, Disclosure, Field, InlineError, Input, PageHeader, Panel, Select, Term } from '../../components/ui';
+import { Button, CopyButton, Disclosure, Field, InlineError, Input, Page, PageHeader, Panel, Select, Term } from '../../components/ui';
+import { PageGuide } from '../../components/PageGuide';
+import { Summary } from '../../components/Summary';
 import { ENVIRONMENTS, newSystemBody } from '../systems/SystemFormModal';
 import { EnrollmentTokens } from './EnrollmentTokens';
 import { tokenState, type TokenStateKey } from './tokens';
@@ -59,6 +62,38 @@ export function deadTokenState(tokens: EnrollmentToken[], record: EnrollmentToke
   return key === 'active' ? null : key;
 }
 
+/**
+ * Where the user is in "Add a host", for the stepper above the steps: choose a system, install the agent,
+ * enroll it, wait for the host. Step 3 is skipped in words when the one-command install already enrolled.
+ */
+export function enrollmentSteps(state: { created: boolean; connected: boolean; dead: TokenStateKey | null }): LifecycleStep[] {
+  const { created, connected, dead } = state;
+  // a command that no longer works puts the user back at the start: exactly one step is current
+  const at = connected ? 5 : dead ? 1 : created ? 2 : 1;
+  const st = (n: number): LifecycleStep['state'] => (connected ? 'done' : n < at ? 'done' : n === at ? 'current' : 'upcoming');
+  const why = dead ? DEAD_REASON[dead] : '';
+  return [
+    {
+      id: 'system',
+      label: 'Choose a system',
+      state: st(1),
+      caption: dead ? 'the last command no longer works' : created ? 'install command created' : 'where the host belongs',
+      next: dead ? <>{why} Create another install command to continue.</> : <>Pick the system the host belongs to, then create the install command.</>,
+    },
+    { id: 'install', label: 'Install the agent', state: st(2), caption: 'on the host', next: <>Run the command shown below on the computer. A one-command install also enrolls it.</> },
+    { id: 'enroll', label: 'Enroll it', state: connected ? 'done' : 'upcoming', caption: 'skip if you used one command' },
+    { id: 'connect', label: 'Host connects', state: connected ? 'done' : 'upcoming', caption: connected ? 'reporting to this server' : 'appears here by itself' },
+  ];
+}
+
+/** The lead sentence: what state the enrolment is in and what to do next. */
+export function enrollmentSummary(state: { created: boolean; connected: Agent | undefined; dead: TokenStateKey | null; systemName: string }): { tone: 'ok' | 'warn' | 'neutral'; text: string } {
+  if (state.connected) return { tone: 'ok', text: `Connected: ${state.connected.name || state.connected.hostname} is reporting to this server.` };
+  if (state.dead) return { tone: 'warn', text: `${DEAD_REASON[state.dead]} No host can enroll with it any more; create another command.` };
+  if (state.created) return { tone: 'neutral', text: `Waiting for a host to connect${state.systemName ? ` to ${state.systemName}` : ''}: run the commands below on the computer.` };
+  return { tone: 'neutral', text: 'No command yet. Choose where the host belongs and create an install command; you run it once on the computer.' };
+}
+
 function ValidFor({ record }: { record: EnrollmentToken }) {
   const v = validityLabel(record.created_at, record.expires_at);
   return v ? (
@@ -80,12 +115,21 @@ const DEAD_REASON: Record<TokenStateKey, string> = {
 };
 
 function CommandUnusable({ reason, onAnother }: { reason: TokenStateKey; onAnother: () => void }) {
+  const box = useRef<HTMLDivElement>(null);
+  // the control that revoked the command is gone and the closed dialog leaves focus on <main>: put it on the way forward
+  useEffect(() => {
+    const t = window.setTimeout(() => {
+      const a = document.activeElement;
+      if (!a || a === document.body || a.tagName === 'MAIN' || a.id === 'main') box.current?.querySelector('button')?.focus();
+    }, 250);
+    return () => window.clearTimeout(t);
+  }, []);
   return (
-    <div className="banner banner-warn enroll-expired" role="status">
+    <div ref={box} className="banner banner-warn enroll-expired" role="status">
       <TriangleAlert size={16} aria-hidden />
       <div className="grow">
         <strong>No longer waiting for a host.</strong>
-        <div>{DEAD_REASON[reason]} A host can no longer enroll with the commands above.</div>
+        <div>{DEAD_REASON[reason]} No host can enroll with it any more.</div>
       </div>
       <Button onClick={onAnother}>Create another command</Button>
     </div>
@@ -264,7 +308,30 @@ export default function EnrollmentPage() {
   }
 
   return (
-    <div className="stack">
+    <Page
+      width="reading"
+      className="enroll-page"
+      asideLabel="How adding a host works"
+      aside={
+        <>
+          <Panel title="How it works">
+            <ol className="enroll-how small">
+              <li>Choose the system the host belongs to, or create a new one.</li>
+              <li>Install the agent on the host from the ILIOS release files.</li>
+              <li>Run the enrollment command (or the one-command install) on the host.</li>
+              <li>The host connects by itself and appears in the Agents list, usually within a minute.</li>
+            </ol>
+          </Panel>
+          <Disclosure title="Security details" id="enr-security">
+            <ul className="enroll-how small">
+              <li>The command carries the server address, the fingerprint of the server’s certificate authority (CA) and a one-time secret.</li>
+              <li>The agent checks the server against that pinned CA, generates its private key on the host and sends only a certificate signing request (CSR).</li>
+              <li>The server answers with a client certificate bound to a new agent identity. The private key never leaves the host.</li>
+            </ul>
+          </Disclosure>
+        </>
+      }
+    >
       <Link to="/agents" className="back-link">
         <ArrowLeft size={14} aria-hidden /> Agents
       </Link>
@@ -273,9 +340,29 @@ export default function EnrollmentPage() {
         title="Add a host"
         subtitle="Install the ILIOS agent on a Windows or Linux machine so that it reports to this server."
       />
-      <div className="split-wide">
-        <div className="enroll-steps">
-          {result ? (
+      {(() => {
+        const sm = enrollmentSummary({ created: !!result, connected: found, dead: found ? null : dead, systemName: snapshot.current.systemName });
+        return <Summary tone={sm.tone}>{sm.text}</Summary>;
+      })()}
+      <PageGuide id="page-enroll" title="What adding a host does">
+        <p>
+          You create a one-time install command for a system, run it once on the computer, and the computer then reports by itself. Nothing is opened on the computer
+          for incoming connections.
+        </p>
+      </PageGuide>
+      <Panel>
+        <Lifecycle label="Steps to add a host" steps={enrollmentSteps({ created: !!result, connected: !!found, dead: found ? null : dead })} />
+        <p className="enroll-note" style={{ marginTop: 10 }}>
+          What happens on the computer: a service (the agent) is installed and starts by itself. It connects out to this server on the agent port (8444 unless your
+          administrator changed it) and sends events; nothing on the host listens for connections from the network.
+        </p>
+      </Panel>
+      <div className="enroll-steps">
+          {result && dead && !found ? (
+            <Panel>
+              <CommandUnusable reason={dead} onAnother={reset} />
+            </Panel>
+          ) : result ? (
             <Panel>
               <StepHead n={1} done>Where does this host belong?</StepHead>
               <div className="enroll-summary">
@@ -344,7 +431,7 @@ export default function EnrollmentPage() {
           </Panel>
           )}
 
-          {result ? (
+          {result && !(dead && !found) ? (
             <Panel>
               <div className="stack">
                 <div className="banner banner-warn" role="alert">
@@ -397,30 +484,11 @@ export default function EnrollmentPage() {
               </div>
             </Panel>
           ) : null}
-        </div>
-
-        <div className="stack">
-          <Panel title="How it works">
-            <ol className="enroll-how small">
-              <li>Choose the system the host belongs to, or create a new one.</li>
-              <li>Install the agent on the host from the ILIOS release files.</li>
-              <li>Run the enrollment command (or the one-command install) on the host.</li>
-              <li>The host connects by itself and appears in the Agents list, usually within a minute.</li>
-            </ol>
-          </Panel>
-          <Disclosure title="Security details" id="enr-security">
-            <ul className="enroll-how small">
-              <li>The command carries the server address, the fingerprint of the server’s certificate authority (CA) and a one-time secret.</li>
-              <li>The agent checks the server against that pinned CA, generates its private key on the host and sends only a certificate signing request (CSR).</li>
-              <li>The server answers with a client certificate bound to a new agent identity. The private key never leaves the host.</li>
-            </ul>
-          </Disclosure>
-        </div>
       </div>
 
       <Panel title="Install commands" flush>
         <EnrollmentTokens />
       </Panel>
-    </div>
+    </Page>
   );
 }
