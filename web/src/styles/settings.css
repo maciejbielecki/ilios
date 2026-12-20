@@ -1,0 +1,110 @@
+/* Approvals page and Settings → General */
+
+.approvals-count {
+  display: inline-block;
+  margin-left: 6px;
+  padding: 0 7px;
+  min-width: 20px;
+  text-align: center;
+  border-radius: 999px;
+  background: var(--panel-3);
+  color: var(--text-2);
+  font-size: 12px;
+  font-weight: 500;
+}
+
+.settings-section {
+  scroll-margin-top: 16px;
+}
+.settings-section-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.settings-unsaved {
+  color: var(--warn);
+  font-size: 12px;
+  font-weight: 600;
+}
+.settings-row {
+  display: grid;
+  grid-template-columns: minmax(180px, 38%) minmax(0, 1fr);
+  gap: 8px 24px;
+  align-items: start;
+  padding: 12px 0;
+  border-top: 1px solid var(--border);
+}
+.settings-row:first-of-type {
+  border-top: 0;
+}
+.settings-row-label {
+  font-weight: 500;
+}
+.settings-row-key {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  font-weight: 400;
+  color: var(--text-3);
+  overflow-wrap: anywhere;
+  margin-right: 4px;
+}
+.settings-row-control {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+}
+.settings-input-line {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.settings-input-line .input {
+  max-width: 280px;
+}
+.settings-unit {
+  font-size: 13px;
+  color: var(--text-2);
+}
+.settings-actions {
+  display: flex;
+  gap: 8px;
+  justify-content: flex-end;
+  padding-top: 10px;
+  border-top: 1px solid var(--border);
+}
+@media (max-width: 760px) {
+  .settings-row {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+.settings-tech {
+  margin-top: 2px;
+  font-size: 12px;
+}
+.settings-tech summary {
+  cursor: pointer;
+  color: var(--text-3);
+  width: fit-content;
+}
+.settings-tech[open] summary {
+  margin-bottom: 2px;
+}
+
+/* Read-only switches (no settings:write): clearly inert, not just slightly faded. */
+.settings-readonly .switch:disabled {
+  opacity: 0.35;
+  filter: grayscale(1);
+}
+.settings-readonly .switch-label {
+  cursor: not-allowed;
+  color: var(--text-3);
+}
+.settings-inactive-note {
+  display: block;
+  margin-top: 2px;
+  font-size: 11px;
+  color: var(--text-3);
+  line-height: 1.3;
+}

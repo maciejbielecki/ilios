@@ -205,7 +205,7 @@ function SessionsPanel() {
   });
   const columns: Column<SessionInfo>[] = [
     { id: 'ip', header: 'IP', width: 140, cell: (s) => <span className="mono">{s.ip || '—'}</span> },
-    { id: 'ua', header: 'Client', cell: (s) => <span className="small truncate" title={s.user_agent ?? undefined}>{s.user_agent || '—'}</span> },
+    { id: 'ua', header: 'Client', className: 'cell-grow', cell: (s) => <span className="small truncate" title={s.user_agent ?? undefined}>{s.user_agent || '—'}</span> },
     { id: 'created', header: 'Signed in', width: 100, cell: (s) => <Time value={s.created_at} /> },
     { id: 'seen', header: 'Last active', width: 100, cell: (s) => <Time value={s.last_seen_at} /> },
     {

@@ -13,6 +13,7 @@ import { IncidentRef, SystemRef } from '../../components/refs';
 import { useToast } from '../../components/Toasts';
 import { Badge, Button, ConfirmButton, KeyValue, PageHeader, Panel } from '../../components/ui';
 import { formatNumber, humanize } from '../../lib/format';
+import { formatReportSize } from './size';
 import { downloadReport } from './download';
 import { REPORT_KIND_LABEL } from './kinds';
 
@@ -93,7 +94,7 @@ export default function ReportViewPage() {
                     ['Format', <span className="mono" key="f">{rep.format}</span>],
                     ['Created', <Time value={rep.created_at} absolute key="c" />],
                     ['Created by', rep.created_by_name ?? null],
-                    ['Size', rep.size != null ? `${formatNumber(rep.size)} characters` : null],
+                    ['Size', rep.size != null ? `${formatReportSize(rep.size)} (${formatNumber(rep.size)} characters)` : null],
                     ['Incident', p.incident_id ? <IncidentRef id={p.incident_id} key="i" /> : null],
                     ['System', p.system_id ? <SystemRef id={p.system_id} key="s" /> : rep.kind === 'incident' ? null : 'All systems'],
                     ['Period', p.from && p.to ? <span key="p"><Time value={p.from} absolute /> – <Time value={p.to} absolute /></span> : null],

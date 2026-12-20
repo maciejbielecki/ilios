@@ -1,12 +1,14 @@
-import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
+import { useQueries } from '@tanstack/react-query';
 import { Puzzle, Save, Settings2, Trash2, Upload } from 'lucide-react';
 import { Link } from 'react-router';
 import { EgressRefusalBanner, egressRefusal } from '../../components/Egress';
 import { api, ApiError, asItems } from '../../api/client';
-import { useApiMutation, useApiQuery } from '../../api/hooks';
+import { apiKey, useApiMutation, useApiQuery } from '../../api/hooks';
 import type {
   Agent,
   AgentPolicy,
+  Capability,
   CapabilityStatus,
   EffectiveConfigResponse,
   InstalledModule,
@@ -14,7 +16,9 @@ import type {
   ListResponse,
   ModuleCatalogEntry,
   ModuleConfig,
+  ModuleHealthCounts,
   ModuleManifest,
+  ModuleReport,
   OsFamily,
   ScopeType,
   ServerModule,
@@ -27,7 +31,7 @@ import { useAuth } from '../../auth/AuthContext';
 import { CapabilityBadge, HealthBadge, OsBadge, Time } from '../../components/badges';
 import { DataTable, type Column } from '../../components/DataTable';
 import { AgentSelect, OsSelect, SystemSelect } from '../../components/filters';
-import { JsonView } from '../../components/JsonView';
+import { CodeBlock, JsonView } from '../../components/JsonView';
 import { Markdown } from '../../components/Markdown';
 import { ErrorPanel, QueryState } from '../../components/QueryState';
 import { SchemaForm } from '../../components/SchemaForm';
@@ -36,6 +40,7 @@ import {
   Badge,
   Button,
   ConfirmButton,
+  Disclosure,
   Drawer,
   EmptyState,
   Field,
@@ -54,8 +59,11 @@ import {
 } from '../../components/ui';
 import { formatNumber, humanize, shortId } from '../../lib/format';
 import { validateSchema, withDefaults } from '../../lib/schema';
+import '../../styles/agents.css';
 import { useUrlState } from '../../lib/urlState';
 
+/** Up to this many agents the module health is built from each agent's own report; above it, from the catalog's `health_summary`. */
+const DETAIL_AGENTS_MAX = 25;
 const EMPTY_SCHEMA: JsonSchema = { type: 'object', properties: {} };
 const CAP_STATUSES: CapabilityStatus[] = ['supported', 'limited', 'unavailable', 'not_implemented'];
 
@@ -79,43 +87,677 @@ function catalogManifest(e: ModuleCatalogEntry): ModuleManifest {
   };
 }
 
-function osCapabilityTotals(e: ModuleCatalogEntry, os: OsFamily): Partial<Record<CapabilityStatus, number>> | null {
-  const caps = e.capability_summary?.[os];
-  if (!caps) return null;
-  const out: Partial<Record<CapabilityStatus, number>> = {};
-  for (const counts of Object.values(caps)) {
-    for (const [st, n] of Object.entries(counts ?? {})) out[st as CapabilityStatus] = (out[st as CapabilityStatus] ?? 0) + (n ?? 0);
+const OS_NAME: Record<string, string> = { windows: 'Windows', linux: 'Linux' };
+
+export interface CatalogHealth {
+  tone: 'good' | 'warn' | 'muted';
+  text: string;
+  detail?: string;
+  /** The module's detail panel holds instructions (a command or a remedy) for what the line says. */
+  fix?: boolean;
+}
+
+/** What is known beyond the catalog's per-status counts. */
+export interface HealthContext {
+  /** Effective on/off of the module at the chosen level (configuration, else the manifest default). */
+  enabled?: boolean;
+  /** Narrower levels that turn a module on although it is off at the chosen level. */
+  onElsewhere?: number;
+  /** The reports of the agents the view is scoped to (one per agent that reports the module). */
+  scoped?: { agents: number; reports: ModuleReport[] };
+}
+
+const agentsText = (n: number) => `${n} ${n === 1 ? 'agent' : 'agents'}`;
+
+/**
+ * What a capability's status means for the administrator, decided from what the agent reports (`Capability`
+ * in ilios-core): the status and the structured `requires_privilege` flag first, the detail text only as a
+ * fallback for `unavailable`.
+ * * `problem` (orange): the capability cannot do its job on this host for a reason an administrator can fix:
+ *   `unavailable` with the privilege flag (access denied to the whole source, a disabled log channel, a
+ *   missing audit policy) or with a text naming a denied, disabled, missing or stopped prerequisite;
+ * * `limit` (muted, "Works, with limits"): every `limited` capability (partial coverage: "N of M need
+ *   elevation", "readable for N of M", unreadable paths, polling and other fidelity limits), and every
+ *   `unavailable` one that is by design (the platform lacks the feature, switched off in the settings,
+ *   nothing configured to watch, optional component such as Sysmon absent);
+ * * `none`: `supported` and `not_implemented` (a documented gap) say nothing about this host.
+ */
+export type CapabilityImpact = 'problem' | 'limit' | 'none';
+
+/** An explicit denial or missing privilege in the text. */
+const DENIAL_RE = /privilege|permission|denied|access is|unreadable|not readable|administrator|elevat|\broot\b|sudo|odmowa/i;
+const BY_DESIGN_RE =
+  /\bhas no\b|does not have|not supported|not available on|no such|by design|disabled by (?:settings|configuration)|\bpolling\b|fall(?:s|ing)? ?back|reduced fidelity|only file attributes|no exec bit|\boptional\b|not implemented|no [\w ]*configured|none of the configured|no file matches|no check of this type|no network interfaces|no mounted disks|reported no\b|sysmon is not installed/i;
+const FIXABLE_RE = /not enabled|is disabled|turned off|not installed|not running|missing|dependency|probe failed|failed to/i;
+
+export function capabilityImpact(c: Pick<Capability, 'status' | 'detail' | 'mechanism' | 'requires_privilege'>): CapabilityImpact {
+  if (c.status === 'not_implemented' || c.status === 'supported') return 'none';
+  if (c.status === 'limited') return 'limit';
+  if (c.requires_privilege) return 'problem';
+  const d = c.detail ?? '';
+  // a fidelity limit that stays even when everything is allowed
+  if (/stay unreadable/i.test(d)) return 'limit';
+  if (c.mechanism === 'polling' || /^\s*polling\b/i.test(d)) return /unreadable|not readable|denied|access is/i.test(d) ? 'problem' : 'limit';
+  if (DENIAL_RE.test(d)) return 'problem';
+  if (BY_DESIGN_RE.test(d)) return 'limit';
+  return FIXABLE_RE.test(d) ? 'problem' : 'limit';
+}
+
+/** The hint shown with a limit that more privileges would lift. */
+export const ELEVATION_HINT = 'Run the agent elevated for full coverage';
+
+/**
+ * Whether more privileges would widen what a limited capability covers: the structured flag first, else a
+ * text that names elevation or unreadable sources. A polling note mentions "with or without elevation" and
+ * Administrator only as optional upgrades, and what stays unreadable even elevated needs no hint.
+ */
+export function wantsElevation(c: Pick<Capability, 'detail' | 'mechanism' | 'requires_privilege'>): boolean {
+  if (c.requires_privilege) return true;
+  const d = c.detail ?? '';
+  if (/stay unreadable/i.test(d) || c.mechanism === 'polling' || /^\s*polling\b/i.test(d)) return false;
+  return DENIAL_RE.test(d);
+}
+
+/** Abbreviations whose dot never ends a sentence. */
+const ABBREV_RE = /^(?:e\.g|i\.e|vs|cf|approx|incl|resp|viz|ca|no|nr|ex)\.$/i;
+
+/**
+ * The end of the first sentence of `s` (index after its closing mark), or -1 when it has one sentence only.
+ * A sentence ends at ". ", "! " or "? " followed by a capital letter, a bracket or a dash (or at the end of the
+ * text), never inside brackets, after an abbreviation (e.g., i.e., vs.) or a one-letter initial, and never at a
+ * dot inside a path, file name, version number or command ("C:\a\b.txt", "v1.2.3", "a.b c").
+ */
+function sentenceEnd(s: string): number {
+  let depth = 0;
+  for (let i = 0; i < s.length; i += 1) {
+    const ch = s[i];
+    if (ch === '(' || ch === '[') depth += 1;
+    else if (ch === ')' || ch === ']') depth = Math.max(0, depth - 1);
+    else if ((ch === '.' || ch === '!' || ch === '?') && depth === 0) {
+      const next = s[i + 1];
+      if (next !== undefined && !/\s/.test(next)) continue; // dot inside a word, path, number or command
+      const after = s.slice(i + 1).trimStart();
+      if (after === '') return -1;
+      if (!/^[\p{Lu}("“—–]/u.test(after)) continue; // the sentence goes on in lower case or with a digit or a path
+      const token = s.slice(0, i + 1).split(/[\s(]/).pop() ?? '';
+      if (ABBREV_RE.test(token) || /^\p{L}\.$/u.test(token)) continue;
+      return i + 1;
+    }
+  }
+  return -1;
+}
+
+/** The first sentence of `s`, cut at a word boundary with "…" when longer than `max`. */
+export function firstSentence(s: string, max = 200): string {
+  const t = s.trim().replace(/\s+/g, ' ');
+  const end = sentenceEnd(t);
+  const one = end > 0 ? t.slice(0, end) : t;
+  if (one.length <= max) return one;
+  const cut = one.slice(0, max - 1);
+  const sp = cut.lastIndexOf(' ');
+  return `${(sp > max * 0.6 ? cut.slice(0, sp) : cut).replace(/[\s,;:]+$/, '')}…`;
+}
+
+/** What a capability's reason says, split into the part for a one-line cell and the part that needs room. */
+export interface Reason {
+  /** A short plain-English reason for the catalog line (no command, no raw OS text). */
+  short: string;
+  /** The text the agent sent, unchanged. */
+  full: string;
+  /** A command to run, when the text carries one. */
+  command?: string;
+  /** What to do, in words (without the command). */
+  remedy?: string;
+  /** True when the text held an operating-system error (possibly in the host's language) that `short` replaces. */
+  osError: boolean;
+  /** `short` as one complete sentence with a subject ("Module logging: the policy is not enabled (no 4103 events).") */
+  sentence: string;
+  /** The remedy as complete imperative sentences that refer to the command when there is one. */
+  action?: string;
+}
+
+const WIN32_RE = /Win32 error (\d+) \((ERROR_[A-Z0-9_]+)\):?\s*(.*)$/;
+const ERRNAME_RE = /^(ERROR_[A-Z0-9_]+):\s*(.*)$/;
+const OSNUM_RE = /\(os error (\d+)\)\s*$/;
+const OS_SUMMARY: Record<string, string> = {
+  ERROR_ACCESS_DENIED: 'Access denied',
+  ERROR_FILE_NOT_FOUND: 'Not found',
+  ERROR_PATH_NOT_FOUND: 'Not found',
+  ERROR_EVT_CHANNEL_NOT_FOUND: 'Log channel not found',
+  ERROR_EVT_CHANNEL_CANNOT_ACTIVATE: 'Log channel cannot be turned on',
+  ERROR_SHARING_VIOLATION: 'File in use by another program',
+  ERROR_PRIVILEGE_NOT_HELD: 'Privilege not held',
+};
+const OS_NUMBER_SUMMARY: Record<string, string> = { '2': 'Not found', '3': 'Not found', '5': 'Access denied', '32': 'File in use by another program' };
+const REMEDY_SPLIT_RE = /;\s+(?=(?:enable|run|add|remove|install|set|grant|restart|use|turn on|start|open)\b)/i;
+const COMMAND_INTRO_RE = /\b(as Administrator|as root|with sudo|from an elevated (?:shell|prompt)|in an elevated (?:shell|prompt)|from an administrator (?:shell|prompt)):\s*(\S.*)$/i;
+const IMPERATIVE_RE = /^(?:enable|run|add|remove|install|set|grant|restart|use|turn on|start|open)\b/i;
+const NOUN_RE = /^(?:the\s+)?(channel|policy|service|module|driver|feature)\b/i;
+
+const sentenceCase = (s: string) => s.charAt(0).toUpperCase() + s.slice(1);
+/** Trailing separators removed, one full stop (or the existing ! / ?) at the end. */
+function endSentence(s: string): string {
+  const t = s.trim().replace(/[\s;,:—-]+$/, '');
+  return /[.!?]$/.test(t) ? t : `${t}.`;
+}
+/** Splits at `sep` outside brackets. */
+function splitTop(s: string, sep = ';'): string[] {
+  const out: string[] = [];
+  let depth = 0;
+  let cur = '';
+  for (const ch of s) {
+    if (ch === '(' || ch === '[') depth += 1;
+    else if (ch === ')' || ch === ']') depth = Math.max(0, depth - 1);
+    if (ch === sep && depth === 0) {
+      out.push(cur);
+      cur = '';
+    } else cur += ch;
+  }
+  out.push(cur);
+  return out.map((x) => x.trim()).filter(Boolean);
+}
+
+const CAPABILITY_NAMES: Record<string, string> = {
+  health: 'Module health',
+  'powershell.script_block_logging': 'Script block logging',
+  'powershell.module_logging': 'Module logging',
+  'powershell.transcription': 'Transcription',
+  'powershell.downgrade_protection': 'PowerShell downgrade protection',
+  'powershell.operational_channel': 'PowerShell operational log',
+};
+
+/** The human name of a capability id ("powershell.module_logging" → "Module logging"). */
+export function capabilityName(id: string): string {
+  const known = CAPABILITY_NAMES[id];
+  if (known) return known;
+  const ch = /^eventlog\.channel:(.+)$/.exec(id);
+  if (ch) return `${ch[1]} event log`;
+  const w = /^file\.watch:(.+)$/.exec(id);
+  if (w) return `File watch of ${w[1]}`;
+  return humanize(id.replace(/:.*$/, ''));
+}
+
+const CAP_ID_RE = /\b(?:powershell|eventlog|file|network|process)\.[a-z0-9_]+(?::[\w.-]+)?/g;
+/** Capability ids inside an agent text ("powershell.module_logging") as lower-case human names ("module logging"). */
+function humanizeIds(text: string): string {
+  return text.replace(CAP_ID_RE, (id) => {
+    const n = capabilityName(id).replace(/^PowerShell (?=\w)/, '');
+    return n.charAt(0).toLowerCase() + n.slice(1);
+  });
+}
+
+/** "A", "A and B", "A, B and C", "A, B and 2 more". */
+function subjectOf(ids: string[]): string | undefined {
+  const names = [...new Set(ids.map(capabilityName))];
+  if (names.length === 0) return undefined;
+  if (names.length === 1) return names[0];
+  if (names.length <= 3) return `${names.slice(0, -1).join(', ')} and ${names[names.length - 1]}`;
+  return `${names.slice(0, 2).join(', ')} and ${names.length - 2} more`;
+}
+
+/** The reason as one capitalised sentence; a fragment ("policy not enabled…") gets the subject in front. */
+function reasonSentence(short: string, subject: string | undefined): string {
+  let t = humanizeIds(short.trim());
+  const pol = /^policy( '[^']*')? not enabled(?::\s*|\s+|$)/i.exec(t);
+  if (pol) {
+    const rest = t.slice(pol[0].length).trim();
+    t = `the policy${pol[1] ?? ''} is not enabled${rest ? (rest.startsWith('(') ? ' ' : ' — ') + rest : ''}`;
+  }
+  if (/^(?:channel|service|module|driver|feature)\b/.test(t)) t = `the ${t}`;
+  if (/^\p{Ll}/u.test(t)) t = subject ? `${subject}: ${t}` : sentenceCase(t);
+  return endSentence(t);
+}
+
+/** The remedy as imperative sentences; with a split-out command they point at it ("Run this command as Administrator, then restart the agent."). */
+function remedySentences(remedy: string | undefined, command: string | undefined, intro: string, alt: boolean, reason: string): string | undefined {
+  const noun = NOUN_RE.exec(reason)?.[1]?.toLowerCase();
+  const how = `this command ${intro}`;
+  const parts: string[] = [];
+  for (const clause of splitTop(remedy ?? '')) {
+    // "the account is an administrator but the process is not elevated: run the agent …" → statement, then instruction
+    const m = !IMPERATIVE_RE.test(clause) ? /^(.+?):\s+((?:enable|run|add|remove|install|set|grant|restart|use|turn on|start|open)\b.*)$/i.exec(clause) : null;
+    if (m) parts.push(m[1] ?? '', m[2] ?? '');
+    else parts.push(clause);
+  }
+  const out: string[] = [];
+  let used = !command;
+  for (const part of parts) {
+    const verbIt = /^(enable|start|turn on|set|grant|add|remove|install|use|open) it$/i.exec(part);
+    const restart = /^restart the agent\b(.*)$/i.exec(part);
+    if (!used && /^(?:enable|run|start|turn on|set)$/i.test(part)) {
+      out.push(`Run ${how}`); // a bare verb ("enable") whose object is the command
+      used = true;
+    } else if (!used && restart) {
+      out.push(`Run ${how}, then restart the agent${restart[1] ?? ''}`);
+      used = true;
+    } else if (!used && verbIt) {
+      out.push(`${sentenceCase(verbIt[1] ?? '')} the ${noun ?? 'item'} by running ${how}`);
+      used = true;
+    } else if (!used && IMPERATIVE_RE.test(part)) {
+      out.push(alt ? `${sentenceCase(part)}, or run ${how}` : `${sentenceCase(part)} by running ${how}`);
+      used = true;
+    } else if (verbIt) out.push(`${sentenceCase(verbIt[1] ?? '')} ${noun ? `the ${noun}` : 'it'}`);
+    else out.push(sentenceCase(part));
+  }
+  if (!used) out.unshift(`Run ${how}`);
+  return out.length ? out.map(endSentence).join(' ') : undefined;
+}
+const MARK = '\u0001';
+
+function summaryOfCode(code: string): string {
+  return OS_SUMMARY[code] ?? `${humanize(code.replace(/^ERROR_/, '').toLowerCase())}`;
+}
+
+/** Splits an agent's reason text into a short English reason, the remedy and the command (see `Reason`). */
+export function explainReason(detail: string, subject?: string): Reason {
+  const full = detail.trim().replace(/\s+/g, ' ');
+  let prose = full;
+  let command: string | undefined;
+  let intro = 'as Administrator';
+  let alt = false;
+  // a command in backticks introduced by a colon ("…(S-1-5-32-573): `Add-LocalGroupMember …` and restart")
+  const tick = /:\s*`([^`]+)`(?=$|[;.,]| and )/.exec(prose);
+  if (tick) {
+    command = (tick[1] ?? '').trim();
+    prose = `${prose.slice(0, tick.index)}${MARK}${prose.slice(tick.index + tick[0].length)}`;
+  } else {
+    const m = COMMAND_INTRO_RE.exec(prose);
+    if (m) {
+      command = (m[2] ?? '').trim();
+      intro = m[1] ?? intro;
+      alt = /\bor,?\s*$/i.test(prose.slice(0, m.index));
+      prose = prose.slice(0, m.index).replace(/(?:,\s*)?(?:\bor\b,?\s*)?$/i, '').trim();
+    }
+  }
+  // an operating-system error: replaced by a plain English summary, the raw text stays in `full`
+  const segs = prose.split(' — ');
+  let lead = '';
+  let osError = false;
+  let consumed = -1;
+  let restFrom = 0;
+  segs.forEach((seg, i) => {
+    if (consumed >= 0) return;
+    const w = WIN32_RE.exec(seg);
+    const n = ERRNAME_RE.exec(seg);
+    const num = OSNUM_RE.exec(seg);
+    if (w) {
+      const pre = seg.slice(0, w.index).replace(/[\s:]+$/, '');
+      const code = summaryOfCode(w[2] ?? '');
+      lead = pre ? `${pre}: ${code.toLowerCase()}` : code;
+      restFrom = i + 1;
+    } else if (n) {
+      lead = summaryOfCode(n[1] ?? '');
+      if (n[2]) {
+        segs[i] = n[2];
+        restFrom = i;
+      } else restFrom = i + 1;
+    } else if (num && OS_NUMBER_SUMMARY[num[1] ?? ''] && segs.length > 1) {
+      lead = OS_NUMBER_SUMMARY[num[1] ?? ''] ?? '';
+      restFrom = i + 1;
+    } else if (/odmowa dost/i.test(seg)) {
+      lead = 'Access denied';
+      restFrom = i + 1;
+    } else return;
+    osError = true;
+    consumed = i;
+  });
+  const before = consumed > 0 ? segs.slice(0, consumed).join(' — ') : '';
+  const rest = segs.slice(restFrom).join(' — ');
+  const [restReason = '', ...restRemedy] = (rest.split(MARK)[0] ?? '').split(REMEDY_SPLIT_RE);
+  const trail = rest.includes(MARK) ? rest.slice(rest.indexOf(MARK) + 1).replace(/^\s*and\s+/i, '').replace(/^[\s;,:]+/, '') : '';
+  const remedyBits = [...restRemedy, ...(trail ? [trail] : [])].filter((x) => x.trim());
+  const cleanReason = restReason.replace(/[\s:;,—-]+$/, '');
+  const short = osError
+    ? [before, lead, cleanReason && firstSentence(cleanReason, 160)].filter(Boolean).join(' — ')
+    : firstSentence(cleanReason) || firstSentence(full);
+  const remedy = remedyBits.length ? remedyBits.join('; ').replace(/\s+/g, ' ').trim() : undefined;
+  const sentence = reasonSentence(short, subject);
+  const notElevated = !!command && /administrator but the process is not elevated/i.test(full);
+  const action = notElevated
+    ? "The agent's account is an administrator, but the agent process is not elevated. Run the agent as a service (LocalSystem) or start it from an elevated shell. If the agent runs under a regular account instead, add that account to 'Event Log Readers' with this command, then restart the agent."
+    : remedySentences(remedy, command, intro, alt, short);
+  return { short, full, command, remedy, osError, sentence, action };
+}
+
+/** One thing a module's report says is not as it should be. */
+export interface Finding {
+  impact: 'problem' | 'limit';
+  /** Capability id, or "health" for the module's own state. */
+  capId: string;
+  reason: string;
+  /** More privileges would lift it. */
+  elevate: boolean;
+}
+
+/** Health text parts that describe partial coverage (some paths unreadable…), not a module that cannot work. */
+const PARTIAL_RE = /unreadable|not readable|denied|access is|rescan only|max_files|not tracked/i;
+
+/**
+ * What is wrong in one report, by one principle: orange ("problem") when the module's main source is completely
+ * unavailable on the host (a whole log channel it cannot read, a disabled channel, a missing policy or service),
+ * muted ("limit") when it still delivers its main data with partial coverage (some paths or processes
+ * unreadable, polling, a fidelity limit, one of several watched directories denied).
+ */
+export function reportFindings(r: ModuleReport): Finding[] {
+  const caps = r.capabilities ?? [];
+  const out: Finding[] = [];
+  const watchOk =
+    caps.some((c) => c.id.startsWith('file.watch:') && c.status === 'supported') ||
+    caps.some((c) => c.id === 'file.changes' && (c.status === 'supported' || c.status === 'limited'));
+  for (const c of caps) {
+    let impact = capabilityImpact(c);
+    if (impact === 'none') continue;
+    // one denied directory of several watched ones: the module still reports on the others
+    if (impact === 'problem' && c.id.startsWith('file.watch:') && watchOk) impact = 'limit';
+    out.push({ impact, capId: c.id, reason: c.detail, elevate: impact === 'limit' && wantsElevation(c) });
+  }
+  const st = r.health?.state;
+  if (st === 'failed' || st === 'degraded') {
+    const detail = r.health?.detail || `Module reported state ${st}`;
+    const working = caps.some((c) => c.status === 'supported' || c.status === 'limited');
+    const covered = out.some((f) => f.impact === 'limit' && f.elevate);
+    for (const part of st === 'failed' ? [detail] : detail.split(/\s+\|\s+/)) {
+      const partial = st === 'degraded' && working && !/\bunavailable\b/i.test(part) && PARTIAL_RE.test(part);
+      if (!partial) out.push({ impact: 'problem', capId: 'health', reason: part, elevate: false });
+      else if (!(covered && /unreadable|denied|access is/i.test(part))) out.push({ impact: 'limit', capId: 'health', reason: part, elevate: wantsElevation({ detail: part, mechanism: '', requires_privilege: false }) });
+    }
   }
   return out;
 }
 
-function CapSummary({ entry }: { entry: ModuleCatalogEntry }) {
-  const rows = (['windows', 'linux'] as OsFamily[])
-    .map((os) => [os, osCapabilityTotals(entry, os)] as const)
-    .filter(([, t]) => t && Object.keys(t).length);
-  if (rows.length === 0) return <span className="muted">—</span>;
+/** The reason of a finding as the sentence the detail panel shows (the capability's name as subject). */
+function findingSentence(f: Finding): string {
+  return explainReason(f.reason, f.capId === 'health' ? undefined : capabilityName(f.capId)).sentence;
+}
+
+function scopedHealth(scoped: NonNullable<HealthContext['scoped']>): CatalogHealth {
+  const { agents, reports } = scoped;
+  if (agents === 0) return { tone: 'muted', text: 'No agents here' };
+  if (reports.length === 0) return { tone: 'muted', text: 'Not reported by these agents' };
+  const on = reports.filter((r) => r.enabled);
+  if (on.length === 0) return { tone: 'muted', text: 'Turned off', detail: 'Switched off on these agents' };
+  let working = 0;
+  let problemAgents = 0;
+  let sawWorking = false;
+  const issues: Finding[] = [];
+  let firstReason = '';
+  for (const r of on) {
+    const mine = reportFindings(r);
+    let any = false;
+    for (const c of r.capabilities ?? []) {
+      if (c.status === 'supported' || c.status === 'limited') any = true;
+      if (!firstReason && c.detail && c.status !== 'supported') firstReason = c.detail;
+    }
+    if (any) sawWorking = true;
+    if (mine.length === 0) working += 1;
+    if (mine.some((i) => i.impact === 'problem')) problemAgents += 1;
+    issues.push(...mine);
+  }
+  const problems = issues.filter((i) => i.impact === 'problem');
+  if (!sawWorking && problems.length === 0) {
+    return { tone: 'muted', text: 'Not available on this OS', detail: firstReason ? explainReason(firstReason).short : undefined };
+  }
+  const fixable = (list: Finding[]) => list.some((i) => {
+    const x = explainReason(i.reason);
+    return !!(x.command || x.remedy);
+  });
+  if (problems.length) {
+    const shown = problems.find((i) => i.reason);
+    return {
+      tone: 'warn',
+      text: `Needs attention on ${agentsText(problemAgents)}`,
+      detail: shown ? findingSentence(shown) : 'See the agent’s page for details.',
+      ...(fixable(issues) ? { fix: true } : {}),
+    };
+  }
+  if (issues.length) {
+    // the limit an administrator can lift comes first, so the hint belongs to the reason shown
+    const shown = issues.find((i) => i.elevate && i.reason) ?? issues.find((i) => i.reason);
+    const why = shown ? findingSentence(shown) : `Without limits on ${working} of ${agentsText(on.length)}`;
+    return { tone: 'muted', text: 'Works, with limits', detail: shown?.elevate ? `${why.replace(/[.!?]$/, '')} · ${ELEVATION_HINT}` : why, ...(fixable(issues) ? { fix: true } : {}) };
+  }
+  return { tone: 'good', text: `Works on ${working} of ${agentsText(on.length)}` };
+}
+
+/** The server's verdict counts for the OSes in view, added up; null when the catalog entry carries none. */
+function healthCounts(e: ModuleCatalogEntry, os: OsFamily | ''): ModuleHealthCounts | null {
+  if (!e.health_summary) return null;
+  const sum: ModuleHealthCounts = { agents: 0, off: 0, working: 0, limited: 0, needs_attention: 0, not_available: 0 };
+  for (const name of ['windows', 'linux'] as OsFamily[]) {
+    if (os && os !== name) continue;
+    const c = e.health_summary[name];
+    if (!c) continue;
+    for (const k of Object.keys(sum) as (keyof ModuleHealthCounts)[]) sum[k] += c[k] ?? 0;
+  }
+  return sum;
+}
+
+/**
+ * The health line from the server's counts of agents per verdict: the same order of checks and the same
+ * wording as `scopedHealth`, with the number of agents in place of the reason the counts cannot carry.
+ */
+export function countedHealth(c: ModuleHealthCounts): CatalogHealth {
+  if (c.agents === 0) return { tone: 'muted', text: 'No reports yet' };
+  const on = c.agents - c.off;
+  if (on === 0) return { tone: 'muted', text: 'Turned off', detail: 'Switched off on these agents' };
+  const hint = 'Select a system or an agent for the reason';
+  const limits = c.limited > 0 ? `Works with limits on ${agentsText(c.limited)}` : '';
+  const na = c.not_available > 0 ? `Not available on ${agentsText(c.not_available)}` : '';
+  const joined = (parts: string[]) => parts.filter(Boolean).join(' · ');
+  if (c.needs_attention > 0) return { tone: 'warn', text: `Needs attention on ${agentsText(c.needs_attention)}`, detail: joined([limits, hint]) };
+  if (c.not_available === on) return { tone: 'muted', text: 'Not available on this OS' };
+  if (c.limited + c.not_available > 0) return { tone: 'muted', text: 'Works, with limits', detail: joined([limits, na, hint]) };
+  return { tone: 'good', text: `Works on ${c.working} of ${agentsText(on)}` };
+}
+
+/**
+ * One readable line about how a module fares on the hosts that report it.
+ *
+ * The rule, from the capability statuses the agents report (core `CapabilityStatus`, see `capabilityImpact`):
+ * * turned off (configuration, else the manifest default) → "Turned off", muted, whatever the hosts report;
+ * * orange ("Needs attention") only when the module cannot do its core job on a host: its health is degraded
+ *   or failed, or a capability is `unavailable` for a reason an administrator can fix (access denied to the
+ *   whole source, a disabled channel, policy or service, a missing dependency);
+ * * everything else that is not fully supported (partial coverage such as "N of M need elevation", polling
+ *   and other fidelity limits, settings switched off on purpose, nothing configured) reads "Works, with
+ *   limits", muted, with the capability's own reason and, when privileges would lift it, a hint to run the
+ *   agent elevated; `not_implemented` is a documented gap and says nothing;
+ * * an OS where nothing works at all → "Not available on this OS", muted.
+ * The verdict is computed from the reports of the agents in view (`scoped`), the same for "All agents", one
+ * system or one agent. For a fleet too large to load report by report, the catalog's `health_summary` holds
+ * the server's count of agents per verdict, by the same rule (`agents::module_health` in ilios-server), so the
+ * line has the same tone; only the reason is missing ("select a system or an agent for the reason"). A catalog
+ * without it holds only counts per capability status, never reasons or module health, and stays neutral
+ * ("Some capabilities unavailable on N agents").
+ */
+export function catalogHealth(e: ModuleCatalogEntry, os: OsFamily | '' = '', ctx: HealthContext = {}): CatalogHealth {
+  if (ctx.enabled === false) {
+    return { tone: 'muted', text: 'Turned off', detail: ctx.onElsewhere ? `Turned on for ${ctx.onElsewhere} narrower ${ctx.onElsewhere === 1 ? 'level' : 'levels'}` : undefined };
+  }
+  if (ctx.scoped) return scopedHealth(ctx.scoped);
+  const counted = healthCounts(e, os);
+  if (counted) return countedHealth(counted);
+  type OsStat = { os: string; agents: number; limited: number; broken: number; notImpl: number; available: boolean };
+  const stats: OsStat[] = [];
+  for (const name of ['windows', 'linux'] as OsFamily[]) {
+    if (os && os !== name) continue;
+    const caps = Object.values(e.capability_summary?.[name] ?? {});
+    if (caps.length === 0) continue;
+    let agents = 0;
+    let limited = 0;
+    let broken = 0;
+    let notImpl = 0;
+    let available = false;
+    for (const c of caps) {
+      const sup = c?.supported ?? 0;
+      const lim = c?.limited ?? 0;
+      const un = c?.unavailable ?? 0;
+      const ni = c?.not_implemented ?? 0;
+      agents = Math.max(agents, sup + lim + un + ni);
+      limited = Math.max(limited, lim);
+      broken = Math.max(broken, un);
+      notImpl = Math.max(notImpl, ni);
+      if (sup + lim > 0) available = true;
+    }
+    stats.push({ os: name, agents, limited, broken, notImpl, available });
+  }
+  if (stats.length === 0) return { tone: 'muted', text: 'No reports yet' };
+  const total = stats.reduce((n, x) => n + x.agents, 0);
+  const live = stats.filter((x) => x.available);
+  const naNames = stats.filter((x) => !x.available).map((x) => OS_NAME[x.os] ?? x.os);
+  if (live.length === 0) {
+    return { tone: 'muted', text: os || stats.length === 1 ? 'Not available on this OS' : `Not available on ${naNames.join(' or ')}` };
+  }
+  const limited = live.reduce((n, x) => n + x.limited, 0);
+  const broken = live.reduce((n, x) => n + x.broken, 0);
+  const affected = live.reduce((n, x) => n + Math.min(x.agents, Math.max(x.limited, x.broken)), 0);
+  const working = live.reduce((n, x) => n + x.agents, 0) - affected;
+  const na = naNames.length ? `Not available on ${naNames.join(' or ')}` : undefined;
+  const joined = (parts: (string | undefined | false)[]) => parts.filter(Boolean).join(' · ') || undefined;
+  // The counts say nothing about why: "unavailable" is often by design (no load average on Windows), so it is
+  // never orange here. Choose one agent (or system) above to see the reasons and a real warning, if there is one.
+  if (broken > 0) {
+    return {
+      tone: 'muted',
+      text: `Some capabilities unavailable on ${agentsText(broken)}`,
+      detail: joined([working > 0 && `Works on ${working} of ${agentsText(total)}`, 'Details are available per system or agent', na]),
+    };
+  }
+  if (limited > 0) {
+    return {
+      tone: 'muted',
+      text: 'Works, with limits',
+      detail: joined([`Reduced method on ${agentsText(limited)}; select an agent for the reason`, na]),
+    };
+  }
+  return { tone: 'good', text: `Works on ${working} of ${agentsText(total)}`, detail: na };
+}
+
+/**
+ * The catalog entry as seen by the chosen agents: how many of them report the module and how they report each
+ * capability, instead of the counts over all agents (whose `health_summary` is dropped for the same reason).
+ */
+export function entryForAgents(e: ModuleCatalogEntry, moduleId: string, agents: Agent[]): ModuleCatalogEntry {
+  const summary: NonNullable<ModuleCatalogEntry['capability_summary']> = {};
+  let n = 0;
+  for (const a of agents) {
+    const r = a.modules?.find((x) => x.manifest.id === moduleId);
+    if (!r) continue;
+    n += 1;
+    const byCap = (summary[a.os_family] ??= {});
+    for (const c of r.capabilities ?? []) {
+      const counts = (byCap[c.id] ??= {});
+      counts[c.status] = (counts[c.status] ?? 0) + 1;
+    }
+  }
+  // the server's verdict counts are about every agent, not the chosen ones
+  return { ...e, agents_reporting: n, capability_summary: summary, health_summary: undefined };
+}
+
+function CapSummary({ entry, os, ctx, onShowFix }: { entry: ModuleCatalogEntry; os: OsFamily | ''; ctx?: HealthContext; onShowFix?: (moduleId: string) => void }) {
+  const h = catalogHealth(entry, os, ctx);
+  const moduleId = catalogManifest(entry).id;
   return (
-    <div className="stack-sm" style={{ gap: 3 }}>
-      {rows.map(([os, t]) => (
-        <div className="row" key={os} style={{ gap: 6 }}>
-          <OsBadge os={os} />
-          {CAP_STATUSES.filter((s) => t?.[s]).map((s) => (
-            <span key={s} className="row" style={{ gap: 2 }}>
-              <CapabilityBadge status={s} />
-              <span className="mono small">×{t?.[s]}</span>
-            </span>
-          ))}
-        </div>
-      ))}
+    <div className="cap-health" title={[h.text, h.detail].filter(Boolean).join(' — ')}>
+      <span className={`tone-${h.tone}`}>{h.text}</span>
+      {h.detail ? <span className="faint cap-health-reason">{h.detail}</span> : null}
+      {h.fix && onShowFix ? (
+        <button
+          type="button"
+          className="cap-health-fix"
+          aria-label={`Show how to fix ${catalogManifest(entry).name}`}
+          onClick={(e) => {
+            e.stopPropagation();
+            onShowFix(moduleId);
+          }}
+        >
+          Show how to fix
+        </button>
+      ) : null}
     </div>
   );
 }
 
 function scopeLabel(t: string, id: string | null, systems: SystemRecord[], agents: Agent[]): string {
-  if (t === 'global') return 'Global';
+  if (t === 'global') return 'All agents';
   if (t === 'system') return `System ${systems.find((s) => s.id === id)?.name ?? shortId(id)}`;
   const a = agents.find((x) => x.id === id);
   return `Agent ${a ? a.name || a.hostname : shortId(id)}`;
+}
+
+/** Short name of the audience of a scope, for button labels: "all agents", "Web shop", "web-01". */
+function scopeName(t: string, id: string | null, systems: SystemRecord[], agents: Agent[]): string {
+  if (t === 'global') return 'all agents';
+  if (t === 'system') return systems.find((s) => s.id === id)?.name ?? shortId(id);
+  const a = agents.find((x) => x.id === id);
+  return a ? a.name || a.hostname : shortId(id);
+}
+
+export type LevelKind = 'default' | 'inherited' | 'custom';
+
+/**
+ * How a module is configured at the chosen level: untouched ("Default"),
+ * set at a broader level ("Inherited from …") or set right here.
+ */
+export function levelState(
+  moduleId: string,
+  scopeType: ScopeType,
+  scopeId: string | null,
+  configs: ModuleConfig[],
+  agents: Agent[],
+  systems: SystemRecord[] = [],
+): { kind: LevelKind; label: string } {
+  const mine = configs.filter((c) => c.module_id === moduleId);
+  const at = (t: ScopeType, id: string | null) => mine.some((c) => c.scope_type === t && (t === 'global' ? !c.scope_id : c.scope_id === id));
+  if (at(scopeType, scopeId)) return { kind: 'custom', label: 'Customised here' };
+  if (scopeType === 'agent') {
+    const sysId = agents.find((a) => a.id === scopeId)?.system_id ?? null;
+    if (sysId && at('system', sysId)) {
+      const name = systems.find((x) => x.id === sysId)?.name;
+      return { kind: 'inherited', label: name ? `Inherited from ${name}` : 'Inherited from its system' };
+    }
+  }
+  if (scopeType !== 'global' && at('global', null)) return { kind: 'inherited', label: 'Inherited from all agents' };
+  return { kind: 'default', label: 'Default' };
+}
+
+/** Wording and tooltip of a level state, for the scope the page is looking at. */
+export function levelText(st: { kind: LevelKind; label: string }, scopeType: ScopeType, enabledByDefault?: boolean): { label: string; title: string } {
+  const dflt = enabledByDefault === undefined ? '' : ` (${enabledByDefault ? 'turned on' : 'turned off'} by default)`;
+  if (st.kind === 'custom') {
+    const label = scopeType === 'global' ? 'Customised for all agents' : 'Customised here';
+    return { label, title: `Settings were saved for exactly this level, so they apply here and win over broader levels.` };
+  }
+  if (st.kind === 'inherited') {
+    return { label: st.label, title: 'Nothing is saved for this level; the setting of a broader level applies.' };
+  }
+  return {
+    label: 'Default',
+    title: scopeType === 'global' ? `Nothing was saved for any agent: the module's built-in defaults apply${dflt}.` : `Nothing was saved here or at a broader level: the module's built-in defaults apply${dflt}.`,
+  };
+}
+
+/** Whether a module is on at the chosen level: the narrowest saved setting wins, else the manifest default. */
+export function effectiveEnabled(
+  moduleId: string,
+  scopeType: ScopeType,
+  scopeId: string | null,
+  configs: ModuleConfig[],
+  agents: Agent[],
+  enabledByDefault: boolean,
+): { enabled: boolean; onElsewhere: number } {
+  const mine = configs.filter((c) => c.module_id === moduleId);
+  const at = (t: ScopeType, id: string | null) => mine.find((c) => c.scope_type === t && (t === 'global' ? !c.scope_id : c.scope_id === id));
+  const sysId = scopeType === 'agent' ? (agents.find((a) => a.id === scopeId)?.system_id ?? null) : null;
+  const chain = [
+    scopeType === 'agent' ? at('agent', scopeId) : undefined,
+    scopeType === 'agent' ? (sysId ? at('system', sysId) : undefined) : scopeType === 'system' ? at('system', scopeId) : undefined,
+    at('global', null),
+  ];
+  const hit = chain.find((c) => c !== undefined);
+  const enabled = hit ? hit.enabled : enabledByDefault;
+  const narrower = scopeType === 'global' ? mine.filter((c) => c.scope_type !== 'global') : scopeType === 'system' ? mine.filter((c) => c.scope_type === 'agent' && agents.find((a) => a.id === c.scope_id)?.system_id === scopeId) : [];
+  return { enabled, onElsewhere: enabled ? 0 : narrower.filter((c) => c.enabled).length };
 }
 
 // ---------------------------------------------------------------------------
@@ -133,18 +775,107 @@ function ScopeBar({
 }) {
   return (
     <div className="row">
+      <span className="small muted">Applies to:</span>
       <Select
-        aria-label="Configuration scope"
+        aria-label="Applies to"
         value={scopeType}
         onChange={(e) => onChange(e.target.value as ScopeType, '')}
         options={[
-          { value: 'global', label: 'Scope: global (all agents)' },
-          { value: 'system', label: 'Scope: system' },
-          { value: 'agent', label: 'Scope: single agent' },
+          { value: 'global', label: 'All agents' },
+          { value: 'system', label: 'One system' },
+          { value: 'agent', label: 'One agent' },
         ]}
       />
       {scopeType === 'system' ? <SystemSelect value={scopeId} onChange={(v) => onChange('system', v)} required /> : null}
       {scopeType === 'agent' ? <AgentSelect value={scopeId} onChange={(v) => onChange('agent', v)} allLabel="Select an agent" /> : null}
+      {scopeType !== 'global' && !scopeId ? (
+        <span className="small faint scope-prompt" role="status">
+          Choose {scopeType === 'system' ? 'a system' : 'an agent'} to see and change its settings
+        </span>
+      ) : null}
+    </div>
+  );
+}
+
+// ---------------------------------------------------------------------------
+// What needs attention, with the instructions the agents send
+// ---------------------------------------------------------------------------
+
+interface FindingGroup {
+  key: string;
+  impact: Finding['impact'];
+  reason: string;
+  explained: Reason;
+  capabilities: string[];
+  hosts: string[];
+}
+
+/** The findings of every reporting agent, identical ones grouped ("on web-01, web-02"). */
+export function groupFindings(moduleId: string, agents: Agent[]): FindingGroup[] {
+  const groups = new Map<string, FindingGroup>();
+  for (const a of agents) {
+    const r = a.modules?.find((x) => x.manifest.id === moduleId);
+    if (!r || !r.enabled) continue;
+    const host = a.name || a.hostname || shortId(a.id);
+    for (const f of reportFindings(r)) {
+      if (!f.reason) continue;
+      const key = `${f.impact}|${f.reason}`;
+      const g = groups.get(key) ?? { key, impact: f.impact, reason: f.reason, explained: explainReason(f.reason), capabilities: [], hosts: [] };
+      if (!g.capabilities.includes(f.capId)) g.capabilities.push(f.capId);
+      if (!g.hosts.includes(host)) g.hosts.push(host);
+      groups.set(key, g);
+    }
+  }
+  for (const g of groups.values()) g.explained = explainReason(g.reason, subjectOf(g.capabilities));
+  return [...groups.values()].sort((x, y) => Number(y.impact === 'problem') - Number(x.impact === 'problem'));
+}
+
+function ModuleFindings({ moduleId, agents, scrollTo, onScrolled }: { moduleId: string; agents: Agent[]; scrollTo?: boolean; onScrolled?: () => void }) {
+  const groups = useMemo(() => groupFindings(moduleId, agents), [moduleId, agents]);
+  const ref = useRef<HTMLDivElement>(null);
+  const shown = groups.length > 0;
+  // after the commit that put the section into the DOM (the findings need the agents' reports, which may arrive
+  // after the click), so the scroll position is computed from the final layout; the CSS scroll-margin-top keeps
+  // the heading below the sticky top bar
+  useEffect(() => {
+    if (!scrollTo || !shown || !ref.current) return;
+    ref.current.scrollIntoView?.({ block: 'start' });
+    ref.current.focus({ preventScroll: true });
+    onScrolled?.();
+  }, [scrollTo, shown, onScrolled]);
+  if (!shown) return null;
+  return (
+    <div id="module-findings" ref={ref} className="module-findings" tabIndex={-1}>
+      <div className="section-title">What needs attention</div>
+      <ul className="stack-sm finding-list">
+        {groups.map((g) => {
+          const x = g.explained;
+          const hosts = g.hosts.length > 4 ? `${g.hosts.slice(0, 4).join(', ')} and ${g.hosts.length - 4} more` : g.hosts.join(', ');
+          return (
+            <li key={g.key} className="finding">
+              <div className="row finding-head">
+                <Badge tone={g.impact === 'problem' ? 'warn' : 'muted'}>{g.impact === 'problem' ? 'Needs attention' : 'Limited'}</Badge>
+                <span className="small faint">On {hosts}</span>
+              </div>
+              <div>{x.sentence}</div>
+              {x.action ? <div className="small muted">What to do: {x.action}</div> : null}
+              {x.command ? (
+                <div className="finding-command">
+                  <div className="small faint">Run this on the host:</div>
+                  <CodeBlock copy maxHeight={160}>{x.command}</CodeBlock>
+                </div>
+              ) : null}
+              <div className="mono small faint finding-caps">{g.capabilities.join(', ')}</div>
+              {x.full !== x.short ? (
+                <details className="small">
+                  <summary className="faint" style={{ cursor: 'pointer' }}>Message from the agent</summary>
+                  <div className="mono small finding-raw">{x.full}</div>
+                </details>
+              ) : null}
+            </li>
+          );
+        })}
+      </ul>
     </div>
   );
 }
@@ -153,6 +884,11 @@ function ScopeBar({
 // Module config editor
 // ---------------------------------------------------------------------------
 
+/** The module switch names its state and who it applies to: "Turned off for all agents", "Turned on for web-01". */
+export function switchLabel(enabled: boolean, audience: string): string {
+  return `${enabled ? 'Turned on' : 'Turned off'} for ${audience}`;
+}
+
 function ModuleConfigEditor({
   entry,
   scopeType,
@@ -160,8 +896,18 @@ function ModuleConfigEditor({
   canWrite,
   systems,
   agents,
+  scopeNote,
+  reporters,
+  scrollToFindings,
+  onScrolledToFindings,
 }: {
   entry: ModuleCatalogEntry;
+  scopeNote?: string;
+  /** The agents (with their module reports) the findings are built from. */
+  reporters?: Agent[];
+  /** Changes when the administrator asks to be shown how to fix what the catalog line says. */
+  scrollToFindings?: boolean;
+  onScrolledToFindings?: () => void;
   scopeType: ScopeType;
   scopeId: string | null;
   canWrite: boolean;
@@ -209,8 +955,8 @@ function ModuleConfigEditor({
   );
   const del = useApiMutation((id: string) => api.del(`/module-configs/${id}`), {
     invalidate: ['/module-configs', '/agents'],
-    onSuccess: () => toast.success('Override removed', 'The value from the broader scope applies again.'),
-    onError: (e) => toast.error('Could not remove override', e.message),
+    onSuccess: () => toast.success('Now using inherited settings', 'The value from the broader level applies again.'),
+    onError: (e) => toast.error('Could not switch to inherited settings', e.message),
   });
 
   const serverErrors: Record<string, string> = {};
@@ -219,6 +965,9 @@ function ModuleConfigEditor({
   }
   const errors = { ...serverErrors, ...clientErrors };
   const needsScopeId = scopeType !== 'global' && !scopeId;
+  const audience = scopeName(scopeType, scopeId, systems, agents);
+  const level = levelState(m.id, scopeType, scopeId, overrides, agents, systems);
+  const levelWording = levelText(level, scopeType, m.enabled_by_default);
   const effectiveSource = effQ.data?.source_scope?.[m.id];
 
   function submit(e: FormEvent) {
@@ -245,17 +994,24 @@ function ModuleConfigEditor({
         {m.description ? <p className="muted">{m.description}</p> : null}
       </div>
 
-      <div className="section-title">Where this module is configured</div>
-      <QueryState query={allQ} compact skeletonRows={2}>
+      <ModuleFindings moduleId={m.id} agents={reporters ?? []} scrollTo={scrollToFindings} onScrolled={onScrolledToFindings} />
+
+      {needsScopeId ? (
+        <div className="banner banner-info" role="status">
+          Choose {scopeType === 'system' ? 'a system' : 'an agent'} to see and change its settings.
+        </div>
+      ) : null}
+      {needsScopeId ? null : <div className="section-title">Where this module is customised</div>}
+      {needsScopeId ? null : <QueryState query={allQ} compact skeletonRows={2}>
         {() => (
           <div className="stack-sm">
             {overrides.length === 0 ? (
-              <span className="muted small">No overrides anywhere — manifest defaults apply ({m.enabled_by_default ? 'enabled' : 'disabled'} by default).</span>
+              <span className="muted small">Built-in defaults are in use everywhere ({m.enabled_by_default ? 'turned on' : 'turned off'} by default).</span>
             ) : (
               <ul className="stack-sm" style={{ margin: 0, paddingLeft: 18 }}>
                 {overrides.map((o) => (
                   <li key={o.id} className="small">
-                    <strong>{scopeLabel(o.scope_type, o.scope_id, systems, agents)}</strong> — {o.enabled ? 'enabled' : 'disabled'}, updated <Time value={o.updated_at} />
+                    <strong>{scopeLabel(o.scope_type, o.scope_id, systems, agents)}</strong> — {o.enabled ? 'turned on' : 'turned off'}, updated <Time value={o.updated_at} />
                   </li>
                 ))}
               </ul>
@@ -265,27 +1021,25 @@ function ModuleConfigEditor({
                 <ErrorPanel error={effQ.error} compact />
               ) : effectiveSource ? (
                 <span className="small">
-                  Effective value for this agent comes from: <Badge tone="accent">{humanize(effectiveSource)}</Badge>
+                  This agent currently uses the settings of: <Badge tone="accent">{effectiveSource === 'global' ? 'All agents' : humanize(effectiveSource)}</Badge>
                 </span>
               ) : null
             ) : null}
             <span className="small">
-              At the selected scope:{' '}
-              {here ? <Badge tone="accent">Override defined</Badge> : <Badge tone="muted">Inherited (no override here)</Badge>}
+              At this level:{' '}
+              <Badge tone={level.kind === 'custom' ? 'accent' : 'muted'} title={levelWording.title}>{levelWording.label}</Badge>
             </span>
           </div>
         )}
-      </QueryState>
+      </QueryState>}
 
-      {needsScopeId ? (
-        <div className="banner banner-info">Select a {scopeType} above to edit its configuration.</div>
-      ) : (
+      {needsScopeId ? null : (
         <form className="stack" onSubmit={submit} noValidate>
           <Switch
             checked={state.enabled}
             disabled={!canWrite}
             onChange={(v) => setState({ ...state, enabled: v })}
-            label={`Module enabled at ${scopeType} scope`}
+            label={switchLabel(state.enabled, audience)}
           />
           <SchemaForm schema={schema} value={state.settings} onChange={(v) => setState({ ...state, settings: v })} errors={errors} disabled={!canWrite} idPrefix={`mc-${m.id}`} />
           <InlineError error={save.error && Object.keys(serverErrors).length === 0 ? save.error : null} />
@@ -295,29 +1049,29 @@ function ModuleConfigEditor({
                 <ConfirmButton
                   variant="ghost"
                   icon={<Trash2 size={14} />}
-                  title="Remove override"
-                  message={<>Remove the {scopeType} override of <span className="mono">{m.id}</span>? The broader scope (or the manifest default) applies again.</>}
-                  confirmLabel="Remove"
+                  title="Use inherited settings?"
+                  message={<>The settings of <span className="mono">{m.id}</span> made for {audience} are removed. The broader level (or the built-in default) applies again.</>}
+                  confirmLabel="Use inherited settings"
                   onConfirm={() => del.mutateAsync(here.id)}
                 >
-                  Remove override
+                  Use inherited settings
                 </ConfirmButton>
               ) : null}
               <Button variant="ghost" onClick={() => setState(initial())}>
                 Reset
               </Button>
               <Button type="submit" variant="primary" icon={<Save size={14} />} loading={save.isPending}>
-                {here ? 'Save override' : 'Create override'}
+                {here ? 'Save changes' : `Customise for ${audience}`}
               </Button>
             </div>
           ) : (
-            <p className="small muted">Read-only: changing module configuration requires modules:write.</p>
+            <p className="small muted">You can look at these settings but not change them (requires the modules:write permission).</p>
           )}
         </form>
       )}
 
-      <div className="section-title">Capabilities reported by agents</div>
-      <CapabilityTable entry={entry} />
+      <div className="section-title">What agents report for this module</div>
+      <CapabilityTable entry={entry} scopeNote={scopeNote} />
       {m.permissions.length ? (
         <KeyValue items={[['Required privileges', <span className="mono small">{m.permissions.join(', ')}</span>]]} />
       ) : null}
@@ -333,7 +1087,7 @@ function ModuleConfigEditor({
   );
 }
 
-function CapabilityTable({ entry }: { entry: ModuleCatalogEntry }) {
+function CapabilityTable({ entry, scopeNote }: { entry: ModuleCatalogEntry; scopeNote?: string }) {
   const sum = entry.capability_summary ?? {};
   const rows: { os: OsFamily; cap: string; counts: Partial<Record<CapabilityStatus, number>> }[] = [];
   for (const os of ['windows', 'linux'] as OsFamily[]) {
@@ -342,35 +1096,38 @@ function CapabilityTable({ entry }: { entry: ModuleCatalogEntry }) {
   if (rows.length === 0) return <p className="muted small">No capability reports yet.</p>;
   return (
     <div className="table-wrap">
-      <table className="table dense cap-matrix">
+      <table className="table dense cap-report">
         <thead>
           <tr>
             <th>Capability</th>
-            <th>OS</th>
-            {CAP_STATUSES.map((s) => (
-              <th key={s} style={{ textAlign: 'right' }}>
-                <CapabilityBadge status={s} />
-              </th>
-            ))}
+            <th>Agents reporting</th>
           </tr>
         </thead>
         <tbody>
           {rows.map((r) => (
             <tr key={`${r.os}-${r.cap}`}>
-              <td>{r.cap}</td>
               <td>
+                <div className="mono cap-report-name" title={r.cap}>{r.cap}</div>
                 <OsBadge os={r.os} />
               </td>
-              {CAP_STATUSES.map((s) => (
-                <td key={s} className="mono" style={{ textAlign: 'right' }}>
-                  {r.counts[s] ? r.counts[s] : <span className="faint">0</span>}
-                </td>
-              ))}
+              <td>
+                <div className="cap-counts">
+                  {CAP_STATUSES.filter((s) => r.counts[s]).map((s) => (
+                    <span key={s} className="cap-count" title={`${r.counts[s]} ${r.counts[s] === 1 ? 'agent reports' : 'agents report'} this as ${humanize(s).toLowerCase()}`}>
+                      <CapabilityBadge status={s} />
+                      <span className="mono">{r.counts[s]}</span>
+                    </span>
+                  ))}
+                  {CAP_STATUSES.every((s) => !r.counts[s]) ? <span className="faint">—</span> : null}
+                </div>
+              </td>
             </tr>
           ))}
         </tbody>
       </table>
-      <p className="field-hint">Number of agents reporting each status. Per-host mechanism and detail text are on each agent’s page.</p>
+      <p className="field-hint">
+        {scopeNote ?? 'Number of agents reporting each status.'} How each host does it, and why, is on that agent’s page.
+      </p>
     </div>
   );
 }
@@ -427,17 +1184,51 @@ function formToPolicy(f: PolicyFormState): Record<string, unknown> {
   return out;
 }
 
-const TRI_OPTIONS = [
-  { value: '', label: 'Inherit' },
-  { value: 'true', label: 'Yes' },
-  { value: 'false', label: 'No' },
-];
+function triOptions(inherited?: string) {
+  return [
+    { value: '', label: inherited ? `Inherit (currently: ${inherited})` : 'Inherit' },
+    { value: 'true', label: 'Yes' },
+    { value: 'false', label: 'No' },
+  ];
+}
+
+/** Built-in values of the privacy policy (crates/ilios-core/src/agent.rs) used when no level sets a key. */
+const BUILTIN_PRIVACY: Record<string, boolean | number> = { collect_cmdline: true, collect_raw: false, collect_usernames: true, max_field_len: 8192 };
+
+/**
+ * What an empty ("inherit") field resolves to: the nearest broader level that sets the key, else the built-in default.
+ * `value` is undefined when nothing is known (no broader level and no documented default).
+ */
+export function inheritedPolicyValue(
+  key: string,
+  section: 'privacy' | 'top',
+  scopeType: ScopeType,
+  scopeId: string | null,
+  policies: AgentPolicy[],
+  agents: Agent[],
+  systems: SystemRecord[],
+): { value: boolean | number | undefined; from: string } {
+  const sysId = scopeType === 'agent' ? (agents.find((a) => a.id === scopeId)?.system_id ?? null) : scopeType === 'system' ? scopeId : null;
+  const levels: { t: ScopeType; id: string | null; from: string }[] = [];
+  if (scopeType === 'agent' && sysId) levels.push({ t: 'system', id: sysId, from: systems.find((x) => x.id === sysId)?.name ?? 'its system' });
+  if (scopeType !== 'global') levels.push({ t: 'global', id: null, from: 'all agents' });
+  for (const l of levels) {
+    const p = policies.find((x) => x.scope_type === l.t && (l.t === 'global' ? !x.scope_id : x.scope_id === l.id));
+    const src = (section === 'privacy' ? (p?.policy?.privacy as Record<string, unknown> | undefined) : (p?.policy as Record<string, unknown> | undefined)) ?? {};
+    const v = src[key];
+    if (typeof v === 'boolean' || typeof v === 'number') return { value: v, from: l.from };
+  }
+  return { value: section === 'privacy' ? BUILTIN_PRIVACY[key] : undefined, from: 'the built-in default' };
+}
 
 function AgentPolicyEditor({ scopeType, scopeId, canWrite }: { scopeType: ScopeType; scopeId: string | null; canWrite: boolean }) {
   const toast = useToast();
   const disabledScope = scopeType !== 'global' && !scopeId;
   const q = useApiQuery<ListResponse<AgentPolicy>>(disabledScope ? null : '/agent-policies', { scope_type: scopeType, scope_id: scopeType === 'global' ? undefined : scopeId ?? undefined });
   const current = asItems(q.data).find((p) => p.scope_type === scopeType && (scopeType === 'global' ? !p.scope_id : p.scope_id === scopeId));
+  const allPolQ = useApiQuery<ListResponse<AgentPolicy>>(disabledScope ? null : '/agent-policies', { limit: 500 });
+  const sysQ = useApiQuery<ListResponse<SystemRecord>>('/systems', { limit: 500 });
+  const agQ = useApiQuery<ListResponse<Agent>>('/agents', { limit: 500 });
   const [f, setF] = useState<PolicyFormState>(() => policyToForm(current?.policy));
   const k = `${scopeType}|${scopeId}|${current?.id ?? ''}|${current?.updated_at ?? ''}`;
   const lastK = useRef(k);
@@ -451,19 +1242,33 @@ function AgentPolicyEditor({ scopeType, scopeId, canWrite }: { scopeType: ScopeT
     () => api.put('/agent-policies', { scope_type: scopeType, scope_id: scopeType === 'global' ? null : scopeId, policy: formToPolicy(f) }),
     {
       invalidate: ['/agent-policies', '/agents'],
-      onSuccess: () => toast.success('Agent policy saved'),
+      onSuccess: () => toast.success('Privacy & agent policy saved'),
     },
   );
   const fe: Record<string, string> = {};
   if (save.error) for (const [key, v] of Object.entries(save.error.fieldErrors())) fe[key.replace(/^policy\./, '').replace(/^privacy\./, '')] = v;
 
-  if (disabledScope) return <div className="banner banner-info">Select a {scopeType} above to edit its agent policy.</div>;
+  if (disabledScope) return <div className="banner banner-info">Choose {scopeType === 'system' ? 'a system' : 'an agent'} above to edit its privacy and agent policy.</div>;
   const dis = !canWrite;
+  const inh = (key: string, section: 'privacy' | 'top') =>
+    inheritedPolicyValue(key, section, scopeType, scopeId, asItems(allPolQ.data), asItems(agQ.data), asItems(sysQ.data));
+  const triInherit = (key: string) => {
+    const r = inh(key, 'privacy');
+    return typeof r.value === 'boolean' ? `${r.value ? 'Yes' : 'No'}, ${r.from === 'the built-in default' ? 'built-in default' : `from ${r.from}`}` : undefined;
+  };
+  const numHint = (key: string, section: 'privacy' | 'top') => {
+    const r = inh(key, section);
+    return typeof r.value === 'number'
+      ? `Leave empty to inherit (currently ${r.value}, ${r.from === 'the built-in default' ? 'built-in default' : `from ${r.from}`})`
+      : 'Leave empty to inherit';
+  };
   const numField = (key: keyof PolicyFormState, label: string, hint?: string) => (
-    <Field label={label} htmlFor={`ap-${key}`} hint={hint ?? 'Empty = inherit'} error={fe[key]}>
+    <Field label={label} htmlFor={`ap-${key}`} hint={hint ?? numHint(key, key === 'max_field_len' ? 'privacy' : 'top')} error={fe[key]}>
       <Input id={`ap-${key}`} mono type="number" min={0} disabled={dis} value={f[key]} onChange={(e) => setF({ ...f, [key]: e.target.value })} />
     </Field>
   );
+  const advancedKeys: (keyof PolicyFormState)[] = ['heartbeat_interval_secs', 'batch_max_events', 'batch_max_delay_ms', 'buffer_max_mb'];
+  const advancedBusy = advancedKeys.some((k) => f[k] !== '' || fe[k]);
   return (
     <QueryState query={q} skeletonRows={4}>
       {() => (
@@ -475,43 +1280,46 @@ function AgentPolicyEditor({ scopeType, scopeId, canWrite }: { scopeType: ScopeT
           }}
         >
           <p className="small muted" style={{ margin: 0 }}>
-            Runtime settings layered like module configuration (global → system → agent). Empty fields inherit from the broader scope.
+            Choose what the agents collect and send. Empty fields inherit the value from the broader level.
             {current ? (
               <>
                 {' '}
                 Last changed <Time value={current.updated_at} />.
               </>
             ) : (
-              ' No policy is defined at this scope yet.'
+              ' Nothing has been customised here yet.'
             )}
           </p>
+          <div className="section-title">What is collected (enforced on the host)</div>
           <div className="form-grid">
-            {numField('heartbeat_interval_secs', 'Heartbeat interval (s)')}
-            {numField('batch_max_events', 'Max events per batch')}
-            {numField('batch_max_delay_ms', 'Max batch delay (ms)')}
-            {numField('buffer_max_mb', 'Local buffer limit (MiB)')}
-          </div>
-          <div className="section-title">Privacy (enforced on the agent)</div>
-          <div className="form-grid">
-            <Field label="Collect command lines" htmlFor="ap-cmd">
-              <Select id="ap-cmd" disabled={dis} value={f.collect_cmdline} onChange={(e) => setF({ ...f, collect_cmdline: e.target.value as Tri })} options={TRI_OPTIONS} />
+            <Field label="Collect command lines" htmlFor="ap-cmd" hint="Full command lines of started processes. They can contain secrets.">
+              <Select id="ap-cmd" disabled={dis} value={f.collect_cmdline} onChange={(e) => setF({ ...f, collect_cmdline: e.target.value as Tri })} options={triOptions(triInherit('collect_cmdline'))} />
             </Field>
             <Field label="Collect user names" htmlFor="ap-users" hint="When off, user names are replaced by a stable salted hash.">
-              <Select id="ap-users" disabled={dis} value={f.collect_usernames} onChange={(e) => setF({ ...f, collect_usernames: e.target.value as Tri })} options={TRI_OPTIONS} />
+              <Select id="ap-users" disabled={dis} value={f.collect_usernames} onChange={(e) => setF({ ...f, collect_usernames: e.target.value as Tri })} options={triOptions(triInherit('collect_usernames'))} />
             </Field>
-            <Field label="Collect raw records" htmlFor="ap-raw">
-              <Select id="ap-raw" disabled={dis} value={f.collect_raw} onChange={(e) => setF({ ...f, collect_raw: e.target.value as Tri })} options={TRI_OPTIONS} />
+            <Field label="Collect raw records" htmlFor="ap-raw" hint="The untouched operating-system record next to each event. Larger, and may hold more personal data.">
+              <Select id="ap-raw" disabled={dis} value={f.collect_raw} onChange={(e) => setF({ ...f, collect_raw: e.target.value as Tri })} options={triOptions(triInherit('collect_raw'))} />
             </Field>
-            {numField('max_field_len', 'Max field length (chars)')}
-            <Field label="Redaction patterns" htmlFor="ap-redact" className="full" hint="Case-insensitive regular expressions, one per line. Empty = inherit (defaults redact passwords, tokens and URL credentials)." error={fe.redact_patterns}>
+            {numField('max_field_len', 'Longest text kept per field (characters)')}
+            <Field label="Redaction patterns" htmlFor="ap-redact" className="full" hint="Case-insensitive regular expressions, one per line; matching text is blanked before it leaves the host. Empty = inherit (defaults redact passwords, tokens and URL credentials)." error={fe.redact_patterns}>
               <Textarea id="ap-redact" mono rows={4} disabled={dis} value={f.redact_patterns} onChange={(e) => setF({ ...f, redact_patterns: e.target.value })} />
             </Field>
           </div>
+          <Disclosure key={advancedBusy ? 'adv-open' : 'adv'} title="Advanced" id="ap-advanced" defaultOpen={advancedBusy}>
+            <p className="small muted" style={{ marginTop: 0 }}>Transport tuning. The defaults suit most installations.</p>
+            <div className="form-grid">
+              {numField('heartbeat_interval_secs', 'Heartbeat interval (seconds)')}
+              {numField('batch_max_events', 'Events per batch (maximum)')}
+              {numField('batch_max_delay_ms', 'Batch delay (maximum, ms)')}
+              {numField('buffer_max_mb', 'Local buffer limit (MiB)')}
+            </div>
+          </Disclosure>
           <InlineError error={save.error && Object.keys(fe).length === 0 ? save.error : null} />
           {canWrite ? (
             <div className="form-actions">
               <Button type="submit" variant="primary" icon={<Save size={14} />} loading={save.isPending}>
-                Save agent policy
+                Save privacy &amp; agent policy
               </Button>
             </div>
           ) : null}
@@ -525,6 +1333,30 @@ function AgentPolicyEditor({ scopeType, scopeId, canWrite }: { scopeType: ScopeT
 // Agent modules tab
 // ---------------------------------------------------------------------------
 
+const LAYER_NOTE = 'Settings for one agent win over those of its system, which win over the settings for all agents.';
+
+/** Privacy and agent runtime policy, at the same levels as the module settings. */
+function PolicyTab({ canWrite }: { canWrite: boolean }) {
+  const [u, setU] = useUrlState({ scope_type: 'global', scope_id: '' });
+  const scopeType = (['global', 'system', 'agent'].includes(u.scope_type) ? u.scope_type : 'global') as ScopeType;
+  const scopeId = scopeType === 'global' ? null : u.scope_id || null;
+  const sysQ = useApiQuery<ListResponse<SystemRecord>>('/systems', { limit: 500 });
+  const agQ = useApiQuery<ListResponse<Agent>>('/agents', { limit: 500 });
+  return (
+    <div className="stack">
+      <Panel>
+        <div className="stack-sm">
+          <ScopeBar scopeType={scopeType} scopeId={u.scope_id} onChange={(t, id) => setU({ scope_type: t, scope_id: id })} />
+          <p className="layer-note">{LAYER_NOTE}</p>
+        </div>
+      </Panel>
+      <Panel title={`Privacy & agent policy — ${scopeLabel(scopeType, scopeId, asItems(sysQ.data), asItems(agQ.data))}`}>
+        <AgentPolicyEditor scopeType={scopeType} scopeId={scopeId} canWrite={canWrite} />
+      </Panel>
+    </div>
+  );
+}
+
 function AgentModulesTab({ canWrite }: { canWrite: boolean }) {
   const [u, setU] = useUrlState({ scope_type: 'global', scope_id: '', os: '', module: '' });
   const scopeType = (['global', 'system', 'agent'].includes(u.scope_type) ? u.scope_type : 'global') as ScopeType;
@@ -532,15 +1364,65 @@ function AgentModulesTab({ canWrite }: { canWrite: boolean }) {
   const catQ = useApiQuery<ListResponse<ModuleCatalogEntry>>('/module-catalog', { os: u.os });
   const sysQ = useApiQuery<ListResponse<SystemRecord>>('/systems', { limit: 500 });
   const agQ = useApiQuery<ListResponse<Agent>>('/agents', { limit: 500 });
-  const scopedQ = useApiQuery<ListResponse<ModuleConfig>>(scopeType !== 'global' && !scopeId ? null : '/module-configs', {
-    scope_type: scopeType,
-    scope_id: scopeId ?? undefined,
-  });
   const systems = asItems(sysQ.data);
   const agents = asItems(agQ.data);
   const entries = asItems(catQ.data);
-  const overriddenHere = useMemo(() => new Set(asItems(scopedQ.data).filter((c) => c.scope_type === scopeType).map((c) => c.module_id)), [scopedQ.data, scopeType]);
+  const cfgQ = useApiQuery<ListResponse<ModuleConfig>>('/module-configs', { limit: 500 });
+  const allConfigs = useMemo(() => asItems(cfgQ.data), [cfgQ.data]);
   const selected = entries.find((e) => catalogManifest(e).id === u.module) ?? null;
+
+  // The health line looks at the reports of the agents in view: one agent, the agents of one system, or
+  // (all agents, up to DETAIL_AGENTS_MAX of them) every agent, so the verdict for the same hosts is the same
+  // in every scope. The reports are the `/agents/{id}` details the agent pages use, under the same keys.
+  // "One agent" or "One system" without a pick yet looks at the same hosts as "All agents".
+  const viewType: ScopeType = scopeId ? scopeType : 'global';
+  const scoped = viewType !== 'global';
+  const detailIds = useMemo(() => {
+    if (viewType === 'agent') return scopeId ? [scopeId] : [];
+    if (viewType === 'system') return scopeId ? agents.filter((a) => a.system_id === scopeId).slice(0, DETAIL_AGENTS_MAX).map((a) => a.id) : [];
+    if (agents.length === 0 || agents.length > DETAIL_AGENTS_MAX) return [];
+    return agents.filter((a) => !u.os || a.os_family === u.os).map((a) => a.id);
+  }, [viewType, scopeId, agents, u.os]);
+  const detailQs = useQueries({
+    queries: detailIds.map((id) => ({
+      queryKey: apiKey(`/agents/${id}`),
+      // no abort signal: a remount (StrictMode in development) must reuse the request in flight, not repeat it
+      queryFn: () => api.get<Agent>(`/agents/${id}`),
+      staleTime: 30_000,
+    })),
+  });
+  const fleetSize = agents.length;
+  const detailPending = agQ.isPending || detailQs.some((q) => q.isPending);
+  const detailUsable = detailIds.length > 0 && detailQs.some((q) => q.data);
+  const scopedAgentCount = viewType === 'system' ? agents.filter((a) => a.system_id === scopeId).length : detailIds.length;
+  const scopeActive = scoped;
+  const scopedAgents = detailQs.flatMap((q) => (q.data ? [q.data] : []));
+  /** Counts for the chosen agents once they are loaded; all agents otherwise. */
+  const viewEntry = (e: ModuleCatalogEntry): ModuleCatalogEntry =>
+    scopeActive && (detailUsable || scopedAgentCount === 0) ? entryForAgents(e, catalogManifest(e).id, scopedAgents) : e;
+  const healthCtx = (e: ModuleCatalogEntry): HealthContext | undefined | 'pending' => {
+    const m = catalogManifest(e);
+    const eff = effectiveEnabled(m.id, viewType, scopeId, allConfigs, agents, m.enabled_by_default);
+    const ctx: HealthContext = { enabled: eff.enabled, onElsewhere: eff.onElsewhere };
+    if (viewType === 'global' && agQ.isPending) return 'pending';
+    if (scoped || (viewType === 'global' && fleetSize > 0 && fleetSize <= DETAIL_AGENTS_MAX && detailIds.length > 0)) {
+      if (detailPending) return 'pending';
+      if (detailUsable || (scoped && scopedAgentCount === 0)) {
+        ctx.scoped = {
+          agents: scopedAgentCount,
+          reports: detailQs.flatMap((q) => (q.data?.modules ?? []).filter((r) => r.manifest.id === m.id)),
+        };
+      }
+    }
+    return ctx;
+  };
+  const scopedPending = scoped && detailPending;
+  const [fixFor, setFixFor] = useState<string | null>(null);
+  const clearFix = useCallback(() => setFixFor(null), []);
+  const showFix = (moduleId: string) => {
+    setU({ module: moduleId });
+    setFixFor(moduleId);
+  };
 
   const cols: Column<ModuleCatalogEntry>[] = [
     {
@@ -557,8 +1439,8 @@ function AgentModulesTab({ canWrite }: { canWrite: boolean }) {
       },
       sortValue: (e) => catalogManifest(e).id,
     },
-    { id: 'version', header: 'Version', cell: (e) => <span className="mono">{catalogManifest(e).version}</span>, hideBelow: 'md' },
-    { id: 'kind', header: 'Kind', cell: (e) => humanize(catalogManifest(e).kind), hideBelow: 'md' },
+    { id: 'version', header: 'Version', cell: (e) => <span className="mono">{catalogManifest(e).version}</span>, hideBelow: 'xl' },
+    { id: 'kind', header: 'Kind', cell: (e) => humanize(catalogManifest(e).kind), hideBelow: 'xl' },
     {
       id: 'platforms',
       header: 'OS',
@@ -567,23 +1449,45 @@ function AgentModulesTab({ canWrite }: { canWrite: boolean }) {
         return p.length ? <span className="row" style={{ gap: 4 }}>{p.map((o) => <OsBadge key={o} os={o} />)}</span> : <Badge tone="neutral">Any</Badge>;
       },
     },
-    { id: 'agents', header: 'Agents', cell: (e) => <span className="mono">{formatNumber(e.agents_reporting)}</span>, align: 'right', sortValue: (e) => e.agents_reporting ?? 0 },
-    { id: 'caps', header: 'Capabilities', cell: (e) => <CapSummary entry={e} />, hideBelow: 'sm' },
+    {
+      id: 'agents',
+      header: 'Agents',
+      cell: (e) => (scopeActive && scopedPending ? <span className="faint">…</span> : <span className="mono">{formatNumber(viewEntry(e).agents_reporting)}</span>),
+      align: 'right',
+      sortValue: (e) => viewEntry(e).agents_reporting ?? 0,
+    },
+    {
+      id: 'caps',
+      header: scopeType === 'global' || !scopeId ? 'Works on hosts' : 'Works on these hosts',
+      cell: (e) => {
+        const ctx = healthCtx(e);
+        return ctx === 'pending' ? <span className="faint small">Checking…</span> : <CapSummary entry={e} os={(u.os as OsFamily | '') || ''} ctx={ctx} onShowFix={showFix} />;
+      },
+      hideBelow: 'sm',
+    },
     {
       id: 'scope',
-      header: 'Here',
-      cell: (e) => (overriddenHere.has(catalogManifest(e).id) ? <Badge tone="accent">Override</Badge> : <span className="faint small">inherited</span>),
+      header: 'At this level',
+      cell: (e) => {
+        if (scopeType !== 'global' && !scopeId) return <span className="faint small">—</span>;
+        const st = levelState(catalogManifest(e).id, scopeType, scopeId, allConfigs, agents, systems);
+        const w = levelText(st, scopeType, catalogManifest(e).enabled_by_default);
+        return st.kind === 'custom' ? <Badge tone="accent" title={w.title}>{w.label}</Badge> : <span className="faint small" title={w.title}>{w.label}</span>;
+      },
     },
   ];
 
   return (
     <div className="stack">
       <Panel>
-        <div className="row-between">
-          <ScopeBar scopeType={scopeType} scopeId={u.scope_id} onChange={(t, id) => setU({ scope_type: t, scope_id: id })} />
-          <div style={{ flex: '0 0 auto', minWidth: 140 }}>
-            <OsSelect value={u.os} onChange={(v) => setU({ os: v })} />
+        <div className="stack-sm">
+          <div className="row-between">
+            <ScopeBar scopeType={scopeType} scopeId={u.scope_id} onChange={(t, id) => setU({ scope_type: t, scope_id: id })} />
+            <div style={{ flex: '0 0 auto', minWidth: 140 }}>
+              <OsSelect value={u.os} onChange={(v) => setU({ os: v })} />
+            </div>
           </div>
+          <p className="layer-note">{LAYER_NOTE}</p>
         </div>
       </Panel>
       <div className="split-wide">
@@ -606,7 +1510,18 @@ function AgentModulesTab({ canWrite }: { canWrite: boolean }) {
         </Panel>
         <Panel title="Configuration">
           {selected ? (
-            <ModuleConfigEditor entry={selected} scopeType={scopeType} scopeId={scopeId} canWrite={canWrite} systems={systems} agents={agents} />
+            <ModuleConfigEditor
+              entry={viewEntry(selected)}
+              scopeNote={scopeActive ? `Number of agents of ${scopeName(scopeType, scopeId, systems, agents)} reporting each status.` : undefined}
+              scopeType={scopeType}
+              scopeId={scopeId}
+              canWrite={canWrite}
+              systems={systems}
+              agents={agents}
+              reporters={scopedAgents}
+              scrollToFindings={fixFor === catalogManifest(selected).id}
+              onScrolledToFindings={clearFix}
+            />
           ) : catQ.isPending ? (
             <Skeleton rows={4} />
           ) : (
@@ -614,9 +1529,6 @@ function AgentModulesTab({ canWrite }: { canWrite: boolean }) {
           )}
         </Panel>
       </div>
-      <Panel title={`Agent runtime policy — ${scopeLabel(scopeType, scopeId, systems, agents)}`}>
-        <AgentPolicyEditor scopeType={scopeType} scopeId={scopeId} canWrite={canWrite} />
-      </Panel>
     </div>
   );
 }
@@ -1062,13 +1974,14 @@ export default function ModulesPage() {
       <PageHeader
         title="Modules"
         icon={<Puzzle size={20} />}
-        subtitle="Agent collectors with their real per-host capabilities, layered configuration (global → system → agent), server modules and signed plugins."
+        subtitle="What each agent collects and how well it works on each host, privacy settings, server modules and signed plugins. Settings can be made for all agents, one system or one agent."
       />
       <Tabs
         value={u.tab}
         onValueChange={(v) => setU({ tab: v })}
         tabs={[
           { value: 'agent', label: 'Agent modules', content: <AgentModulesTab canWrite={canWrite} /> },
+          { value: 'policy', label: 'Privacy & agent policy', content: <PolicyTab canWrite={canWrite} /> },
           { value: 'server', label: 'Server modules & plugins', content: <ServerModulesTab canWrite={canWrite} /> },
           { value: 'signers', label: 'Trusted signers', content: <SignersTab canManage={can('pki:manage')} /> },
         ]}

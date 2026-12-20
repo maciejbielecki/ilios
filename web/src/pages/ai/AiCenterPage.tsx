@@ -1,8 +1,8 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useState } from 'react';
 import { Link } from 'react-router';
 import { EgressRefusalBanner, egressRefusal } from '../../components/Egress';
-import { ArrowDown, ArrowUp, Bot, Plus, Save, X } from 'lucide-react';
-import { api, asItems } from '../../api/client';
+import { Save } from 'lucide-react';
+import { api } from '../../api/client';
 import { useApiMutation, useApiQuery } from '../../api/hooks';
 import {
   AI_TASKS,
@@ -11,37 +11,23 @@ import {
   type AiDataPolicy,
   type AiPolicy,
   type AiStatusResponse,
-  type ListResponse,
-  type LlmModel,
-  type LlmProvider,
-  type LlmRoute,
   type Page,
-  type RouteWriteBody,
 } from '../../api/types';
 import { useAuth } from '../../auth/AuthContext';
 import { SeverityBadge, Time } from '../../components/badges';
 import { DataTable, Pager, type Column } from '../../components/DataTable';
+import { ErrorDetail } from '../../components/ErrorDetail';
 import { JsonView } from '../../components/JsonView';
 import { QueryState } from '../../components/QueryState';
 import { useToast } from '../../components/Toasts';
-import {
-  Badge,
-  Button,
-  Drawer,
-  Field,
-  IconButton,
-  InlineError,
-  Input,
-  KeyValue,
-  PageHeader,
-  Panel,
-  Select,
-  Stat,
-  Switch,
-  Toolbar,
-} from '../../components/ui';
+import { Badge, Button, Drawer, Field, InlineError, Input, KeyValue, Panel, Select, Stat, Switch, Term, Toolbar } from '../../components/ui';
 import { formatConfidence, formatNumber, humanize } from '../../lib/format';
 import { SEVERITY_LABEL } from '../../lib/severity';
+import { AiHeader } from './AiHeader';
+import { EGRESS_POLICY_FIELDS, policyBody, type AiPolicyPatch } from './policyBody';
+import { RoutingPanel } from './RoutingPanel';
+import { routeBody } from './routing';
+import { SetupGuide } from './SetupGuide';
 
 // ---------------------------------------------------------------------------
 // Status
@@ -70,7 +56,7 @@ function StatusPanel() {
             }
           />
           <Stat
-            label="Usable routes"
+            label={<Term help="Analysis tasks that have a working model assigned and can run right now.">Usable routes</Term>}
             value={formatNumber(s.routes_configured)}
             hint={s.routed_tasks.length ? s.routed_tasks.map(humanize).join(', ') : `none of ${AI_TASKS.length} tasks`}
             tone={s.enabled && s.routes_configured === 0 ? 'warn' : 'default'}
@@ -99,7 +85,7 @@ function StatusPanel() {
             tone={s.budget.daily_limit !== null && (s.budget.used_today ?? 0) >= s.budget.daily_limit ? 'bad' : 'default'}
           />
           <Stat
-            label="Analysis queue"
+            label={<Term help="Incidents waiting for their automatic AI analysis; they are processed a few at a time.">Analysis queue</Term>}
             value={formatNumber(s.queue.automatic_pending)}
             hint={`capacity ${formatNumber(s.queue.capacity)} · ${formatNumber(s.queue.concurrency)} concurrent`}
           />
@@ -136,52 +122,20 @@ const SEV_OPTIONS = [
   ...SEVERITIES.map((s) => ({ value: s, label: `≥ ${SEVERITY_LABEL[s]}` })),
 ];
 
-/** The AI policy fields that need `ai:egress` to change (REST.md "Egress fields"). */
-export const EGRESS_POLICY_FIELDS = ['local_only', 'external', 'local'] as const;
+export { EGRESS_POLICY_FIELDS, policyBody, type AiPolicyPatch };
+export { routeBody };
 
-export type AiPolicyPatch = Omit<AiPolicy, (typeof EGRESS_POLICY_FIELDS)[number]> & Partial<Pick<AiPolicy, (typeof EGRESS_POLICY_FIELDS)[number]>>;
-
-/**
- * `PUT /ai/policy` body: only the policy fields (the server denies unknown
- * ones); a budget of 0 means unlimited and is sent as `null` (0 is rejected).
- * Without `ai:egress` the egress fields are omitted (the PUT is a partial
- * patch), so an ai:write user can save the other fields even if an
- * administrator changed the egress settings in the meantime.
- */
-export function policyBody(p: AiPolicy, canEgress = true): AiPolicyPatch {
-  const base = {
-    enabled: p.enabled,
-    auto_analyze_min_severity: p.auto_analyze_min_severity,
-    verify_min_severity: p.verify_min_severity,
-    verify_with_different_model: p.verify_with_different_model,
-    max_events_per_prompt: p.max_events_per_prompt,
-    daily_token_budget: p.daily_token_budget && p.daily_token_budget > 0 ? p.daily_token_budget : null,
-  };
-  return canEgress ? { ...base, ...egressBody(p) } : base;
-}
-
-function egressBody(p: AiPolicy): Pick<AiPolicy, (typeof EGRESS_POLICY_FIELDS)[number]> {
-  const pick = (d: AiDataPolicy): AiDataPolicy => ({
-    allow_cmdline: d.allow_cmdline,
-    allow_usernames: d.allow_usernames,
-    allow_ips: d.allow_ips,
-    allow_hostnames: d.allow_hostnames,
-    allow_file_paths: d.allow_file_paths,
-    allow_raw: d.allow_raw,
-  });
-  return { local_only: p.local_only, external: pick(p.external), local: pick(p.local) };
+function normalizePolicy(policy: AiPolicy): AiPolicy {
+  return { ...policy, external: { ...EMPTY_DATA, ...(policy.external ?? {}) }, local: { ...EMPTY_DATA, ...(policy.local ?? {}) } };
 }
 
 function PolicyEditor({ policy, canWrite, canEgress }: { policy: AiPolicy; canWrite: boolean; canEgress: boolean }) {
   const toast = useToast();
-  const [p, setP] = useState<AiPolicy>(() => ({
-    ...policy,
-    external: { ...EMPTY_DATA, ...(policy.external ?? {}) },
-    local: { ...EMPTY_DATA, ...(policy.local ?? {}) },
-  }));
+  const [p, setP] = useState<AiPolicy>(() => normalizePolicy(policy));
   useEffect(() => {
-    setP({ ...policy, external: { ...EMPTY_DATA, ...(policy.external ?? {}) }, local: { ...EMPTY_DATA, ...(policy.local ?? {}) } });
+    setP(normalizePolicy(policy));
   }, [policy]);
+  const dirty = JSON.stringify(policyBody(p)) !== JSON.stringify(policyBody(normalizePolicy(policy)));
 
   const save = useApiMutation((body: AiPolicy) => api.put<AiPolicy>('/ai/policy', policyBody(body, canEgress)), {
     invalidate: ['/ai/policy', '/ai/status', '/ai/routes', '/ai/providers'],
@@ -311,248 +265,25 @@ function PolicyEditor({ policy, canWrite, canEgress }: { policy: AiPolicy; canWr
       {save.error && fe.policy ? <InlineError error={fe.policy} /> : null}
       {canWrite ? (
         <div className="form-actions">
-          <Button type="submit" variant="primary" icon={<Save size={14} />} loading={save.isPending}>
+          <Button type="submit" variant="primary" icon={<Save size={14} />} disabled={!dirty} loading={save.isPending}>
             Save policy
           </Button>
+          <Button
+            variant="ghost"
+            disabled={!dirty}
+            onClick={() => {
+              setP(normalizePolicy(policy));
+              save.reset();
+            }}
+          >
+            Discard
+          </Button>
+          {dirty ? <Badge tone="warn">Unsaved changes</Badge> : null}
         </div>
       ) : (
         <p className="small muted">Read-only: changing the AI policy requires the ai:write permission.</p>
       )}
     </form>
-  );
-}
-
-// ---------------------------------------------------------------------------
-// Routing
-// ---------------------------------------------------------------------------
-
-function modelLabel(m: LlmModel, providers: Map<string, LlmProvider>): string {
-  const prov = m.provider_name || providers.get(m.provider_id)?.name || m.provider_id.slice(0, 8);
-  const flags = [
-    m.is_local ? 'local' : 'external',
-    !m.enabled ? 'disabled' : null,
-    m.available === false ? 'unavailable' : null,
-  ].filter(Boolean);
-  return `${prov} / ${m.display_name || m.model}${flags.length ? ` (${flags.join(', ')})` : ''}`;
-}
-
-/** Writable part of a route (`PUT /ai/routes/{task}` denies unknown fields). */
-export function routeBody(r: LlmRoute): RouteWriteBody {
-  return {
-    enabled: r.enabled,
-    model_id: r.model_id,
-    fallback_model_ids: r.fallback_model_ids,
-    temperature: r.temperature,
-    max_output_tokens: r.max_output_tokens,
-  };
-}
-
-function RouteRow({
-  route,
-  models,
-  providers,
-  canWrite,
-  localOnly,
-}: {
-  route: LlmRoute;
-  models: LlmModel[];
-  providers: Map<string, LlmProvider>;
-  canWrite: boolean;
-  localOnly: boolean;
-}) {
-  const toast = useToast();
-  const [r, setR] = useState<LlmRoute>(route);
-  const [addFb, setAddFb] = useState('');
-  useEffect(() => setR(route), [route]);
-  const dirty = JSON.stringify(routeBody(r)) !== JSON.stringify(routeBody(route));
-  const save = useApiMutation((body: LlmRoute) => api.put<LlmRoute>(`/ai/routes/${body.task}`, routeBody(body)), {
-    invalidate: ['/ai/routes', '/ai/status'],
-    onSuccess: () => toast.success(`Route for ${humanize(r.task)} saved`),
-  });
-  const primary = models.find((m) => m.id === route.model_id);
-  const routeWarning = !route.configured
-    ? null
-    : !route.enabled
-      ? null
-      : route.model_id === null
-        ? 'No primary model'
-        : localOnly && route.is_local === false
-          ? 'Primary model is not local (local-only mode)'
-          : primary && !primary.enabled
-            ? 'Primary model disabled'
-            : primary && providers.get(primary.provider_id)?.enabled === false
-              ? 'Provider disabled'
-              : null;
-  const options = models.map((m) => ({ value: m.id, label: modelLabel(m, providers) }));
-  const nameOf = (id: string) => {
-    const m = models.find((x) => x.id === id);
-    return m ? modelLabel(m, providers) : `unknown model ${id.slice(0, 8)}`;
-  };
-  const dis = !canWrite;
-  const move = (i: number, d: -1 | 1) => {
-    const arr = [...r.fallback_model_ids];
-    const j = i + d;
-    if (j < 0 || j >= arr.length) return;
-    [arr[i], arr[j]] = [arr[j] as string, arr[i] as string];
-    setR({ ...r, fallback_model_ids: arr });
-  };
-
-  return (
-    <tr>
-      <td>
-        <strong>{humanize(r.task)}</strong>
-        <div className="mono faint small">{r.task}</div>
-        <div style={{ marginTop: 2 }}>
-          {!route.configured ? (
-            <Badge tone="muted">Not configured</Badge>
-          ) : route.usable ? (
-            <Badge tone="good">Usable</Badge>
-          ) : (
-            <Badge tone="warn" title={routeWarning ?? 'The AI router cannot serve this task with the current models and policy.'}>
-              Not usable{routeWarning ? `: ${routeWarning}` : ''}
-            </Badge>
-          )}
-        </div>
-        {save.error ? <InlineError error={save.error} /> : null}
-      </td>
-      <td>
-        <Switch checked={r.enabled} disabled={dis} onChange={(v) => setR({ ...r, enabled: v })} label={<span className="sr-only">Enable {r.task}</span>} />
-      </td>
-      <td style={{ minWidth: 220 }}>
-        <Select
-          aria-label={`Primary model for ${r.task}`}
-          disabled={dis}
-          value={r.model_id ?? ''}
-          onChange={(e) => setR({ ...r, model_id: e.target.value || null })}
-          placeholder="(no model)"
-          options={options}
-        />
-      </td>
-      <td style={{ minWidth: 240 }}>
-        <ol className="stack-sm" style={{ margin: 0, paddingLeft: 18 }}>
-          {r.fallback_model_ids.map((id, i) => (
-            <li key={id}>
-              <span className="row" style={{ flexWrap: 'nowrap', gap: 2 }}>
-                <span className="small truncate grow">{nameOf(id)}</span>
-                {canWrite ? (
-                  <>
-                    <IconButton label="Move up" disabled={i === 0} onClick={() => move(i, -1)}>
-                      <ArrowUp size={12} />
-                    </IconButton>
-                    <IconButton label="Move down" disabled={i === r.fallback_model_ids.length - 1} onClick={() => move(i, 1)}>
-                      <ArrowDown size={12} />
-                    </IconButton>
-                    <IconButton label="Remove fallback" onClick={() => setR({ ...r, fallback_model_ids: r.fallback_model_ids.filter((x) => x !== id) })}>
-                      <X size={12} />
-                    </IconButton>
-                  </>
-                ) : null}
-              </span>
-            </li>
-          ))}
-        </ol>
-        {canWrite ? (
-          <div className="row" style={{ flexWrap: 'nowrap', marginTop: 4 }}>
-            <Select
-              aria-label={`Add fallback for ${r.task}`}
-              value={addFb}
-              onChange={(e) => setAddFb(e.target.value)}
-              placeholder="Add fallback…"
-              options={options.filter((o) => o.value !== r.model_id && !r.fallback_model_ids.includes(o.value))}
-            />
-            <IconButton
-              label="Add fallback"
-              disabled={!addFb}
-              onClick={() => {
-                setR({ ...r, fallback_model_ids: [...r.fallback_model_ids, addFb] });
-                setAddFb('');
-              }}
-            >
-              <Plus size={14} />
-            </IconButton>
-          </div>
-        ) : r.fallback_model_ids.length === 0 ? (
-          <span className="muted">—</span>
-        ) : null}
-      </td>
-      <td style={{ width: 90 }}>
-        <Input
-          aria-label={`Temperature for ${r.task}`}
-          mono
-          type="number"
-          step="0.05"
-          min={0}
-          max={2}
-          disabled={dis}
-          value={r.temperature}
-          onChange={(e) => setR({ ...r, temperature: Number(e.target.value) })}
-        />
-      </td>
-      <td style={{ width: 110 }}>
-        <Input
-          aria-label={`Max output tokens for ${r.task}`}
-          mono
-          type="number"
-          min={1}
-          disabled={dis}
-          value={r.max_output_tokens}
-          onChange={(e) => setR({ ...r, max_output_tokens: Number(e.target.value) })}
-        />
-      </td>
-      <td>
-        {canWrite ? (
-          <Button size="sm" variant={dirty ? 'primary' : 'secondary'} disabled={!dirty} loading={save.isPending} onClick={() => save.mutate(r)}>
-            Save
-          </Button>
-        ) : null}
-      </td>
-    </tr>
-  );
-}
-
-function RoutingPanel({ canWrite, localOnly }: { canWrite: boolean; localOnly: boolean }) {
-  const routesQ = useApiQuery<ListResponse<LlmRoute>>('/ai/routes');
-  const modelsQ = useApiQuery<ListResponse<LlmModel>>('/ai/models');
-  const provQ = useApiQuery<ListResponse<LlmProvider>>('/ai/providers');
-  const models = asItems(modelsQ.data);
-  const providers = useMemo(() => new Map(asItems(provQ.data).map((p) => [p.id, p])), [provQ.data]);
-
-  return (
-    <QueryState query={routesQ}>
-      {(data) => {
-        // the server returns one entry per task, in AiTask order
-        const rows = asItems(data);
-        return (
-          <>
-            {models.length === 0 && !modelsQ.isPending ? (
-              <div className="banner banner-info">
-                No models are configured yet. Add a provider and its models under <Link to="/ai/providers">LLM Providers</Link>.
-              </div>
-            ) : null}
-            <div className="table-wrap">
-              <table className="table">
-                <thead>
-                  <tr>
-                    <th>Task</th>
-                    <th>Enabled</th>
-                    <th>Model</th>
-                    <th>Fallbacks (in order)</th>
-                    <th>Temp.</th>
-                    <th>Max output</th>
-                    <th />
-                  </tr>
-                </thead>
-                <tbody>
-                  {rows.map((r) => (
-                    <RouteRow key={r.task} route={r} models={models} providers={providers} canWrite={canWrite} localOnly={localOnly} />
-                  ))}
-                </tbody>
-              </table>
-            </div>
-          </>
-        );
-      }}
-    </QueryState>
   );
 }
 
@@ -580,7 +311,11 @@ function AnalysisDetail({ id, onClose }: { id: string; onClose: () => void }) {
             {a.injection_suspected ? (
               <div className="banner banner-warn">Prompt-injection markers were detected in the incident data sent to the model.</div>
             ) : null}
-            {a.error ? <div className="banner banner-error">{a.error}</div> : null}
+            {a.error ? (
+              <div className="banner banner-error">
+                <ErrorDetail raw={a.error} />
+              </div>
+            ) : null}
             <KeyValue
               items={[
                 ['Status', <Badge tone={ANALYSIS_STATUS_TONE[a.status] ?? 'neutral'}>{humanize(a.status)}</Badge>],
@@ -642,9 +377,7 @@ function AnalysesPanel() {
             ) : null}
           </span>
           {a.status !== 'ok' && a.error ? (
-            <div className="small muted truncate" style={{ maxWidth: 320 }} title={a.error}>
-              {a.error}
-            </div>
+            <ErrorDetail raw={a.error} tone="muted" compact />
           ) : null}
         </div>
       ),
@@ -722,25 +455,17 @@ export default function AiCenterPage() {
   const policyQ = useApiQuery<AiPolicy>('/ai/policy');
   return (
     <div className="stack">
-      <PageHeader
-        title="AI Center"
-        icon={<Bot size={20} />}
-        subtitle="LLM analysis is advisory: deterministic detection stays authoritative, models have no tools and never change incident status."
-        actions={
-          <Link className="btn btn-secondary" to="/ai/providers">
-            LLM providers
-          </Link>
-        }
-      />
+      <AiHeader />
+      <SetupGuide canWrite={canWrite} />
       <StatusPanel />
       <Panel title="Policy" id="ai-policy">
         <QueryState query={policyQ}>{(p) => <PolicyEditor policy={p} canWrite={canWrite} canEgress={can('ai:egress')} />}</QueryState>
       </Panel>
       <Panel title="Task routing" id="ai-routes" flush>
         <div style={{ padding: '10px 14px 0' }} className="small muted">
-          Each analysis task uses its primary model; fallbacks are tried in order when the primary fails or is unavailable.
+          Each analysis task uses its primary model; fallbacks are tried in order when the primary fails or is unavailable. Changes are saved together.
         </div>
-        <RoutingPanel canWrite={canWrite} localOnly={policyQ.data?.local_only ?? false} />
+        <RoutingPanel canWrite={canWrite} localOnly={policyQ.data?.local_only ?? false} verifyDifferent={policyQ.data?.verify_with_different_model ?? false} />
       </Panel>
       <Panel title="Recent analyses" id="ai-analyses">
         <AnalysesPanel />

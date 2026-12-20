@@ -6,9 +6,8 @@
 import { useEffect, useId, useState, type ReactNode } from 'react';
 import { Eye, EyeOff, KeyRound } from 'lucide-react';
 import type { JsonSchema } from '../api/types';
-import { humanize } from '../lib/format';
-import { isNullable, isSecret, orderedProperties, schemaKind, SECRET_MASK } from '../lib/schema';
-import { Checkbox, CheckboxGroup, cx } from './ui';
+import { differsFromDefault, isAdvancedProperty, isNullable, isSecret, jsonExample, jsonShape, labelForKey, orderedProperties, schemaKind, SECRET_MASK, withDefaults } from '../lib/schema';
+import { Checkbox, CheckboxGroup, cx, Disclosure } from './ui';
 
 export interface SchemaFormProps {
   schema: JsonSchema;
@@ -28,6 +27,12 @@ export interface SchemaFormProps {
    * server). Off by default because not every endpoint supports removal.
    */
   allowSecretRemoval?: boolean;
+  /**
+   * Tuck rarely needed optional properties (`x-advanced: true` or transport
+   * tuning keys such as `tls_*`, `proxy*`, `timeout*`) into a closed
+   * "Advanced" group. Default true. Submitted values are not affected.
+   */
+  advanced?: boolean;
 }
 
 export function SchemaForm({
@@ -40,6 +45,7 @@ export function SchemaForm({
   disabled,
   idPrefix,
   allowSecretRemoval,
+  advanced = true,
 }: SchemaFormProps) {
   const auto = useId();
   const kind = schemaKind(schema);
@@ -58,6 +64,7 @@ export function SchemaForm({
         disabled={disabled}
         idPrefix={idPrefix ?? auto}
         allowSecretRemoval={allowSecretRemoval}
+        advanced={advanced}
       />
     );
   }
@@ -81,6 +88,7 @@ export function SchemaForm({
         disabled={disabled}
         idPrefix={idPrefix ?? auto}
         allowSecretRemoval={allowSecretRemoval}
+        advanced={advanced}
       />
     </div>
   );
@@ -93,6 +101,11 @@ interface FieldCtx {
   disabled?: boolean;
   idPrefix: string;
   allowSecretRemoval?: boolean;
+  advanced?: boolean;
+}
+
+function hasErrorUnder(errors: Record<string, string>, path: string): boolean {
+  return Object.keys(errors).some((k) => k === path || k.startsWith(`${path}.`) || k.startsWith(`${path}[`));
 }
 
 function ObjectFields({
@@ -108,29 +121,50 @@ function ObjectFields({
   path: string;
 }) {
   const req = new Set(schema.required ?? []);
+  const entries = orderedProperties(schema).filter(([, p]) => !p.readOnly);
+  const isAdv = (k: string, p: JsonSchema) => ctx.advanced !== false && isAdvancedProperty(k, p, req.has(k));
+  let main = entries.filter(([k, p]) => !isAdv(k, p));
+  let adv = entries.filter(([k, p]) => isAdv(k, p));
+  // a form made only of advanced properties is shown as is
+  if (main.length === 0) {
+    main = entries;
+    adv = [];
+  }
+  const childPath = (k: string) => (path ? `${path}.${k}` : k);
+  const renderField = ([k, p]: [string, JsonSchema]) => (
+    <SchemaField
+      key={k}
+      name={k}
+      path={childPath(k)}
+      schema={p}
+      value={value?.[k]}
+      required={req.has(k)}
+      onChange={(v) => {
+        const next = { ...(value ?? {}) };
+        if (v === undefined) delete next[k];
+        else next[k] = v;
+        onChange(next);
+      }}
+      {...ctx}
+    />
+  );
+  // the group opens by itself when it hides an error or a changed value
+  const hasError = adv.some(([k]) => hasErrorUnder(ctx.errors, childPath(k)));
+  const changed = adv.some(([k, p]) => differsFromDefault(p, value?.[k]));
   return (
     <>
-      {orderedProperties(schema).map(([k, p]) => {
-        if (p.readOnly) return null;
-        const childPath = path ? `${path}.${k}` : k;
-        return (
-          <SchemaField
-            key={k}
-            name={k}
-            path={childPath}
-            schema={p}
-            value={value?.[k]}
-            required={req.has(k)}
-            onChange={(v) => {
-              const next = { ...(value ?? {}) };
-              if (v === undefined) delete next[k];
-              else next[k] = v;
-              onChange(next);
-            }}
-            {...ctx}
-          />
-        );
-      })}
+      {main.map(renderField)}
+      {adv.length > 0 ? (
+        <Disclosure
+          key={hasError ? 'adv-open' : 'adv'}
+          id={`${ctx.idPrefix}-advanced-${path.replace(/[^a-zA-Z0-9_-]/g, '_') || 'root'}`}
+          title="Advanced"
+          count={adv.length}
+          defaultOpen={hasError || changed}
+        >
+          <div className="schema-advanced">{adv.map(renderField)}</div>
+        </Disclosure>
+      ) : null}
     </>
   );
 }
@@ -157,7 +191,7 @@ function SchemaField({
 }) {
   const kind = schemaKind(schema);
   const id = fieldId(ctx.idPrefix, path);
-  const label = schema.title ?? humanize(name);
+  const label = schema.title ?? labelForKey(name);
   const error = ctx.errors[path];
   const secret = isSecret(schema);
   const stored = ctx.secretMode === 'edit' && secret && (ctx.storedSecrets ? ctx.storedSecrets.has(path) : true);
@@ -297,8 +331,12 @@ function SchemaField({
         disabled={ctx.disabled}
       />
     );
+  } else if (jsonShape(schema) === 'objects') {
+    control = <ObjectListInput id={id} label={label} schema={schema} value={value} onChange={onChange} path={path} ctx={ctx} />;
+  } else if (jsonShape(schema) === 'strings') {
+    control = <LinesInput id={id} value={value} numeric={false} onChange={onChange} disabled={ctx.disabled} describedBy={describedBy} invalid={!!error} />;
   } else {
-    control = <JsonInput id={id} value={value} onChange={onChange} disabled={ctx.disabled} describedBy={describedBy} invalid={!!error} />;
+    control = <JsonInput id={id} value={value} example={jsonExample(schema)} onChange={onChange} disabled={ctx.disabled} describedBy={describedBy} invalid={!!error} />;
   }
 
   return (
@@ -320,7 +358,9 @@ function SchemaField({
           {schema.description}
         </div>
       ) : null}
-      {kind === 'array' && schemaKind(schema.items as JsonSchema) !== 'enum' ? <div className="field-hint">One entry per line.</div> : null}
+      {(kind === 'array' && schemaKind(schema.items as JsonSchema) !== 'enum') || (kind === 'json' && jsonShape(schema) === 'strings') ? (
+        <div className="field-hint">One entry per line.</div>
+      ) : null}
     </div>
   );
 }
@@ -529,9 +569,65 @@ function LinesInput({
   );
 }
 
+/** A list of objects with a known shape: one group of fields per entry, with Add and Remove. */
+function ObjectListInput({
+  id,
+  label,
+  schema,
+  value,
+  onChange,
+  path,
+  ctx,
+}: {
+  id: string;
+  label: string;
+  schema: JsonSchema;
+  value: unknown;
+  onChange: (v: unknown) => void;
+  path: string;
+  ctx: FieldCtx;
+}) {
+  const items = schema.items as JsonSchema;
+  const list = Array.isArray(value) ? (value as Record<string, unknown>[]) : [];
+  const emit = (next: Record<string, unknown>[]) => onChange(next.length === 0 && schema.default === undefined ? undefined : next);
+  return (
+    <div className="stack-sm" id={id}>
+      {list.length === 0 ? <div className="field-hint">No entries yet.</div> : null}
+      {list.map((item, i) => (
+        <fieldset className="schema-group" key={i}>
+          <legend>{`${label} ${i + 1}`}</legend>
+          <ObjectFields
+            schema={items}
+            value={item && typeof item === 'object' ? item : {}}
+            onChange={(v) => emit(list.map((x, j) => (j === i ? v : x)))}
+            path={`${path}[${i}]`}
+            {...ctx}
+          />
+          <div>
+            <button type="button" className="btn btn-ghost btn-sm" disabled={ctx.disabled} aria-label={`Remove ${label} ${i + 1}`} onClick={() => emit(list.filter((_, j) => j !== i))}>
+              Remove
+            </button>
+          </div>
+        </fieldset>
+      ))}
+      <div>
+        <button
+          type="button"
+          className="btn btn-secondary btn-sm"
+          disabled={ctx.disabled}
+          onClick={() => emit([...list, withDefaults(items, undefined) as Record<string, unknown>])}
+        >
+          {`Add ${label.toLowerCase()} entry`}
+        </button>
+      </div>
+    </div>
+  );
+}
+
 function JsonInput({
   id,
   value,
+  example,
   onChange,
   disabled,
   describedBy,
@@ -539,6 +635,7 @@ function JsonInput({
 }: {
   id: string;
   value: unknown;
+  example: string;
   onChange: (v: unknown) => void;
   disabled?: boolean;
   describedBy?: string;
@@ -552,6 +649,7 @@ function JsonInput({
         id={id}
         className="input textarea mono"
         rows={5}
+        placeholder={example}
         value={text}
         disabled={disabled}
         aria-invalid={invalid || !!parseError}
@@ -570,7 +668,7 @@ function JsonInput({
           }
         }}
       />
-      {parseError ? <div className="field-error">{parseError}</div> : <div className="field-hint">JSON value.</div>}
+      {parseError ? <div className="field-error">{parseError}</div> : <div className="field-hint">Free-form JSON, for example <span className="mono">{example}</span>.</div>}
     </>
   );
 }

@@ -1,0 +1,16 @@
+{
+  "id": "0194b0a1-0000-7000-8000-000000000002",
+  "ts": "2026-12-17T10:20:00Z",
+  "observed_at": "2026-12-17T10:20:00Z",
+  "agent_id": "00000000-0000-4000-8000-0000000000a2",
+  "system_id": "00000000-0000-4000-8000-0000000000b1",
+  "os": "linux",
+  "host": "web-01",
+  "module": "agent.fim",
+  "category": "file",
+  "action": "file_modify",
+  "outcome": "success",
+  "severity": "high",
+  "message": "/etc/sudoers.d/99-backdoor modified",
+  "file": { "path": "/etc/sudoers.d/99-backdoor", "size": 120, "mtime": "2026-12-17T10:19:59Z" }
+}

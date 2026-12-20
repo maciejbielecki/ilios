@@ -1,0 +1,5 @@
+[
+  { "value": "process_start", "count": 120 },
+  { "value": "process_stop", "count": 90 },
+  { "value": "privilege_change", "count": 4 }
+]

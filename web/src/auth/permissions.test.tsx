@@ -96,7 +96,7 @@ describe('permission gating', () => {
     );
     await waitFor(() => expect(screen.getByRole('link', { name: /Incidents/ })).toBeInTheDocument());
     expect(screen.getByRole('link', { name: /Overview/ })).toBeInTheDocument();
-    expect(screen.getByRole('link', { name: /Network/ })).toBeInTheDocument();
+    expect(screen.getByRole('link', { name: /Events/ })).toBeInTheDocument();
     expect(screen.queryByRole('link', { name: /Audit Logs/ })).not.toBeInTheDocument();
     expect(screen.queryByRole('link', { name: /LLM Providers/ })).not.toBeInTheDocument();
     expect(screen.queryByRole('link', { name: /^Settings/ })).not.toBeInTheDocument();

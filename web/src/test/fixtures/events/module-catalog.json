@@ -1,0 +1,43 @@
+{
+  "items": [
+    {
+      "manifest": {
+        "id": "agent.database",
+        "name": "Database security",
+        "version": "0.1.0",
+        "description": "Database audit events.",
+        "kind": "agent",
+        "platforms": [],
+        "dependencies": [],
+        "config_schema": { "type": "object", "properties": {} },
+        "default_settings": {},
+        "enabled_by_default": false,
+        "capabilities": [],
+        "permissions": [],
+        "docs": ""
+      },
+      "agents_reporting": 2
+    },
+    {
+      "manifest": {
+        "id": "agent.fim",
+        "name": "File integrity monitoring",
+        "version": "0.1.0",
+        "description": "File changes.",
+        "kind": "agent",
+        "platforms": [],
+        "dependencies": [],
+        "config_schema": { "type": "object", "properties": {} },
+        "default_settings": {},
+        "enabled_by_default": true,
+        "capabilities": [],
+        "permissions": [],
+        "docs": ""
+      },
+      "agents_reporting": 2
+    }
+  ],
+  "total": 2,
+  "limit": 2,
+  "offset": 0
+}

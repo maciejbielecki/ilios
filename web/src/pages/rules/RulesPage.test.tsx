@@ -62,4 +62,44 @@ describe('Detection rules list (live payloads)', () => {
     expect(screen.getByText('fi-b-powershell-start')).toBeInTheDocument();
     expect(screen.getByText(/detection\.host=WIN-HOST-\*/)).toBeInTheDocument();
   });
+
+  it('explains the pipeline jargon and the Hits column', async () => {
+    mockServer(routes());
+    renderPage(<RulesPage />, { url: '/rules' });
+    for (const label of ['Events evaluated', 'Pipeline lag', 'Events shed']) {
+      const term = await screen.findByText(label);
+      expect(term.closest('abbr')).toHaveAttribute('title', expect.stringMatching(/.{40,}/));
+    }
+    const table = await screen.findByRole('table', { name: 'Detection rules' });
+    expect(within(table).getByText('Hits').closest('abbr')).toHaveAttribute('title', expect.stringContaining('raised a detection'));
+  });
+
+  it('drops the lower-value columns below 1600px so the table fits at 1280px', async () => {
+    mockServer(routes());
+    renderPage(<RulesPage />, { url: '/rules' });
+    const table = await screen.findByRole('table', { name: 'Detection rules' });
+    expect(within(table).getByRole('columnheader', { name: /Kind/ })).toHaveClass('hide-xl');
+    expect(within(table).getByRole('columnheader', { name: /MITRE/ })).toHaveClass('hide-xl');
+  });
+});
+
+describe('Detection rules list: remembers its filter for the editor', () => {
+  afterEach(() => vi.unstubAllGlobals());
+
+  it('opens a rule with the list query string in the navigation state', async () => {
+    mockServer(routes());
+    const { router } = renderPage(<RulesPage />, { url: '/rules?q=fi-b' });
+    const table = await screen.findByRole('table', { name: 'Detection rules' });
+    await userEvent.click(within(table).getByText('fi-b: PowerShell process started'));
+    await waitFor(() => expect(router.state.location.pathname).toBe('/rules/fi-b-powershell-start'));
+    expect(router.state.location.state).toEqual({ rulesSearch: '?q=fi-b' });
+  });
+
+  it('passes it on to a new rule as well', async () => {
+    mockServer(routes());
+    const { router } = renderPage(<RulesPage />, { url: '/rules?q=fi-b&tab=rules' });
+    await userEvent.click(await screen.findByRole('button', { name: /New rule/ }));
+    await waitFor(() => expect(router.state.location.pathname).toBe('/rules/new'));
+    expect(router.state.location.state).toEqual({ rulesSearch: '?q=fi-b&tab=rules' });
+  });
 });

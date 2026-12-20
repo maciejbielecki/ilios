@@ -1,14 +1,19 @@
 import { Suspense, useEffect, useState } from 'react';
 import { NavLink, Outlet, useLocation, useNavigate } from 'react-router';
 import { ChevronsLeft, ChevronsRight, LogOut, Menu, Monitor, Moon, Sun, UserRound } from 'lucide-react';
+import { asItems } from '../api/client';
+import { useApiQuery } from '../api/hooks';
+import type { ListResponse, RemediationAction } from '../api/types';
 import { useAuth } from '../auth/AuthContext';
 import { Logo } from '../components/Logo';
 import { SourceLink } from '../components/SourceLink';
 import { Skeleton, cx } from '../components/ui';
+import { isOpenManualTask } from '../lib/remediation';
+import { confirmSignOut } from '../lib/unsavedWork';
 import { useRealtime } from '../realtime/RealtimeProvider';
 import type { WsStatus } from '../realtime/ws';
 import { useThemePref, type ThemePref } from '../lib/theme';
-import { NAV } from './nav';
+import { NAV, type NavItem } from './nav';
 
 const COLLAPSE_KEY = 'ilios.nav.collapsed';
 
@@ -46,6 +51,25 @@ function ThemeToggle() {
   );
 }
 
+/** Open approvals, or null until both queries have settled (or when not permitted). */
+function useApprovalsCount(): number | null {
+  const { can } = useAuth();
+  const enabled = can('remediation:read');
+  const proposed = useApiQuery<ListResponse<RemediationAction>>(enabled ? '/remediations' : null, { status: 'proposed', limit: 200 });
+  const approved = useApiQuery<ListResponse<RemediationAction>>(enabled ? '/remediations' : null, { status: 'approved', limit: 200 });
+  if (!enabled) return null;
+  // both queries must have answered: otherwise the badge shows the first one's count, then the sum.
+  // `data` is kept during background refetches (placeholderData), so a refresh does not flicker.
+  if (proposed.isPending || approved.isPending) return null;
+  return asItems(proposed.data).length + asItems(approved.data).filter(isOpenManualTask).length;
+}
+
+function isItemActive(item: NavItem, pathname: string): boolean {
+  if (item.match) return item.match.some((m) => pathname === m || pathname.startsWith(`${m}/`));
+  if (item.to === '/') return pathname === '/';
+  return pathname === item.to || pathname.startsWith(`${item.to}/`);
+}
+
 export function AppShell() {
   const { user, canAny, logout } = useAuth();
   const { status } = useRealtime();
@@ -53,6 +77,7 @@ export function AppShell() {
   const [mobileOpen, setMobileOpen] = useState(false);
   const loc = useLocation();
   const navigate = useNavigate();
+  const approvals = useApprovalsCount();
 
   useEffect(() => setMobileOpen(false), [loc.pathname]);
   useEffect(() => {
@@ -78,9 +103,19 @@ export function AppShell() {
                 <ul>
                   {items.map((i) => (
                     <li key={i.to}>
-                      <NavLink to={i.to} end={i.to === '/' || i.to === '/ai'} className={({ isActive }) => cx('nav-link', isActive && 'active')} title={collapsed ? i.label : undefined}>
+                      <NavLink
+                        to={i.to}
+                        className={cx('nav-link', isItemActive(i, loc.pathname) && 'active')}
+                        title={collapsed ? i.label : undefined}
+                        aria-current={isItemActive(i, loc.pathname) ? 'page' : undefined}
+                      >
                         <i.icon size={16} aria-hidden />
                         <span className="nav-label">{i.label}</span>
+                        {i.badge === 'approvals' && approvals !== null && approvals > 0 ? (
+                          <span className="nav-badge" role="status" aria-label={`${approvals} waiting`}>
+                            {approvals}
+                          </span>
+                        ) : null}
                       </NavLink>
                     </li>
                   ))}
@@ -118,6 +153,7 @@ export function AppShell() {
             aria-label="Sign out"
             title="Sign out"
             onClick={async () => {
+              if (!confirmSignOut()) return;
               await logout();
               navigate('/login', { replace: true });
             }}

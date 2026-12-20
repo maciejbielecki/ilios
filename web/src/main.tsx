@@ -1,6 +1,6 @@
 import { StrictMode } from 'react';
 import { createRoot } from 'react-dom/client';
-import { BrowserRouter } from 'react-router';
+import { createBrowserRouter, RouterProvider } from 'react-router';
 import { QueryClient, QueryClientProvider, keepPreviousData } from '@tanstack/react-query';
 import '@fontsource/ibm-plex-sans/400.css';
 import '@fontsource/ibm-plex-sans/500.css';
@@ -12,6 +12,7 @@ import { ApiError } from './api/client';
 import { App } from './App';
 import { AuthProvider } from './auth/AuthContext';
 import { ToastProvider } from './components/Toasts';
+import { ScrollManager } from './layout/ScrollManager';
 import { RealtimeProvider } from './realtime/RealtimeProvider';
 import { initTheme } from './lib/theme';
 
@@ -30,20 +31,30 @@ const queryClient = new QueryClient({
   },
 });
 
+// A data router: `useBlocker` (unsaved-work guard) needs one. A single catch-all route carries the
+// providers and the existing <Routes> tree, so routing itself is unchanged.
+const router = createBrowserRouter([
+  {
+    path: '*',
+    element: (
+      <ToastProvider>
+        <ScrollManager />
+        <AuthProvider>
+          <RealtimeProvider>
+            <App />
+          </RealtimeProvider>
+        </AuthProvider>
+      </ToastProvider>
+    ),
+  },
+]);
+
 const root = document.getElementById('root');
 if (root) {
   createRoot(root).render(
     <StrictMode>
       <QueryClientProvider client={queryClient}>
-        <BrowserRouter>
-          <ToastProvider>
-            <AuthProvider>
-              <RealtimeProvider>
-                <App />
-              </RealtimeProvider>
-            </AuthProvider>
-          </ToastProvider>
-        </BrowserRouter>
+        <RouterProvider router={router} />
       </QueryClientProvider>
     </StrictMode>,
   );

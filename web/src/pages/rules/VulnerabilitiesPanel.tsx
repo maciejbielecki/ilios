@@ -13,6 +13,7 @@ import { useToast } from '../../components/Toasts';
 import { Badge, Button, InlineError, Modal, Panel, SearchInput, Select, Stat, Textarea, Toolbar } from '../../components/ui';
 import { formatNumber, humanize } from '../../lib/format';
 import { severityRank } from '../../lib/severity';
+import { CappedCell } from './CappedCell';
 
 const STATUS_OPTIONS = FINDING_STATUSES.map((s) => ({ value: s, label: humanize(s) }));
 
@@ -42,39 +43,50 @@ function Findings() {
   // PATCH /vulnerabilities/findings/{id} is guarded by incidents:write
   const canWrite = can('incidents:write');
 
+  // Width budget (content width = viewport − 15px scrollbar − 232px sidebar − 46px padding/border):
+  //   1280 → 987px, 1440 → 1147px, 1600 → 1307px. Fixed columns, cell padding (20px) included:
+  //   Severity 90, Package 180, Installed 130, Fixed in 130, Status 120 = 650 → Advisory (cell-grow) 337 @1280.
+  //   From 1440px (lg): Agent 220 → Advisory 277 @1440. From 1600px (xl): Last seen 90 → Advisory 347 @1600.
   const columns: Column<VulnerabilityFinding>[] = [
     {
       id: 'adv',
       header: 'Advisory',
+      className: 'cell-grow',
       sortValue: (r) => r.advisory_id,
       cell: (r) => (
         <div style={{ minWidth: 0 }}>
-          <AdvisoryLink id={r.advisory_id} reference={r.reference} />
-          {r.summary ? <div className="small muted truncate">{r.summary}</div> : null}
+          <div className="truncate">
+            <AdvisoryLink id={r.advisory_id} reference={r.reference} />
+          </div>
+          {r.summary ? <div className="small muted truncate" title={r.summary}>{r.summary}</div> : null}
         </div>
       ),
     },
-    { id: 'sev', header: 'Severity', width: 90, sortValue: (r) => severityRank(r.severity), cell: (r) => <SeverityBadge value={r.severity} compact /> },
+    { id: 'sev', header: 'Severity', width: 90, nowrap: true, sortValue: (r) => severityRank(r.severity), cell: (r) => <SeverityBadge value={r.severity} compact /> },
     {
       id: 'pkg',
       header: 'Package',
+      width: 180,
+      nowrap: true,
       sortValue: (r) => r.package,
       cell: (r) => (
         <div>
-          <span className="mono">{r.package}</span>
-          {r.ecosystem ? <div className="small faint">{r.ecosystem}</div> : null}
+          <CappedCell mono max={160}>{r.package}</CappedCell>
+          {r.ecosystem ? <CappedCell max={160}><span className="small faint">{r.ecosystem}</span></CappedCell> : null}
         </div>
       ),
     },
-    { id: 'ver', header: 'Installed', cell: (r) => <span className="mono">{r.installed_version}</span> },
-    { id: 'fix', header: 'Fixed in', hideBelow: 'sm', cell: (r) => <span className="mono">{r.fixed_version || '—'}</span> },
+    { id: 'ver', header: 'Installed', width: 130, nowrap: true, cell: (r) => <CappedCell mono max={110}>{r.installed_version}</CappedCell> },
+    { id: 'fix', header: 'Fixed in', width: 130, nowrap: true, hideBelow: 'sm', cell: (r) => <CappedCell mono max={110}>{r.fixed_version || '—'}</CappedCell> },
     {
       id: 'agent',
       header: 'Agent',
-      hideBelow: 'md',
+      width: 220,
+      nowrap: true,
+      hideBelow: 'lg',
       sortValue: (r) => r.agent_name,
       cell: (r) => (
-        <div style={{ minWidth: 0 }}>
+        <div style={{ minWidth: 0, maxWidth: 200, overflow: 'hidden' }}>
           <AgentRef id={r.agent_id} name={r.agent_name || r.hostname} os={r.os_family} />
           <div className="small muted truncate">
             <SystemRef id={r.system_id} name={r.system_name} />
@@ -82,11 +94,12 @@ function Findings() {
         </div>
       ),
     },
-    { id: 'seen', header: 'Last seen', width: 90, hideBelow: 'md', sortValue: (r) => r.last_seen, cell: (r) => <Time value={r.last_seen} /> },
+    { id: 'seen', header: 'Last seen', width: 90, nowrap: true, hideBelow: 'xl', sortValue: (r) => r.last_seen, cell: (r) => <Time value={r.last_seen} /> },
     {
       id: 'status',
       header: 'Status',
       width: 120,
+      nowrap: true,
       cell: (r) =>
         canWrite ? (
           <Select
@@ -204,23 +217,27 @@ function Advisories() {
   const [sev, setSev] = useState('');
   const [importing, setImporting] = useState(false);
   const q = useApiQuery<ListResponse<VulnerabilityAdvisory>>('/vulnerabilities/advisories', { q: search, severity_min: sev, limit: 500 });
+  // Width budget (content 987px @1280, 1147px @1440, 1307px @1600; cell padding included):
+  //   Advisory 220, Severity 90, Package 180, Fixed in 130, Open findings 110 = 730 → Summary (cell-grow) 257 @1280.
+  //   From 1440px (lg): Ecosystem 110 → Summary 307 @1440. From 1600px (xl): Published 90 + Imported 90 → Summary 287 @1600.
   const columns: Column<VulnerabilityAdvisory>[] = [
-    { id: 'id', header: 'Advisory', sortValue: (a) => a.id, cell: (a) => <AdvisoryLink id={a.id} reference={a.reference} /> },
-    { id: 'sev', header: 'Severity', width: 90, sortValue: (a) => severityRank(a.severity), cell: (a) => <SeverityBadge value={a.severity} compact /> },
-    { id: 'pkg', header: 'Package', sortValue: (a) => a.package, cell: (a) => <span className="mono">{a.package}</span> },
-    { id: 'eco', header: 'Ecosystem', hideBelow: 'sm', cell: (a) => a.ecosystem || '—' },
-    { id: 'fix', header: 'Fixed in', hideBelow: 'sm', cell: (a) => <span className="mono">{a.fixed_version || '—'}</span> },
-    { id: 'sum', header: 'Summary', hideBelow: 'md', cell: (a) => <span className="truncate">{a.summary}</span> },
+    { id: 'id', header: 'Advisory', width: 220, nowrap: true, sortValue: (a) => a.id, cell: (a) => <CappedCell max={200} title={a.id}><AdvisoryLink id={a.id} reference={a.reference} /></CappedCell> },
+    { id: 'sev', header: 'Severity', width: 90, nowrap: true, sortValue: (a) => severityRank(a.severity), cell: (a) => <SeverityBadge value={a.severity} compact /> },
+    { id: 'pkg', header: 'Package', width: 180, nowrap: true, sortValue: (a) => a.package, cell: (a) => <CappedCell mono max={160}>{a.package}</CappedCell> },
+    { id: 'eco', header: 'Ecosystem', width: 110, nowrap: true, hideBelow: 'lg', cell: (a) => <CappedCell max={90}>{a.ecosystem || '—'}</CappedCell> },
+    { id: 'fix', header: 'Fixed in', width: 130, nowrap: true, hideBelow: 'sm', cell: (a) => <CappedCell mono max={110}>{a.fixed_version || '—'}</CappedCell> },
+    { id: 'sum', header: 'Summary', className: 'cell-grow', hideBelow: 'md', cell: (a) => <span className="truncate" title={a.summary}>{a.summary}</span> },
     {
       id: 'open',
       header: 'Open findings',
       width: 110,
+      nowrap: true,
       align: 'right',
       sortValue: (a) => a.open_findings,
       cell: (a) => <span className={a.open_findings ? 'mono' : 'mono muted'}>{formatNumber(a.open_findings)}</span>,
     },
-    { id: 'pub', header: 'Published', width: 90, hideBelow: 'md', sortValue: (a) => a.published_at ?? '', cell: (a) => <Time value={a.published_at} /> },
-    { id: 'imp', header: 'Imported', width: 90, hideBelow: 'md', sortValue: (a) => a.imported_at, cell: (a) => <Time value={a.imported_at} /> },
+    { id: 'pub', header: 'Published', width: 90, nowrap: true, hideBelow: 'xl', sortValue: (a) => a.published_at ?? '', cell: (a) => <Time value={a.published_at} /> },
+    { id: 'imp', header: 'Imported', width: 90, nowrap: true, hideBelow: 'xl', sortValue: (a) => a.imported_at, cell: (a) => <Time value={a.imported_at} /> },
   ];
   return (
     <Panel

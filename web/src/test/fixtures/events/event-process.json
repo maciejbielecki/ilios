@@ -1,0 +1,26 @@
+{
+  "id": "0194b0a1-0000-7000-8000-000000000001",
+  "ts": "2026-12-17T10:15:00Z",
+  "observed_at": "2026-12-17T10:15:01Z",
+  "agent_id": "00000000-0000-4000-8000-0000000000a1",
+  "system_id": "00000000-0000-4000-8000-0000000000b1",
+  "os": "windows",
+  "host": "WIN-HOST-01",
+  "module": "windows.process",
+  "category": "process",
+  "action": "process_start",
+  "outcome": "success",
+  "severity": "medium",
+  "message": "powershell.exe started by winword.exe",
+  "actor": { "user": "CORP\\alice" },
+  "process": {
+    "pid": 4812,
+    "ppid": 3320,
+    "name": "powershell.exe",
+    "exe": "C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe",
+    "cmdline": "powershell.exe -nop -w hidden -enc SQBFAFgA",
+    "user": "CORP\\alice",
+    "parent_name": "winword.exe"
+  },
+  "tags": ["powershell"]
+}

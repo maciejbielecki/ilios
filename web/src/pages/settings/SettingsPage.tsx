@@ -20,7 +20,7 @@ export default function SettingsPage() {
   const current = tabs.some((t) => t.value === s.tab && !t.hidden) ? s.tab : first;
   return (
     <>
-      <PageHeader title="Settings" icon={<Settings size={20} />} subtitle="Server settings, users, remediation policies and agent builds." />
+      <PageHeader title="Settings" icon={<Settings size={20} />} subtitle="Server settings, users, the approval rule and remediation policies, and agent builds." />
       <Tabs value={current} onValueChange={(v) => setS({ tab: v })} tabs={tabs} />
     </>
   );

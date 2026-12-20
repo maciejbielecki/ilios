@@ -1,7 +1,7 @@
 import { useState, type FormEvent } from 'react';
-import { Navigate, useNavigate, useSearchParams } from 'react-router';
+import { Navigate, useSearchParams } from 'react-router';
 import { ApiError, errorMessage } from '../../api/client';
-import { useAuth } from '../../auth/AuthContext';
+import { lastSignedInUserId, useAuth } from '../../auth/AuthContext';
 import { Button, Field, Input } from '../../components/ui';
 import { AuthLayout, FullScreenLoader } from './AuthLayout';
 
@@ -14,8 +14,10 @@ export function safeNext(next: string | null): string {
 export default function LoginPage() {
   const auth = useAuth();
   const [sp] = useSearchParams();
-  const navigate = useNavigate();
-  const next = safeNext(sp.get('next'));
+  const requested = safeNext(sp.get('next'));
+  // Captured on mount, before a sign-in can overwrite it: who held the session that ended here.
+  const [expiredUserId] = useState(() => lastSignedInUserId());
+  const [alreadySignedIn] = useState(() => !!auth.me);
   const [step, setStep] = useState<'password' | 'mfa'>('password');
   const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
@@ -25,6 +27,8 @@ export default function LoginPage() {
 
   if (auth.needsSetup) return <Navigate to="/setup" replace />;
   if (auth.me === undefined && !auth.setupError) return <FullScreenLoader />;
+  // `next` is honoured only for the user whose session expired; anyone else starts at the home page.
+  const next = alreadySignedIn || (auth.me && expiredUserId === auth.me.user.id) ? requested : '/';
   if (auth.me) return <Navigate to={next} replace />;
 
   const backendDown = auth.setupError ?? (auth.meError && auth.meError.status !== 401 ? auth.meError : null);
@@ -39,7 +43,7 @@ export default function LoginPage() {
         setStep('mfa');
         setPassword('');
       } else {
-        navigate(next, { replace: true });
+        // the redirect above takes over once /auth/me reports the new session
       }
     } catch (err) {
       setError(
@@ -60,7 +64,6 @@ export default function LoginPage() {
     setError(null);
     try {
       await auth.verifyMfa(code.trim());
-      navigate(next, { replace: true });
     } catch (err) {
       setError(err instanceof ApiError && (err.status === 401 || err.status === 400) ? 'The code was not accepted.' : errorMessage(err));
     } finally {

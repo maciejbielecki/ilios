@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { QueryClient } from '@tanstack/react-query';
 import { invalidatePaths, pathMatches } from '../api/hooks';
 import { createCoalescingInvalidator, invalidationsForFrame, parseFrame, requiresFullResync, type Clock } from './invalidation';
-import { backoffDelay, wsUrl } from './ws';
+import { backoffDelay, WsAuthError, WsClient, wsUrl } from './ws';
 
 describe('parseFrame', () => {
   it('parses frames and rejects garbage', () => {
@@ -172,5 +172,46 @@ describe('WebSocket helpers', () => {
   it('builds ws/wss URLs with an optional ticket', () => {
     expect(wsUrl({ protocol: 'https:', host: 'ilios.lan:8443' })).toBe('wss://ilios.lan:8443/api/v1/ws');
     expect(wsUrl({ protocol: 'http:', host: 'localhost:5173' }, 'a b')).toBe('ws://localhost:5173/api/v1/ws?ticket=a%20b');
+  });
+});
+
+describe('WsClient ticket refusal', () => {
+  it('stops without retrying and reports a 401/403 of the ticket request', async () => {
+    vi.useFakeTimers();
+    try {
+      const getTicket = vi.fn(async () => {
+        throw new WsAuthError(401);
+      });
+      const onAuthFailure = vi.fn();
+      const statuses: string[] = [];
+      const socketFactory = vi.fn();
+      const c = new WsClient({ onFrame: vi.fn(), onStatus: (s) => statuses.push(s), getTicket, onAuthFailure, socketFactory: socketFactory as never });
+      c.start();
+      await vi.advanceTimersByTimeAsync(120_000);
+      expect(getTicket).toHaveBeenCalledTimes(1);
+      expect(onAuthFailure).toHaveBeenCalledWith(401);
+      expect(socketFactory).not.toHaveBeenCalled();
+      expect(statuses.at(-1)).toBe('closed');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('keeps the backoff for other ticket failures', async () => {
+    vi.useFakeTimers();
+    try {
+      const getTicket = vi.fn(async () => {
+        throw new Error('boom');
+      });
+      const onAuthFailure = vi.fn();
+      const c = new WsClient({ onFrame: vi.fn(), onStatus: vi.fn(), getTicket, onAuthFailure });
+      c.start();
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(getTicket.mock.calls.length).toBeGreaterThan(1);
+      expect(onAuthFailure).not.toHaveBeenCalled();
+      c.stop();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

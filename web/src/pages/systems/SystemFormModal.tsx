@@ -11,7 +11,7 @@ export function criticalityLabel(n: number | null | undefined): string {
   return typeof n === 'number' ? `${n} · ${CRITICALITY_LABEL[n] ?? n}` : '—';
 }
 
-const ENVIRONMENTS = ['production', 'staging', 'development', 'lab'];
+export const ENVIRONMENTS = ['production', 'staging', 'development', 'lab'];
 
 interface FormState {
   name: string;
@@ -20,6 +20,11 @@ interface FormState {
   criticality: string;
   owner: string;
   tags: string;
+}
+
+/** Request body for a system that is created with just a name (defaults of the full form). */
+export function newSystemBody(name: string, environment = 'production'): Record<string, unknown> {
+  return { name: name.trim(), description: '', environment, criticality: 2, owner: '', tags: [] };
 }
 
 function toForm(s?: SystemRecord | null): FormState {

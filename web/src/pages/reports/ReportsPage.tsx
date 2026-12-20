@@ -12,8 +12,9 @@ import { SystemSelect, TimeRangeSelect } from '../../components/filters';
 import { QueryState } from '../../components/QueryState';
 import { useToast } from '../../components/Toasts';
 import { Badge, Button, Checkbox, ConfirmButton, Field, IconButton, InlineError, Input, Modal, PageHeader, Panel, Select, Toolbar } from '../../components/ui';
-import { formatNumber, humanize, incidentRef } from '../../lib/format';
+import { humanize, incidentRef } from '../../lib/format';
 import { REPORT_KIND_HINT as KIND_HINT, REPORT_KIND_LABEL } from './kinds';
+import { formatReportSize } from './size';
 
 
 /** Subset of `GET /ai/status` used to explain whether a narrative can be produced. */
@@ -151,13 +152,13 @@ export default function ReportsPage() {
   });
   const canWrite = can('reports:write');
   const columns: Column<Report>[] = [
-    { id: 'title', header: 'Title', sortValue: (r) => r.title, cell: (r) => <span className="truncate">{r.title}</span> },
+    { id: 'title', header: 'Title', className: 'cell-grow', sortValue: (r) => r.title, cell: (r) => <span className="truncate">{r.title}</span> },
     { id: 'kind', header: 'Kind', width: 150, sortValue: (r) => r.kind, cell: (r) => REPORT_KIND_LABEL[r.kind] ?? humanize(r.kind) },
     {
       id: 'ai',
       header: 'AI narrative',
       width: 170,
-      hideBelow: 'md',
+      hideBelow: 'lg',
       cell: (r) =>
         r.ai_generated ? (
           <Badge tone="info" title={`AI-generated narrative by ${r.ai_model}`}>
@@ -171,8 +172,8 @@ export default function ReportsPage() {
           <span className="muted">—</span>
         ),
     },
-    { id: 'by', header: 'Created by', width: 120, hideBelow: 'md', sortValue: (r) => r.created_by_name ?? '', cell: (r) => r.created_by_name ?? <span className="muted">—</span> },
-    { id: 'size', header: 'Size', width: 80, align: 'right', hideBelow: 'sm', sortValue: (r) => r.size ?? 0, cell: (r) => <span className="mono small">{r.size != null ? `${formatNumber(r.size)} chars` : '—'}</span> },
+    { id: 'by', header: 'Created by', width: 120, hideBelow: 'lg', sortValue: (r) => r.created_by_name ?? '', cell: (r) => r.created_by_name ?? <span className="muted">—</span> },
+    { id: 'size', header: 'Size', width: 90, align: 'right', hideBelow: 'sm', sortValue: (r) => r.size ?? 0, cell: (r) => <span className="mono small">{r.size != null ? formatReportSize(r.size) : '—'}</span> },
     { id: 'created', header: 'Created', width: 110, sortValue: (r) => r.created_at, cell: (r) => <Time value={r.created_at} /> },
     {
       id: 'act',

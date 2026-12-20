@@ -1,0 +1,239 @@
+/* Agents, enrollment ("Add host"), modules and schema forms. Tokens come from app.css. */
+
+/* ---- Add host: guided steps ------------------------------------------- */
+.enroll-steps {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+.enroll-step-head {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin: 0 0 6px;
+  font-size: 15px;
+  font-weight: 600;
+}
+.enroll-step-num {
+  display: inline-grid;
+  place-items: center;
+  flex: 0 0 auto;
+  width: 22px;
+  height: 22px;
+  border-radius: 50%;
+  /* --text on --accent-soft reads in both themes; --accent-ink is only for text on solid --accent */
+  background: var(--accent-soft);
+  color: var(--text);
+  border: 1px solid var(--accent-strong);
+  font-size: 12px;
+  font-weight: 700;
+}
+.enroll-step-done .enroll-step-num {
+  background: var(--good-soft);
+  border-color: var(--good);
+  color: var(--good);
+}
+.enroll-lead {
+  margin: 0 0 12px;
+  color: var(--text-2);
+  line-height: 1.55;
+}
+.enroll-cmd {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.enroll-cmd-hint {
+  color: var(--text-2);
+  font-size: var(--fs-sm);
+}
+.enroll-sub {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-top: 8px;
+}
+.enroll-sub-title {
+  font-weight: 600;
+  font-size: var(--fs-sm);
+}
+/* the copy button sits above the command, not over its first line */
+.enroll-steps .json-view {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.enroll-steps .json-tools {
+  position: static;
+  align-self: flex-end;
+}
+.enroll-expired {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.enroll-note {
+  margin: 0;
+  color: var(--text-2);
+}
+.enroll-summary {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+.enroll-waiting {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+}
+.enroll-waiting .spin {
+  animation: agents-spin 1.2s linear infinite;
+}
+@keyframes agents-spin {
+  to { transform: rotate(360deg); }
+}
+@media (prefers-reduced-motion: reduce) {
+  .enroll-waiting .spin { animation: none; }
+}
+.enroll-how {
+  margin: 0;
+  padding-left: 18px;
+  line-height: 1.7;
+  color: var(--text-2);
+}
+
+/* ---- token list ------------------------------------------------------- */
+.token-list-toggle {
+  padding: 10px 14px;
+  border-bottom: 1px solid var(--border);
+}
+
+/* ---- agent detail ----------------------------------------------------- */
+.back-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: var(--fs-sm);
+  width: fit-content;
+}
+.cap-id {
+  display: inline-block;
+  max-width: 240px;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+.module-detail-cell {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+  white-space: normal;
+}
+.cap-problems {
+  margin: 0;
+  color: var(--text-2);
+  font-size: var(--fs-sm);
+}
+
+/* ---- modules ---------------------------------------------------------- */
+.layer-note {
+  margin: 0;
+  color: var(--text-2);
+  font-size: var(--fs-sm);
+  line-height: 1.5;
+}
+.cap-report-name {
+  overflow-wrap: anywhere;
+  margin-bottom: 2px;
+}
+.cap-counts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 10px;
+}
+.cap-count {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+.cap-health {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+  font-size: var(--fs-sm);
+  white-space: normal;
+  min-width: 0;
+  max-width: 320px;
+}
+/* the reason takes at most two lines; the full text is in the cell's title */
+.cap-health-reason {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  line-clamp: 2;
+  overflow: hidden;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+}
+.cap-health-fix {
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--accent);
+  font: inherit;
+  font-size: var(--fs-xs, 12px);
+  cursor: pointer;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+.cap-health-fix:hover { text-decoration: none; }
+.scope-prompt { flex: 1 1 220px; }
+/* the sticky top bar is 48px high: the heading must stop below it, with some air */
+.module-findings { scroll-margin-top: 72px; }
+/* the copy button sits above the command (normal flow), not over the end of its first line */
+.module-findings .json-view {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.module-findings .json-tools {
+  position: static;
+  align-self: flex-end;
+}
+.finding-list { list-style: none; margin: 0; padding: 0; }
+.finding {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 8px 10px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm, 6px);
+  min-width: 0;
+}
+.finding-head { flex-wrap: wrap; gap: 8px; }
+.finding-caps, .finding-raw { overflow-wrap: anywhere; }
+.finding-command .json-view { margin-top: 2px; }
+.cap-health .tone-good { color: var(--good); }
+.cap-health .tone-warn { color: var(--warn); }
+.cap-health .tone-muted { color: var(--text-3); }
+
+/* ---- schema forms: Advanced group ------------------------------------- */
+.schema-advanced {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.schema-form > .disclosure,
+.schema-group > .disclosure {
+  margin-top: 4px;
+}
+
+/* the header icon of the agent page (the OS badge): the generic .page-icon colour is --accent-strong, 2.6:1 on the
+   light header background, below the 3:1 guideline for graphics. --text-2 is 7:1 light / 8:1 dark, --text-3 (border)
+   4.5:1 light / 5.8:1 dark; the badge keeps its OS colour for glyph and label (>= 5.5:1 in both themes) */
+.agent-page .page-icon { color: var(--text-2); }
+.agent-page .page-icon .os-badge { border-color: var(--text-3); }

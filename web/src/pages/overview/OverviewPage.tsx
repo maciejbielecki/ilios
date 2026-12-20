@@ -9,10 +9,13 @@ import { BUCKET_FOR_RANGE, SystemSelect, TimeRangeSelect } from '../../component
 import { QueryState } from '../../components/QueryState';
 import { AgentRef, IncidentRef, SystemRef } from '../../components/refs';
 import { PageHeader, Panel, Stat } from '../../components/ui';
-import { formatCompact, formatCount, formatNumber } from '../../lib/format';
+import { formatCompact, formatCount, formatNumber, humanize } from '../../lib/format';
 import { SEVERITY_LABEL, severityRank } from '../../lib/severity';
 import { SEVERITY_COLORS, useResolvedTheme } from '../../lib/theme';
 import { useUrlState } from '../../lib/urlState';
+import '../../styles/overview.css';
+import { GetStarted } from './GetStarted';
+import { NeedsAttention } from './NeedsAttention';
 
 function osCount(v: DashboardOverview['agents']['by_os'][OsFamily]): { total?: number; online?: number; offline?: number } {
   if (typeof v === 'number') return { total: v };
@@ -59,8 +62,12 @@ export default function OverviewPage() {
           </div>
         }
       />
+      {overview.data ? <NeedsAttention agentsOffline={overview.data.agents?.offline ?? 0} systemId={f.system_id || undefined} /> : null}
+      <GetStarted />
       <QueryState query={overview} skeletonRows={3}>
         {(o) => {
+          const offline = o.agents?.offline ?? 0;
+          const topCategory = Object.entries(o.events?.by_category ?? {}).sort((a, b) => b[1] - a[1])[0];
           const win = osCount(o.agents?.by_os?.windows);
           const lin = osCount(o.agents?.by_os?.linux);
           const sev = o.incidents?.by_severity ?? {};
@@ -68,7 +75,8 @@ export default function OverviewPage() {
             <div className="grid-stats">
               <Stat
                 label="Agents online"
-                tone={(o.agents?.offline ?? 0) > 0 ? 'warn' : 'good'}
+                to={offline > 0 ? `/agents?online=false${f.system_id ? `&system_id=${encodeURIComponent(f.system_id)}` : ''}` : '/agents'}
+                tone={offline > 0 ? ((o.agents?.online ?? 0) === 0 ? 'bad' : 'warn') : (o.agents?.total ?? 0) > 0 ? 'good' : 'default'}
                 value={
                   <>
                     {formatNumber(o.agents?.online)}
@@ -77,7 +85,7 @@ export default function OverviewPage() {
                 }
                 hint={
                   <>
-                    <span>{formatNumber(o.agents?.offline)} offline</span>
+                    <span>{offline > 0 ? `${formatNumber(offline)} not reporting` : (o.agents?.total ?? 0) > 0 ? 'all reporting' : 'none enrolled yet'}</span>
                     <span className="row" style={{ gap: 4 }}>
                       <OsBadge os="windows" /> <span className="mono">{osOnline(win)}</span>
                     </span>
@@ -89,6 +97,7 @@ export default function OverviewPage() {
               />
               <Stat
                 label="Open incidents"
+                to="/incidents"
                 tone={(sev.critical ?? 0) + (sev.high ?? 0) > 0 ? 'bad' : 'default'}
                 value={formatNumber(o.incidents?.open)}
                 hint={
@@ -104,8 +113,14 @@ export default function OverviewPage() {
                   </div>
                 }
               />
-              <Stat label={`Events (${f.range})`} tone="accent" value={formatCompact(o.events?.total)} hint={formatCount(o.events?.total, 'normalized event')} />
-              <Stat label={`Detections (${f.range})`} value={formatNumber(o.detections?.total)} hint={`${formatCount(o.systems, 'system')} monitored`} />
+              <Stat
+                label={`Events (${f.range})`}
+                to="/logs"
+                tone="accent"
+                value={formatCompact(o.events?.total)}
+                hint={topCategory ? `mostly ${humanize(topCategory[0])}` : 'nothing collected in this range'}
+              />
+              <Stat label={`Detections (${f.range})`} to="/rules" value={formatNumber(o.detections?.total)} hint={`across ${formatCount(o.systems, 'monitored system')}`} />
             </div>
           );
         }}
@@ -164,12 +179,12 @@ export default function OverviewPage() {
               rowClassName={(i) => `sev-stripe-${SEVERITIES[severityRank(i.severity)]}`}
               empty="No incidents in this time range."
               columns={[
-                { id: 'ref', header: 'Ref', width: 110, cell: (i) => <IncidentRef id={i.id} ref={i.ref} number={i.number} /> },
+                { id: 'ref', header: 'Ref', width: 110, nowrap: true, cell: (i) => <IncidentRef id={i.id} ref={i.ref} number={i.number} /> },
                 { id: 'sev', header: 'Severity', width: 100, cell: (i) => <SeverityBadge value={i.severity} compact /> },
-                { id: 'title', header: 'Title', cell: (i) => <span className="truncate">{i.title}</span> },
+                { id: 'title', header: 'Title', className: 'cell-grow', cell: (i) => <span className="truncate">{i.title}</span> },
                 { id: 'status', header: 'Status', width: 120, cell: (i) => <IncidentStatusBadge status={i.status} /> },
-                { id: 'system', header: 'System', hideBelow: 'md', cell: (i) => <SystemRef id={i.system_id} name={i.system_name} /> },
-                { id: 'agent', header: 'Host', hideBelow: 'md', cell: (i) => (i.agent_id ? <AgentRef id={i.agent_id} name={i.agent_name ?? i.host} os={i.os_family} /> : <span className="mono">{i.host || '—'}</span>) },
+                { id: 'system', header: 'System', hideBelow: 'xl', cell: (i) => <SystemRef id={i.system_id} name={i.system_name} /> },
+                { id: 'agent', header: 'Host', hideBelow: 'lg', cell: (i) => (i.agent_id ? <AgentRef id={i.agent_id} name={i.agent_name ?? i.host} os={i.os_family} /> : <span className="mono">{i.host || '—'}</span>) },
                 { id: 'when', header: 'Last activity', width: 110, cell: (i) => <Time value={i.last_event_at ?? i.created_at} /> },
               ]}
             />

@@ -1,0 +1,16 @@
+{
+  "items": [
+    {
+      "id": "00000000-0000-4000-8000-0000000000c1",
+      "scope_type": "global",
+      "scope_id": null,
+      "module_id": "agent.database",
+      "enabled": false,
+      "settings": {},
+      "updated_at": "2026-12-17T09:00:00Z"
+    }
+  ],
+  "total": 1,
+  "limit": 500,
+  "offset": 0
+}

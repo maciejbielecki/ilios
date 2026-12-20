@@ -1,5 +1,5 @@
 import { lazy, type ReactNode } from 'react';
-import { Navigate, Route, Routes, useLocation } from 'react-router';
+import { Link, Navigate, Route, Routes, useLocation } from 'react-router';
 import { useAuth } from './auth/AuthContext';
 import { RequirePerm } from './auth/Can';
 import type { Permission } from './api/types';
@@ -20,6 +20,7 @@ const IncidentDetail = lazy(() => import('./pages/incidents/IncidentDetailPage')
 const EventExplorer = lazy(() => import('./pages/events/EventExplorerPage'));
 const AiCenter = lazy(() => import('./pages/ai/AiCenterPage'));
 const Providers = lazy(() => import('./pages/ai/ProvidersPage'));
+const Approvals = lazy(() => import('./pages/approvals/ApprovalsPage'));
 const Integrations = lazy(() => import('./pages/integrations/IntegrationsPage'));
 const Modules = lazy(() => import('./pages/modules/ModulesPage'));
 const Rules = lazy(() => import('./pages/rules/RulesPage'));
@@ -31,12 +32,13 @@ const Reports = lazy(() => import('./pages/reports/ReportsPage'));
 const ReportView = lazy(() => import('./pages/reports/ReportViewPage'));
 
 function RequireAuth({ children }: { children: ReactNode }) {
-  const { me, needsSetup } = useAuth();
+  const { me, needsSetup, signedOut } = useAuth();
   const loc = useLocation();
   if (needsSetup) return <Navigate to="/setup" replace />;
   if (me === undefined) return <FullScreenLoader />;
   if (me === null) {
-    const next = loc.pathname + loc.search;
+    // after an explicit sign-out the next user must not be sent to this user's last page
+    const next = signedOut ? '' : loc.pathname + loc.search;
     return <Navigate to={next && next !== '/' ? `/login?next=${encodeURIComponent(next)}` : '/login'} replace />;
   }
   if (me.user.must_change_password) return <ChangePasswordPage forced />;
@@ -56,11 +58,19 @@ function Home() {
   return <Navigate to="/profile" replace />;
 }
 
-function NotFound() {
+function IntegrationsRedirect() {
+  const loc = useLocation();
+  return <Navigate to={{ pathname: '/notifications', search: loc.search }} replace />;
+}
+
+export function NotFound() {
   return (
     <div className="state-panel">
-      <h2>Page not found</h2>
+      <h1>Page not found</h1>
       <p className="state-text">There is nothing at this address.</p>
+      <Link className="btn btn-primary" to="/">
+        Go to Overview
+      </Link>
     </div>
   );
 }
@@ -93,7 +103,9 @@ export function App() {
         <Route path="logs" element={<P perm="events:read"><EventExplorer view="logs" /></P>} />
         <Route path="ai" element={<P perm="ai:read"><AiCenter /></P>} />
         <Route path="ai/providers" element={<P perm="ai:read"><Providers /></P>} />
-        <Route path="integrations" element={<P perm="integrations:read"><Integrations /></P>} />
+        <Route path="approvals" element={<P perm="remediation:read"><Approvals /></P>} />
+        <Route path="notifications" element={<P perm="integrations:read"><Integrations /></P>} />
+        <Route path="integrations" element={<IntegrationsRedirect />} />
         <Route path="modules" element={<P perm="modules:read"><Modules /></P>} />
         <Route path="rules" element={<P perm="rules:read"><Rules /></P>} />
         <Route path="rules/new" element={<P perm="rules:write"><RuleEditor /></P>} />

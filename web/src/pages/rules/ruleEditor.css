@@ -1,0 +1,88 @@
+/* Rule editor: template picker and the "Fields and operators" reference. */
+
+.rule-templates {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(210px, 1fr));
+  gap: 8px;
+}
+.rule-template {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 10px 12px;
+  text-align: left;
+  font: inherit;
+  color: var(--text);
+  background: var(--panel);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  cursor: pointer;
+}
+.rule-template:hover {
+  background: var(--row-hover);
+  border-color: var(--border-strong);
+}
+.rule-template:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 1px;
+}
+.rule-template[aria-pressed='true'] {
+  background: var(--accent-soft);
+  border-color: var(--accent-strong);
+}
+.rule-template-name {
+  font-weight: 600;
+}
+.rule-template-when {
+  font-size: var(--fs-sm);
+  color: var(--text-2);
+}
+
+.rule-ref-heading {
+  margin: 8px 0 0;
+  font-size: var(--fs);
+}
+.rule-ref-title {
+  margin: 6px 0 2px;
+  font-size: var(--fs-xs);
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--text-3);
+}
+.rule-ref-row {
+  display: grid;
+  grid-template-columns: minmax(0, 11.5em) minmax(0, 1fr);
+  gap: 8px;
+  align-items: baseline;
+  width: 100%;
+  padding: 3px 6px;
+  text-align: left;
+  font: inherit;
+  color: inherit;
+  background: none;
+  border: 0;
+  border-radius: var(--radius);
+  cursor: pointer;
+}
+.rule-ref-row:hover {
+  background: var(--row-hover);
+}
+.rule-ref-row:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: -2px;
+}
+.rule-ref-token {
+  font-family: var(--font-mono);
+  font-size: var(--fs-sm);
+  overflow-wrap: anywhere;
+}
+.rule-ref-help {
+  font-size: var(--fs-sm);
+  color: var(--text-2);
+}
+
+.rule-override-hint {
+  max-width: 340px;
+  text-align: right;
+}

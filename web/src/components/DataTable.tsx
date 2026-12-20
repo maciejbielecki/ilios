@@ -2,7 +2,7 @@
 // server-side sorting when `sort`/`onSortChange` are given. Large row sets are
 // virtualized (spacer rows keep native table semantics).
 
-import { useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from 'react';
+import { useEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from 'react';
 import { useVirtualizer } from '@tanstack/react-virtual';
 import { ArrowDown, ArrowUp, ArrowUpDown } from 'lucide-react';
 import { cx } from './ui';
@@ -18,8 +18,10 @@ export interface Column<T> {
   width?: number | string;
   align?: 'left' | 'right' | 'center';
   className?: string;
-  /** Hide below this viewport width class: 'md' (tablet) or 'sm' (phone). */
-  hideBelow?: 'sm' | 'md';
+  /** Hide below this viewport width class: 'sm' (phone), 'md' (tablet), 'lg' (< 1440px) or 'xl' (< 1600px). */
+  hideBelow?: 'sm' | 'md' | 'lg' | 'xl';
+  /** Cell content never wraps. */
+  nowrap?: boolean;
 }
 
 export interface SortState {
@@ -43,6 +45,8 @@ export interface DataTableProps<T> {
   rowClassName?: (row: T) => string | undefined;
   caption?: string;
   dense?: boolean;
+  /** Client-side pagination: rows per page. */
+  pageSize?: number;
 }
 
 const ROW_HEIGHT = 34;
@@ -62,6 +66,7 @@ export function DataTable<T>({
   rowClassName,
   caption,
   dense,
+  pageSize,
 }: DataTableProps<T>) {
   const [localSort, setLocalSort] = useState<SortState | null>(defaultSort ?? null);
   const server = onSortChange !== undefined;
@@ -85,10 +90,23 @@ export function DataTable<T>({
     return out;
   }, [rows, columns, localSort, server]);
 
+  const [page, setPage] = useState(0);
+  const size = pageSize ?? 0;
+  const paged = size > 0 && sorted.length > size;
+  const lastPage = paged ? Math.ceil(sorted.length / size) - 1 : 0;
+  const currentPage = Math.min(page, lastPage);
+  useEffect(() => {
+    if (page !== currentPage) setPage(currentPage);
+  }, [page, currentPage]);
+  const shown = useMemo(
+    () => (paged ? sorted.slice(currentPage * size, (currentPage + 1) * size) : sorted),
+    [paged, sorted, currentPage, size],
+  );
+
   const scrollRef = useRef<HTMLDivElement>(null);
-  const virtual = sorted.length > virtualizeAbove;
+  const virtual = shown.length > virtualizeAbove;
   const virtualizer = useVirtualizer({
-    count: sorted.length,
+    count: shown.length,
     getScrollElement: () => scrollRef.current,
     estimateSize: () => ROW_HEIGHT,
     overscan: 12,
@@ -120,10 +138,10 @@ export function DataTable<T>({
   const padTop = items && items.length ? items[0]!.start : 0;
   const padBottom = items && items.length ? virtualizer.getTotalSize() - items[items.length - 1]!.end : 0;
   const visibleRows: { row: T; index: number }[] = items
-    ? items.map((vi) => ({ row: sorted[vi.index] as T, index: vi.index }))
-    : sorted.map((row, index) => ({ row, index }));
+    ? items.map((vi) => ({ row: shown[vi.index] as T, index: vi.index }))
+    : shown.map((row, index) => ({ row, index }));
 
-  return (
+  const table = (
     <div className={cx('table-wrap', dense && 'dense')} ref={scrollRef} style={{ maxHeight: virtual ? maxHeight : undefined }}>
       <table className="table">
         {caption ? <caption className="sr-only">{caption}</caption> : null}
@@ -157,18 +175,7 @@ export function DataTable<T>({
           </tr>
         </thead>
         <tbody>
-          {sorted.length === 0 ? (
-            <tr>
-              <td colSpan={columns.length} className="table-empty">
-                {empty ?? 'No entries.'}
-              </td>
-            </tr>
-          ) : null}
-          {padTop > 0 ? (
-            <tr aria-hidden style={{ height: padTop }}>
-              <td colSpan={columns.length} />
-            </tr>
-          ) : null}
+          {padTop > 0 ? <SpacerRow columns={columns} height={padTop} /> : null}
           {visibleRows.map(({ row }) => {
             const k = rowKey(row);
             return (
@@ -180,20 +187,53 @@ export function DataTable<T>({
                 onKeyDown={(e) => onRowKey(e, row)}
               >
                 {columns.map((c) => (
-                  <td key={c.id} style={{ textAlign: c.align }} className={cx(c.className, c.hideBelow && `hide-${c.hideBelow}`)}>
+                  <td key={c.id} style={{ textAlign: c.align }} className={cx(c.className, c.nowrap && 'nowrap', c.hideBelow && `hide-${c.hideBelow}`)}>
                     {c.cell(row)}
                   </td>
                 ))}
               </tr>
             );
           })}
-          {padBottom > 0 ? (
-            <tr aria-hidden style={{ height: padBottom }}>
-              <td colSpan={columns.length} />
-            </tr>
-          ) : null}
+          {padBottom > 0 ? <SpacerRow columns={columns} height={padBottom} /> : null}
         </tbody>
       </table>
+      {sorted.length === 0 ? <EmptyState>{empty ?? 'No entries.'}</EmptyState> : null}
+    </div>
+  );
+
+  if (!paged) return table;
+  return (
+    <>
+      {table}
+      <Pager total={sorted.length} limit={size} offset={currentPage * size} onOffset={(o) => setPage(Math.floor(o / size))} />
+    </>
+  );
+}
+
+/**
+ * Virtualisation spacer: one empty cell per column carrying the column's responsive class, never a
+ * `colSpan` (a span counts columns that CSS hides, which adds phantom columns under `table-layout: fixed`).
+ */
+export function SpacerRow<T>({ columns, height }: { columns: readonly Column<T>[]; height: number }) {
+  return (
+    <tr aria-hidden className="table-spacer" style={{ height }}>
+      {columns.map((c) => (
+        <td key={c.id} className={cx('spacer-cell', c.hideBelow && `hide-${c.hideBelow}`)} />
+      ))}
+    </tr>
+  );
+}
+
+/**
+ * Empty state: a normal-flow block directly after the `<table>` (which keeps its header and an empty
+ * `<tbody>`), inside the scrolling wrapper. It is `position: sticky; left: 0; width: 100%` so it spans the
+ * wrapper's visible width and stays put when a wide table scrolls horizontally, and its height is its
+ * content's: nothing is absolutely positioned, spanned or given a fixed height, so it cannot be clipped.
+ */
+function EmptyState({ children }: { children: ReactNode }) {
+  return (
+    <div className="table-empty" role="status">
+      {children}
     </div>
   );
 }

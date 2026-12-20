@@ -1,16 +1,190 @@
-import { useEffect, useState } from 'react';
-import { RotateCcw, Save } from 'lucide-react';
+// Settings → General: the server's runtime settings grouped by area, with human
+// labels. Each section saves its changed keys together ("Save changes") and can
+// be discarded; the AI keys that the AI page's policy editor already edits are
+// not rendered here (one place per setting); likewise the four-eyes approval rule,
+// which lives on the Remediation tab.
+
+import { useEffect, useMemo, useState, type ReactNode } from 'react';
+import { Link } from 'react-router';
+import { RotateCcw, ShieldCheck, Sparkles } from 'lucide-react';
 import { api, errorMessage } from '../../api/client';
 import { useApiMutation, useApiQuery } from '../../api/hooks';
 import type { SettingEntry, SettingsResponse } from '../../api/types';
 import { useAuth } from '../../auth/AuthContext';
 import { QueryState } from '../../components/QueryState';
 import { useToast } from '../../components/Toasts';
-import { Badge, Button, Input, Panel, SearchInput, Switch, Textarea, Toolbar } from '../../components/ui';
+import { Badge, Button, Input, Panel, SearchInput, Select, Switch, Textarea, Toolbar } from '../../components/ui';
+import '../../styles/settings.css';
 
-type ValueKind = 'boolean' | 'number' | 'string' | 'json';
+/** `GET /settings` entry; the server also sends the value schema. */
+type Entry = SettingEntry & { schema?: { type?: string; values?: string[]; min?: number; max?: number } };
 
-function kindOf(entry: SettingEntry): ValueKind {
+type ValueKind = 'boolean' | 'number' | 'string' | 'enum' | 'json';
+type Draft = string | boolean;
+
+// ---------------------------------------------------------------------------
+// Catalog: sections and labels (keys registered in crates/ilios-server/src)
+// ---------------------------------------------------------------------------
+
+const SECTIONS = [
+  { id: 'agents', title: 'Agents', blurb: 'How agents are monitored and which certificates they get.' },
+  { id: 'enrollment', title: 'Enrollment', blurb: 'Joining new agents to this server.' },
+  { id: 'retention', title: 'Retention', blurb: 'How long collected data is kept.' },
+  { id: 'signin', title: 'Sign-in & sessions', blurb: 'Who may sign in and how.' },
+  { id: 'notifications', title: 'Notifications', blurb: 'Links and behaviour of outgoing notifications.' },
+  { id: 'remediation', title: 'Remediation', blurb: 'Timing of remediation proposals. Policies are under Settings → Remediation.' },
+  { id: 'ingest', title: 'Events & ingestion', blurb: 'Limits for incoming events and for searching them.' },
+  { id: 'detection', title: 'Detection pipeline', blurb: 'Tuning of the detection engine and rule tests.' },
+  { id: 'interface', title: 'Interface', blurb: 'How this installation presents itself.' },
+  { id: 'ai', title: 'AI', blurb: 'Additional AI settings.' },
+  { id: 'other', title: 'Other', blurb: 'Settings that have no dedicated group yet.' },
+] as const;
+type SectionId = (typeof SECTIONS)[number]['id'];
+
+const PREFIX_SECTION: Record<string, SectionId> = {
+  agents: 'agents',
+  enrollment: 'enrollment',
+  retention: 'retention',
+  security: 'signin',
+  auth: 'signin',
+  session: 'signin',
+  sessions: 'signin',
+  notifications: 'notifications',
+  remediation: 'remediation',
+  events: 'ingest',
+  ingest: 'ingest',
+  pipeline: 'detection',
+  rules: 'detection',
+  ui: 'interface',
+  ai: 'ai',
+};
+
+const LABELS: Record<string, string> = {
+  'agents.offline_after_secs': 'Mark an agent offline after',
+  'agents.certificate_days': 'Agent certificate validity',
+  'enrollment.default_expiry_hours': 'Enrollment token lifetime',
+  'retention.events_days': 'Keep events for',
+  'retention.metrics_days': 'Keep metrics for',
+  'security.require_mfa_for_admins': 'Require two-step sign-in for administrators',
+  'notifications.public_base_url': 'Web address used in notification links',
+  'remediation.proposal_expiry_hours': 'Proposals expire after',
+  'remediation.require_distinct_approver': 'Require a different approver (four-eyes rule)',
+  'events.default_range_hours': 'Default event search window',
+  'ingest.max_event_bytes': 'Largest accepted event',
+  'ingest.max_future_skew_secs': 'Tolerated clock skew into the future',
+  'ingest.max_batch_events': 'Largest accepted event batch',
+  'pipeline.max_queue_events': 'Detection backlog limit',
+  'pipeline.tick_secs': 'Detection clock interval',
+  'pipeline.incident_max_linked_events': 'Events kept per incident',
+  'pipeline.behavior_enabled': 'Behavioural analysis',
+  'pipeline.behavior_persist_secs': 'Save behaviour baselines every',
+  'rules.test_max_events': 'Rule test: most events scanned',
+  'rules.test_max_range_days': 'Rule test: longest time window',
+  'ui.instance_name': 'Installation name',
+};
+
+/**
+ * Plain-language help for the known keys. It replaces the server's description
+ * in the main line (those are written for API users); the server's original
+ * text stays available under "Technical details". Keys registered in
+ * crates/ilios-server/src (settings.rs, pipeline/mod.rs, notify_service/mod.rs,
+ * ai_service/policy.rs).
+ */
+const HELP: Record<string, string> = {
+  'agents.offline_after_secs': 'How long an agent may stay silent before it is shown as offline. 0 means three times the agent’s own check-in interval.',
+  'agents.certificate_days': 'How long the certificate an agent receives stays valid. Agents renew it before it expires.',
+  'enrollment.default_expiry_hours': 'How long a new enrollment token can be used when you do not choose a lifetime yourself.',
+  'retention.events_days': 'Events older than this are deleted automatically (whole days at a time).',
+  'retention.metrics_days': 'Performance measurements older than this are deleted automatically.',
+  'security.require_mfa_for_admins': 'When on, administrators who have not set up two-step sign-in can only do that (and sign out) until they have.',
+  'notifications.public_base_url': 'The address of this console as people reach it, for example https://ilios.example.org. Notifications use it to link to incidents. Leave empty to send messages without links.',
+  'remediation.proposal_expiry_hours': 'A remediation proposal that nobody approves or rejects within this time expires.',
+  'remediation.require_distinct_approver': 'When on, nobody can approve a remediation they proposed themselves.',
+  'events.default_range_hours': 'How far back the event list looks when you have not chosen a start or end time.',
+  'ingest.max_event_bytes': 'Events bigger than this are rejected instead of stored.',
+  'ingest.max_future_skew_secs': 'Events dated further ahead than this (for example from an agent with a wrong clock) get the time they arrived instead, and are marked as corrected.',
+  'ingest.max_batch_events': 'The most events the server accepts from an agent in one delivery.',
+  'pipeline.max_queue_events': 'How many events may wait for rule checks. Beyond this, new events are still stored but not checked, so detection can miss them while the server is overloaded.',
+  'pipeline.tick_secs': 'How often the detection engine runs its time-based checks, such as rules that fire when something stops happening.',
+  'pipeline.incident_max_linked_events': 'The most events kept as evidence on a single incident.',
+  'pipeline.behavior_enabled': 'Learns what is normal for each system and flags unusual activity. A change applies after the server restarts.',
+  'pipeline.behavior_persist_secs': 'How often what the behavioural analysis has learned is saved, so it survives a restart.',
+  'rules.test_max_events': 'When you test a rule against stored events, it looks at no more than this many.',
+  'rules.test_max_range_days': 'When you test a rule against stored events, it covers no more than this many days.',
+  'ui.instance_name': 'The name of this installation, shown in the console.',
+  'ai.enabled': 'Turns AI analysis on or off for the whole installation.',
+  'ai.local_only': 'When on, data is only ever sent to AI providers that run inside your own infrastructure.',
+  'ai.auto_analyze_min_severity': 'Incidents at or above this severity are analysed by AI automatically.',
+  'ai.verify_min_severity': 'Incidents at or above this severity get a second opinion from another AI model.',
+  'ai.verify_with_different_model': 'The second opinion must come from a different model than the first analysis.',
+  'ai.max_events_per_prompt': 'The most events included in a single request to an AI model.',
+  'ai.daily_token_budget': 'The most text (in tokens) sent to and received from AI models per day (UTC). 0 means no limit.',
+};
+
+/** The plain-language help for a key, if the client knows it. */
+export function helpOf(key: string): string | undefined {
+  return HELP[key];
+}
+
+/** A default as shown to people: Off / On for switches. */
+export function showDefault(v: unknown): string {
+  if (typeof v === 'boolean') return v ? 'On' : 'Off';
+  return showValue(v);
+}
+
+/**
+ * `ai.*` keys the AI page's policy editor already edits (PUT /ai/policy):
+ * `PolicyEditor` in pages/ai/AiCenterPage.tsx and the server's `ai_service/policy.rs`.
+ */
+const AI_PAGE_FLAGS = ['allow_cmdline', 'allow_usernames', 'allow_ips', 'allow_hostnames', 'allow_file_paths', 'allow_raw'];
+export const AI_PAGE_KEYS: ReadonlySet<string> = new Set([
+  'ai.enabled',
+  'ai.local_only',
+  'ai.auto_analyze_min_severity',
+  'ai.verify_min_severity',
+  'ai.verify_with_different_model',
+  'ai.max_events_per_prompt',
+  'ai.daily_token_budget',
+  ...AI_PAGE_FLAGS.map((f) => `ai.external.${f}`),
+  ...AI_PAGE_FLAGS.map((f) => `ai.local.${f}`),
+]);
+
+/** The four-eyes rule is edited (with a confirmation) on the Remediation tab, so it is not rendered here. */
+export const REMEDIATION_TAB_KEYS: ReadonlySet<string> = new Set(['remediation.require_distinct_approver']);
+
+const UNITS: [RegExp, string][] = [
+  [/_secs?$/, 'seconds'],
+  [/_days?$/, 'days'],
+  [/_hours?$/, 'hours'],
+  [/_bytes$/, 'bytes'],
+];
+
+export function unitOf(key: string): string | null {
+  return UNITS.find(([re]) => re.test(key))?.[1] ?? null;
+}
+
+/** Label for a key: the known one, else a readable form of the key (unit suffix removed, it is shown next to the value). */
+export function labelOf(key: string): string {
+  const known = LABELS[key];
+  if (known) return known;
+  const rest = key.includes('.') ? key.slice(key.indexOf('.') + 1) : key;
+  let words = rest;
+  for (const [re] of UNITS) words = words.replace(re, '');
+  words = words.replace(/[._-]+/g, ' ').trim() || rest;
+  return words.charAt(0).toUpperCase() + words.slice(1);
+}
+
+export function sectionOf(key: string): SectionId {
+  const prefix = key.split('.')[0] ?? '';
+  return PREFIX_SECTION[prefix] ?? 'other';
+}
+
+// ---------------------------------------------------------------------------
+// Values
+// ---------------------------------------------------------------------------
+
+function kindOf(entry: Entry): ValueKind {
+  if (entry.schema?.type === 'enum' && entry.schema.values?.length) return 'enum';
   const probe = entry.value ?? entry.default;
   if (typeof probe === 'boolean') return 'boolean';
   if (typeof probe === 'number') return 'number';
@@ -18,86 +192,135 @@ function kindOf(entry: SettingEntry): ValueKind {
   return 'json';
 }
 
-function show(v: unknown): string {
+function toDraft(kind: ValueKind, v: unknown): Draft {
+  if (kind === 'boolean') return v === true;
+  if (kind === 'json') return JSON.stringify(v ?? null, null, 2);
+  return v === undefined || v === null ? '' : String(v);
+}
+
+function showValue(v: unknown): string {
   if (v === undefined) return '—';
+  if (v === '') return '(empty)';
   return typeof v === 'string' ? v : JSON.stringify(v);
 }
 
-function SettingRow({ name, entry, canWrite }: { name: string; entry: SettingEntry; canWrite: boolean }) {
-  const toast = useToast();
-  const kind = kindOf(entry);
-  const initialText = kind === 'json' ? JSON.stringify(entry.value ?? null, null, 2) : entry.value === undefined || entry.value === null ? '' : String(entry.value);
-  const [text, setText] = useState(initialText);
-  const [bool, setBool] = useState(entry.value === true);
-  const [err, setErr] = useState<string | null>(null);
-  useEffect(() => {
-    setText(initialText);
-    setBool(entry.value === true);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [JSON.stringify(entry.value)]);
-
-  const put = useApiMutation((value: unknown) => api.put(`/settings/${encodeURIComponent(name)}`, { value }), {
-    invalidate: ['/settings'],
-    onSuccess: () => toast.success(`Setting ${name} saved`),
-    onError: (e) => toast.error(`Could not save ${name}`, errorMessage(e)),
-  });
-
-  function parse(): { ok: true; value: unknown } | { ok: false } {
-    if (kind === 'boolean') return { ok: true, value: bool };
-    if (kind === 'number') {
-      const n = Number(text);
-      if (text.trim() === '' || Number.isNaN(n)) {
-        setErr('Enter a number.');
-        return { ok: false };
-      }
-      return { ok: true, value: n };
-    }
-    if (kind === 'string') return { ok: true, value: text };
+function parseDraft(kind: ValueKind, d: Draft): { ok: true; value: unknown } | { ok: false; error: string } {
+  if (kind === 'boolean') return { ok: true, value: d === true };
+  const text = String(d);
+  if (kind === 'number') {
+    const n = Number(text);
+    if (text.trim() === '' || Number.isNaN(n)) return { ok: false, error: 'Enter a number.' };
+    return { ok: true, value: n };
+  }
+  if (kind === 'json') {
     try {
       return { ok: true, value: JSON.parse(text) as unknown };
     } catch {
-      setErr('Not valid JSON.');
-      return { ok: false };
+      return { ok: false, error: 'Not valid JSON.' };
     }
   }
+  return { ok: true, value: text };
+}
 
-  const changed = kind === 'boolean' ? bool !== (entry.value === true) : text !== initialText;
-  const isDefault = JSON.stringify(entry.value) === JSON.stringify(entry.default);
+interface Item {
+  key: string;
+  entry: Entry;
+  kind: ValueKind;
+  label: string;
+}
+
+// ---------------------------------------------------------------------------
+// Row
+// ---------------------------------------------------------------------------
+
+function SettingRow({
+  item,
+  draft,
+  error,
+  canWrite,
+  onChange,
+}: {
+  item: Item;
+  draft: Draft | undefined;
+  error: string | undefined;
+  canWrite: boolean;
+  onChange: (key: string, kind: ValueKind, entry: Entry, value: Draft) => void;
+}) {
+  const { key, entry, kind, label } = item;
+  const current = draft ?? toDraft(kind, entry.value);
+  const shown = kind === 'boolean' ? current === true : String(current);
+  const defaultDraft = toDraft(kind, entry.default);
+  const atDefault = JSON.stringify(current) === JSON.stringify(defaultDraft);
+  const unit = kind === 'number' ? unitOf(key) : null;
+  const set = (v: Draft) => onChange(key, kind, entry, v);
+  const help = helpOf(key);
+
+  let control: ReactNode;
+  if (kind === 'boolean') {
+    control = (
+      <Switch
+        checked={shown === true}
+        disabled={!canWrite}
+        onChange={set}
+        label={
+          <>
+            <span className="sr-only">{label}: </span>
+            {shown === true ? 'On' : 'Off'}
+          </>
+        }
+      />
+    );
+  } else if (kind === 'enum') {
+    control = (
+      <Select
+        aria-label={label}
+        value={String(shown)}
+        disabled={!canWrite}
+        options={(entry.schema?.values ?? []).map((v) => ({ value: v, label: v }))}
+        onChange={(e) => set(e.target.value)}
+      />
+    );
+  } else if (kind === 'json') {
+    const text = String(shown);
+    control = <Textarea mono rows={Math.min(10, Math.max(2, text.split('\n').length))} aria-label={label} value={text} readOnly={!canWrite} onChange={(e) => set(e.target.value)} />;
+  } else {
+    control = (
+      <div className="settings-input-line">
+        <Input mono={kind === 'number'} aria-label={label} inputMode={kind === 'number' ? 'decimal' : undefined} value={String(shown)} readOnly={!canWrite} onChange={(e) => set(e.target.value)} />
+        {unit ? <span className="settings-unit">{unit}</span> : null}
+      </div>
+    );
+  }
 
   return (
-    <div className="kv-row" style={{ gridTemplateColumns: 'minmax(180px, 32%) minmax(0, 1fr)', alignItems: 'start', padding: '10px 0' }}>
+    <div className="settings-row" data-setting={key}>
       <div>
-        <div className="mono">{name}</div>
-        {entry.description ? <div className="field-hint">{entry.description}</div> : null}
-        <div className="field-hint">
-          Default: <span className="mono">{show(entry.default)}</span> {isDefault ? <Badge tone="muted">default</Badge> : <Badge tone="accent">changed</Badge>}
+        <div className="settings-row-label">
+          {label} <span className="settings-row-key">{key}</span>{' '}
+          {JSON.stringify(entry.value) !== JSON.stringify(entry.default) ? <Badge tone="accent">Changed from default</Badge> : null}
         </div>
+        {help || entry.description ? (
+          <div className="field-hint" title={help && entry.description ? entry.description : undefined}>
+            {help ?? entry.description}
+          </div>
+        ) : null}
+        {help && entry.description ? (
+          <details className="settings-tech">
+            <summary>Technical details</summary>
+            <span className="small muted">{entry.description}</span>
+          </details>
+        ) : null}
       </div>
-      <div className="stack-sm">
-        {kind === 'boolean' ? (
-          <Switch checked={bool} disabled={!canWrite} onChange={setBool} label={bool ? 'Enabled' : 'Disabled'} />
-        ) : kind === 'json' ? (
-          <Textarea mono rows={Math.min(10, Math.max(2, text.split('\n').length))} aria-label={name} value={text} readOnly={!canWrite} onChange={(e) => { setText(e.target.value); setErr(null); }} />
-        ) : (
-          <Input mono={kind === 'number'} aria-label={name} inputMode={kind === 'number' ? 'decimal' : undefined} value={text} readOnly={!canWrite} onChange={(e) => { setText(e.target.value); setErr(null); }} />
-        )}
-        {err ? <div className="field-error">{err}</div> : null}
-        {canWrite ? (
+      <div className="settings-row-control">
+        {control}
+        {error ? <div className="field-error" role="alert">{error}</div> : null}
+        <div className="field-hint">
+          Default: <span className={kind === 'boolean' ? undefined : 'mono'}>{showDefault(entry.default)}</span>
+          {unit && entry.default !== '' ? ` ${unit}` : ''}
+        </div>
+        {canWrite && !atDefault ? (
           <div className="row">
-            <Button
-              size="sm"
-              variant="primary"
-              icon={<Save size={13} />}
-              disabled={!changed}
-              loading={put.isPending}
-              onClick={() => {
-                const p = parse();
-                if (p.ok) put.mutate(p.value);
-              }}
-            >
-              Save
-            </Button>
-            <Button size="sm" variant="ghost" icon={<RotateCcw size={13} />} disabled={isDefault || put.isPending} onClick={() => put.mutate(entry.default)}>
+            <Button size="sm" variant="ghost" icon={<RotateCcw size={13} />} onClick={() => set(defaultDraft)}>
               Reset to default
             </Button>
           </div>
@@ -107,27 +330,204 @@ function SettingRow({ name, entry, canWrite }: { name: string; entry: SettingEnt
   );
 }
 
+// ---------------------------------------------------------------------------
+// Page
+// ---------------------------------------------------------------------------
+
+function AiPageCard() {
+  return (
+    <Panel>
+      <div className="row" style={{ gap: 12, alignItems: 'center' }}>
+        <Sparkles size={18} aria-hidden />
+        <div style={{ flex: 1 }}>
+          <strong>AI analysis settings are on the AI page</strong>
+          <div className="small muted">Switching analysis on, local-only mode, severity thresholds, token budget and the data policy are edited together there.</div>
+        </div>
+        <Link to="/ai" className="btn btn-secondary btn-sm">Open AI settings</Link>
+      </div>
+    </Panel>
+  );
+}
+
+function ApprovalRuleCard() {
+  return (
+    <Panel>
+      <div className="row" style={{ gap: 12, alignItems: 'center' }}>
+        <ShieldCheck size={18} aria-hidden />
+        <div style={{ flex: 1 }}>
+          <strong>The approval rule is on the Remediation tab</strong>
+          <div className="small muted">Whether a different person must approve a remediation (four-eyes rule) is changed there, with a confirmation.</div>
+        </div>
+        <Link to="/settings?tab=remediation" className="btn btn-secondary btn-sm">Open Remediation settings</Link>
+      </div>
+    </Panel>
+  );
+}
+
+type SaveResult = { key: string; ok: boolean; message?: string };
+
 export function GeneralSettings() {
   const { can } = useAuth();
+  const toast = useToast();
+  const canWrite = can('settings:write');
   const q = useApiQuery<SettingsResponse>('/settings');
   const [filter, setFilter] = useState('');
+  const [drafts, setDrafts] = useState<Record<string, Draft>>({});
+  const [errors, setErrors] = useState<Record<string, string>>({});
+  const [saving, setSaving] = useState<SectionId | null>(null);
+
+  const save = useApiMutation(
+    async (changes: { key: string; value: unknown }[]): Promise<SaveResult[]> =>
+      Promise.all(
+        changes.map(async (c) => {
+          try {
+            await api.put(`/settings/${encodeURIComponent(c.key)}`, { value: c.value });
+            return { key: c.key, ok: true };
+          } catch (e) {
+            return { key: c.key, ok: false, message: errorMessage(e) };
+          }
+        }),
+      ),
+    { invalidate: ['/settings'] },
+  );
+
+  const dirtyCount = Object.keys(drafts).length;
+  useEffect(() => {
+    if (dirtyCount === 0) return;
+    const h = (e: BeforeUnloadEvent) => {
+      e.preventDefault();
+      e.returnValue = '';
+    };
+    window.addEventListener('beforeunload', h);
+    return () => window.removeEventListener('beforeunload', h);
+  }, [dirtyCount]);
+
+  const grouped = useMemo(() => {
+    const by = new Map<SectionId, Item[]>();
+    let aiCovered = false;
+    let ruleCovered = false;
+    for (const [key, entry] of Object.entries(q.data ?? {})) {
+      if (AI_PAGE_KEYS.has(key)) {
+        aiCovered = true;
+        continue;
+      }
+      if (REMEDIATION_TAB_KEYS.has(key)) {
+        ruleCovered = true;
+        continue;
+      }
+      const kind = kindOf(entry);
+      const sec = sectionOf(key);
+      const list = by.get(sec) ?? [];
+      list.push({ key, entry, kind, label: labelOf(key) });
+      by.set(sec, list);
+    }
+    for (const list of by.values()) list.sort((a, b) => a.label.localeCompare(b.label));
+    return { by, aiCovered, ruleCovered };
+  }, [q.data]);
+
+  function onChange(key: string, kind: ValueKind, entry: Entry, value: Draft) {
+    setErrors((e) => {
+      if (!(key in e)) return e;
+      const { [key]: _drop, ...rest } = e;
+      return rest;
+    });
+    setDrafts((d) => {
+      const base = toDraft(kind, entry.value);
+      if (JSON.stringify(value) === JSON.stringify(base)) {
+        const { [key]: _drop, ...rest } = d;
+        return rest;
+      }
+      return { ...d, [key]: value };
+    });
+  }
+
+  function discard(items: Item[]) {
+    const keys = new Set(items.map((i) => i.key));
+    setDrafts((d) => Object.fromEntries(Object.entries(d).filter(([k]) => !keys.has(k))));
+    setErrors((e) => Object.fromEntries(Object.entries(e).filter(([k]) => !keys.has(k))));
+  }
+
+  async function saveSection(sec: SectionId, items: Item[]) {
+    const changes: { key: string; value: unknown }[] = [];
+    const bad: Record<string, string> = {};
+    for (const i of items) {
+      if (!(i.key in drafts)) continue;
+      const p = parseDraft(i.kind, drafts[i.key]!);
+      if (p.ok) changes.push({ key: i.key, value: p.value });
+      else bad[i.key] = p.error;
+    }
+    setErrors((e) => ({ ...Object.fromEntries(Object.entries(e).filter(([k]) => !items.some((i) => i.key === k))), ...bad }));
+    if (changes.length === 0) return;
+    setSaving(sec);
+    try {
+      const results = await save.mutateAsync(changes);
+      const failed = results.filter((r) => !r.ok);
+      const done = new Set(results.filter((r) => r.ok).map((r) => r.key));
+      setDrafts((d) => Object.fromEntries(Object.entries(d).filter(([k]) => !done.has(k))));
+      setErrors((e) => ({ ...e, ...Object.fromEntries(failed.map((r) => [r.key, r.message ?? 'Could not be saved.'])) }));
+      const title = SECTIONS.find((s) => s.id === sec)?.title ?? 'Settings';
+      if (failed.length === 0) toast.success(`${title}: ${done.size === 1 ? '1 setting' : `${done.size} settings`} saved`);
+      else toast.error(`${title}: ${failed.length === 1 ? '1 setting was' : `${failed.length} settings were`} not saved`, failed.map((r) => `${labelOf(r.key)}: ${r.message}`).join('; '));
+    } finally {
+      setSaving(null);
+    }
+  }
+
+  const needle = filter.trim().toLowerCase();
+  const matches = (i: Item) =>
+    !needle || i.label.toLowerCase().includes(needle) || i.key.toLowerCase().includes(needle) || (i.entry.description ?? '').toLowerCase().includes(needle);
+
   return (
-    <Panel title="General settings">
+    <div className="stack">
       <Toolbar>
         <SearchInput value={filter} onChange={setFilter} placeholder="Filter settings…" />
+        {!canWrite ? <span className="small muted">Read-only: changing settings requires settings:write.</span> : null}
       </Toolbar>
       <QueryState query={q} isEmpty={(d) => Object.keys(d ?? {}).length === 0} empty={<p className="muted">The server reports no settings.</p>}>
-        {(d) => (
-          <div>
-            {Object.entries(d)
-              .filter(([k, e]) => !filter || k.toLowerCase().includes(filter.toLowerCase()) || (e.description ?? '').toLowerCase().includes(filter.toLowerCase()))
-              .sort(([a], [b]) => a.localeCompare(b))
-              .map(([k, e]) => (
-                <SettingRow key={k} name={k} entry={e} canWrite={can('settings:write')} />
-              ))}
-          </div>
-        )}
+        {() => {
+          const sections = SECTIONS.map((s) => ({ ...s, all: grouped.by.get(s.id) ?? [] })).filter((s) => s.all.length > 0);
+          const visible = sections.map((s) => ({ ...s, shown: s.all.filter(matches) })).filter((s) => s.shown.length > 0);
+          const showCard = grouped.aiCovered && (!needle || 'ai analysis settings are on the ai page'.includes(needle));
+          const showRuleCard = grouped.ruleCovered && (!needle || 'the approval rule is on the remediation tab four-eyes'.includes(needle));
+          if (visible.length === 0 && !showCard && !showRuleCard) return <p className="muted">No setting matches “{filter}”.</p>;
+          return (
+            <>
+              {visible.map((s) => {
+                const dirty = s.all.filter((i) => i.key in drafts);
+                const isDirty = dirty.length > 0;
+                return (
+                  <section key={s.id} className="panel settings-section" aria-labelledby={`settings-${s.id}`}>
+                    <div className="panel-head">
+                      <h2 className="panel-title settings-section-head" id={`settings-${s.id}`}>
+                        {s.title}
+                        {isDirty ? <span className="settings-unsaved">Unsaved changes</span> : null}
+                      </h2>
+                    </div>
+                    <div className="panel-body">
+                      <p className="small muted" style={{ marginTop: 0 }}>{s.blurb}</p>
+                      {s.shown.map((i) => (
+                        <SettingRow key={i.key} item={i} draft={drafts[i.key]} error={errors[i.key]} canWrite={canWrite} onChange={onChange} />
+                      ))}
+                      {canWrite ? (
+                        <div className="settings-actions">
+                          <Button variant="ghost" disabled={!isDirty || saving === s.id} onClick={() => discard(s.all)}>
+                            Discard
+                          </Button>
+                          <Button variant={isDirty ? 'primary' : 'secondary'} disabled={!isDirty} loading={saving === s.id} onClick={() => void saveSection(s.id, s.all)}>
+                            Save changes
+                          </Button>
+                        </div>
+                      ) : null}
+                    </div>
+                  </section>
+                );
+              })}
+              {showRuleCard ? <ApprovalRuleCard /> : null}
+              {showCard ? <AiPageCard /> : null}
+            </>
+          );
+        }}
       </QueryState>
-    </Panel>
+    </div>
   );
 }

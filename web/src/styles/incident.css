@@ -1,0 +1,70 @@
+/* Incident detail page. Uses the tokens of app.css; works in both themes. */
+
+.incident-actions { gap: 8px; justify-content: flex-end; }
+
+.link-button {
+  background: none;
+  border: 0;
+  padding: 0;
+  color: var(--link);
+  cursor: pointer;
+  font: inherit;
+}
+.link-button:hover { text-decoration: underline; }
+
+.tl-count { font-family: var(--font-mono); font-weight: 600; }
+.tl-expand {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  margin-top: 4px;
+  padding: 0;
+  background: none;
+  border: 0;
+  color: var(--link);
+  font-size: 12px;
+  cursor: pointer;
+}
+.tl-expand[aria-expanded='true'] .tl-chevron { transform: rotate(90deg); }
+.tl-sub { margin: 6px 0 0; padding-left: 16px; display: grid; gap: 2px; }
+.tl-decisions { margin: 0; padding-left: 18px; display: grid; gap: 4px; }
+
+.resolve-effect {
+  margin: 0;
+  padding: 8px 10px;
+  border-radius: var(--radius);
+  background: var(--panel-2);
+  border: 1px solid var(--border);
+  font-size: 13px;
+}
+
+/* Summary tab: tighter vertical rhythm so the page fits about two screens. */
+.incident-summary { gap: 10px; }
+.incident-summary .panel-body { padding: 8px 14px; }
+.incident-summary .panel-head { min-height: 32px; padding: 5px 14px; }
+.incident-summary .stack { gap: 8px; }
+.incident-summary .stack-sm { gap: 6px; }
+.incident-summary .disclosure-head { min-height: 32px; }
+.incident-summary .grid-3 { gap: 12px; }
+.incident-summary .kv-row { padding: 3px 0; }
+.incident-summary .section-title { margin: 2px 0 4px; }
+.incident-summary .markdown > :first-child { margin-top: 0; }
+.incident-summary .markdown > :last-child { margin-bottom: 0; }
+.incident-summary .disclosure-toggle { padding-top: 6px; padding-bottom: 6px; }
+.incident-summary .timeline > li { padding-bottom: 6px; }
+
+.prev-resolution { font-style: italic; }
+
+/* ---- header: compact controls, facts and age line ------------------------ */
+.panel-body.incident-head { gap: 8px; }
+.incident-head .kv-row { padding: 3px 0; }
+.incident-controls { gap: 14px; }
+.incident-controls .field,
+.ai-controls .field { flex-direction: row; align-items: center; gap: 6px; }
+.incident-controls .field .input,
+.ai-controls .field .input { width: auto; min-width: 130px; }
+.incident-age { margin-left: 4px; white-space: nowrap; }
+
+/* ---- comment box: the button sits beside the text area ------------------- */
+.comment-row { display: flex; gap: 8px; align-items: flex-end; }
+.comment-row .textarea { flex: 1; min-height: 52px; }

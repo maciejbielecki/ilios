@@ -1,9 +1,9 @@
 import { useEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react';
-import { Link, useNavigate, useParams } from 'react-router';
+import { Link, useLocation, useNavigate, useParams, useSearchParams } from 'react-router';
 import { ArrowLeft, CheckCircle2, FlaskConical, RotateCcw, Save, ShieldAlert, Trash2 } from 'lucide-react';
 import { api, ApiError, errorMessage } from '../../api/client';
 import { useApiMutation, useApiQuery } from '../../api/hooks';
-import type { DetectionRule, OsFamily, RuleDiagnostic, RuleTestDetection, RuleTestResult, RuleValidation } from '../../api/types';
+import type { DetectionRule, EventRow, IliosEvent, OsFamily, RuleDiagnostic, RuleTestDetection, RuleTestResult, RuleValidation } from '../../api/types';
 import { useAuth } from '../../auth/AuthContext';
 import { OsBadge, SeverityBadge, Time } from '../../components/badges';
 import { DataTable, type Column } from '../../components/DataTable';
@@ -12,39 +12,25 @@ import { CodeBlock } from '../../components/JsonView';
 import { QueryState } from '../../components/QueryState';
 import { AgentRef } from '../../components/refs';
 import { useToast } from '../../components/Toasts';
-import { Badge, Button, ConfirmButton, Field, InlineError, Input, KeyValue, PageHeader, Panel, Select, Stat, Switch, Tags } from '../../components/ui';
+import { Badge, Button, ConfirmButton, Field, InlineError, Input, KeyValue, PageHeader, Panel, Select, Stat, Switch, Tags, Term } from '../../components/ui';
 import { formatNumber, humanize } from '../../lib/format';
+import { RuleFieldPanel } from './RuleFieldPanel';
+import { ruleYamlFromEvent } from './ruleFromEvent';
+import { RuleTemplatePicker } from './RuleTemplatePicker';
+import { RULE_TEMPLATE, RULE_TEMPLATES, type RuleTemplate } from './ruleTemplates';
 import { RuleStateBadges, SourceBadge } from './SourceBadge';
+import { useUnsavedGuard } from './ruleUnsavedGuard';
 
-/** Authoring skeleton in the format of crates/ilios-detect (validated against the server); not data. */
-export const RULE_TEMPLATE = `# New detection rule (format: crates/ilios-detect). Validate checks it on the
-# server; Run test evaluates it against stored events without storing anything.
-id: custom-my-rule
-name: My rule
-description: What this rule detects and why it matters.
-severity: medium
-category: execution
-# os: windows        # or linux; omit to evaluate events from both
-title: "My rule matched on {{host}}"
-summary: "{{process.user}} started {{process.cmdline}}"
-mitre: []
-tags: []
-enabled: true
-detect:
-  match:
-    category: process
-    action: process_start
-    process.name|basename: [example.exe]
-tests:
-  - name: matches example.exe
-    expect: 1
-    events:
-      - {category: process, action: process_start, process: {name: example.exe}}
-  - name: ignores other processes
-    expect: 0
-    events:
-      - {category: process, action: process_start, process: {name: other.exe}}
-`;
+// The starting point of a new rule is the first template (see ruleTemplates.ts).
+export { RULE_TEMPLATE };
+
+/** What `GET /events/{id}` returns: the event itself or a row that carries it in `data`. */
+function eventFromResponse(r: IliosEvent | (EventRow & { data?: IliosEvent }) | undefined): IliosEvent | null {
+  if (!r) return null;
+  const row = r as EventRow;
+  if (row.data && typeof row.data === 'object' && 'category' in row.data) return row.data;
+  return 'category' in r && 'action' in r ? (r as IliosEvent) : null;
+}
 
 /** Dry-run windows; the server allows at most `rules.test_max_range_days` (7). */
 const TEST_RANGES = [
@@ -103,8 +89,30 @@ export default function RuleEditorPage() {
   const gutter = useRef<HTMLDivElement>(null);
 
   const rule = useApiQuery<DetectionRule>(id ? `/rules/${encodeURIComponent(id)}` : null, undefined, { placeholderData: undefined });
-  const [yaml, setYaml] = useState(isNew ? RULE_TEMPLATE : '');
+  // "Create rule from this event": the drawer passes the event in the router state; `?event=<id>` is the fallback
+  const location = useLocation();
+  const [search] = useSearchParams();
+  const stateEvent = (location.state as { event?: IliosEvent } | null)?.event ?? null;
+  // where the user came from: the rules list's query string (filters, tab), so "All rules" and the
+  // redirects after save/delete return to the same filtered list
+  const rawListSearch = (location.state as { rulesSearch?: unknown } | null)?.rulesSearch;
+  const listSearch = typeof rawListSearch === 'string' && rawListSearch.startsWith('?') ? rawListSearch : '';
+  const listHref = `/rules${listSearch}`;
+  const eventId = isNew && !stateEvent ? search.get('event') : null;
+  const fetchedEvent = useApiQuery<IliosEvent | (EventRow & { data?: IliosEvent })>(eventId ? `/events/${encodeURIComponent(eventId)}` : null, undefined, { retry: false });
+  const seedEvent = stateEvent ?? eventFromResponse(fetchedEvent.data);
+  const [yaml, setYaml] = useState(() => (!isNew ? '' : stateEvent ? ruleYamlFromEvent(stateEvent) : RULE_TEMPLATE));
   const [dirty, setDirty] = useState(false);
+  // the content differs from what a template or an event produced: picking a template needs a confirmation
+  const [edited, setEdited] = useState(false);
+  const [templateId, setTemplateId] = useState<string | null>(() => (isNew && !stateEvent && !eventId ? (RULE_TEMPLATES[0] as RuleTemplate).id : null));
+  const seeded = useRef(stateEvent !== null);
+  useEffect(() => {
+    if (!seedEvent || seeded.current) return;
+    seeded.current = true;
+    setYaml(ruleYamlFromEvent(seedEvent));
+    setTemplateId(null);
+  }, [seedEvent]);
   const [cursor, setCursor] = useState({ line: 1, col: 1 });
   const [range, setRange] = useState('24h');
   const [systemId, setSystemId] = useState('');
@@ -123,14 +131,10 @@ export default function RuleEditorPage() {
   const validate = useApiMutation((y: string) => api.post<RuleValidation>('/rules/validate', { yaml: y }), {
     onSuccess: (r, y) => setDiag({ source: 'validate', yaml: y, items: r.errors ?? [], valid: r.valid }),
   });
-  // live diagnostics: validate on the server shortly after the user stops typing
-  useEffect(() => {
-    if (!dirty && !isNew) return;
-    if (!yaml.trim()) return;
-    const t = setTimeout(() => validate.mutate(yaml), 700);
-    return () => clearTimeout(t);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [yaml]);
+  // No automatic validation: every call to /rules/validate writes an audit entry on the server.
+  // The rule is checked when the user presses Validate, and by the server when saving (a refused
+  // save returns the same diagnostics).
+  const allowNext = useUnsavedGuard(dirty && canWrite);
 
   const test = useApiMutation(
     () =>
@@ -156,7 +160,10 @@ export default function RuleEditorPage() {
         setDirty(false);
         setDiag(null);
         toast.success(isNew ? 'Rule created' : r.overridden ? 'Rule saved (built-in rule now overridden)' : 'Rule saved');
-        if (isNew && r?.id) navigate(`/rules/${encodeURIComponent(r.id)}`, { replace: true });
+        if (isNew && r?.id) {
+          allowNext();
+          navigate(`/rules/${encodeURIComponent(r.id)}`, { replace: true, state: listSearch ? { rulesSearch: listSearch } : undefined });
+        }
       },
       onError: (e, y) => {
         const items = diagnosticsFromError(e);
@@ -183,10 +190,25 @@ export default function RuleEditorPage() {
     invalidate: ['/rules', '/suppressions', '/pipeline'],
     onSuccess: () => {
       toast.success('Rule deleted');
-      navigate('/rules');
+      allowNext();
+      navigate(listHref);
     },
     onError: (e) => toast.error('Delete failed', errorMessage(e)),
   });
+
+  /** Throw away the edits: back to the saved text (or, for a new rule, to its starting point). */
+  function discardChanges() {
+    const base = isNew
+      ? templateId === null && seedEvent
+        ? ruleYamlFromEvent(seedEvent)
+        : (RULE_TEMPLATES.find((t) => t.id === templateId)?.yaml ?? RULE_TEMPLATE)
+      : (rule.data?.yaml ?? '');
+    setYaml(base);
+    setDirty(false);
+    setEdited(false);
+    setDiag(null);
+    save.reset();
+  }
 
   function jumpTo(line: number, col?: number | null) {
     const el = ta.current;
@@ -220,6 +242,7 @@ export default function RuleEditorPage() {
       const next = `${el.value.slice(0, s)}  ${el.value.slice(el.selectionEnd)}`;
       setYaml(next);
       setDirty(true);
+      setEdited(true);
       requestAnimationFrame(() => el.setSelectionRange(s + 2, s + 2));
     }
     if ((e.ctrlKey || e.metaKey) && e.key === 's' && canWrite) {
@@ -286,7 +309,7 @@ export default function RuleEditorPage() {
         icon={<ShieldAlert size={20} />}
         subtitle={
           <span className="row">
-            <Link to="/rules">
+            <Link to={listHref}>
               <ArrowLeft size={12} /> All rules
             </Link>
             {r ? <span className="mono faint">{r.id}</span> : null}
@@ -299,6 +322,16 @@ export default function RuleEditorPage() {
             <Button icon={<CheckCircle2 size={14} />} loading={validate.isPending} onClick={() => validate.mutate(yaml)} disabled={!yaml.trim()}>
               Validate
             </Button>
+            {canWrite && r?.source === 'builtin' && !r.overridden ? (
+              <span className="small muted rule-override-hint">
+                An override is your edited copy of a built-in rule: it replaces the built-in until you reset it to the shipped version.
+              </span>
+            ) : null}
+            {canWrite ? (
+              <Button variant="ghost" disabled={!dirty || save.isPending} onClick={discardChanges}>
+                Discard changes
+              </Button>
+            ) : null}
             {canWrite ? (
               <Button variant="primary" icon={<Save size={14} />} loading={save.isPending} disabled={!yaml.trim() || (!isNew && !dirty)} onClick={() => save.mutate(yaml)}>
                 {isNew ? 'Create rule' : r?.source === 'builtin' && !r.overridden ? 'Save override' : 'Save'}
@@ -320,6 +353,20 @@ export default function RuleEditorPage() {
       ) : null}
       <div className="split-wide">
         <div className="stack">
+          {isNew && canWrite ? (
+            <RuleTemplatePicker
+              activeId={templateId}
+              edited={edited || seedEvent !== null}
+              onPick={(t) => {
+                setYaml(t.yaml);
+                setTemplateId(t.id);
+                setEdited(false);
+                setDirty(false);
+                setDiag(null);
+                seeded.current = true;
+              }}
+            />
+          ) : null}
           <Panel
             title="Rule definition (YAML)"
             actions={
@@ -357,6 +404,7 @@ export default function RuleEditorPage() {
                 onChange={(e) => {
                   setYaml(e.target.value);
                   setDirty(true);
+                  setEdited(true);
                 }}
                 onScroll={(e) => {
                   if (gutter.current) gutter.current.scrollTop = e.currentTarget.scrollTop;
@@ -460,7 +508,7 @@ export default function RuleEditorPage() {
                   ['MITRE', <Tags tags={r.mitre} key="m" />],
                   ['Tags', <Tags tags={r.tags} key="t" />],
                   ['Version', <span className="mono" key="ver">{r.version}</span>],
-                  ['Hits', <span className="mono" key="h">{formatNumber(r.hit_count)}</span>],
+                  [<Term help="How many times this rule has raised a detection." key="ht">Hits</Term>, <span className="mono" key="h">{formatNumber(r.hit_count)}</span>],
                   ['Last hit', <Time value={r.last_hit_at} key="lh" />],
                   ['Created', <Time value={r.created_at} absolute key="c" />],
                   ['Updated', <Time value={r.updated_at} absolute key="u" />],
@@ -518,12 +566,13 @@ export default function RuleEditorPage() {
           ) : (
             <Panel title="Authoring">
               <p className="muted small" style={{ marginTop: 0 }}>
-                Write the rule in YAML. The server checks it while you type (syntax, semantics and the embedded <code>tests</code>); <strong>Run test</strong>{' '}
-                evaluates it against stored events. The rule is stored only when you create it.
+                Start from a template or edit the YAML directly. Press <strong>Validate</strong> to have the server check the rule (syntax, conditions and the embedded <code>tests</code>); saving checks it too.{' '}
+                <strong>Run test</strong> tries it against your stored events without creating alerts. The rule is stored only when you create it.
               </p>
               <p className="muted small">Shortcuts: Tab inserts two spaces, Ctrl+S saves.</p>
             </Panel>
           )}
+          <RuleFieldPanel />
           {r?.source === 'builtin' && r.overridden && r.builtin_yaml ? (
             <Panel title="Shipped version">
               <CodeBlock maxHeight={360}>{r.builtin_yaml}</CodeBlock>

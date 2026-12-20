@@ -6,6 +6,7 @@ import { INDICATOR_KINDS, SEVERITIES, type IndicatorImportResult, type ListRespo
 import { useAuth } from '../../auth/AuthContext';
 import { SeverityBadge, Time } from '../../components/badges';
 import { DataTable, type Column } from '../../components/DataTable';
+import { CappedCell } from './CappedCell';
 import { QueryState } from '../../components/QueryState';
 import { useToast } from '../../components/Toasts';
 import { Badge, Button, ConfirmButton, Field, InlineError, Input, Modal, Panel, SearchInput, Select, Stat, Switch, Textarea, Toolbar } from '../../components/ui';
@@ -207,25 +208,32 @@ export function IndicatorsPanel() {
     onError: (e) => toast.error('Delete failed', errorMessage(e)),
   });
 
+  // Width budget (content 987px @1280, 1147px @1440, 1307px @1600; cell padding included):
+  //   Kind 120, Severity 90, Source 140, Hits 70, Enabled 76, delete 90 = 586 → Value (never narrower than 260px
+  //   incl. padding, never wider than 420px) gets 401 @1280. From 1440px (lg): Last hit 90 + Expires 90 = 766 →
+  //   Value 381 @1440. From 1600px (xl): Description (cell-grow) gets what Value's 260px minimum leaves:
+  //   1307 - 766 - 260 = 281 @1600. Value wraps only past its width (hashes, URLs), the full value is in the title.
   const columns: Column<ThreatIndicator>[] = [
-    { id: 'kind', header: 'Kind', width: 120, sortValue: (i) => i.kind, cell: (i) => KIND_LABEL[i.kind] ?? humanize(i.kind) },
-    { id: 'value', header: 'Value', sortValue: (i) => i.value, cell: (i) => <span className="mono break">{i.value}</span> },
-    { id: 'sev', header: 'Severity', width: 90, sortValue: (i) => severityRank(i.severity), cell: (i) => <SeverityBadge value={i.severity} compact /> },
-    { id: 'source', header: 'Source', hideBelow: 'sm', sortValue: (i) => i.source, cell: (i) => i.source },
-    { id: 'desc', header: 'Description', hideBelow: 'md', cell: (i) => <span className="truncate muted">{i.description || '—'}</span> },
-    { id: 'hits', header: 'Hits', width: 70, align: 'right', sortValue: (i) => i.hit_count, cell: (i) => <span className="mono">{formatNumber(i.hit_count)}</span> },
-    { id: 'last', header: 'Last hit', width: 90, hideBelow: 'md', sortValue: (i) => i.last_hit_at ?? '', cell: (i) => <Time value={i.last_hit_at} /> },
+    { id: 'kind', header: 'Kind', width: 120, nowrap: true, sortValue: (i) => i.kind, cell: (i) => KIND_LABEL[i.kind] ?? humanize(i.kind) },
+    { id: 'value', header: 'Value', sortValue: (i) => i.value, cell: (i) => <span className="mono" title={i.value} style={{ display: 'block', minWidth: 240, overflowWrap: 'anywhere' }}>{i.value}</span> },
+    { id: 'sev', header: 'Severity', width: 90, nowrap: true, sortValue: (i) => severityRank(i.severity), cell: (i) => <SeverityBadge value={i.severity} compact /> },
+    { id: 'source', header: 'Source', width: 140, nowrap: true, hideBelow: 'sm', sortValue: (i) => i.source, cell: (i) => <CappedCell max={120}>{i.source}</CappedCell> },
+    { id: 'desc', header: 'Description', className: 'cell-grow', hideBelow: 'xl', cell: (i) => <span className="truncate muted" title={i.description || undefined}>{i.description || '—'}</span> },
+    { id: 'hits', header: 'Hits', width: 70, nowrap: true, align: 'right', sortValue: (i) => i.hit_count, cell: (i) => <span className="mono">{formatNumber(i.hit_count)}</span> },
+    { id: 'last', header: 'Last hit', width: 90, nowrap: true, hideBelow: 'lg', sortValue: (i) => i.last_hit_at ?? '', cell: (i) => <Time value={i.last_hit_at} /> },
     {
       id: 'exp',
       header: 'Expires',
       width: 90,
-      hideBelow: 'md',
+      nowrap: true,
+      hideBelow: 'lg',
       cell: (i) => (i.expired ? <Badge tone="muted">Expired</Badge> : i.expires_at ? <Time value={i.expires_at} /> : <span className="muted">Never</span>),
     },
     {
       id: 'enabled',
       header: 'Enabled',
       width: 76,
+      nowrap: true,
       cell: (i) => (
         <Switch checked={i.enabled} disabled={!canWrite || patch.isPending} label={<span className="sr-only">Enable {i.value}</span>} onChange={(v) => patch.mutate({ id: i.id, enabled: v })} />
       ),
@@ -234,6 +242,7 @@ export function IndicatorsPanel() {
       id: 'del',
       header: '',
       width: 90,
+      nowrap: true,
       cell: (i) =>
         canWrite ? (
           <ConfirmButton size="sm" variant="ghost" icon={<Trash2 size={13} />} title="Delete indicator" message={<>Delete indicator <code>{i.value}</code>?</>} confirmLabel="Delete" onConfirm={() => del.mutateAsync(i.id)}>

@@ -1,11 +1,13 @@
 // Shared filter controls backed by real data (systems, agents).
 
+import { useId, useState, type ReactNode } from 'react';
+import { SlidersHorizontal, X } from 'lucide-react';
 import { asItems } from '../api/client';
 import { useApiQuery } from '../api/hooks';
 import { SEVERITIES, type Agent, type ListResponse, type SystemRecord } from '../api/types';
 import { useAuth } from '../auth/AuthContext';
 import { SEVERITY_LABEL } from '../lib/severity';
-import { Select } from './ui';
+import { Button, Select } from './ui';
 
 export const RANGES = ['15m', '1h', '6h', '24h', '7d', '30d'] as const;
 export type Range = (typeof RANGES)[number];
@@ -143,5 +145,44 @@ export function OsSelect({ value, onChange, id }: { value: string; onChange: (v:
         { value: 'linux', label: 'Linux' },
       ]}
     />
+  );
+}
+
+export function MoreFilters({
+  activeCount,
+  onClear,
+  children,
+  label = 'More filters',
+}: {
+  activeCount: number;
+  onClear?: () => void;
+  children: ReactNode;
+  label?: string;
+}) {
+  const [open, setOpen] = useState(activeCount > 0);
+  const id = useId();
+  return (
+    <>
+      <Button
+        variant="ghost"
+        aria-expanded={open}
+        aria-controls={id}
+        icon={<SlidersHorizontal size={14} aria-hidden />}
+        onClick={() => setOpen((o) => !o)}
+      >
+        {label}
+        {activeCount > 0 ? <span className="more-filters-count">{activeCount}</span> : null}
+      </Button>
+      {onClear && activeCount > 0 ? (
+        <Button variant="ghost" icon={<X size={14} aria-hidden />} onClick={onClear}>
+          Clear filters
+        </Button>
+      ) : null}
+      {open ? (
+        <div className="more-filters-row" id={id}>
+          {children}
+        </div>
+      ) : null}
+    </>
   );
 }

@@ -64,7 +64,7 @@ export default function SystemsPage() {
           isEmpty={(d) => asItems(d).length === 0}
           empty={
             <EmptyState title="No systems yet">
-              {canWrite ? 'Create a system, then enroll agents into it.' : 'An operator has not created any system yet.'}
+              {canWrite ? 'Create a system, then add hosts to it.' : 'An operator has not created any system yet.'}
             </EmptyState>
           }
         >

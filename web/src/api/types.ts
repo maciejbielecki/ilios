@@ -395,6 +395,23 @@ export interface ModuleCatalogEntry {
   agents_reporting: number;
   /** os → capability id → status counts */
   capability_summary?: Partial<Record<OsFamily, Record<string, Partial<Record<CapabilityStatus, number>>>>>;
+  /** os → how many agents' reports of the module read as working, limited, needing attention… (the server's verdict per agent) */
+  health_summary?: Partial<Record<OsFamily, ModuleHealthCounts>>;
+}
+
+/** Agents per verdict for one module; every reporting agent is in exactly one of the classes. */
+export interface ModuleHealthCounts {
+  /** Agents that report the module. */
+  agents: number;
+  /** The module is switched off on the agent. */
+  off: number;
+  working: number;
+  /** Works with partial coverage (no problem). */
+  limited: number;
+  /** The module's main source is unavailable for a fixable reason, or the module is degraded or failed. */
+  needs_attention: number;
+  /** Nothing works and nothing is wrong: the platform lacks it. */
+  not_available: number;
 }
 
 export interface ModuleConfig {

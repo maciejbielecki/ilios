@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { screen, within } from '@testing-library/react';
+import { screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { apiError, mockServer, renderPage } from '../../test/harness';
 import {
@@ -12,7 +12,7 @@ import {
   remProposedManual,
   remServerSucceeded,
 } from '../../test/fixtures/incidents';
-import { RemediationPanel } from './RemediationPanel';
+import { ManualInstructions, RemediationPanel } from './RemediationPanel';
 
 const UUID = incidentDetail.id;
 /** The harness user's id (see test/harness.tsx). */
@@ -100,6 +100,7 @@ describe('RemediationPanel', () => {
     await vi.waitFor(() => expect(approve).toBeDisabled());
     expect(screen.getByText(/You proposed this\. Another approver is needed/)).toBeVisible();
     expect(approve).toHaveAccessibleDescription(/Another approver is needed/);
+    expect(screen.getByRole('link', { name: 'Settings → Remediation' })).toHaveAttribute('href', '/settings?tab=remediation');
     await userEvent.click(screen.getByRole('button', { name: 'Withdraw' }));
     const dialog = await screen.findByRole('dialog');
     await userEvent.click(within(dialog).getByRole('button', { name: 'Withdraw' }));
@@ -177,5 +178,129 @@ describe('RemediationPanel', () => {
       params: { ip: '198.51.100.77' },
       rationale: 'c2 address',
     });
+  });
+  it('shows only the steps for the target OS, without the API call', async () => {
+    mockServer([{ path: `/incidents/${UUID}/remediations`, body: page([remApprovedManual]) }], { role: 'analyst' });
+    renderPage(<RemediationPanel incident={incidentDetail} />);
+    await userEvent.click(await screen.findByRole('button', { name: 'Record outcome' }));
+    const dialog = await screen.findByRole('dialog');
+    expect(within(dialog).getByText(/New-NetFirewallRule/)).toBeInTheDocument();
+    expect(within(dialog).queryByText(/POST \/api\/v1/)).not.toBeInTheDocument();
+    expect(within(dialog).queryByText(/alternatives/)).not.toBeInTheDocument();
+    // the API call is available, closed, for automation
+    await userEvent.click(within(dialog).getByRole('button', { name: /For automation/ }));
+    expect(within(dialog).getByText(/POST \/api\/v1\/remediations\//)).toBeInTheDocument();
+  });
+
+  it('labels both OS variants as alternatives when the target is unknown', async () => {
+    const unknown = {
+      ...remApprovedManual,
+      os_family: null,
+      result: { ...remApprovedManual.result, instructions: { linux: ['Run: iptables -A INPUT -s 198.51.100.77 -j DROP'], windows: ['Run: New-NetFirewallRule'] } },
+    };
+    mockServer([{ path: `/incidents/${UUID}/remediations`, body: page([unknown]) }], { role: 'analyst' });
+    renderPage(<RemediationPanel incident={{ ...incidentDetail, os_family: null }} />);
+    await userEvent.click(await screen.findByRole('button', { name: 'Record outcome' }));
+    const dialog = await screen.findByRole('dialog');
+    expect(within(dialog).getByText(/These are alternatives/)).toBeInTheDocument();
+    expect(within(dialog).getByText(/iptables/)).toBeInTheDocument();
+    expect(within(dialog).getByText(/New-NetFirewallRule/)).toBeInTheDocument();
+  });
+
+  it('without an agent target, shows only the steps for the incident\'s OS', async () => {
+    const unknown = {
+      ...remApprovedManual,
+      os_family: null,
+      result: { ...remApprovedManual.result, instructions: { linux: ['Run: iptables -A INPUT -s 198.51.100.77 -j DROP'], windows: ['Run: New-NetFirewallRule'] } },
+    };
+    mockServer([{ path: `/incidents/${UUID}/remediations`, body: page([unknown]) }], { role: 'analyst' });
+    renderPage(<RemediationPanel incident={{ ...incidentDetail, os_family: 'windows' }} />);
+    await userEvent.click(await screen.findByRole('button', { name: 'Record outcome' }));
+    const dialog = await screen.findByRole('dialog');
+    expect(within(dialog).getByText(/New-NetFirewallRule/)).toBeInTheDocument();
+    expect(within(dialog).queryByText(/iptables/)).not.toBeInTheDocument();
+    expect(within(dialog).queryByText(/not known/)).not.toBeInTheDocument();
+  });
+
+  it('on the Approvals page the incident of the row supplies the OS when the dialog opens', async () => {
+    const unknown = {
+      ...remApprovedManual,
+      os_family: null,
+      result: { ...remApprovedManual.result, instructions: { linux: ['Run: iptables -A INPUT -s 198.51.100.77 -j DROP'], windows: ['Run: New-NetFirewallRule'] } },
+    };
+    const { calls } = mockServer([{ path: `/incidents/${UUID}`, body: { ...incidentDetail, os_family: 'linux' } }], { role: 'analyst' });
+    renderPage(<ManualInstructions r={{ ...unknown, incident_id: UUID }} />);
+    expect(await screen.findByText(/iptables/)).toBeInTheDocument();
+    await waitFor(() => expect(screen.queryByText(/New-NetFirewallRule/)).not.toBeInTheDocument());
+    expect(calls.filter((c) => c.path === `/incidents/${UUID}`)).toHaveLength(1);
+  });
+
+  it('shows a placeholder, never both variants, while the incident\'s OS is being looked up', async () => {
+    const unknown = {
+      ...remApprovedManual,
+      os_family: null,
+      result: { ...remApprovedManual.result, instructions: { linux: ['Run: iptables -A INPUT -s 198.51.100.77 -j DROP'], windows: ['Run: New-NetFirewallRule'] } },
+    };
+    mockServer([{ path: `/incidents/${UUID}`, body: { ...incidentDetail, os_family: 'windows' } }], { role: 'analyst' });
+    // hold the incident request back so the pending state can be looked at
+    const served = globalThis.fetch;
+    let release!: () => void;
+    const gate = new Promise<void>((r) => (release = r));
+    vi.stubGlobal('fetch', async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+      if (url.includes(`/incidents/${UUID}`)) await gate;
+      return served(input, init);
+    });
+    renderPage(<ManualInstructions r={{ ...unknown, incident_id: UUID }} />);
+    expect(await screen.findByText(/Looking up the operating system/)).toBeInTheDocument();
+    expect(screen.getByRole('status')).toBeInTheDocument();
+    // neither OS's steps and no "alternatives" wording while it is pending
+    expect(screen.queryByText(/iptables/)).not.toBeInTheDocument();
+    expect(screen.queryByText(/New-NetFirewallRule/)).not.toBeInTheDocument();
+    expect(screen.queryByText(/These are alternatives/)).not.toBeInTheDocument();
+    release();
+    expect(await screen.findByText(/New-NetFirewallRule/)).toBeInTheDocument();
+    expect(screen.queryByText(/iptables/)).not.toBeInTheDocument();
+    expect(screen.queryByText(/Looking up/)).not.toBeInTheDocument();
+  });
+
+  it('offers both alternatives once the lookup shows that the incident has no OS', async () => {
+    const unknown = {
+      ...remApprovedManual,
+      os_family: null,
+      result: { ...remApprovedManual.result, instructions: { linux: ['Run: iptables -A INPUT -s 198.51.100.77 -j DROP'], windows: ['Run: New-NetFirewallRule'] } },
+    };
+    mockServer([{ path: `/incidents/${UUID}`, body: { ...incidentDetail, os_family: null } }], { role: 'analyst' });
+    renderPage(<ManualInstructions r={{ ...unknown, incident_id: UUID }} />);
+    expect(await screen.findByText(/These are alternatives/)).toBeInTheDocument();
+    expect(screen.getByText(/iptables/)).toBeInTheDocument();
+    expect(screen.getByText(/New-NetFirewallRule/)).toBeInTheDocument();
+  });
+
+  it('names the host in the target line instead of "the affected host"', async () => {
+    const unknown = {
+      ...remApprovedManual,
+      os_family: null,
+      result: {
+        ...remApprovedManual.result,
+        instructions: {
+          linux: ['Target host: the affected host (linux). Perform these steps yourself.'],
+          windows: ['Target host: the affected host (windows). Perform these steps yourself.'],
+        },
+      },
+    };
+    mockServer([{ path: `/incidents/${UUID}`, body: { ...incidentDetail, os_family: 'windows', host: 'DESKTOP-AB12CD' } }], { role: 'analyst' });
+    renderPage(<ManualInstructions r={{ ...unknown, incident_id: UUID }} />);
+    expect(await screen.findByText(/Target host: DESKTOP-AB12CD \(Windows\)\./)).toBeInTheDocument();
+    expect(screen.queryByText(/the affected host/)).not.toBeInTheDocument();
+  });
+
+  it('keeps decided-only remediation behind a history toggle', async () => {
+    mockServer([{ path: `/incidents/${UUID}/remediations`, body: page([remServerSucceeded]) }], { role: 'analyst' });
+    renderPage(<RemediationPanel incident={incidentDetail} />);
+    const toggle = await screen.findByRole('button', { name: /Show remediation history \(1\)/ });
+    expect(screen.queryByRole('table')).not.toBeInTheDocument();
+    await userEvent.click(toggle);
+    expect(await screen.findByRole('table')).toBeInTheDocument();
   });
 });
