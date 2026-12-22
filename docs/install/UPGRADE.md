@@ -1,8 +1,7 @@
 # Upgrading ILIOS
 
-Verification state (from [../status/devops.md](../status/devops.md)): only
-one ILIOS version (0.1.0) exists, so **no real version-to-version upgrade has
-been performed**. The upgrade scripts are *built, not verified*. What was
+Verification state (from [../status/devops.md](../status/devops.md)): **no
+upgrade of a running installation from 0.1.0 to 0.1.1 has been performed**. The upgrade scripts are *built, not verified*. What was
 verified: re-installing the same `.deb` over itself restarts running services
 and keeps conffiles. Read this whole page before upgrading and take a backup
 first ([BACKUP_RESTORE.md](BACKUP_RESTORE.md)).

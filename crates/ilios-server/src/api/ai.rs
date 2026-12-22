@@ -1158,10 +1158,11 @@ async fn analyze(
     }
     let analysis_id = Uuid::now_v7();
     let job = Job { analysis_id, incident_id: id, task, model_id: b.model_id, requested_by: Some(auth.user_id), automatic: false };
-    if s.enqueue(job).is_err() {
+    // the job is sent after the commit, so that its result is not overwritten by 'pending'
+    let Some(slot) = s.reserve() else {
         return Err(ApiError::new(StatusCode::SERVICE_UNAVAILABLE, "queue_full", "the AI analysis queue is full; try again later")
             .with_retry_after(30));
-    }
+    };
     let mut tx = st.db.begin().await?;
     if ai_service::worker::is_verdict_task(task) {
         sqlx::query("UPDATE incidents SET ai_status = 'pending' WHERE id = $1").bind(id).execute(&mut *tx).await?;
@@ -1174,5 +1175,6 @@ async fn analyze(
     )
     .await?;
     tx.commit().await?;
+    slot.send(job);
     Ok((StatusCode::ACCEPTED, axum::Json(json!({ "analysis_id": analysis_id, "task": task.as_str(), "status": "queued" }))))
 }
