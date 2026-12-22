@@ -3,11 +3,14 @@
   Upgrade (or roll back) an ILIOS server installed by install-server.ps1. Needs Administrator.
 
 .DESCRIPTION
-  Upgrade: preflight (new binary runs and accepts the config) -> stop service ->
+  Upgrade: preflight (new binary runs and accepts the config, a backup is
+  possible and has enough space) -> stop service ->
   backup (ops\backup.ps1; pass the -Pg* options for pg_dump) -> keep current
   ilios-server.exe and web\ as *.prev -> copy the new ones -> start service
   (database migrations run at start) -> wait for /health/ready. If the new
   version does not become ready, the previous binary/UI are put back and started.
+  A failure at any step before that starts the old version again.
+  -NoEventData and -SkipSpaceCheck are passed to ops\backup.ps1.
 
   Rollback (-Rollback): put back ilios-server.exe.prev / web.prev. Migrations are
   forward-only; if the newer version already migrated the database, also restore
@@ -30,7 +33,9 @@ param(
     [string] $Config = (Join-Path $env:ProgramData "ILIOS\server\server.toml"),
     [string] $PgBin = "",
     [string] $PgWslDistro = "",
-    [string] $PgDocker = ""
+    [string] $PgDocker = "",
+    [switch] $NoEventData,
+    [switch] $SkipSpaceCheck
 )
 $ErrorActionPreference = "Stop"
 Import-Module (Join-Path $PSScriptRoot "IliosOps.psm1") -Force
@@ -58,7 +63,7 @@ function Restore-Previous {
     if (-not (Test-Path "$exe.prev")) { throw "no $exe.prev to roll back to" }
     Stop-Service ilios-server -ErrorAction SilentlyContinue
     Move-Item -Force "$exe.prev" $exe
-    if (Test-Path "$web.prev") { Remove-Item -Recurse -Force $web; Move-Item "$web.prev" $web }
+    if (Test-Path "$web.prev") { if (Test-Path $web) { Remove-Item -Recurse -Force $web }; Move-Item "$web.prev" $web }
     Write-Host "==> previous version restored: $(& $exe version)"
 }
 
@@ -81,17 +86,37 @@ Write-Host "==> current: $oldV"; Write-Host "==> new:     $newV"
 if ($LASTEXITCODE -ne 0) { throw "the new version rejects $Config" }
 if (-not $PSCmdlet.ShouldProcess($exe, "upgrade $oldV -> $newV")) { return }
 
-$wasRunning = (Get-Service ilios-server).Status -eq "Running"
-Stop-Service ilios-server
-Write-Host "==> stopped; taking a backup"
-& (Join-Path $PSScriptRoot "backup.ps1") -Config $Config -OutDir $BackupDir -ServerExe $exe @pgArgs
+$backupArgs = @{ Config = $Config; OutDir = $BackupDir; ServerExe = $exe; NoEventData = $NoEventData; SkipSpaceCheck = $SkipSpaceCheck } + $pgArgs
+# before the server is stopped
+& (Join-Path $PSScriptRoot "backup.ps1") @backupArgs -CheckOnly
 
-Copy-Item -Force $exe "$exe.prev"
-if (Test-Path "$web.prev") { Remove-Item -Recurse -Force "$web.prev" }
-Copy-Item -Recurse $web "$web.prev"
-Copy-Item -Force $newExe $exe
-Remove-Item -Recurse -Force $web
-Copy-Item -Recurse (Join-Path $From "web") $web
+$wasRunning = (Get-Service ilios-server).Status -eq "Running"
+# Whatever fails between the stop and the start of the new version must not leave the server down.
+$installing = $false
+try {
+    Stop-Service ilios-server
+    Write-Host "==> stopped; taking a backup"
+    & (Join-Path $PSScriptRoot "backup.ps1") @backupArgs
+
+    if (Test-Path "$web.prev") { Remove-Item -Recurse -Force "$web.prev" }
+    Copy-Item -Recurse $web "$web.prev"
+    Copy-Item -Force $exe "$exe.prev"
+    $installing = $true
+    Copy-Item -Force $newExe $exe
+    Remove-Item -Recurse -Force $web
+    Copy-Item -Recurse (Join-Path $From "web") $web
+} catch {
+    $cause = $_
+    Write-Warning "upgrade FAILED before the new version was started: $cause"
+    if ($installing) { Restore-Previous }
+    if ($wasRunning) {
+        Start-Service ilios-server
+        if (Wait-Ready) { Write-Warning "$oldV is running again" } else { Write-Warning "$oldV does not become ready; see the server log" }
+    }
+    throw $cause
+}
+# as for a new installation: a server that ends unexpectedly is started again
+& "$env:SystemRoot\System32\sc.exe" failure ilios-server reset= 86400 actions= restart/10000/restart/10000/restart/10000 | Out-Null
 Write-Host "==> installed $newV; starting (database migrations run now)"
 Start-Service ilios-server
 if (Wait-Ready) {

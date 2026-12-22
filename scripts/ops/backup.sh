@@ -11,10 +11,15 @@
 # Usage:
 #   sudo ops/backup.sh [--config /etc/ilios/server.toml] [--out /var/backups/ilios]
 #                      [--db-url URL] [--data-dir DIR] [--pg-dump "CMD"]
+#                      [--no-event-data] [--skip-space-check] [--check]
 #
 #   --pg-dump  command used instead of `pg_dump`, e.g. a newer client
 #              ("/usr/lib/postgresql/18/bin/pg_dump") or a container
 #              ("docker exec -i ilios-db-1 pg_dump" — the URL is then resolved inside it).
+#   --no-event-data     leave out the collected events (usually most of the database). Incidents,
+#              detections, configuration and the copies of events attached to incidents stay in.
+#   --skip-space-check  start although the output directory looks too small
+#   --check    only check that a backup can be made (settings, database, free space)
 #
 # Resolution order: database URL = --db-url, $ILIOS_DATABASE__URL, /etc/ilios/server.env,
 # [database] url in the config. Data dir = --data-dir, $ILIOS_SERVER__DATA_DIR,
@@ -24,6 +29,8 @@
 # rarely (certificate renewal, update uploads, plugin installs). For a fully
 # consistent pair stop the server first (systemctl stop ilios-server).
 #
+# The archive is prepared inside the output directory, not in /tmp (often small or in memory).
+#
 # Output: <out>/ilios-backup-<host>-<UTC timestamp>.tar.gz (mode 0600) containing
 #   manifest.json, SHA256SUMS, database.dump, config/server.toml[, config/server.env], data/...
 set -euo pipefail
@@ -31,6 +38,7 @@ umask 077
 die() { echo "error: $*" >&2; exit 1; }
 
 CONFIG="/etc/ilios/server.toml"; OUT="$PWD"; DB_URL=""; DATA_DIR=""; PG_DUMP="pg_dump"
+EVENT_DATA=1; SPACE_CHECK=1; CHECK_ONLY=0
 while [ $# -gt 0 ]; do
   case "$1" in
     --config) CONFIG="$2"; shift 2 ;;
@@ -38,7 +46,10 @@ while [ $# -gt 0 ]; do
     --db-url) DB_URL="$2"; shift 2 ;;
     --data-dir) DATA_DIR="$2"; shift 2 ;;
     --pg-dump) PG_DUMP="$2"; shift 2 ;;
-    -h|--help) sed -n '2,30p' "$0"; exit 0 ;;
+    --no-event-data) EVENT_DATA=0; shift ;;
+    --skip-space-check) SPACE_CHECK=0; shift ;;
+    --check) CHECK_ONLY=1; shift ;;
+    -h|--help) sed -n '2,38p' "$0"; exit 0 ;;
     *) die "unknown argument: $1" ;;
   esac
 done
@@ -105,15 +116,45 @@ split_db_url "$DB_URL"
 PG_DUMP="$(pg_cmd "$PG_DUMP")"
 
 mkdir -p "$OUT"
+
+# Rough need: the dump (compressed; at most a third of the tables it covers) and the data directory,
+# both twice, because the archive is written next to the prepared files. psql is used when it is where
+# pg_dump is; without it the database counts as nothing and only the data directory is checked.
+if [ "$SPACE_CHECK" = 1 ]; then
+  SKIPPED="false"; [ "$EVENT_DATA" = 1 ] || SKIPPED="c.relname ~ '^events(_[0-9]{8}|_default)?\$'"
+  DB_KB=0
+  case "$PG_DUMP" in
+    *pg_dump)
+      # shellcheck disable=SC2086
+      DB_KB="$(${PG_DUMP%pg_dump}psql -X -At --no-password --dbname="$PG_URL" -c "SELECT (COALESCE(sum(pg_table_size(c.oid)), 0) / 1024)::bigint
+        FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace WHERE c.relkind = 'r' AND n.nspname = 'public' AND NOT ($SKIPPED)" </dev/null 2>/dev/null || echo 0)" ;;
+  esac
+  case "$DB_KB" in ''|*[!0-9]*) DB_KB=0 ;; esac
+  [ "$DB_KB" != 0 ] || echo "note: the size of the database is unknown (no psql next to pg_dump?); only the data directory is checked for space" >&2
+  DATA_KB="$(du -sk "$DATA_DIR" | cut -f1)"
+  NEED_KB=$(( (DB_KB / 3 + DATA_KB) * 2 + 51200 ))
+  FREE_KB="$(df -Pk "$OUT" | awk 'NR == 2 { print $4 }')"
+  [ "$FREE_KB" -ge "$NEED_KB" ] || die "not enough free space in $OUT: about $((NEED_KB / 1024)) MB needed, $((FREE_KB / 1024)) MB free (other --out directory, --no-event-data, or --skip-space-check)"
+fi
+if [ "$CHECK_ONLY" = 1 ]; then
+  # shellcheck disable=SC2086 # as below
+  $PG_DUMP --schema-only --table=agents --no-password --dbname="$PG_URL" >/dev/null || die "pg_dump cannot read the database (try --pg-dump)"
+  echo "==> a backup can be made in $OUT"
+  exit 0
+fi
+
 TS="$(date -u +%Y%m%dT%H%M%SZ)"
 HOST="$(hostname -s 2>/dev/null || hostname)"
 NAME="ilios-backup-$HOST-$TS"
-WORK="$(mktemp -d)"; trap 'rm -rf "$WORK"' EXIT
+WORK="$(mktemp -d "$OUT/.ilios-backup.XXXXXXXX")"; trap 'rm -rf "$WORK"' EXIT
 B="$WORK/$NAME"; mkdir -p "$B/config"
 
-echo "==> pg_dump (custom format)"
+EXCLUDE=()
+# detection_queue refers to events that would be missing
+[ "$EVENT_DATA" = 1 ] || EXCLUDE=(--exclude-table-data=events --exclude-table-data='events_*' --exclude-table-data=detection_queue)
+echo "==> pg_dump (custom format)$([ "$EVENT_DATA" = 1 ] || echo ", without event data")"
 # shellcheck disable=SC2086 # PG_DUMP may be a multi-word command by design
-$PG_DUMP --format=custom --compress=6 --no-password --dbname="$PG_URL" > "$B/database.dump" \
+$PG_DUMP --format=custom --compress=6 --no-password ${EXCLUDE[@]+"${EXCLUDE[@]}"} --dbname="$PG_URL" > "$B/database.dump" \
   || die "pg_dump failed (is the client at least as new as the server? try --pg-dump; a wrapper such as sudo must keep PGPASSWORD)"
 [ -s "$B/database.dump" ] || die "pg_dump produced an empty file"
 PGDUMP_VERSION="$($PG_DUMP --version 2>/dev/null | head -1 || echo unknown)"
@@ -144,6 +185,7 @@ cat > "$B/manifest.json" <<EOF
   "data_dir": "$(json_str "$DATA_DIR")",
   "master_key_included": $([ -f "$DATA_DIR/master.key" ] && echo true || echo false),
   "contains_key_material": true,
+  "event_data_included": $([ "$EVENT_DATA" = 1 ] && echo true || echo false),
   "files": "see SHA256SUMS"
 }
 EOF

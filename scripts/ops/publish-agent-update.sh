@@ -4,7 +4,7 @@
 # and stores it in <data_dir>/updates; agents verify both against the key they
 # pinned at enrollment.
 #
-#   export ILIOS_API_TOKEN=ilios_pat_...     # API token with the agents:write permission
+#   export ILIOS_API_TOKEN=ilios_pat_...     # API token with the updates:manage permission
 #   ops/publish-agent-update.sh --server https://ilios.example.org:8443 --ca ca.pem \
 #       --file dist/linux-x86_64/bin/ilios-agent --version 0.1.1 --os linux --arch x86_64 --package binary
 #
@@ -31,7 +31,7 @@ while [ $# -gt 0 ]; do
   esac
 done
 for v in SERVER CA FILE VERSION OS ARCH PKG; do [ -n "${!v}" ] || die "--$(echo "$v" | tr 'A-Z' 'a-z' | sed 's/pkg/package/') is required"; done
-[ -n "${ILIOS_API_TOKEN:-}" ] || die "set ILIOS_API_TOKEN (API token with agents:write)"
+[ -n "${ILIOS_API_TOKEN:-}" ] || die "set ILIOS_API_TOKEN (API token with updates:manage)"
 [ -f "$FILE" ] || die "$FILE not found"; [ -f "$CA" ] || die "$CA not found"
 case "$OS" in windows|linux) ;; *) die "--os must be windows or linux";; esac
 case "$PKG" in binary|deb|rpm|msi) ;; *) die "--package must be binary, deb, rpm or msi";; esac
