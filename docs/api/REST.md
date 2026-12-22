@@ -31,18 +31,62 @@ Two mechanisms, checked by the `AuthContext` extractor
 | Obtained from | `POST /auth/login` (+ `POST /auth/mfa/verify` when MFA is on) | `POST /auth/tokens` (shown once) |
 | CSRF | Every request other than `GET`/`HEAD`/`OPTIONS` must send `X-CSRF-Token: <csrf_token>`; otherwise 403 `csrf_failed` | Not needed |
 | Effective permissions | The role's permissions | The role's permissions ∩ the token's `scopes` (no scopes = all role permissions) |
-| Lifetime | Idle `security.session_idle_minutes` (default 30, sliding) and absolute `security.session_absolute_hours` (default 12) | Optional `expires_at`; revocable |
+| Lifetime | Idle `security.session_idle_minutes` (default 30, sliding) and absolute `security.session_absolute_hours` (default 12) | 90 days unless `expires_at` or `never_expires: true` says otherwise; revocable; ends when the owner's password is changed or reset |
 
 The CSRF token is returned by `POST /auth/login`, `POST /auth/mfa/verify` and
 `GET /auth/me` (field `csrf_token`; `null` for API-token callers).
 
 Account-security operations need an interactive session. API-token callers get
-**403 `session_required`** on `POST /auth/password`, `POST /auth/mfa/setup`,
-`POST /auth/mfa/enable`, `POST /auth/mfa/disable`, `POST /auth/tokens` and
-`PUT /settings/{key}` for `security.*` and `remediation.*`. A token also cannot
-manage an account whose role can do more than the token (403 `forbidden`), and is
-refused while its owner must change the password (`password_change_required`) or
-enable MFA (`mfa_enrollment_required`).
+**403 `session_required`** on
+
+* `POST /auth/password`, `POST /auth/confirm`, `POST /auth/mfa/*`,
+  `GET`/`DELETE /auth/sessions…`, `GET`/`POST /auth/tokens` and
+  `DELETE /auth/tokens/{id}` (a token may delete itself, nothing else);
+* `POST /users`, `PATCH`/`DELETE /users/{id}`, `POST /users/{id}/reset-password`
+  and `POST /users/{id}/reset-mfa`;
+* `POST /remediations/{id}/approve` and `PUT /remediation/policies/{action_type}`;
+* `PUT /settings/{key}` for `security.*`, `remediation.*`, `monitoring.*`,
+  `notifications.*`, `retention.*`, `ai.local_only`, `ai.external.*` and
+  `ai.local.*`, and every other route that changes AI egress (see the AI
+  section).
+
+A token is refused while its owner must change the password
+(`password_change_required`) or enable MFA (`mfa_enrollment_required`).
+
+**Confirmation (`reauth_required`).** Routes that could hand the account or the
+server to somebody else also need the caller's own password again, not older
+than **10 minutes**: the five user routes above and `POST /auth/tokens`. A login
+(with its second factor) counts as such a confirmation. Later the route answers
+
+```json
+HTTP 403
+{"error": {"code": "reauth_required", "message": "...", "details": {"code_required": false}}}
+```
+
+and changes nothing. The client then asks for the password (and, when
+`details.code_required` is true, for a TOTP or recovery code), sends
+
+```json
+POST /api/v1/auth/confirm      (session cookie + X-CSRF-Token)
+{"password": "<own password>", "code": "123456"}
+```
+
+and repeats the original request after
+
+```json
+HTTP 200
+{"ok": true, "confirmed_until": "2026-01-31T12:10:00Z"}
+```
+
+`code` is optional without MFA (and ignored); with MFA a missing code is 422
+`validation_failed` with `details.fields.code`. A wrong password or code is 401
+`invalid_credentials`, is counted like a failed login and at the limit locks the
+account and ends all its sessions (the next request gets 401
+`unauthenticated`). A TOTP code that was already used, for example for the
+login, is refused: wait for the next one. The route counts against the auth rate
+limit. The confirmation belongs to this session only and is not prolonged by
+use; `GET /auth/me` returns `confirmed_until` (null without one), so a client
+can ask before it sends a form.
 
 MFA: after a password login with MFA enabled the cookie holds a *pending*
 session (5 minutes). Any route that needs authentication answers
@@ -80,7 +124,7 @@ Every handler error is a JSON envelope (`crates/ilios-server/src/error.rs`):
 | 401 | `mfa_required` | pending MFA session |
 | 403 | `forbidden` | permission missing (`details.required`) |
 | 403 | `csrf_failed` | cookie request without a valid `X-CSRF-Token` |
-| 403 | `session_required`, `password_change_required`, `mfa_enrollment_required` | see above |
+| 403 | `session_required`, `reauth_required`, `password_change_required`, `mfa_enrollment_required` | see above |
 | 404 | `not_found` | a known route whose resource does not exist (`message`: "`<thing>` not found") |
 | 409 | `already_exists` | unique-key violation (also mapped from the database) |
 | 409 | `referenced` | foreign-key conflict |
@@ -171,17 +215,26 @@ Route defaults: `/events*` → setting `events.default_range_hours` (24);
 * Rate limiting (`crates/ilios-server/src/auth/ratelimit.rs`): token bucket per
   client IP. Every `/api/v1` request counts against
   `security.rate_limit_per_minute` (default 600). Login, `/setup`,
-  `/auth/mfa/verify`, `/auth/password`, `/auth/mfa/disable` and gRPC
+  `/auth/mfa/verify`, `/auth/confirm`, `/auth/password`, `/auth/mfa/disable` and gRPC
   enrollment also count against `security.auth_rate_limit_per_minute`
   (default 20). Excess → **429 `rate_limited`** with a `Retry-After` header
   (seconds). The client IP comes from `X-Forwarded-For` only when the peer is
-  in `http.trusted_proxies`.
+  in `http.trusted_proxies`. IPv6 clients are counted per /64 network.
+* Connections (`crates/ilios-server/src/http/limits.rs`): at most
+  `http.max_connections` (default 2048) at a time and
+  `http.max_connections_per_client` (default 256) per client IP or IPv6 /64,
+  and for agents `grpc.max_connections` (8192) and
+  `grpc.max_connections_per_client` (1024); further connections are closed
+  without an answer. The addresses in `http.trusted_proxies` have no per-client
+  limit. Request headers must arrive within 20 s (120 s from a trusted proxy),
+  which also ends idle kept-alive HTTP/1 connections.
 * Login lockout: after `security.login_max_failures` (default 5) failed
   password or second-factor checks the account is locked for
   `security.login_lockout_minutes` (default 15). Login then answers
   **423 `account_locked`** with `Retry-After` and
   `details.retry_after_secs`. `/auth/mfa/verify` answers 423 `account_locked`
-  (without `Retry-After`) when the account is locked or disabled.
+  (without `Retry-After`) when the account is locked or disabled. A name without
+  an account is counted and answered the same way (in memory, until a restart).
 
 ### Response headers
 
@@ -211,6 +264,12 @@ keyed format is re-sealed once at the first start and recorded as one
 `audit.chain_rekeyed` entry (actor `system`; `details: {resealed_rows,
 legacy_chain_verified, legacy_first_broken_id, key_context}`; outcome
 `failure` when the old chain did not verify).
+
+The end of the chain is sealed outside the database, in `audit-chain.tail` in
+the data directory, about a second after an entry was written. `GET
+/audit/verify` compares both (`tail`), so deleting the newest entries is noticed
+too. After a database restore the mark has to be accepted, see
+[BACKUP_RESTORE.md](../install/BACKUP_RESTORE.md).
 
 ---
 
@@ -357,22 +416,26 @@ username, not a single repeated character. Usernames: 3–64 characters of
 | POST | `/auth/login` | public (auth rate limit) | `{username, password}` | Sets the cookie. `{mfa_required:true}` or `{mfa_required:false, user, permissions[], csrf_token, mfa_enrollment_required}`. 401 `invalid_credentials` (also for unknown users), 423 `account_locked`, 403 `account_disabled` |
 | POST | `/auth/mfa/verify` | pending session cookie (auth rate limit) | `{code}` (TOTP or recovery code) | New cookie; `{user, permissions, csrf_token, mfa_enrollment_required:false}`. 401 `unauthenticated` (no/expired pending login), 401 `invalid_code`, 423 `account_locked` |
 | POST | `/auth/logout` | session cookie | — | 204, clears the cookie. CSRF is checked for a verified session (403 `csrf_failed`); 401 without a cookie |
-| GET | `/auth/me` | — | — | `{user, permissions[], csrf_token (null for tokens), mfa_enabled, mfa_enrollment_required, auth_method:"session"\|"api_token"}` |
-| POST | `/auth/password` | — (session only, auth rate limit) | `{current_password, new_password}` | `{ok, other_sessions_revoked}`; 401 `invalid_credentials` (wrong current password); 422 on policy |
+| GET | `/auth/me` | — | — | `{user, permissions[], csrf_token (null for tokens), mfa_enabled, mfa_enrollment_required, confirmed_until (null for tokens), auth_method:"session"\|"api_token"}` |
+| POST | `/auth/confirm` | — (session only, auth rate limit) | `{password, code?}` | `{ok, confirmed_until}`; 401 `invalid_credentials`; 422 `code` when the account has MFA and none is given. See Confirmation above |
+| POST | `/auth/password` | — (session only, auth rate limit) | `{current_password, new_password, keep_api_tokens?: [token id]}` | `{ok, other_sessions_revoked, api_tokens_revoked, api_tokens_kept}`. All API tokens of the caller are revoked except those listed in `keep_api_tokens`; 401 `invalid_credentials` (wrong current password); 422 on policy or for an id that is not an active token of the caller |
 | POST | `/auth/mfa/setup` | — (session only) | — | `{secret, otpauth_url}` (pending until enabled); 409 `mfa_already_enabled` |
 | POST | `/auth/mfa/enable` | — (session only) | `{code}` | `{recovery_codes[]}`; 409 `mfa_already_enabled`, 409 `mfa_setup_required`, 401 `invalid_code` |
 | POST | `/auth/mfa/disable` | — (session only, auth rate limit) | `{password, code}` | `{ok}`; 401 `invalid_credentials` |
-| GET | `/auth/sessions` | — | — | own MFA-complete sessions `{items:[{id, ip, user_agent, created_at, last_seen_at, expires_at, current}], total, limit, offset}` |
-| DELETE | `/auth/sessions/{id}` | — | — | 204; 404 if not the caller's active session |
-| GET | `/auth/tokens` | — | — | own tokens `{items:[{id, name, token_prefix, scopes, created_at, expires_at, last_used_at, revoked_at}], ...}` |
-| POST | `/auth/tokens` | — (session only) | `{name, scopes?: [perm], expires_at?}` | 201 `{token, record}` — `token` is shown only here. 422 for unknown scopes, scopes the role lacks, or a past `expires_at` |
-| DELETE | `/auth/tokens/{id}` | — | — | 204 |
+| GET | `/auth/sessions` | — (session only) | — | own MFA-complete sessions `{items:[{id, ip, user_agent, created_at, last_seen_at, expires_at, current}], total, limit, offset}` |
+| DELETE | `/auth/sessions/{id}` | — (session only) | — | 204; 404 if not the caller's active session |
+| GET | `/auth/tokens` | — (session only) | — | own tokens `{items:[{id, name, token_prefix, scopes, created_at, expires_at, last_used_at, revoked_at}], ...}` |
+| POST | `/auth/tokens` | — (confirmed session) | `{name, scopes?: [perm], expires_at?, never_expires?}` | 201 `{token, record}` — `token` is shown only here. Without `expires_at` the token ends after 90 days; `never_expires: true` creates one without an end. 422 for unknown scopes, scopes the role lacks, a past `expires_at`, or both expiry fields |
+| DELETE | `/auth/tokens/{id}` | — (session, or the token itself) | — | 204 |
 | POST | `/auth/ws-ticket` | — | — | `{ticket, expires_in_secs:30}` (single use) |
 
 `user` object: `{id, username, email, display_name, role, mfa_enabled, disabled, must_change_password, last_login_at, created_at}`.
 TOTP replay protection is per server process (in memory).
 
 ### Users (`api/users.rs`) — all `users:manage`, except `/users/assignable`
+
+The five routes that change something need a confirmed session (403
+`session_required` / `reauth_required`, see Authentication).
 
 | Method | Path | Request | Response / errors |
 |---|---|---|---|
@@ -382,8 +445,8 @@ TOTP replay protection is per server process (in memory).
 | GET | `/users/{id}` | — | `user` |
 | PATCH | `/users/{id}` | `{role?, email?, display_name?, disabled?, must_change_password?}` | `user`; disabling revokes the user's sessions and API tokens. 409 `last_admin` (last active admin demoted or disabled) |
 | DELETE | `/users/{id}` | — | 204; 409 `last_admin` |
-| POST | `/users/{id}/reset-password` | `{new_password}` | `{ok, sessions_revoked, api_tokens_revoked}`; clears lockout; sets `must_change_password` unless resetting oneself |
-| POST | `/users/{id}/reset-mfa` | — | `{ok}` |
+| POST | `/users/{id}/reset-password` | `{new_password}` | `{ok, sessions_revoked, api_tokens_revoked}`; clears lockout; sets `must_change_password`. 409 `own_account` for oneself: use `/auth/password` |
+| POST | `/users/{id}/reset-mfa` | — | `{ok}`; 409 `own_account` for oneself: use `/auth/mfa/disable` |
 
 ### Dashboard (`api/dashboard.rs`) — `dashboard:read`
 
@@ -434,8 +497,14 @@ Agent summary: `{id, system_id, system_name, name, hostname, os_family, os_name,
 | Method | Path | Perm | Request | Response / errors |
 |---|---|---|---|---|
 | GET | `/agent-updates` | `agents:read` | | paginated `{id, version, os, arch, package, file_name, size_bytes, sha256, signature, release_notes, enabled, published_by, published_at}` |
-| POST | `/agent-updates` | `updates:manage` | multipart: `version`, `os` (`windows` \| `linux`), `arch`, `package` (`msi` \| `deb` \| `rpm` \| `binary`), `release_notes?`, `file` | 201 record; the server computes SHA-256 and signs it (Ed25519). 409 `already_exists` (same version/os/arch/package), 413 `payload_too_large`, 400 `bad_request` (multipart) |
+| POST | `/agent-updates` | `updates:manage` | multipart: `version`, `os` (`windows` \| `linux`), `arch`, `package` (`msi` \| `deb` \| `rpm` \| `binary`), `release_notes?`, `file` | 201 record + `version_confirmed_by` (`file` \| `file_name` \| null) and, when it is null, `warning` (text); the server computes SHA-256 and signs it (Ed25519). 422 when the file contradicts `version`, `os`, `arch` or `package`. 409 `already_exists` (same version/os/arch/package), 413 `payload_too_large`, 400 `bad_request` (multipart) |
 | DELETE | `/agent-updates/{id}` | `updates:manage` | | 204 |
+
+The file is read, never run, to check its labels: the version of Windows
+programs and RPM packages, and the system and architecture also of Linux
+programs. For DEB, MSI and Linux programs the version in the file name is
+compared; if there is none, `warning` says that the version could not be
+checked.
 
 An uploaded update is enabled at once and offered to every agent of that
 OS/architecture whose version is older (heartbeat `update_available`); there is
@@ -455,7 +524,7 @@ with `allow_package_updates`).
 | PUT | `/module-configs` | `modules:write` | `{scope_type: global\|system\|agent, scope_id (null for global), module_id, enabled, settings?}` | upserted row + `validated`, `agents_affected`. Settings are merged over the module's `default_settings` and checked against its `config_schema` (422 `details.fields.settings`; when agents report different schemas, one that accepts them is enough); a module unknown to the server is stored with `validated:false` |
 | DELETE | `/module-configs/{id}` | `modules:write` | | 204 |
 | GET | `/agent-policies?scope_type=&scope_id=` | `modules:read` | | paginated `{id, scope_type, scope_id, policy, updated_by, updated_at}` |
-| PUT | `/agent-policies` | `modules:write` | `{scope_type, scope_id, policy}`; `policy` keys: `heartbeat_interval_secs` (5..3600), `batch_max_events` (1..10000), `batch_max_delay_ms` (100..600000), `buffer_max_mb` (16..65536), `privacy` | upserted row + `agents_affected` |
+| PUT | `/agent-policies` | `modules:write` | `{scope_type, scope_id, policy}`; `policy` keys: `heartbeat_interval_secs` (5..3600), `batch_max_events` (1..10000, not above the setting `ingest.max_batch_events`; agents get the smaller of both), `batch_max_delay_ms` (100..600000), `buffer_max_mb` (16..65536), `privacy` | upserted row + `agents_affected` |
 | DELETE | `/agent-policies/{id}` | `modules:write` | | 204 |
 
 Every change bumps `config_version` of the affected agents; they fetch the new
@@ -553,7 +622,7 @@ merged into, and the message names it too.
 | POST | `/rules/{id}/enable` · `/rules/{id}/disable` | `rules:write` | | rule |
 | POST | `/rules/{id}/reset` | `rules:write` | | rule restored from the built-in pack; 409 `not_builtin` |
 | POST | `/rules/validate` | `rules:read` | `{yaml}` | `{valid, rule\|null, errors:[{line, column, message}]}` (always 200). Stores nothing and writes no audit record |
-| POST | `/rules/test` | `rules:read` | `{yaml \| rule_id, range\|from\|to, system_id?, agent_id?, limit?}` | dry run over stored events, writes nothing: `{events_scanned, events_unreadable, truncated, limit, from, to, duration_ms, detection_count, detections[≤1000]}`. Window ≤ setting `rules.test_max_range_days`, events ≤ `rules.test_max_events`; 408 `timeout` after 60 s |
+| POST | `/rules/test` | `rules:read` | `{yaml \| rule_id, range\|from\|to, system_id?, agent_id?, limit?}` | dry run over stored events, writes nothing: `{events_scanned, events_unreadable, truncated, limit, from, to, duration_ms, detection_count, detections[≤1000]}`. Window ≤ setting `rules.test_max_range_days`, events ≤ `rules.test_max_events`; 408 `timeout` after 60 s. One dry run per user and two on the server at a time, else 429 `dry_run_busy` with `Retry-After` |
 | GET | `/pipeline/stats` | `rules:read` | | pipeline counters (queue, shedding, lag, engine timings); 503 `unavailable` when the pipeline is not running |
 
 Note: with the default `http.request_timeout_secs = 30`, a dry run longer than
@@ -589,13 +658,13 @@ the layering, not tested).
 |---|---|---|---|---|
 | GET | `/remediations?status=&incident_id=&agent_id=&action_type=` | `remediation:read` | statuses: `proposed, approved, rejected, executing, succeeded, failed, expired, blocked_by_policy` | paginated rows `{id, incident_id, incident_ref, action_type, label, executor, risk, agent_id, agent_name, os_family, params, rationale, status, policy_decision, proposed_by, proposed_by_type, proposed_by_name, decided_by, decided_by_name, decision_note, decided_at, result, expires_at, created_at, updated_at}` |
 | GET | `/remediations/{id}` | `remediation:read` | | row |
-| POST | `/remediations/{id}/approve` | `remediation:approve` | optional `{note?}` (empty body allowed) | row; server actions run, manual actions become `approved` with `result.instructions`. 409 `invalid_state`, `expired`, `unknown_action`, `blocked_by_policy`, `self_approval_forbidden` (see below) |
+| POST | `/remediations/{id}/approve` | `remediation:approve` (session only) | optional `{note?}` (empty body allowed) | row; server actions run, manual actions become `approved` with `result.instructions`. 409 `invalid_state`, `expired`, `unknown_action`, `blocked_by_policy`, `self_approval_forbidden` (see below) |
 | POST | `/remediations/{id}/reject` | `remediation:approve` | optional `{note?}` | row; 409 `invalid_state`, `expired` |
 | POST | `/remediations/{id}/result` | `remediation:propose` | `{status: succeeded\|failed, note?}` | row; manual actions only: 409 `not_manual`, `invalid_state` |
 | GET | `/remediation/catalog` | `remediation:read` | | bare array of 13 actions `{action_type, label, description, params_schema, os, risk, executor: server\|manual, requires_agent, requires_incident}` |
 | GET | `/remediation/policies` | `remediation:read` | | `{items:[{action_type, enabled, require_approval, allow_ai_proposal, max_auto_severity, label, executor, risk, in_catalog, updated_by, updated_at}], ...}` |
 | GET | `/remediation/policies/{action_type}` | `remediation:read` | | policy |
-| PUT | `/remediation/policies/{action_type}` | `settings:write` | `{enabled?, allow_ai_proposal?, require_approval?, max_auto_severity?}` | policy. 422 if `require_approval:false` or a non-null `max_auto_severity` (automatic remediation is not supported) |
+| PUT | `/remediation/policies/{action_type}` | `settings:write` (session only) | `{enabled?, allow_ai_proposal?, require_approval?, max_auto_severity?}` | policy. 422 if `require_approval:false` or a non-null `max_auto_severity` (automatic remediation is not supported) |
 | GET | `/remediation/settings` | `remediation:read` | | `{require_distinct_approver, proposal_expiry_hours}` — the remediation settings the UI needs, readable without `settings:read` |
 
 Every remediation row (`/remediations`, `/remediations/{id}`, the
@@ -632,7 +701,7 @@ remote command channel to agents.
 | GET | `/ai/status` | `ai:read` | | `{enabled, local_only, service_running, providers:{total, enabled, local}, routes_configured, routed_tasks, analyses_24h:{ok, error, blocked_by_policy, invalid_output}, tokens_24h, budget:{daily_limit, used_today}, queue:{automatic_pending, capacity, concurrency}, breakers}` |
 | GET | `/ai/provider-kinds` | `ai:read` | | bare array `[{kind, label, default_base_url, needs_api_key, is_local_default, notes}]`; kinds `openai, anthropic, openrouter, gemini, ollama, lmstudio, vllm, localai, openai_compatible, custom` |
 | GET | `/ai/providers` | `ai:read` | | bare array of providers |
-| POST | `/ai/providers` | `ai:write` | `{name, kind, base_url?, api_key?, is_local?, trusted_endpoint? (needs ai:egress), enabled?, timeout_secs? (1..600), max_retries? (0..10), extra_headers? (≤ 20), settings? (object ≤ 16 KiB)}` | 201 provider; 409 `name_taken`; 422 `is_local` / `trusted_endpoint` (locality rules below); 403 `forbidden` with `details.required: "ai:egress"` |
+| POST | `/ai/providers` | `ai:write` | `{name, kind, base_url?, api_key?, is_local?, trusted_endpoint? (needs ai:egress), enabled?, timeout_secs? (1..600), max_retries? (0..10), extra_headers? (≤ 20), settings? (object ≤ 16 KiB)}` | 201 provider; 409 `name_taken`; 422 `is_local` / `trusted_endpoint` / `base_url` / `extra_headers` (rules below); 403 `forbidden` with `details.required: "ai:egress"` |
 | GET | `/ai/providers/{id}` | `ai:read` | | `{id, name, kind, base_url, effective_base_url, is_local, trusted_endpoint, enabled, timeout_secs, max_retries, settings, has_api_key, has_extra_headers, extra_header_names, last_test_at, last_test_ok, last_test_detail, model_count, created_at, updated_at}` — secrets are never returned |
 | PATCH | `/ai/providers/{id}` | `ai:write` | same fields; `kind` cannot change. Omit `api_key` to keep it, `""` to remove it | provider; 409 `name_taken`; 422 / 403 as for POST; 422 when `base_url` moves to another scheme, host or port (or `api_key_header` changes) and a stored `api_key` / `extra_headers` is not sent again |
 | DELETE | `/ai/providers/{id}` | `ai:write` | | 204 |
@@ -654,9 +723,9 @@ All AI output is advisory; `result` and `request_meta` are returned already
 de-pseudonymised.
 
 **Local providers.** `is_local: true` is accepted only when the provider's
-effective URL points at a local address: loopback, RFC 1918, link-local,
-CGNAT `100.64.0.0/10`, IPv6 ULA `fc00::/7`, link-local `fe80::/10` and
-loopback, or a host name that resolves *only* to such addresses. A hosted kind
+effective URL points at a local address: loopback, RFC 1918,
+CGNAT `100.64.0.0/10`, IPv6 ULA `fc00::/7`, or a host name that resolves
+*only* to such addresses. A hosted kind
 (`openai`, `anthropic`, `openrouter`, `gemini`) on its default endpoint is never
 local (422 field `is_local`); "hosted" means a kind with a default URL that
 is not local by default (`/ai/provider-kinds` `is_local_default: false`). Otherwise the check runs on create and whenever
@@ -681,10 +750,25 @@ new URL must pass the address check. On upgrade, existing providers get
 `trusted_endpoint: false`; a provider marked local whose URL is not local is
 not switched silently but blocked at send time until it is fixed or trusted.
 
+**Addresses and headers.** Link-local addresses and the metadata services of
+clouds (`169.254.0.0/16`, `fe80::/10`, `100.100.100.200`, `fd00:ec2::254`, also
+as IPv4-mapped IPv6) are refused for every provider and every caller: 422 field
+`base_url` when saved, `blocked_by_policy` when a name resolves to one later. A
+provider with a loopback or private address that is not `is_local` needs
+`ai:egress` (403, `details.fields: ["base_url"]`), and a provider saved without
+that permission may only reach public addresses from then on. `extra_headers`
+(and `api_key_header`) must not contain connection headers (`Host`,
+`Connection`, `Transfer-Encoding`, `Proxy-*`, ...) or headers that metadata
+services ask for. What the provider answers with an error is never returned or
+stored: `detail` and `last_test_detail` give the HTTP status and, where there is
+one, the short error code; the text is in the server log at level `debug`.
+
 **Egress fields.** Changing these AI policy fields needs `ai:egress`, both on
 `PUT /ai/policy` and on `PATCH /modules/ai.analysis {settings}`: `local_only`,
 `external.{allow_cmdline, allow_usernames, allow_ips, allow_hostnames,
-allow_file_paths, allow_raw}` and `local.{...same six}`. `enabled`, the
+allow_file_paths, allow_raw}` and `local.{...same six}`. API tokens cannot
+change them at all (403 `session_required`). `PUT /settings/ai.<field>` follows
+the same rules. `enabled`, the
 severity thresholds, `verify_with_different_model`, `max_events_per_prompt` and
 `daily_token_budget` stay `ai:write`. Sending an egress field with its current
 value is not a change and is allowed.
@@ -707,6 +791,12 @@ Real cloud providers were only tested against protocol-level mocks.
 | GET / PATCH / DELETE | `/notifications/policies/{id}` | read / write | | policy / 204 |
 | GET | `/notifications/deliveries?status=&channel_id=&incident_id=&trigger=&from=&to=` | `integrations:read` | | paginated `{id, ts, policy_id, policy_name, channel_id, channel_name, channel_kind, incident_id, incident_ref, trigger, status, attempts, subject, error, sent_at}`; statuses `sent, failed, throttled, deduplicated, test`; the digest uses trigger `throttle_digest` |
 
+Channels never contact link-local or cloud metadata addresses. Loopback and
+private addresses are allowed (a mail server or Gotify in the own network)
+until an administrator sets `notifications.allow_private_addresses` to false.
+The stored SMTP password belongs to host, port and `security`: when one of them
+changes it has to be entered again (422).
+
 Only protocol-level mocks of the third-party chat services were tested.
 
 ### Server modules and plugins (`api/modules.rs`)
@@ -722,6 +812,10 @@ Only protocol-level mocks of the third-party chat services were tested.
 | POST | `/modules/signers` | `pki:manage` | `{name, public_key}` (base64 Ed25519) | 201 signer + `plugins:[{id, signature_status}]` (all plugins re-verified); 409 `already_exists` |
 | DELETE | `/modules/signers/{id}` | `pki:manage` | | `{id, name, revoked:true, disabled_plugins}` |
 
+Values in the settings of plugins that look like secrets (by the name of the
+field, headers, credentials in URLs) are shown as `***`, also in the audit log.
+Sending `***` or `********` back keeps the stored value; 422 when there is none.
+
 `ai.analysis` settings are the AI policy (`/ai/policy`); changing its egress
 fields there also needs `ai:egress` (403 `forbidden`, `details.fields`). See
 [PLUGIN_DEVELOPMENT.md](../modules/PLUGIN_DEVELOPMENT.md) for packages.
@@ -733,17 +827,17 @@ fields there also needs `ai:egress` (403 `forbidden`, `details.fields`). See
 | GET | `/reports?kind=` | `reports:read` | | paginated `{id, kind, title, params, format:"markdown", ai_generated, ai_model, created_by, created_by_name, created_at, size}` |
 | POST | `/reports` | `reports:write` | `{kind: incident\|system_summary\|security_overview\|compliance_audit, title?, params:{incident_id?, system_id?, range?, from?, to?}, use_ai?, audience?}`; `incident` needs `params.incident_id`, `system_summary` needs `params.system_id`; `compliance_audit` needs `audit:read` (also for `GET`; the list leaves it out without it); period ≤ 366 days | 201 report + `content` (Markdown). Generated synchronously; the AI narrative (if allowed) is a separate, marked section |
 | GET | `/reports/{id}?download=1` | `reports:read` | | report + `content`; with `download=1\|true` the raw Markdown as an attachment (`text/markdown`) |
-| DELETE | `/reports/{id}` | `reports:write` | | 204 |
+| DELETE | `/reports/{id}` | `reports:write` | | 204. Only the author or an administrator (403 `not_owner`); `compliance_audit` also needs `audit:read` |
 
 ### Audit and settings (`api/audit.rs`, `api/settings.rs`)
 
 | Method | Path | Perm | Request | Response / errors |
 |---|---|---|---|---|
 | GET | `/audit?actor=&actor_type=&action=&target_type=&target_id=&outcome=&range=&from=&to=` | `audit:read` | `actor` matches the name (case-insensitive) or id; `action` exact or prefix (`auth` → `auth.*`); `outcome` `success\|failure\|denied` | paginated `{id, ts, actor_type, actor_id, actor_name, action, target_type, target_id, outcome, ip, details, prev_hash, hash}` (hex hashes), newest first |
-| GET | `/audit/verify` | `audit:read` | | `{ok, entries, first_broken_id?}` — recomputes the keyed hash chain; an edited, deleted-in-the-middle or unkeyed row (also a whole chain recomputed with plain SHA-256) is reported as `first_broken_id` |
+| GET | `/audit/verify` | `audit:read` | | `{ok, entries, first_broken_id?, tail}` — recomputes the keyed hash chain; an edited, deleted-in-the-middle or unkeyed row (also a whole chain recomputed with plain SHA-256) is reported as `first_broken_id`. `tail`: `ok`, `truncated` (the newest entries are missing), `invalid_mark` (the sealed mark is damaged or forged) or `no_mark`; `ok` is false for `truncated` and `invalid_mark` |
 | GET | `/settings` | `settings:read` | | `{key: {value, default, description, schema}}` |
 | GET | `/settings/{key}` | `settings:read` | | one entry |
-| PUT | `/settings/{key}` | `settings:write` | `{value}` | updated entry; 404 unknown key; 422 invalid value |
+| PUT | `/settings/{key}` | `settings:write` | `{value}` | updated entry; 404 unknown key; 422 invalid value; 403 `session_required` for API tokens on the keys listed under Authentication; AI egress keys also need `ai:egress` |
 
 Settings registered by the server core (`crates/ilios-server/src/settings.rs`):
 `retention.events_days`, `retention.metrics_days`,

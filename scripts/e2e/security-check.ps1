@@ -53,6 +53,10 @@ $opFile = Join-Path $Dir 'operator.json'
 if (-not (Test-Path $opFile)) {
   $bytes = [byte[]]::new(18); [System.Security.Cryptography.RandomNumberGenerator]::Fill($bytes)
   $op = @{ username = "e2e-operator-$([Guid]::NewGuid().ToString('N').Substring(0, 6))"; password = 'Bb2!' + [Convert]::ToBase64String($bytes) }
+  # creating users needs a password confirmation from the last 10 minutes
+  $adm = Get-Content (Join-Path $Dir 'admin.json') -Raw | ConvertFrom-Json
+  $r = Call admin POST '/auth/confirm' @{ password = $adm.password }
+  if ($r.Code -ne 200) { throw "admin confirmation failed: $($r.Code) $($r.Text)" }
   $r = Call admin POST '/users' @{ username = $op.username; password = $op.password; role = 'operator'; must_change_password = $false }
   if ($r.Code -ne 201) { throw "cannot create the test operator: $($r.Code) $($r.Text)" }
   $op | ConvertTo-Json | Set-Content $opFile -Encoding utf8NoBOM

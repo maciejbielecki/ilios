@@ -166,6 +166,31 @@ What an administrator should check after this upgrade:
    administrator's token.
 4. The audit log (`GET /api/v1/audit/verify`) still reports `ok: true`.
 
+### Upgrading from 0.1.3 or older: sessions, tokens and addresses
+
+Migrations 0030 and 0031 run at start. What behaves differently afterwards:
+
+* **API tokens can do less.** Scripts can no longer manage users, sessions and
+  other tokens, approve remediations, or change security, retention,
+  notification, monitoring and AI egress settings (403 `session_required`).
+  Existing tokens keep their lifetime; new ones end after 90 days unless
+  created otherwise. Changing the password revokes them.
+* **Password again.** Managing users and creating tokens asks for the password
+  when the login is older than 10 minutes. Sessions open during the upgrade are
+  asked at once.
+* **LLM providers and notification channels with a link-local address**
+  (`169.254.0.0/16`, `fe80::/10`) stop working; give the server another address.
+  Private and loopback addresses keep working.
+* **Many agents or users behind one address**: see
+  `http.max_connections_per_client` and `grpc.max_connections_per_client`; list
+  reverse proxies in `http.trusted_proxies`.
+* **Audit log**: the first start creates `audit-chain.tail` in the data directory
+  and records `audit.tail_created` once. After restoring a database run
+  `ilios-server admin accept-audit-tail`
+  ([BACKUP_RESTORE.md](BACKUP_RESTORE.md#after-a-restore)). This also applies to
+  a rollback to the database from before the upgrade, once you start the new
+  version again.
+
 ### Upgrading from a build with the unkeyed audit chain
 
 Builds before the keyed audit chain hashed `audit_log` with plain SHA-256.

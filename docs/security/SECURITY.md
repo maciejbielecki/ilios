@@ -116,7 +116,9 @@ Implemented in `crates/ilios-server/src/http/mod.rs`; verified by
 | CORS | None. There is deliberately no CORS layer; no `Access-Control-Allow-Origin` is ever sent. The UI is same-origin. |
 | Body limit | `http.max_body_bytes` (default 2 MiB) → 413. Agent-update uploads: `http.max_upload_bytes` (default 512 MiB). Plugin uploads: 32 MiB. |
 | Request timeout | `http.request_timeout_secs` (default 30 s) → 408. Uploads and the WebSocket are excluded. |
-| TLS handshakes | At most 256 concurrent handshakes, 10 s handshake timeout (`grpc/mod.rs` `MAX_HANDSHAKES`, `HANDSHAKE_TIMEOUT`), for both listeners. |
+| TLS handshakes | At most 256 concurrent handshakes per listener, of which one client gets only a share; 10 s timeout (`http/limits.rs`, `grpc/mod.rs`). |
+| Slow requests | Headers must arrive within 20 s (120 s from a trusted proxy); a silent gRPC connection is closed after 10 s. Verified: `half_sent_requests_are_closed` (HTTPS listener only). |
+| Connections | `http.max_connections` (2048) and `http.max_connections_per_client` (256); `[grpc]` 8192 and 1024. A client is an IPv4 address or an IPv6 /64; trusted proxies have no per-client limit. Verified: `one_client_cannot_take_all_connections`. |
 | Unknown `/api/*` routes | Bare 404 with an empty body. |
 
 ### Client IP and trusted proxies
@@ -168,6 +170,7 @@ Server side: `crates/ilios-server/src/grpc/enroll.rs`; token API:
   (`UPDATE … SET uses = uses + 1 WHERE token_hash = $1 AND revoked_at IS NULL AND expires_at > now() AND uses < max_uses`).
   If the CSR is then rejected, the transaction is rolled back and the use is
   not consumed. Every attempt, successful or not, is audited (`agent.enroll`).
+* Enrollment messages above 512 KiB are refused before they are decoded.
 * The response carries the client certificate, the CA PEM and the Ed25519
   **update public key**, which the agent pins in `identity.json`.
 * Verified: `full_agent_path` (single use), `enrollment_pinning_and_errors`
@@ -246,6 +249,7 @@ Alternatives: `--ca-file ca.pem` trusts the given CA file instead of a pin.
 * `RenewCertificate` issues a new certificate from a new CSR (same rules as
   enrollment), records it and audits `agent.certificate_renew`. The agent
   swaps the identity files atomically and reconnects.
+* An agent gets at most six certificates in an hour.
 * A renewal revokes every older certificate of the agent except the one that
   asked for it, which stays valid (until the next renewal or its expiry) so that
   the agent can store the new one.
@@ -298,7 +302,9 @@ State directory contents: `agent.key`, `agent.crt`, `ca.crt`, `identity.json`, `
 * Policy: at least 10 characters, at most 1024 bytes, must not contain the
   username (case-insensitive), must not be one repeated character.
 * Unknown usernames are verified against a dummy hash so they take as long as
-  real ones, and get the same `401 invalid_credentials`.
+  real ones, get the same `401 invalid_credentials` and, after as many failures,
+  the same `423` (counted in memory, `auth/unknown.rs`). At most a few hashes are
+  computed at a time, so logins cannot exhaust memory.
 * Lockout: after `security.login_max_failures` (default 5) failed checks the
   account is locked for `security.login_lockout_minutes` (default 15).
   A locked account gets **`423 account_locked`** with `Retry-After`. Failed
@@ -324,9 +330,16 @@ State directory contents: `agent.key`, `agent.crt`, `ca.crt`, `identity.json`, `
   absolute expiry `security.session_absolute_hours` (default 12). A session
   that still waits for MFA lives 5 minutes.
 * Server-side revocation: logout, `DELETE /auth/sessions/{id}`; a password
-  change or admin reset revokes the user's other sessions, and an admin reset
-  also revokes the user's API tokens. Disabled users' sessions stop working
+  change or admin reset revokes the user's other sessions and API tokens (the
+  user can exempt tokens when changing the own password). Disabled users' sessions stop working
   immediately and their tokens are revoked.
+* **Confirmation.** Changing users and creating API tokens needs the caller's own
+  password, with MFA also a second factor, from the last 10 minutes
+  (`sessions.confirmed_until`, set by the login and by `POST /auth/confirm`);
+  otherwise `403 reauth_required`. A session taken over from an unlocked screen
+  can therefore not reset accounts or leave a token behind. Verified:
+  `user_management_needs_a_confirmed_session`,
+  `confirmation_asks_for_the_second_factor`.
 * Verified: `session_expiry_revocation_and_password_change`; manual run showed
   `HttpOnly; SameSite=Strict; Secure` (server-foundation.md).
 
@@ -345,18 +358,22 @@ MFA verify and `/auth/me`. Bearer-token requests do not need it. Verified:
 * Format `ilios_pat_<random>`; **only the SHA-256 is stored**, plus an
   8-character display prefix.
 * Effective permissions = role permissions ∩ scopes (no scopes = the role's
-  permissions). Optional expiry; revocable; disabled owners' tokens stop
+  permissions). Expiry after 90 days unless chosen otherwise; revocable; disabled owners' tokens stop
   working.
-* Account-security operations require an interactive session: bearer callers
-  get **`403 session_required`** on `/auth/password`, `/auth/mfa/*` and
-  `POST /auth/tokens`, and on `PUT /settings/{key}` for `security.*` and
-  `remediation.*`.
-* A token cannot create, change or reset an account whose role can do more than
-  the token (403 `forbidden`), so `users:manage` alone does not lead to an
-  administrator.
+* Operations that change who controls ILIOS or what leaves it require an
+  interactive session: bearer callers get **`403 session_required`** on
+  `/auth/password`, `/auth/confirm`, `/auth/mfa/*`, `/auth/sessions`,
+  `/auth/tokens` (except revoking itself), every change of `/users`, approving a
+  remediation, remediation policies, AI egress, and `PUT /settings/{key}` for
+  `security.*`, `remediation.*`, `monitoring.*`, `notifications.*` and
+  `retention.*`. A leaked token of an administrator can still do everything else
+  its scopes allow, including publishing agent updates (`updates:manage`): give
+  tokens scopes.
 * A token stops working while its owner has to change the password, or is an
   administrator without the required MFA.
-* Verified: `api_tokens_scopes_and_revocation`, `tests/security_review.rs`.
+* Verified: `api_tokens_scopes_and_revocation`, `tests/security_review.rs`,
+  `api_tokens_expire_and_end_with_the_password`,
+  `tokens_cannot_change_egress_security_or_approve`.
 
 ### MFA
 
@@ -413,13 +430,14 @@ in memory) or the session cookie **with a same-origin `Origin` header**
 
 ### Rate limiting
 
-`crates/ilios-server/src/auth/ratelimit.rs`: per-client-IP token buckets, in
-memory.
+`crates/ilios-server/src/auth/ratelimit.rs`: per-client-IP token buckets (IPv6:
+per /64), in memory.
 
 * General class: every `/api/v1` request, `security.rate_limit_per_minute`
   (default 600).
 * Strict class: `security.auth_rate_limit_per_minute` (default 20) for login,
-  setup, MFA verify, password change, MFA disable and gRPC `Enroll`.
+  setup, MFA verify, confirmation, password change, MFA disable and gRPC
+  `Enroll`.
 * Rejections are `429` with `Retry-After`; gRPC `Enroll` returns
   `RESOURCE_EXHAUSTED`. Verified: `rate_limits`.
 
@@ -643,8 +661,17 @@ and [MODULE_CONTRACT.md](../modules/MODULE_CONTRACT.md).
   (verified: `audit_chain_verifies_and_detects_tampering`), and so is a chain
   that a database writer recomputed with plain SHA-256 (verified:
   `audit_chain_is_keyed`).
-* **Not detected:** deleting the newest entries (tail truncation); that needs
-  an anchor outside the database (see the hardening checklist). Anyone who
+* Deleting the newest entries is detected by a mark outside the database:
+  `<data_dir>/audit-chain.tail` holds id, number and hash of a recent last entry,
+  sealed with an HMAC of the audit key (`audit/tail.rs`). It is written about a
+  second after the chain grew, always from committed rows, so a crash leaves it
+  behind the database, never ahead. A mark the database does not meet is kept as
+  evidence until `ilios-server admin accept-audit-tail`, which is recorded in the
+  chain. The server compares both at the start, every hour and in
+  `GET /audit/verify` (verified: `deleted_newest_audit_entries_are_noticed`).
+* **Not detected:** entries deleted within about a second of being written, and
+  entries deleted by somebody who also removes the mark: the server then creates
+  a new one, visible as `audit.tail_created`. Anyone who
   holds the master key (server host, `ILIOS_MASTER_KEY`, a backup of the data
   directory) can still recompute the chain. There is no master-key rotation:
   a replaced master key makes the whole chain fail verification (as well as
@@ -810,13 +837,11 @@ policy:
 * Secrets are redacted from every error, receipt and log (see section 4).
 * URL rules: `http`/`https` only, no embedded credentials, no fragment.
 * **Redirects are never followed** (a 3xx is a `Rejected` error).
-* **SSRF:** the library has an `AddressPolicy` with
-  `allow_private_addresses` (default `true`, for self-hosted LANs). With
-  `false`, loopback, RFC 1918, link-local (incl. `169.254.169.254`), CGNAT,
-  ULA etc. are refused after DNS resolution. **The server builds every channel
-  with the default policy, so in a running server private destinations are
-  always allowed; there is no server or channel setting to change this.**
-  Residual risk with the policy enabled: DNS rebinding between ILIOS' lookup
+* **SSRF:** link-local addresses and cloud metadata services (incl.
+  `169.254.169.254`) are always refused after DNS resolution (`AddressPolicy`).
+  Loopback, RFC 1918, CGNAT, ULA etc. are allowed, for self-hosted LANs, until an
+  administrator sets `notifications.allow_private_addresses` to false.
+  Residual risk: DNS rebinding between ILIOS' lookup
   and the HTTP client's own lookup.
 * **Webhook signing:** HMAC-SHA256 over the body in
   `X-Ilios-Signature: sha256=<hex>`, plus `X-Ilios-Timestamp`.
@@ -863,13 +888,21 @@ policy:
   `blocked_by_policy`.
 * **What "local" means** (`ai_service/locality.rs`): `is_local = true` is
   accepted only when the provider's base URL points to a loopback, RFC 1918,
-  link-local, CGNAT (100.64.0.0/10) or IPv6 ULA / link-local address, or to a
+  CGNAT (100.64.0.0/10) or IPv6 ULA address, or to a
   host name that resolves **only** to such addresses. A hosted kind (OpenAI,
   Anthropic, OpenRouter, Gemini) on its default endpoint is never local. The
   check runs when the provider is saved and again before every request; if it
   fails the request is not sent and the run is `blocked_by_policy`. The HTTP
   client of a local provider resolves through a filter that admits only such
   addresses and uses no proxy (`ilios-ai/src/provider/http.rs`).
+* **Provider addresses.** Link-local addresses and cloud metadata services are
+  refused for every provider, on saving and on every connection. Without
+  `ai:egress` a provider that is not local may only have public addresses; this
+  is stored with the provider and enforced by its resolver. (With a proxy in the
+  environment the proxy resolves names, so only the check on saving applies.)
+  Providers saved by earlier versions keep working with private addresses. The
+  text of upstream errors is neither returned nor stored. Verified:
+  `ai_providers_cannot_reach_internal_addresses`, `provider_answers_are_not_shown`.
 * **`trusted_endpoint`**: an administrator (`ai:egress`) can assert that an
   endpoint outside those ranges is local (not possible for a hosted default
   endpoint). The flag is reset when a user without `ai:egress` changes the
@@ -1046,7 +1079,8 @@ Each item uses settings that exist in the code.
 * [ ] Keep the external data policy (`ai.external.allow_*`) at its strict
   defaults.
 * [ ] Point notification channels only at destinations you control; the
-  server does not block private addresses (see section 11).
+  server blocks private addresses only with
+  `notifications.allow_private_addresses = false` (see section 11).
 * [ ] Set a webhook `secret` and verify `X-Ilios-Signature` and
   `X-Ilios-Timestamp` in the receiver.
 
@@ -1061,8 +1095,8 @@ Each item uses settings that exist in the code.
 
 * [ ] Run `GET /api/v1/audit/verify` regularly and export the audit log
   (`GET /api/v1/audit`) to storage outside the ILIOS database. Compare the
-  newest exported hash with the live chain to detect tail truncation or a
-  recomputed chain.
+  newest exported hash with the live chain to detect a chain recomputed by
+  somebody who has the master key.
 
 ---
 
