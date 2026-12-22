@@ -37,12 +37,14 @@ command -v psql >/dev/null || die "psql not found: install the PostgreSQL server
 getent passwd postgres >/dev/null || die "no local 'postgres' account: is the PostgreSQL server installed here?"
 
 psql_admin() { runuser -u postgres -- psql -X -q -v ON_ERROR_STOP=1 -p "$PORT" "$@"; }
+# The statement goes through stdin: a command line is readable by every local user.
+set_password() { printf '%s ROLE "%s" WITH LOGIN PASSWORD '"'%s'"';\n' "$1" "$DB_USER" "$PW" | psql_admin -f -; }
 PW="$(head -c 24 /dev/urandom | od -An -tx1 | tr -d ' \n')"
 if [ "$(psql_admin -tAc "SELECT 1 FROM pg_roles WHERE rolname = '$DB_USER'")" = 1 ]; then
-  psql_admin -c "ALTER ROLE \"$DB_USER\" WITH LOGIN PASSWORD '$PW'"
+  set_password ALTER
   echo "==> role $DB_USER existed: new password set"
 else
-  psql_admin -c "CREATE ROLE \"$DB_USER\" WITH LOGIN PASSWORD '$PW'"
+  set_password CREATE
   echo "==> created role $DB_USER"
 fi
 if [ "$(psql_admin -tAc "SELECT 1 FROM pg_database WHERE datname = '$DB_NAME'")" = 1 ]; then

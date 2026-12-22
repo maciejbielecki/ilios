@@ -26,6 +26,7 @@ pub mod service;
 pub mod status;
 pub mod sysstat;
 pub mod transport;
+pub mod trust;
 pub mod update;
 #[cfg(windows)]
 pub mod winsec;

@@ -32,6 +32,7 @@ detect:
       - process.cmdline|regex: '\bsocat\b.*\bexec:.*(ba)?sh\b.*\btcp'
       - process.cmdline|regex: '\bsocat\b.*\btcp.*\bexec:.*(ba)?sh\b'
       - process.cmdline|regex: '\b(python[0-9.]*|perl|ruby|php)\b.*socket.*(connect|fsockopen|tcpsocket).*(subprocess|pty\.spawn|/bin/(ba)?sh|exec|system)'
+      - process.cmdline|regex: '\b(python[0-9.]*|perl|ruby|php)\b.*(pty|subprocess|exec|system).*socket.*(connect|fsockopen|tcpsocket)'
 tests:
   - name: bash, nc and python variants
     expect: 3

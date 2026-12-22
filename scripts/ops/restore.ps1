@@ -43,7 +43,7 @@ New-Item -ItemType Directory -Force $work | Out-Null
 Set-IliosPrivateAcl -Path $work -Container -ExtraAccounts @("*" + [Security.Principal.WindowsIdentity]::GetCurrent().User.Value)
 try {
     Write-Host "==> unpacking and verifying $Archive"
-    & tar.exe -C $work -xzf $Archive
+    & "$env:SystemRoot\System32\tar.exe" -C $work -xzf $Archive
     if ($LASTEXITCODE -ne 0) { throw "tar failed" }
     $b = (Get-ChildItem -Directory $work | Select-Object -First 1).FullName
     foreach ($f in "manifest.json", "SHA256SUMS", "database.dump") {
@@ -64,18 +64,19 @@ try {
 
     $p = Resolve-IliosServerPaths -Config $Config -DbUrl $DbUrl -DataDir $DataDir
     if (-not $p.DbUrl) { throw "no database URL (-DbUrl, ILIOS_DATABASE__URL or $Config)" }
+    $db = Split-IliosDbUrl $p.DbUrl
     $tool = Get-IliosPgTool -PgBin $PgBin -WslDistro $PgWslDistro -Docker $PgDocker
 
-    $count = (Invoke-IliosPg -Tool $tool -Program psql -Arguments @("-X", "-At", "--no-password", "--dbname=$($p.DbUrl)",
-        "-c", "SELECT count(*) FROM pg_tables WHERE schemaname = 'public'")) | Select-Object -First 1
+    $count = (Invoke-IliosPg -Tool $tool -Program psql -Arguments @("-X", "-At", "--no-password", "--dbname=$($db.Url)",
+        "-c", "SELECT count(*) FROM pg_tables WHERE schemaname = 'public'") -Password $db.Password) | Select-Object -First 1
     if ("$count".Trim() -ne "0") { throw "target database is not empty ($count tables in schema public); restore needs an empty database" }
     if (-not $DatabaseOnly -and (Test-Path $p.DataDir) -and (Get-ChildItem -Force $p.DataDir | Select-Object -First 1)) {
         throw "data directory $($p.DataDir) is not empty; move it away first (or -DatabaseOnly)"
     }
 
-    Write-Host "==> pg_restore ($($tool.Mode)) into $(($p.DbUrl -split '/')[-1])"
+    Write-Host "==> pg_restore ($($tool.Mode)) into $(($db.Url -split '/')[-1])"
     Invoke-IliosPg -Tool $tool -Program pg_restore -Arguments @("--no-owner", "--no-acl", "--exit-on-error", "--single-transaction",
-        "--no-password", "--dbname=$($p.DbUrl)") -InFile (Join-Path $b "database.dump") | Out-Null
+        "--no-password", "--dbname=$($db.Url)") -Password $db.Password -InFile (Join-Path $b "database.dump") | Out-Null
 
     if ($DatabaseOnly) { Write-Host "==> database restored; data directory unchanged (-DatabaseOnly)"; return }
     Write-Host "==> data directory $($p.DataDir)"

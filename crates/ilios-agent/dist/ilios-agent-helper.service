@@ -17,6 +17,9 @@ RestartSec=5
 TimeoutStopSec=30
 RuntimeDirectory=ilios-agent
 RuntimeDirectoryMode=0755
+# Pinned update key and module state: root only, never the agent account.
+StateDirectory=ilios-agent-helper
+StateDirectoryMode=0700
 
 # No network access at all: only local IPC.
 PrivateNetwork=yes

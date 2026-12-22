@@ -86,6 +86,10 @@ pub struct AgentConfig {
     /// Extra module ids forced into the helper in separated mode (in
     /// addition to modules whose manifest permissions require elevation).
     pub helper_modules: Vec<String>,
+    /// Directory of the privileged helper (pinned update key, staged
+    /// packages, state of its modules). Must not be writable by `agent_user`.
+    /// Default: next to `state_dir`, with the suffix `-helper`.
+    pub helper_state_dir: Option<PathBuf>,
     /// Grace period for modules to stop on shutdown.
     pub shutdown_timeout_secs: u64,
     /// Use gzip on the gRPC channel.
@@ -104,6 +108,7 @@ impl Default for AgentConfig {
             ipc_endpoint: default_ipc_endpoint(),
             agent_user: "ilios-agent".into(),
             helper_modules: Vec::new(),
+            helper_state_dir: None,
             shutdown_timeout_secs: 10,
             compression: true,
             update: UpdatePolicy::default(),
@@ -140,6 +145,7 @@ impl AgentConfig {
             .map(Path::to_path_buf)
             .or_else(|| std::env::var_os("ILIOS_AGENT_CONFIG").map(PathBuf::from))
             .unwrap_or_else(default_config_path);
+        crate::trust::check_config(&path, path == default_config_path())?;
         let mut cfg = match std::fs::read_to_string(&path) {
             Ok(text) => toml::from_str::<AgentConfig>(&text).with_context(|| format!("invalid agent configuration {}", path.display()))?,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => AgentConfig::default(),
@@ -164,6 +170,9 @@ impl AgentConfig {
         }
         if let Some(v) = get("ILIOS_AGENT_STATE_DIR") {
             self.state_dir = PathBuf::from(v);
+        }
+        if let Some(v) = get("ILIOS_AGENT_HELPER_STATE_DIR") {
+            self.helper_state_dir = Some(PathBuf::from(v));
         }
         if let Some(v) = get("ILIOS_AGENT_LOG_LEVEL") {
             self.log_level = v;
@@ -202,10 +211,22 @@ impl AgentConfig {
         Ok(())
     }
 
+    /// The privileged helper's own directory (see `helper_state_dir`).
+    pub fn helper_dir(&self) -> PathBuf {
+        self.helper_state_dir.clone().unwrap_or_else(|| {
+            let mut name = self.state_dir.file_name().unwrap_or_default().to_os_string();
+            name.push("-helper");
+            self.state_dir.with_file_name(name)
+        })
+    }
+
     /// Structural validation.
     pub fn validate(&self) -> Result<()> {
         if self.state_dir.as_os_str().is_empty() {
             bail!("state_dir must not be empty");
+        }
+        if self.helper_dir().starts_with(&self.state_dir) {
+            bail!("helper_state_dir must not be inside state_dir: the unprivileged agent can write there");
         }
         if self.ipc_endpoint.trim().is_empty() {
             bail!("ipc_endpoint must not be empty");
@@ -249,6 +270,9 @@ mod tests {
         assert_eq!(c.privilege_mode, PrivilegeMode::Separated);
         assert_eq!(c.log_format, LogFormat::Json);
         assert!(c.update.allow_package_updates);
+        assert_eq!(c.helper_dir(), PathBuf::from("/tmp/x-helper"));
+        c.helper_state_dir = Some(PathBuf::from("/tmp/x/helper"));
+        assert!(c.validate().is_err(), "the helper's directory may not be under the agent's");
     }
 
     #[test]

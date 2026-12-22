@@ -58,6 +58,82 @@ pub fn is_private(path: &Path) -> io::Result<bool> {
     imp::is_private(path)
 }
 
+/// How strictly [`admin_controlled`] looks at an object.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Control {
+    /// Nobody but administrators may change the object in any way.
+    Exclusive,
+    /// Ancestor directory: others may add entries (as `%ProgramData%` allows)
+    /// but must not be able to rename, delete or re-permission what is there.
+    Ancestor,
+}
+
+/// Checks that `path` is controlled by administrators, for files that a
+/// privileged process is about to trust. `Ok(Err(reason))` when it is not:
+/// a link, owned by an ordinary user, or writable by one.
+///
+/// * Unix: owned by root (or the current user) and, for
+///   [`Control::Exclusive`], not group/other-writable.
+/// * Windows: owned by SYSTEM, Administrators, TrustedInstaller or the
+///   current user, with no allow-ACE giving anybody else write access. The
+///   **owner matters even when the ACL looks right**: an owner can always
+///   rewrite the ACL.
+pub fn admin_controlled(path: &Path, control: Control) -> io::Result<Result<(), String>> {
+    imp::admin_controlled(path, control)
+}
+
+/// Refuses a configuration file that ordinary users could have written, for
+/// a privileged process (Windows; does nothing elsewhere, where only root can
+/// write to `/etc/ilios`).
+///
+/// `%ProgramData%` lets every user create folders, so `ILIOS\…` can exist,
+/// with a configuration in it, before ILIOS is installed. Checked for
+/// LocalSystem, and for elevated administrators at the default location.
+pub fn check_privileged_config(path: &Path, default_location: bool) -> io::Result<()> {
+    #[cfg(windows)]
+    if path.exists() && (imp::is_system() || (default_location && imp::is_elevated())) {
+        let dir = path.parent().unwrap_or(path);
+        let mut checks = vec![(path, Control::Exclusive), (dir, Control::Exclusive)];
+        if let (true, Some(up)) = (default_location, dir.parent()) {
+            checks.push((up, Control::Ancestor));
+        }
+        for (p, control) in checks {
+            if let Err(why) = admin_controlled(p, control)? {
+                return Err(io::Error::new(
+                    io::ErrorKind::PermissionDenied,
+                    format!(
+                        "refusing the configuration {}: {why}. An ordinary user may have prepared it. Move the folder {} away and \
+                         install again; or, after checking its content, take it over as Administrator: \
+                         icacls \"{}\" /setowner *S-1-5-32-544 /T",
+                        path.display(),
+                        dir.display(),
+                        dir.display()
+                    ),
+                ));
+            }
+        }
+    }
+    let _ = (path, default_location);
+    Ok(())
+}
+
+/// Creates `path` (and missing parents) for the exclusive use of the current,
+/// privileged account and verifies with [`admin_controlled`] that nobody
+/// prepared it beforehand.
+pub fn create_admin_dir(path: &Path) -> io::Result<()> {
+    fs::create_dir_all(path)?;
+    // Before touching permissions: they must not be applied through a link.
+    if let Err(why) = imp::admin_owned(path)? {
+        return Err(io::Error::new(io::ErrorKind::PermissionDenied, why));
+    }
+    restrict_dir(path)?;
+    imp::own_by_admins(path);
+    match imp::admin_controlled(path, Control::Exclusive)? {
+        Ok(()) => Ok(()),
+        Err(why) => Err(io::Error::new(io::ErrorKind::PermissionDenied, why)),
+    }
+}
+
 #[cfg(unix)]
 fn create_new_private(path: &Path) -> io::Result<fs::File> {
     use std::os::unix::fs::{OpenOptionsExt as _, PermissionsExt as _};
@@ -105,6 +181,36 @@ mod imp {
         let mode = std::fs::metadata(path)?.permissions().mode();
         Ok(mode & 0o077 == 0)
     }
+
+    /// Effective user id: `/proc/self` belongs to it (no libc dependency here).
+    fn euid() -> io::Result<u32> {
+        use std::os::unix::fs::MetadataExt as _;
+        Ok(std::fs::metadata("/proc/self")?.uid())
+    }
+
+    pub(super) fn admin_owned(path: &Path) -> io::Result<Result<(), String>> {
+        use std::os::unix::fs::MetadataExt as _;
+        let m = std::fs::symlink_metadata(path)?;
+        if m.file_type().is_symlink() {
+            return Ok(Err(format!("{} is a symbolic link", path.display())));
+        }
+        if m.uid() != 0 && m.uid() != euid()? {
+            return Ok(Err(format!("{} is owned by uid {}, not by root", path.display(), m.uid())));
+        }
+        Ok(Ok(()))
+    }
+
+    pub(super) fn own_by_admins(_path: &Path) {}
+
+    pub(super) fn admin_controlled(path: &Path, control: super::Control) -> io::Result<Result<(), String>> {
+        if let Err(why) = admin_owned(path)? {
+            return Ok(Err(why));
+        }
+        let mode = std::fs::symlink_metadata(path)?.permissions().mode();
+        // A sticky directory (/tmp) protects the entries of others.
+        let writable = mode & 0o022 != 0 && !(control == super::Control::Ancestor && mode & 0o1000 != 0);
+        Ok(if writable { Err(format!("{} is writable by other users (mode {:o})", path.display(), mode & 0o7777)) } else { Ok(()) })
+    }
 }
 
 #[cfg(windows)]
@@ -119,11 +225,11 @@ mod imp {
     use windows_sys::Win32::Foundation::{CloseHandle, ERROR_SUCCESS, HANDLE, LocalFree};
     use windows_sys::Win32::Security::Authorization::{
         ConvertSecurityDescriptorToStringSecurityDescriptorW, ConvertSidToStringSidW, ConvertStringSecurityDescriptorToSecurityDescriptorW,
-        SDDL_REVISION_1, SE_FILE_OBJECT, SetNamedSecurityInfoW,
+        ConvertStringSidToSidW, SDDL_REVISION_1, SE_FILE_OBJECT, SetNamedSecurityInfoW,
     };
     use windows_sys::Win32::Security::{
-        ACL, DACL_SECURITY_INFORMATION, GetFileSecurityW, GetSecurityDescriptorDacl, GetTokenInformation,
-        PROTECTED_DACL_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR, TOKEN_QUERY, TOKEN_USER, TokenUser,
+        ACL, DACL_SECURITY_INFORMATION, GetFileSecurityW, GetSecurityDescriptorDacl, GetTokenInformation, OWNER_SECURITY_INFORMATION,
+        PROTECTED_DACL_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR, TOKEN_ELEVATION, TOKEN_QUERY, TOKEN_USER, TokenElevation, TokenUser,
     };
     use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
 
@@ -243,28 +349,27 @@ mod imp {
 
     /// The DACL of `path` in SDDL form (`D:…`).
     pub(super) fn dacl_sddl(path: &Path) -> io::Result<String> {
+        security_sddl(path, DACL_SECURITY_INFORMATION)
+    }
+
+    /// The requested parts of the security descriptor of `path` as SDDL.
+    fn security_sddl(path: &Path, info: u32) -> io::Result<String> {
         let wpath = wide_path(path);
         let mut needed = 0u32;
         // SAFETY: size query with a null buffer of length 0.
-        unsafe { GetFileSecurityW(wpath.as_ptr(), DACL_SECURITY_INFORMATION, null_mut(), 0, &mut needed) };
+        unsafe { GetFileSecurityW(wpath.as_ptr(), info, null_mut(), 0, &mut needed) };
         if needed == 0 {
             return Err(io::Error::last_os_error());
         }
         let mut buf = vec![0u64; (needed as usize).div_ceil(8)];
         // SAFETY: `buf` has at least `needed` writable bytes.
-        if unsafe { GetFileSecurityW(wpath.as_ptr(), DACL_SECURITY_INFORMATION, buf.as_mut_ptr().cast(), needed, &mut needed) } == 0 {
+        if unsafe { GetFileSecurityW(wpath.as_ptr(), info, buf.as_mut_ptr().cast(), needed, &mut needed) } == 0 {
             return Err(io::Error::last_os_error());
         }
         let mut s: *mut u16 = null_mut();
         // SAFETY: `buf` holds a valid self-relative security descriptor.
         if unsafe {
-            ConvertSecurityDescriptorToStringSecurityDescriptorW(
-                buf.as_mut_ptr().cast(),
-                SDDL_REVISION_1,
-                DACL_SECURITY_INFORMATION,
-                &mut s,
-                null_mut(),
-            )
+            ConvertSecurityDescriptorToStringSecurityDescriptorW(buf.as_mut_ptr().cast(), SDDL_REVISION_1, info, &mut s, null_mut())
         } == 0
         {
             return Err(io::Error::last_os_error());
@@ -272,6 +377,145 @@ mod imp {
         let mem = LocalMem(s.cast());
         // SAFETY: the API returns a NUL-terminated string.
         Ok(unsafe { from_wide(mem.0 as *const u16) })
+    }
+
+    pub(super) fn is_system() -> bool {
+        current_user_sid().is_ok_and(|s| s == "S-1-5-18")
+    }
+
+    pub(super) fn is_elevated() -> bool {
+        let mut token: HANDLE = null_mut();
+        // SAFETY: GetCurrentProcess returns a pseudo handle; `token` is a valid out pointer.
+        if unsafe { OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token) } == 0 {
+            return false;
+        }
+        let token = Handle(token);
+        let mut e = TOKEN_ELEVATION { TokenIsElevated: 0 };
+        let size = std::mem::size_of::<TOKEN_ELEVATION>() as u32;
+        let mut len = 0u32;
+        // SAFETY: the buffer is a TOKEN_ELEVATION of the size passed; `len` is a valid out pointer.
+        let ok = unsafe { GetTokenInformation(token.0, TokenElevation, (&raw mut e).cast(), size, &mut len) };
+        ok != 0 && e.TokenIsElevated != 0
+    }
+
+    const TRUSTED_INSTALLER: &str = "S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464";
+
+    /// SYSTEM, Administrators, TrustedInstaller or the current user.
+    fn trusted_sid(sid: &str, me: &str) -> bool {
+        matches!(sid, "SY" | "BA" | "S-1-5-18" | "S-1-5-32-544")
+            || sid.eq_ignore_ascii_case(TRUSTED_INSTALLER)
+            || sid.eq_ignore_ascii_case(me)
+            || (sid == "LA" && me.ends_with("-500"))
+    }
+
+    pub(super) fn admin_owned(path: &Path) -> io::Result<Result<(), String>> {
+        use std::os::windows::fs::MetadataExt as _;
+        const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
+        if std::fs::symlink_metadata(path)?.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+            return Ok(Err(format!("{} is a link or junction", path.display())));
+        }
+        let sddl = security_sddl(path, OWNER_SECURITY_INFORMATION)?;
+        let owner = sddl.strip_prefix("O:").unwrap_or_default();
+        Ok(if trusted_sid(owner, &current_user_sid()?) {
+            Ok(())
+        } else {
+            Err(format!("{} is owned by {owner}, not by SYSTEM or Administrators", path.display()))
+        })
+    }
+
+    pub(super) fn admin_controlled(path: &Path, control: super::Control) -> io::Result<Result<(), String>> {
+        if let Err(why) = admin_owned(path)? {
+            return Ok(Err(why));
+        }
+        let sddl = dacl_sddl(path)?;
+        Ok(match foreign_writer(&sddl, &current_user_sid()?, control) {
+            None => Ok(()),
+            Some(who) => Err(format!("{} can be changed by {who}", path.display())),
+        })
+    }
+
+    /// Access mask of the rights field of an SDDL ACE. Unknown codes count as
+    /// everything, so a right this list misses is never treated as harmless.
+    fn rights_mask(rights: &str) -> u32 {
+        if let Some(hex) = rights.strip_prefix("0x") {
+            return u32::from_str_radix(hex, 16).unwrap_or(u32::MAX);
+        }
+        let mut mask = 0;
+        for pair in rights.as_bytes().chunks(2) {
+            mask |= match pair {
+                b"FR" | b"GR" => 0x0012_0089,
+                b"FX" | b"GX" => 0x0012_00A0,
+                b"CC" => 0x1,
+                b"DC" => 0x2,
+                b"LC" => 0x4,
+                b"SW" => 0x8,
+                b"RP" => 0x10,
+                b"WP" => 0x20,
+                b"DT" => 0x40,
+                b"LO" => 0x80,
+                b"CR" => 0x100,
+                b"SD" => 0x1_0000,
+                b"RC" => 0x2_0000,
+                b"WD" => 0x4_0000,
+                b"WO" => 0x8_0000,
+                _ => u32::MAX,
+            };
+        }
+        mask
+    }
+
+    /// The first principal other than administrators that an allow-ACE lets
+    /// change the object (in the sense of `control`).
+    pub(super) fn foreign_writer(sddl: &str, me: &str, control: super::Control) -> Option<String> {
+        /// DELETE_CHILD, DELETE, WRITE_DAC, WRITE_OWNER, GENERIC_ALL, GENERIC_WRITE.
+        const TAKE_OVER: u32 = 0x40 | 0x1_0000 | 0x4_0000 | 0x8_0000 | 0x1000_0000 | 0x4000_0000;
+        /// Write data, append, extended attributes, attributes.
+        const WRITE: u32 = 0x2 | 0x4 | 0x10 | 0x100;
+        let bad = if control == super::Control::Exclusive { TAKE_OVER | WRITE } else { TAKE_OVER };
+        let Some(d) = sddl.strip_prefix("D:") else { return Some("everyone (no ACL)".into()) };
+        if d.starts_with("NO_ACCESS_CONTROL") {
+            return Some("everyone (no ACL)".into());
+        }
+        for ace in d[d.find('(').unwrap_or(d.len())..].split(')') {
+            let ace = ace.trim_start_matches('(');
+            if ace.is_empty() {
+                continue;
+            }
+            let parts: Vec<&str> = ace.split(';').collect();
+            if parts.len() < 6 {
+                return Some("an unreadable ACL entry".into());
+            }
+            if parts[1].contains("IO") || !matches!(parts[0], "A" | "OA" | "XA" | "ZA") || trusted_sid(parts[5], me) {
+                continue;
+            }
+            if rights_mask(parts[2]) & bad != 0 {
+                return Some(parts[5].to_string());
+            }
+        }
+        None
+    }
+
+    /// Best effort: make Administrators the owner (needs an elevated token),
+    /// so that a later SYSTEM process recognizes the object.
+    pub(super) fn own_by_admins(path: &Path) {
+        let mut sid = null_mut();
+        // SAFETY: the string is NUL-terminated; `sid` is a valid out pointer.
+        if unsafe { ConvertStringSidToSidW(wide_str("S-1-5-32-544").as_ptr(), &mut sid) } == 0 {
+            return;
+        }
+        let sid = LocalMem(sid);
+        // SAFETY: the path is NUL-terminated; `sid` is alive for the call.
+        unsafe {
+            SetNamedSecurityInfoW(
+                wide_path(path).as_ptr(),
+                SE_FILE_OBJECT,
+                OWNER_SECURITY_INFORMATION,
+                sid.0,
+                null_mut(),
+                null_mut(),
+                null_mut(),
+            )
+        };
     }
 
     pub(super) fn is_private(path: &Path) -> io::Result<bool> {
@@ -428,5 +672,46 @@ mod tests {
         assert!(!imp::sddl_is_private("D:NO_ACCESS_CONTROL", me));
         assert!(!imp::sddl_is_private("", me));
         assert!(!imp::sddl_is_private("D:P(A;;FA;;;S-1-5-21-9-9-9-1002)", me));
+    }
+
+    #[test]
+    fn admin_control_of_directories() {
+        let dir = tempfile::tempdir().unwrap();
+        let d = dir.path().join("a").join("trust");
+        create_admin_dir(&d).unwrap();
+        create_admin_dir(&d).unwrap();
+        assert_eq!(admin_controlled(&d, Control::Exclusive).unwrap(), Ok(()));
+        let f = d.join("f");
+        write_private_file(&f, b"x").unwrap();
+        assert_eq!(admin_controlled(&f, Control::Exclusive).unwrap(), Ok(()));
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            let link = dir.path().join("link");
+            std::os::unix::fs::symlink(&d, &link).unwrap();
+            assert!(create_admin_dir(&link).is_err(), "a planted link is refused");
+            fs::set_permissions(&f, fs::Permissions::from_mode(0o666)).unwrap();
+            assert!(admin_controlled(&f, Control::Exclusive).unwrap().is_err());
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn foreign_writers_are_found() {
+        use imp::foreign_writer as fw;
+        let me = "S-1-5-21-1-2-3-1001";
+        let (ex, an) = (Control::Exclusive, Control::Ancestor);
+        // agent.toml as installed: the service account may read.
+        assert_eq!(fw("D:PAI(A;;FA;;;SY)(A;;FA;;;BA)(A;;FR;;;S-1-5-80-1)", me, ex), None);
+        assert_eq!(fw("D:AI(A;ID;0x1200a9;;;BU)(A;ID;FA;;;SY)", me, ex), None);
+        assert_eq!(fw("D:P(A;;FA;;;SY)(A;;0x1301bf;;;S-1-5-80-1)", me, ex).as_deref(), Some("S-1-5-80-1"));
+        assert_eq!(fw("D:P(A;;FA;;;S-1-5-21-1-2-3-1002)", me, ex).as_deref(), Some("S-1-5-21-1-2-3-1002"));
+        // What %ProgramData% passes on: users may add entries, nothing more.
+        let pd = "D:AI(A;OICIID;FA;;;SY)(A;OICIIOID;GA;;;CO)(A;OICIID;0x1200a9;;;BU)(A;CIID;DCLCRPCR;;;BU)";
+        assert_eq!(fw(pd, me, an), None);
+        assert_eq!(fw(pd, me, ex).as_deref(), Some("BU"));
+        for all in ["D:NO_ACCESS_CONTROL", "", "D:P(A;;GA;;;WD)", "D:P(A;;??;;;WD)"] {
+            assert!(fw(all, me, an).is_some(), "{all}");
+        }
     }
 }

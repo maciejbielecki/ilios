@@ -1,0 +1,41 @@
+id: linux-process-injection
+name: Code run inside another process with a debugger
+description: >-
+  gdb attached to a running process and called functions or loaded a library
+  in it, or a program wrote to the memory of another process. This runs code
+  under the identity of the other process.
+severity: high
+category: defense_evasion
+os: linux
+mitre: [T1055.008, T1055.009]
+tags: [injection]
+confidence: 0.7
+title: "Code injected into a process on {{host}}"
+summary: "{{process.user}}: {{process.cmdline}}"
+potential_impact: >-
+  Attacker code runs inside a trusted service, with its rights and secrets,
+  and is hard to see in a process list.
+recommended_response: >-
+  Identify the target process from the command line, compare its loaded
+  libraries (/proc/PID/maps) with the installed packages, and restart it from
+  a known good binary after collecting evidence.
+false_positives:
+  - Developers debugging a running program.
+detect:
+  match:
+    category: process
+    action: process_start
+    any:
+      - process.cmdline|regex: '\bgdb\b.*(\s-p|\s--pid|\battach\b).*\b(call|print|dlopen|compile\s+code|set\s+\{)'
+      - process.cmdline|regex: '\b(dd|cp|tee)\b.*\bof=/proc/[0-9]+/mem\b|>\s*/proc/[0-9]+/mem\b'
+tests:
+  - name: gdb call into a process
+    expect: 2
+    events:
+      - {category: process, action: process_start, process: {name: gdb, cmdline: "gdb -p 812 -batch -ex call (int)system(\"id\")"}}
+      - {category: process, action: process_start, process: {name: dd, cmdline: "dd if=/tmp/sc of=/proc/812/mem bs=1 seek=4096 conv=notrunc"}}
+  - name: ordinary debugging
+    expect: 0
+    events:
+      - {category: process, action: process_start, process: {name: gdb, cmdline: "gdb ./app core.812"}}
+      - {category: process, action: process_start, process: {name: gdb, cmdline: "gdb -p 812 -batch -ex bt"}}

@@ -248,6 +248,12 @@ async fn build_incident(st: &AppState, id: Uuid, title: Option<String>) -> ApiRe
             let _ = writeln!(md, "### {h}\n\n{}\n", v.trim());
         }
     }
+    if r.try_get::<String, _>("ai_status")? == "analyzed" {
+        let _ = writeln!(
+            md,
+            "_The impact and the response above may have been written by an AI model from data of the monitored host. Check them before acting._\n"
+        );
+    }
     let dets = sqlx::query(
         "SELECT ts, rule_id, rule_name, source, severity, confidence, host, title, suppressed FROM detections WHERE incident_id = $1 ORDER BY ts LIMIT 200",
     )
@@ -694,24 +700,35 @@ struct ListQuery {
     kind: Option<String>,
 }
 
+/// The compliance report lists accounts with role and MFA state and figures
+/// from the audit log: as confidential as the audit log itself.
+const AUDIT_KIND: &str = "compliance_audit";
+
 async fn list(
-    _a: Authorized<perm::ReportsRead>,
+    auth: Authorized<perm::ReportsRead>,
     State(st): State<AppState>,
     Query(q): Query<ListQuery>,
     Query(p): Query<PageParams>,
 ) -> ApiResult<impl IntoResponse> {
     let kinds = comma_list(q.kind.as_deref());
-    let total: i64 = sqlx::query_scalar("SELECT count(*) FROM reports WHERE cardinality($1::text[]) = 0 OR kind = ANY($1)")
-        .bind(&kinds)
-        .fetch_one(&st.db)
-        .await?;
-    let rows =
-        sqlx::query(sqlf!("{SELECT} WHERE cardinality($1::text[]) = 0 OR r.kind = ANY($1) ORDER BY r.created_at DESC LIMIT $2 OFFSET $3"))
+    let total: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM reports WHERE (cardinality($1::text[]) = 0 OR kind = ANY($1)) AND ($2 OR kind <> $3)")
             .bind(&kinds)
-            .bind(p.limit())
-            .bind(p.offset())
-            .fetch_all(&st.db)
+            .bind(auth.has(ilios_core::Permission::AuditRead))
+            .bind(AUDIT_KIND)
+            .fetch_one(&st.db)
             .await?;
+    let rows = sqlx::query(sqlf!(
+        "{SELECT} WHERE (cardinality($1::text[]) = 0 OR r.kind = ANY($1)) AND ($4 OR r.kind <> $5)
+         ORDER BY r.created_at DESC LIMIT $2 OFFSET $3"
+    ))
+    .bind(&kinds)
+    .bind(p.limit())
+    .bind(p.offset())
+    .bind(auth.has(ilios_core::Permission::AuditRead))
+    .bind(AUDIT_KIND)
+    .fetch_all(&st.db)
+    .await?;
     Ok(axum::Json(Paginated::new(rows.iter().map(report_json).collect::<Result<Vec<_>, _>>()?, total, &p)))
 }
 
@@ -721,7 +738,7 @@ struct GetQuery {
 }
 
 async fn get_one(
-    _a: Authorized<perm::ReportsRead>,
+    auth: Authorized<perm::ReportsRead>,
     State(st): State<AppState>,
     Path(id): Path<Uuid>,
     Query(q): Query<GetQuery>,
@@ -731,6 +748,9 @@ async fn get_one(
         .fetch_optional(&st.db)
         .await?
         .ok_or_else(|| ApiError::not_found("report"))?;
+    if r.try_get::<String, _>("kind")? == AUDIT_KIND {
+        auth.require(ilios_core::Permission::AuditRead)?;
+    }
     let content: String = sqlx::query_scalar("SELECT content FROM reports WHERE id = $1").bind(id).fetch_one(&st.db).await?;
     if matches!(q.download.as_deref(), Some("1" | "true")) {
         let kind: String = r.try_get("kind")?;
@@ -778,6 +798,9 @@ async fn create(
 ) -> ApiResult<impl IntoResponse> {
     if !KINDS.contains(&b.kind.as_str()) {
         return Err(ApiError::validation("kind", format!("kind must be one of {}", KINDS.join(", "))));
+    }
+    if b.kind == AUDIT_KIND {
+        auth.require(ilios_core::Permission::AuditRead)?;
     }
     let title = b.title.as_deref().map(|t| bounded("title", t, 200)).transpose()?.filter(|t| !t.is_empty());
     let audience = b.audience.as_deref().map(|a| bounded("audience", a, 80)).transpose()?.filter(|a| !a.is_empty());

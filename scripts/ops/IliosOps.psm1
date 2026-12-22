@@ -30,6 +30,22 @@ function Resolve-IliosServerPaths {
     [pscustomobject]@{ DbUrl = $DbUrl; DataDir = $DataDir }
 }
 
+function Split-IliosDbUrl {
+    <# The URL without its password, and the password. Command lines are readable by other users. #>
+    param([Parameter(Mandatory)] [string] $DbUrl)
+    $pw = $null
+    if ($DbUrl -match '^(?<scheme>[a-z]+://)(?<auth>[^/?]*)(?<tail>.*)$') {
+        $scheme = $Matches.scheme; $auth = $Matches.auth; $tail = $Matches.tail
+        if ($auth -match '^(?<user>[^:]*):(?<pw>.*)@(?<host>[^@]*)$') { $pw = $Matches.pw; $auth = "$($Matches.user)@$($Matches.host)" }
+        if ($tail -match '[?&]password=(?<pw>[^&]*)') {
+            $pw = $Matches.pw
+            $tail = $tail -replace '([?&])password=[^&]*&', '$1' -replace '[?&]password=[^&]*$', ''
+        }
+        $DbUrl = "$scheme$auth$tail"
+    }
+    [pscustomobject]@{ Url = $DbUrl; Password = if ($pw) { [uri]::UnescapeDataString($pw) } else { $null } }
+}
+
 function Get-IliosPgTool {
     <#
       Decide how PostgreSQL client tools are run.
@@ -64,15 +80,23 @@ function Invoke-IliosPg {
     <#
       Run a PostgreSQL client tool. -InFile / -OutFile are Windows paths that are
       mapped into WSL or copied in/out of the container. Returns stdout lines.
+      -Password goes to the tool in the environment variable PGPASSWORD.
     #>
     param(
         [Parameter(Mandatory)] $Tool,
         [Parameter(Mandatory)] [ValidateSet("pg_dump", "pg_restore", "psql")] [string] $Program,
         [string[]] $Arguments = @(),
         [string] $OutFile,
-        [string] $InFile
+        [string] $InFile,
+        [string] $Password
     )
     $a = @($Arguments)
+    $oldPw = $env:PGPASSWORD; $oldWslEnv = $env:WSLENV
+    if ($Password) {
+        $env:PGPASSWORD = $Password
+        $env:WSLENV = (@($oldWslEnv, "PGPASSWORD/u") | Where-Object { $_ }) -join ":"
+    }
+    try {
     switch ($Tool.Mode) {
         "native" {
             if ($OutFile) { $a += "--file=$OutFile" }
@@ -95,7 +119,7 @@ function Invoke-IliosPg {
                 $a += $tmp
             }
             if ($OutFile) { $a += "--file=$tmp" }
-            $out = & docker exec $Tool.Target $Program @a
+            $out = & docker exec -e PGPASSWORD $Tool.Target $Program @a
             $code = $LASTEXITCODE
             if ($OutFile -and $code -eq 0) {
                 & docker cp "$($Tool.Target):$tmp" $OutFile | Out-Null
@@ -104,6 +128,9 @@ function Invoke-IliosPg {
             & docker exec $Tool.Target rm -f $tmp | Out-Null
             $global:LASTEXITCODE = $code
         }
+    }
+    } finally {
+        $env:PGPASSWORD = $oldPw; $env:WSLENV = $oldWslEnv
     }
     if ($LASTEXITCODE -ne 0) { throw "$Program failed (exit $LASTEXITCODE)" }
     return $out
@@ -140,11 +167,11 @@ function Set-IliosPrivateAcl {
     $inh = if ($Container) { "(OI)(CI)" } else { "" }
     $a = @($Path, "/inheritance:r", "/grant:r", "*S-1-5-18:$($inh)F", "/grant:r", "*S-1-5-32-544:$($inh)F")
     foreach ($acc in $ExtraAccounts) { $a += @("/grant:r", "$($acc):$($inh)F") }
-    $null = & icacls.exe @a
+    $null = & "$env:SystemRoot\System32\icacls.exe" @a
     if ($LASTEXITCODE -ne 0) { throw "icacls $Path failed ($LASTEXITCODE)" }
     if ($Container) {
         # Children written before get the inherited DACL (removes explicit/protected ACEs).
-        $null = & icacls.exe (Join-Path $Path "*") /reset /T /C /Q
+        $null = & "$env:SystemRoot\System32\icacls.exe" (Join-Path $Path "*") /reset /T /C /Q
     }
 }
 
@@ -153,5 +180,5 @@ function Test-IliosElevated {
     return $p.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
 }
 
-Export-ModuleMember -Function Get-IliosTomlValue, Resolve-IliosServerPaths, Get-IliosPgTool, Invoke-IliosPg,
+Export-ModuleMember -Function Get-IliosTomlValue, Resolve-IliosServerPaths, Split-IliosDbUrl, Get-IliosPgTool, Invoke-IliosPg,
     Write-IliosSha256Sums, Test-IliosSha256Sums, Set-IliosPrivateAcl, Test-IliosElevated, ConvertTo-IliosWslPath

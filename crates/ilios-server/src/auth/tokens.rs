@@ -31,6 +31,7 @@ pub struct TokenInfo {
     pub role: Role,
     pub permissions: Vec<Permission>,
     pub mfa_enabled: bool,
+    pub must_change_password: bool,
 }
 
 /// Effective permissions: the role's permissions, intersected with `scopes`
@@ -49,7 +50,7 @@ pub async fn authenticate(state: &AppState, token: &str) -> Result<Option<TokenI
         return Ok(None);
     }
     let row = sqlx::query(
-        "SELECT t.id, t.user_id, t.scopes, t.last_used_at, u.username, u.role, u.disabled, u.mfa_enabled
+        "SELECT t.id, t.user_id, t.scopes, t.last_used_at, u.username, u.role, u.disabled, u.mfa_enabled, u.must_change_password
          FROM api_tokens t JOIN users u ON u.id = t.user_id
          WHERE t.token_hash = $1 AND t.revoked_at IS NULL AND (t.expires_at IS NULL OR t.expires_at > now())",
     )
@@ -69,12 +70,22 @@ pub async fn authenticate(state: &AppState, token: &str) -> Result<Option<TokenI
         role,
         permissions: effective_permissions(role, &scopes),
         mfa_enabled: r.try_get("mfa_enabled")?,
+        must_change_password: r.try_get("must_change_password")?,
     };
     let last_used: Option<DateTime<Utc>> = r.try_get("last_used_at")?;
     if last_used.is_none_or(|t| Utc::now() - t > Duration::seconds(60)) {
         sqlx::query("UPDATE api_tokens SET last_used_at = now() WHERE id = $1").bind(info.token_id).execute(&state.db).await?;
     }
     Ok(Some(info))
+}
+
+/// Revoke every API token of a user; returns how many were active.
+pub async fn revoke_all(conn: &mut sqlx::PgConnection, user_id: Uuid) -> Result<u64, sqlx::Error> {
+    Ok(sqlx::query("UPDATE api_tokens SET revoked_at = now() WHERE user_id = $1 AND revoked_at IS NULL")
+        .bind(user_id)
+        .execute(conn)
+        .await?
+        .rows_affected())
 }
 
 #[cfg(test)]

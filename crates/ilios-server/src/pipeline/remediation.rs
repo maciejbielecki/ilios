@@ -319,6 +319,62 @@ pub fn decide(policy: Option<&Policy>, proposed_by_type: &str) -> Value {
     })
 }
 
+/// Characters that make a value look like something else than it is, or end a
+/// line: control characters, line separators, invisible and direction marks.
+fn deceptive(c: char) -> bool {
+    c.is_control()
+        || matches!(c, '\u{ad}' | '\u{61c}' | '\u{180e}' | '\u{200b}'..='\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2060}'..='\u{206f}' | '\u{feff}')
+}
+
+/// Why `v` cannot be used as parameter `key` in the instructions. The values
+/// often come from the monitored host (a process or file name chosen by an
+/// attacker) or from an AI model, and end up in commands an administrator
+/// copies into a privileged shell.
+fn bad_value(key: &str, v: &str) -> Option<&'static str> {
+    if v.chars().any(deceptive) {
+        return Some("contains control or invisible characters");
+    }
+    let t = v.trim();
+    match key {
+        "process_name" | "service_name" | "username" | "account" | "path" if t.is_empty() => Some("must not be empty"),
+        "process_name" | "service_name" if t.contains(['*', '?', '[', ']', '`']) => Some("must not contain wildcards (* ? [ ])"),
+        "process_name" | "service_name" | "username" | "account" if t.starts_with('-') => Some("must not start with '-'"),
+        // a trailing $ marks a Windows computer account
+        "username" if t.strip_suffix('$').unwrap_or(t).contains([':', '/', '*', '?', ';', '|', '&', '<', '>', '"', '`', '$']) => {
+            Some("contains characters no account name has")
+        }
+        "path" => {
+            let b = t.as_bytes();
+            let windows =
+                t.starts_with("\\\\") || (b.len() > 2 && b[0].is_ascii_alphabetic() && b[1] == b':' && matches!(b[2], b'\\' | b'/'));
+            (!t.starts_with('/') && !windows).then_some("must be an absolute path")
+        }
+        "allow" if !t.chars().all(|c| c.is_ascii_alphanumeric() || " .:/-_[]".contains(c)) => {
+            Some("must be an address, network or host name")
+        }
+        _ => None,
+    }
+}
+
+/// One word for a POSIX shell.
+fn sh_quote(s: &str) -> String {
+    format!("'{}'", s.replace('\'', r"'\''"))
+}
+
+/// A PowerShell literal. PowerShell also accepts typographic quotes as
+/// delimiters, so each kind is doubled.
+fn ps_quote(s: &str) -> String {
+    let mut out = String::from("'");
+    for c in s.chars() {
+        if matches!(c, '\'' | '\u{2018}'..='\u{201b}') {
+            out.push(c);
+        }
+        out.push(c);
+    }
+    out.push('\'');
+    out
+}
+
 /// Validate `params` (and the action's target requirements); `Err` carries
 /// field → message pairs.
 pub fn validate_params(def: &ActionDef, params: &Value) -> Result<(), serde_json::Map<String, Value>> {
@@ -328,6 +384,16 @@ pub fn validate_params(def: &ActionDef, params: &Value) -> Result<(), serde_json
         return Err(errs);
     }
     let s = |k: &str| params.get(k).and_then(Value::as_str);
+    for k in ["process_name", "username", "service_name", "path", "account", "scope", "ip"] {
+        if let Some(why) = s(k).and_then(|v| bad_value(k, v)) {
+            errs.insert(format!("params.{k}"), json!(why));
+        }
+    }
+    for v in params.get("allow").and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str) {
+        if let Some(why) = bad_value("allow", v) {
+            errs.insert("params.allow".into(), json!(why));
+        }
+    }
     match def.action_type {
         "block_ip" => {
             if s("ip").and_then(|v| v.trim().parse::<std::net::IpAddr>().ok()).is_none() {
@@ -581,8 +647,18 @@ pub fn spawn_watcher(state: AppState) {
 
 /// Operator instructions for a manual action on `os` (`windows`/`linux`).
 pub fn manual_instructions(action_type: &str, os: &str, params: &Value, host: &str) -> Vec<String> {
-    let p = |k: &str| params.get(k).map(|v| v.as_str().map(str::to_string).unwrap_or_else(|| v.to_string())).unwrap_or_default();
-    let q = |s: String| s.replace('\'', "''");
+    let p = |k: &str| {
+        params.get(k).map(|v| v.as_str().map(str::to_string).unwrap_or_else(|| v.to_string())).unwrap_or_default().trim().to_string()
+    };
+    // proposals stored by an earlier version were checked less strictly
+    if let Value::Object(o) = params
+        && let Some((k, why)) = o.iter().find_map(|(k, v)| Some((k, bad_value(k, v.as_str()?)?)))
+    {
+        return vec![format!(
+            "The parameter {k} {why}. ILIOS gives no commands for such a value, because a copied command could do something else. \
+             Look at the evidence on {host} ({os}) and act by hand."
+        )];
+    }
     let win = os == "windows";
     let mut steps = vec![format!("Target host: {host} ({os}). Perform these steps yourself; ILIOS does not execute them.")];
     let add = |steps: &mut Vec<String>, s: String| steps.push(s);
@@ -625,10 +701,7 @@ pub fn manual_instructions(action_type: &str, os: &str, params: &Value, host: &s
                 if !name.is_empty() {
                     add(
                         &mut steps,
-                        format!(
-                            "Elevated PowerShell: Get-Process -Name '{}' | Stop-Process -Force",
-                            q(name.trim_end_matches(".exe").to_string())
-                        ),
+                        format!("Elevated PowerShell: Get-Process -Name {} | Stop-Process -Force", ps_quote(name.trim_end_matches(".exe"))),
                     );
                 }
             } else {
@@ -636,7 +709,7 @@ pub fn manual_instructions(action_type: &str, os: &str, params: &Value, host: &s
                     add(&mut steps, format!("As root: ls -l /proc/{pid}/exe; cat /proc/{pid}/cmdline (record it), then kill -9 {pid}"));
                 }
                 if !name.is_empty() {
-                    add(&mut steps, format!("As root: pkill -9 -x '{}'", name.replace('\'', "")));
+                    add(&mut steps, format!("As root: pkill -9 -x -- {}", sh_quote(&regex::escape(&name))));
                 }
             }
             add(&mut steps, "Verify the process is gone and does not restart (check services, scheduled tasks / cron, autoruns).".into());
@@ -644,19 +717,19 @@ pub fn manual_instructions(action_type: &str, os: &str, params: &Value, host: &s
         "disable_user_account" => {
             let u = p("username");
             if win {
-                add(&mut steps, format!("Local account: Disable-LocalUser -Name '{}'", q(u.clone())));
+                add(&mut steps, format!("Local account: Disable-LocalUser -Name {}", ps_quote(&u)));
                 add(
                     &mut steps,
-                    format!("Domain account: Disable-ADAccount -Identity '{}' (on a domain controller / with RSAT)", q(u.clone())),
+                    format!("Domain account: Disable-ADAccount -Identity {} (on a domain controller / with RSAT)", ps_quote(&u)),
                 );
                 add(&mut steps, format!("End its sessions: query user; logoff <session id> for sessions of {u}"));
             } else {
-                add(&mut steps, format!("As root: usermod -L -e 1 '{0}'; pkill -KILL -u '{0}'", u.replace('\'', "")));
+                add(&mut steps, format!("As root: usermod -L -e 1 -- {0}; pkill -KILL -u {0}", sh_quote(&u)));
                 add(
                     &mut steps,
                     format!(
-                        "Remove SSH keys temporarily: mv ~{0}/.ssh/authorized_keys ~{0}/.ssh/authorized_keys.disabled",
-                        u.replace('\'', "")
+                        "Remove SSH keys temporarily: H=$(getent passwd -- {} | cut -d: -f6); mv \"$H/.ssh/authorized_keys\" \"$H/.ssh/authorized_keys.disabled\"",
+                        sh_quote(&u)
                     ),
                 );
             }
@@ -698,10 +771,13 @@ pub fn manual_instructions(action_type: &str, os: &str, params: &Value, host: &s
             if win {
                 add(
                     &mut steps,
-                    format!("Elevated PowerShell: Stop-Service -Name '{0}' -Force; Set-Service -Name '{0}' -StartupType Disabled", q(s)),
+                    format!(
+                        "Elevated PowerShell: Stop-Service -Name {0} -Force; Set-Service -Name {0} -StartupType Disabled",
+                        ps_quote(&s)
+                    ),
                 );
             } else {
-                add(&mut steps, format!("As root: systemctl disable --now '{0}'; systemctl mask '{0}'", s.replace('\'', "")));
+                add(&mut steps, format!("As root: systemctl disable --now -- {0}; systemctl mask -- {0}", sh_quote(&s)));
             }
         }
         "quarantine_file" => {
@@ -709,15 +785,15 @@ pub fn manual_instructions(action_type: &str, os: &str, params: &Value, host: &s
             if win {
                 add(
                     &mut steps,
-                    format!("Elevated PowerShell: Get-FileHash -Algorithm SHA256 -LiteralPath '{}' (record the hash)", q(path.clone())),
+                    format!("Elevated PowerShell: Get-FileHash -Algorithm SHA256 -LiteralPath {} (record the hash)", ps_quote(&path)),
                 );
                 add(&mut steps, "New-Item -ItemType Directory -Force C:\\ILIOS-Quarantine; restrict it: icacls C:\\ILIOS-Quarantine /inheritance:r /grant:r Administrators:F".into());
-                add(&mut steps, format!("Move-Item -LiteralPath '{}' -Destination C:\\ILIOS-Quarantine\\", q(path)));
+                add(&mut steps, format!("Move-Item -LiteralPath {} -Destination C:\\ILIOS-Quarantine\\", ps_quote(&path)));
             } else {
-                let path = path.replace('\'', "");
-                add(&mut steps, format!("As root: sha256sum '{path}' (record the hash)"));
+                let path = sh_quote(&path);
+                add(&mut steps, format!("As root: sha256sum {path} (record the hash)"));
                 add(&mut steps, "install -d -m 700 -o root -g root /var/lib/ilios-quarantine".into());
-                add(&mut steps, format!("mv '{path}' /var/lib/ilios-quarantine/ && chmod 000 /var/lib/ilios-quarantine/*"));
+                add(&mut steps, format!("mv {path} /var/lib/ilios-quarantine/ && chmod 000 /var/lib/ilios-quarantine/*"));
             }
         }
         "rotate_credentials" => {
@@ -1262,6 +1338,45 @@ mod tests {
         let ti = action("add_threat_indicator").unwrap();
         assert!(validate_params(ti, &json!({"kind": "ip", "value": "999.1.1.1"})).is_err());
         assert!(validate_params(ti, &json!({"kind": "ip", "value": "198.51.100.1"})).is_ok());
+    }
+
+    #[test]
+    fn commands_cannot_be_smuggled_into_instructions() {
+        let steps = |a: &str, os: &str, p: Value| manual_instructions(a, os, &p, "h").join("\n");
+        // quotes are quoted
+        assert!(steps("quarantine_file", "linux", json!({"path": "/tmp/a';reboot;'"})).contains(r"sha256sum '/tmp/a'\'';reboot;'\'''"));
+        let w = steps("quarantine_file", "windows", json!({"path": "C:\\t\\a\u{2019}; Restart-Computer; \u{2018}"}));
+        assert!(w.contains("'C:\\t\\a\u{2019}\u{2019}; Restart-Computer; \u{2018}\u{2018}'"), "{w}");
+        assert!(steps("kill_process", "linux", json!({"process_name": "a.b"})).contains(r"pkill -9 -x -- 'a\.b'"));
+        // refused when proposed, and no command when stored earlier
+        for (a, p) in [
+            ("disable_user_account", json!({"username": "bob; reboot"})),
+            ("disable_user_account", json!({"username": "$(reboot)"})),
+            ("disable_user_account", json!({"username": "--root=/x"})),
+            ("kill_process", json!({"process_name": "*"})),
+            ("stop_service", json!({"service_name": "[a-z]*"})),
+            ("quarantine_file", json!({"path": "/tmp/a\nreboot"})),
+            ("quarantine_file", json!({"path": "/tmp/\u{202e}cod.exe"})),
+            ("quarantine_file", json!({"path": "-rf"})),
+            ("isolate_host", json!({"allow": ["10.0.0.1; reboot"]})),
+        ] {
+            assert!(validate_params(action(a).unwrap(), &p).is_err(), "{a} {p}");
+            if a != "isolate_host" {
+                for os in BOTH {
+                    let s = manual_instructions(a, os, &p, "h");
+                    assert!(s.len() == 1 && s[0].contains("no commands"), "{a} {p}: {s:?}");
+                }
+            }
+        }
+        for (a, p) in [
+            ("disable_user_account", json!({"username": "DOM\\jan.kowalski"})),
+            ("disable_user_account", json!({"username": "WEB01$"})),
+            ("quarantine_file", json!({"path": "C:\\Users\\Zoë\\o'neil.exe"})),
+            ("stop_service", json!({"service_name": "getty@tty1.service"})),
+            ("isolate_host", json!({"allow": ["10.0.0.0/8", "srv.example.org:8444"]})),
+        ] {
+            assert!(validate_params(action(a).unwrap(), &p).is_ok(), "{a} {p}");
+        }
     }
 
     #[test]

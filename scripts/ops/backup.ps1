@@ -47,6 +47,7 @@ if (-not $masterIncluded) {
     if ($env:ILIOS_MASTER_KEY) { Write-Warning "the master key comes from ILIOS_MASTER_KEY and is NOT in this backup; keep it separately." }
     else { throw "$($p.DataDir)\master.key not found - is this the server's data_dir?" }
 }
+$db = Split-IliosDbUrl $p.DbUrl
 $tool = Get-IliosPgTool -PgBin $PgBin -WslDistro $PgWslDistro -Docker $PgDocker
 
 New-Item -ItemType Directory -Force $OutDir | Out-Null
@@ -60,7 +61,7 @@ Set-IliosPrivateAcl -Path $work -Container -ExtraAccounts @("*" + [Security.Prin
 try {
     Write-Host "==> pg_dump ($($tool.Mode))"
     $dump = Join-Path $b "database.dump"
-    Invoke-IliosPg -Tool $tool -Program pg_dump -Arguments @("--format=custom", "--compress=6", "--no-password", "--dbname=$($p.DbUrl)") -OutFile $dump | Out-Null
+    Invoke-IliosPg -Tool $tool -Program pg_dump -Arguments @("--format=custom", "--compress=6", "--no-password", "--dbname=$($db.Url)") -Password $db.Password -OutFile $dump | Out-Null
     if ((Get-Item $dump).Length -eq 0) { throw "pg_dump produced an empty file" }
     $pgv = (Invoke-IliosPg -Tool $tool -Program pg_dump -Arguments @("--version")) | Select-Object -First 1
 
@@ -71,7 +72,7 @@ try {
     $serverVersion = "unknown"
     $exe = if ($ServerExe) { $ServerExe } else { Join-Path $env:ProgramFiles "ILIOS\ilios-server.exe" }
     if (Test-Path $exe) { $serverVersion = (& $exe version) | Select-Object -First 1 }
-    $dbName = ($p.DbUrl -split '/')[-1] -replace '\?.*$', ''
+    $dbName = ($db.Url -split '/')[-1] -replace '\?.*$', ''
 
     Write-IliosSha256Sums $b
     $manifest = [ordered]@{
@@ -92,7 +93,10 @@ try {
     [System.IO.File]::WriteAllText((Join-Path $b "manifest.json"), $json + "`n")
 
     $archive = Join-Path $OutDir "$name.tar.gz"
-    & tar.exe -C $work -czf $archive $name
+    # Private before the first byte is written; New-Item also refuses a file somebody put there.
+    New-Item -ItemType File $archive | Out-Null
+    Set-IliosPrivateAcl -Path $archive -ExtraAccounts @("*" + [Security.Principal.WindowsIdentity]::GetCurrent().User.Value)
+    & "$env:SystemRoot\System32\tar.exe" -C $work -czf $archive $name
     if ($LASTEXITCODE -ne 0) { throw "tar failed" }
     Set-IliosPrivateAcl -Path $archive -ExtraAccounts @("*" + [Security.Principal.WindowsIdentity]::GetCurrent().User.Value)
     $h = (Get-FileHash -Algorithm SHA256 $archive).Hash.ToLower()

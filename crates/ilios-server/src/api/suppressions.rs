@@ -293,6 +293,15 @@ async fn update(
     .bind(b.expires_at.flatten())
     .execute(&mut *tx)
     .await?;
+    let matches_all: bool = sqlx::query_scalar(
+        "SELECT rule_id IS NULL AND system_id IS NULL AND agent_id IS NULL AND conditions = '{}'::jsonb FROM suppressions WHERE id = $1",
+    )
+    .bind(id)
+    .fetch_one(&mut *tx)
+    .await?;
+    if matches_all {
+        return Err(ApiError::validation("conditions", "a suppression needs at least one of rule_id, system_id, agent_id or conditions"));
+    }
     audit::append(
         &mut tx,
         &auth.audit("suppression.update").target("suppression", id).details(json!({ "name": name, "reason": reason,

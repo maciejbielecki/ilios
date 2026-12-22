@@ -53,6 +53,32 @@ toml_get() {
       print v; exit
     }' "$3"
 }
+# Command lines are readable by every local user, so the password goes to the PostgreSQL tools in
+# PGPASSWORD: split_db_url sets PG_URL (without the password) and exports PGPASSWORD if there is one.
+url_decode() { local s="${1//\\/\\\\}"; printf '%b' "${s//%/\\x}"; }
+split_db_url() {
+  local url="$1" rest authority tail user pw=""
+  PG_URL="$url"
+  case "$url" in *://*) ;; *) return 0 ;; esac
+  rest="${url#*://}"; authority="${rest%%[/?]*}"; tail="${rest#"$authority"}"
+  if [[ "$authority" == *@* ]]; then
+    user="${authority%@*}"
+    if [[ "$user" == *:* ]]; then pw="${user#*:}"; authority="${user%%:*}@${authority##*@}"; fi
+  fi
+  if [[ "$tail" =~ ([?\&])password=([^\&]*)(\&?) ]]; then
+    pw="${BASH_REMATCH[2]}"
+    if [ -n "${BASH_REMATCH[3]}" ]; then tail="${tail/"${BASH_REMATCH[0]}"/"${BASH_REMATCH[1]}"}"; else tail="${tail/"${BASH_REMATCH[0]}"/}"; fi
+  fi
+  PG_URL="${url%%://*}://$authority$tail"
+  if [ -n "$pw" ]; then PGPASSWORD="$(url_decode "$pw")"; export PGPASSWORD; fi
+}
+# A container does not inherit the environment: `-e PGPASSWORD` hands the variable over by name.
+pg_cmd() {
+  case "$1" in
+    "docker exec "*|"podman exec "*) printf '%s exec -e PGPASSWORD %s' "${1%% *}" "${1#* exec }" ;;
+    *) printf '%s' "$1" ;;
+  esac
+}
 ENV_FILE="$(dirname "$CONFIG")/server.env"
 env_get() { [ -f "$ENV_FILE" ] && sed -n "s/^$1=//p" "$ENV_FILE" | tail -1 | sed 's/^"\(.*\)"$/\1/'; }
 
@@ -75,6 +101,9 @@ if [ ! -f "$DATA_DIR/master.key" ]; then
   fi
 fi
 
+split_db_url "$DB_URL"
+PG_DUMP="$(pg_cmd "$PG_DUMP")"
+
 mkdir -p "$OUT"
 TS="$(date -u +%Y%m%dT%H%M%SZ)"
 HOST="$(hostname -s 2>/dev/null || hostname)"
@@ -84,8 +113,8 @@ B="$WORK/$NAME"; mkdir -p "$B/config"
 
 echo "==> pg_dump (custom format)"
 # shellcheck disable=SC2086 # PG_DUMP may be a multi-word command by design
-$PG_DUMP --format=custom --compress=6 --no-password --dbname="$DB_URL" > "$B/database.dump" \
-  || die "pg_dump failed (is the client at least as new as the server? try --pg-dump)"
+$PG_DUMP --format=custom --compress=6 --no-password --dbname="$PG_URL" > "$B/database.dump" \
+  || die "pg_dump failed (is the client at least as new as the server? try --pg-dump; a wrapper such as sudo must keep PGPASSWORD)"
 [ -s "$B/database.dump" ] || die "pg_dump produced an empty file"
 PGDUMP_VERSION="$($PG_DUMP --version 2>/dev/null | head -1 || echo unknown)"
 
@@ -98,7 +127,7 @@ SERVER_VERSION="unknown"
 for b in /usr/bin/ilios-server "$(command -v ilios-server 2>/dev/null || true)"; do
   if [ -n "$b" ] && [ -x "$b" ]; then SERVER_VERSION="$("$b" version 2>/dev/null || echo unknown)"; break; fi
 done
-DB_NAME="${DB_URL##*/}"; DB_NAME="${DB_NAME%%\?*}"
+DB_NAME="${PG_URL##*/}"; DB_NAME="${DB_NAME%%\?*}"
 
 (cd "$B" && find . -type f -printf '%P\n' | LC_ALL=C sort | xargs -d '\n' sha256sum > "$WORK/sums")
 mv "$WORK/sums" "$B/SHA256SUMS"

@@ -349,7 +349,9 @@ async fn rbac_on_ai_notify_routes() {
         (&operator, Method::POST, "/modules/signers".into(), Some(json!({ "name": "s", "public_key": "x" })), StatusCode::FORBIDDEN),
         (&operator, Method::GET, "/modules/signers".into(), None, StatusCode::OK),
         (&viewer, Method::POST, "/reports".into(), Some(json!({ "kind": "compliance_audit" })), StatusCode::FORBIDDEN),
-        (&analyst, Method::POST, "/reports".into(), Some(json!({ "kind": "compliance_audit" })), StatusCode::CREATED),
+        // accounts, roles and audit figures: only for those who may read the audit log
+        (&analyst, Method::POST, "/reports".into(), Some(json!({ "kind": "compliance_audit" })), StatusCode::FORBIDDEN),
+        (&analyst, Method::POST, "/reports".into(), Some(json!({ "kind": "security_overview" })), StatusCode::CREATED),
         (&viewer, Method::GET, "/reports".into(), None, StatusCode::OK),
     ];
     for (c, m, path, body, want) in cases {

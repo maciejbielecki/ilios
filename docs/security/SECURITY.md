@@ -246,8 +246,9 @@ Alternatives: `--ca-file ca.pem` trusts the given CA file instead of a pin.
 * `RenewCertificate` issues a new certificate from a new CSR (same rules as
   enrollment), records it and audits `agent.certificate_renew`. The agent
   swaps the identity files atomically and reconnects.
-* The previous certificate is **not** revoked on renewal; it stays valid until
-  it expires.
+* A renewal revokes every older certificate of the agent except the one that
+  asked for it, which stays valid (until the next renewal or its expiry) so that
+  the agent can store the new one.
 * Verified: renewal on the server flag (agent-core.md lifecycle test). The
   1/3-lifetime trigger is unit-tested only.
 * `Retire` lets an agent give up its own identity when its computer enrolls
@@ -276,8 +277,12 @@ and by the server for `master.key` and `tls/`:
   needs Administrator). On Linux it creates `/var/lib/ilios-agent` mode 0700
   owned by the `ilios-agent` user (verified in WSL, agent-core.md).
 
-State directory contents: `agent.key`, `agent.crt`, `ca.crt`, `identity.json`
-(includes the pinned update key), `buffer.db`, `config.json`, `privacy.salt`,
+* A configuration file at the default location is loaded by a privileged process
+  only when nobody but root / SYSTEM / Administrators can change it
+  (`check_privileged_config`). Otherwise a local user could prepare it before
+  the installation and choose the account and the server that are trusted.
+
+State directory contents: `agent.key`, `agent.crt`, `ca.crt`, `identity.json`, `buffer.db`, `config.json`, `privacy.salt`,
 `status.json`, `modules/`, `updates/`.
 
 ---
@@ -297,7 +302,10 @@ State directory contents: `agent.key`, `agent.crt`, `ca.crt`, `identity.json`
 * Lockout: after `security.login_max_failures` (default 5) failed checks the
   account is locked for `security.login_lockout_minutes` (default 15).
   A locked account gets **`423 account_locked`** with `Retry-After`. Failed
-  second-factor checks count too.
+  second-factor checks count too, and a correct password does not reset the
+  counter while the second factor is pending. Wrong passwords or codes in
+  `/auth/password` and `/auth/mfa/disable` count as well; the lock then also
+  ends the sessions of the account.
 * The first administrator is created by `POST /api/v1/setup` (only while no
   user exists, serialized by an advisory lock; a second call returns 409) or by
   `ilios-server admin create-user` (password from stdin).
@@ -316,8 +324,9 @@ State directory contents: `agent.key`, `agent.crt`, `ca.crt`, `identity.json`
   absolute expiry `security.session_absolute_hours` (default 12). A session
   that still waits for MFA lives 5 minutes.
 * Server-side revocation: logout, `DELETE /auth/sessions/{id}`; a password
-  change or admin reset revokes the user's other sessions. Disabled users'
-  sessions stop working immediately.
+  change or admin reset revokes the user's other sessions, and an admin reset
+  also revokes the user's API tokens. Disabled users' sessions stop working
+  immediately and their tokens are revoked.
 * Verified: `session_expiry_revocation_and_password_change`; manual run showed
   `HttpOnly; SameSite=Strict; Secure` (server-foundation.md).
 
@@ -340,8 +349,14 @@ MFA verify and `/auth/me`. Bearer-token requests do not need it. Verified:
   working.
 * Account-security operations require an interactive session: bearer callers
   get **`403 session_required`** on `/auth/password`, `/auth/mfa/*` and
-  `POST /auth/tokens`.
-* Verified: `api_tokens_scopes_and_revocation`.
+  `POST /auth/tokens`, and on `PUT /settings/{key}` for `security.*` and
+  `remediation.*`.
+* A token cannot create, change or reset an account whose role can do more than
+  the token (403 `forbidden`), so `users:manage` alone does not lead to an
+  administrator.
+* A token stops working while its owner has to change the password, or is an
+  administrator without the required MFA.
+* Verified: `api_tokens_scopes_and_revocation`, `tests/security_review.rs`.
 
 ### MFA
 
@@ -457,10 +472,16 @@ files` key file is read from disk as provided.
 
 * LLM providers: responses carry `has_api_key`, `has_extra_headers`,
   `extra_header_names`, never the values. Omitting `api_key` keeps it,
-  `api_key: ""` clears it.
+  `api_key: ""` clears it. When scheme, host, port or `api_key_header` change,
+  a stored key or header must be entered again (422): otherwise `ai:write` would
+  be enough to send it to any server.
 * Notification channels: secret fields come back as `"********"`. On `PATCH`,
   `"********"` keeps the stored value and `null` removes it
-  (`ilios_notify::{mask_secrets, merge_secrets}`).
+  (`ilios_notify::{mask_secrets, merge_secrets}`). A kept secret does not move
+  to another server: a changed destination needs the secret again.
+* Module settings that look like secrets (tokens in `agent.healthcheck` headers,
+  passwords in URLs) are masked for callers without `modules:write` and in the
+  audit log.
 * Verified: `provider_crud_secrets_test_and_models`,
   `channel_crud_masks_and_preserves_secrets`; in the manual run the webhook
   secret did not appear in the server log, API responses or audit log
@@ -500,11 +521,17 @@ Signature primitives: `crates/ilios-pki/src/signing.rs`.
 
 * The server generates an **Ed25519 update-signing key** on first start and
   stores it sealed in `pki_authorities`. Its public key is returned at
-  enrollment and pinned by the agent in `identity.json`.
+  enrollment. An enrollment run as Administrator (Windows) or the first start of
+  the helper (Linux, upgrades) pins it in `<state_dir>-helper/update.pub`,
+  which the unprivileged account cannot change (`trust.rs`); after that only
+  `ilios-agent pin-update-key`, run as root / Administrator, replaces it.
 * `POST /api/v1/agent-updates` (permission **`updates:manage`**, admin only;
   `DELETE` needs the same, listing needs `agents:read`) stores the
   upload in `<data_dir>/updates`, computes SHA-256 and signs
-  `"ILIOS-UPDATE-V1" || 0x00 || sha256` with the update key. The context tag
+  the digest together with version, OS, architecture and package type
+  (`ILIOS-UPDATE-V2`), so a signature cannot be reused for another build or
+  announced with another version. `"ILIOS-UPDATE-V1" || 0x00 || sha256` is still
+  sent for agents of earlier versions. The context tag
   prevents a plugin signature (`ILIOS-PLUGIN-V1`) from being accepted as an
   update signature and vice versa. A new update is enabled immediately and
   offered to every enabled agent with the same OS, architecture and package
@@ -515,14 +542,17 @@ Signature primitives: `crates/ilios-pki/src/signing.rs`.
   `DownloadUpdate` is resumable.
 * Before anything is applied, the agent checks the SHA-256 and verifies the
   Ed25519 signature against the **pinned** key. A failing artifact is deleted,
-  not re-downloaded, and an `update_rejected` event is emitted. Verified:
+  not re-downloaded, and an `update_rejected` event is emitted. An older version
+  than the installed one is refused. The helper copies the package into its own
+  folder first and verifies the copy. Verified:
   lifecycle test with a tampered artifact and a wrong-key signature
   (agent-core.md).
 * Agent policy (`agent.toml` `[update]`): `enabled = true` by default.
   `package = "binary"` updates replace the executable atomically and exit with
   code 75 so the service manager restarts the agent. `deb`/`rpm`/`msi` updates
   are installed only with `allow_package_updates = true` (default `false`),
-  through the privileged helper, which re-verifies hash and signature itself.
+  through the privileged helper, which enforces both switches and re-verifies
+  hash and signature itself.
   Without the flag health reports that a manual installation is required.
 * Status: binary apply verified against a temporary target only; live service
   restart and package installs are implemented, not verified.
@@ -719,8 +749,9 @@ policy:
 * `collect_raw` (default **false**): when false, `raw` is removed.
 * `redact_patterns`: case-insensitive regexes; matches become `[REDACTED]` in
   the message, command lines, raw record and every string inside `fields`.
-  Defaults cover `password|secret|token|api_key|…` assignments, URL
-  credentials and bearer tokens.
+  Built-in patterns cover `password|secret|token|api_key|…` assignments, URL
+  credentials and bearer tokens. They always apply; a policy can only add
+  patterns.
 * `max_field_len` (default 8192) truncates those strings.
 * `collect_usernames` (default true): when false, user fields become
   `anon:<16 hex>`, a SHA-256 over a random per-agent salt (`privacy.salt`,
@@ -730,6 +761,11 @@ policy:
   the secret (the test asserts this). The database collector always redacts
   password clauses and masks literals by default. `linux.security_config`
   never stores or emits shadow password hashes (unit-tested).
+* **Protected files** (`crates/ilios-collectors/src/protected.rs`): files known
+  to hold credentials are not opened by `agent.logfile` and the database log
+  reader, and `agent.config_drift` reports that they changed, without content
+  (`config.content_withheld`). Module settings cannot switch this off. Verified:
+  `crates/ilios-collectors/tests/protected.rs`.
 * Verified: unit tests `privacy::*` and the lifecycle test (agent-core.md).
 
 ---
@@ -754,7 +790,12 @@ policy:
 * **Detection rules** (`crates/ilios-detect`): strict YAML parser with limits
   of 1 MiB input, depth 64, 200 000 nodes; anchors/aliases, tags, multiple
   documents and duplicate keys rejected; regex size limit 2 MiB, DFA 4 MiB,
-  nesting 64. Fuzzed with random and mutated input (detect.md).
+  nesting 64. A rule may hold at most 64 regexes and its tests may expand to at
+  most 50 000 events and 32 MiB, checked before anything is expanded; the server
+  validates at most two rules at a time. Fuzzed with random and mutated input
+  (detect.md).
+* **Database statements** of the server are cancelled after 120 s (503
+  `query_timeout`); migrations are exempt.
 * **SQL**: sqlx with runtime-checked queries and bound parameters. Dynamic SQL
   (`sqlf!`) is used only for structure; values are always bound.
 * **Rule dry-run** is bounded by `rules.test_max_range_days` (7),
@@ -873,6 +914,13 @@ policy:
   server actions start disabled, manual actions enabled. Changing a policy
   requires `settings:write`. `require_approval: false` is refused with 422:
   automatic remediation is not supported.
+* Instructions contain commands an administrator copies into a privileged shell,
+  with values that come from the monitored host or an AI model. Each value is
+  quoted for its shell (including the typographic quotes PowerShell accepts), and
+  values with control or invisible characters, wildcards, a leading `-` or a
+  relative path are refused with 422. For such a value stored by an earlier
+  version no command is shown. Verified:
+  `commands_cannot_be_smuggled_into_instructions`.
 * Proposals need `remediation:propose`; approve/reject needs
   `remediation:approve` (admin only). Approval is the only path to
   `approved`/`executing`; policies cannot disable it.
@@ -944,9 +992,10 @@ Each item uses settings that exist in the code.
   to the proxy address only, and add HSTS and a `Secure` cookie attribute at
   the proxy, because ILIOS does not set them in that mode.
 * [ ] Leave `http.trusted_proxies` empty unless a proxy really sits in front.
-* [ ] Keep PostgreSQL on the same host or a private network. TLS to
-  PostgreSQL through `sslmode` in `database.url` is compiled in (sqlx with
-  rustls/ring, webpki roots) but was not verified.
+* [ ] Keep PostgreSQL on the same host or a private network. For another host
+  use `?sslmode=require`, or better `verify-full` with `sslrootcert`, in
+  `database.url` (setup writes `require`; the server warns without it). TLS to
+  PostgreSQL was not verified against a real remote server.
 
 **Accounts**
 
@@ -983,6 +1032,8 @@ Each item uses settings that exist in the code.
   package installs.
 * [ ] Shorten `agents.certificate_days` if you want faster natural expiry of
   certificates (there is no CRL/OCSP).
+* [ ] After an agent moves to another server, run `ilios-agent pin-update-key` as
+  root / Administrator; until then the helper refuses that server's updates.
 * [ ] Revoke agents of decommissioned hosts (`POST /api/v1/agents/{id}/revoke`
   via the UI), and enrollment tokens you no longer need.
 * [ ] Review the privacy policy (`collect_cmdline`, `collect_usernames`,

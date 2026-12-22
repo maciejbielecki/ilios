@@ -17,6 +17,7 @@ pub mod event;
 pub mod module;
 pub mod platform;
 pub mod rbac;
+pub mod version;
 
 pub use agent::{AgentHealth, AgentHello, AgentRuntimeConfig, ModuleReport, ModuleSettings, PrivacyPolicy};
 pub use event::{

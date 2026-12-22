@@ -65,7 +65,7 @@ pub mod router;
 pub mod secret;
 pub mod tasks;
 
-pub use config::{ProviderConfig, ProviderKind, ProviderKindInfo, provider_kinds};
+pub use config::{ProviderConfig, ProviderKind, ProviderKindInfo, provider_kinds, url_host_port};
 pub use error::{ErrorSummary, LlmError};
 pub use modules::ai_modules;
 pub use output::{

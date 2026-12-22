@@ -238,7 +238,9 @@ CRL/OCSP; revocation is the server-side serial lookup.
   the agent verifies SHA-256 and the Ed25519 signature against the key pinned
   at enrollment before anything is applied. Builds are published by an
   administrator (`updates:manage`); the server signs
-  `"ILIOS-UPDATE-V1" || 0x00 || SHA-256` with the update key, which is stored
+  the SHA-256 together with version, OS, architecture and package type
+  (`ILIOS-UPDATE-V2`; `ILIOS-UPDATE-V1` for earlier agents) with the update key,
+  which is stored
   sealed with the master key. A published build is offered at once to every
   enabled agent of the same OS, architecture and package type with a lower
   version (no staged rollout).
@@ -270,7 +272,8 @@ CRL/OCSP; revocation is the server-side serial lookup.
   The Windows service setup has not been verified (needs Administrator).
 * Binary updates are applied by atomic replacement and exit code 75, which
   the service manager turns into a restart. Package updates (deb/rpm/msi) run
-  through the helper only with `update.allow_package_updates = true`.
+  through the helper only with `update.allow_package_updates = true`. The helper
+  verifies its own copy against its own pinned key, both in `<state_dir>-helper`.
 
 Default paths:
 

@@ -174,7 +174,9 @@ fn pct(s: &str) -> String {
 /// `postgres://user:password@host:port/database`; an IPv6 address gets brackets.
 pub fn database_url(a: &Answers, password: &str) -> String {
     let host = if a.db_host.contains(':') { format!("[{}]", a.db_host) } else { a.db_host.clone() };
-    format!("postgres://{}:{}@{}:{}/{}", pct(&a.db_user), pct(password), host, a.db_port, pct(&a.db_name))
+    // To another computer only encrypted: the installer sends the password and the server all data this way.
+    let tls = if db::is_local_host(&a.db_host) { "" } else { "?sslmode=require" };
+    format!("postgres://{}:{}@{}:{}/{}{tls}", pct(&a.db_user), pct(password), host, a.db_port, pct(&a.db_name))
 }
 
 fn toml_string(s: &str) -> String {
@@ -239,12 +241,17 @@ fn explain(e: &sqlx::Error, a: &Answers, user: &str) -> String {
         sqlx::Error::Io(_) | sqlx::Error::PoolTimedOut => {
             format!("no PostgreSQL server answers at {at}. Install PostgreSQL 14 or newer first, or correct the database server and port")
         }
+        sqlx::Error::Tls(e) => format!(
+            "PostgreSQL at {at} offers no encrypted connection ({e}). It runs on another computer, so setup does not send the \
+             password there in plain text: turn on ssl in its postgresql.conf and try again"
+        ),
         other => format!("cannot use PostgreSQL at {at}: {other}"),
     }
 }
 
 async fn admin_connect(a: &Answers, user: &str, password: &str, database: &str) -> anyhow::Result<sqlx::PgConnection> {
     let opts = PgConnectOptions::new().host(&a.db_host).port(a.db_port).username(user).password(password).database(database);
+    let opts = if db::is_local_host(&a.db_host) { opts } else { opts.ssl_mode(sqlx::postgres::PgSslMode::Require) };
     tokio::time::timeout(std::time::Duration::from_secs(15), opts.application_name("ilios-setup").connect())
         .await
         .map_err(|_| anyhow!("no PostgreSQL server answers at {}:{} (timed out)", a.db_host, a.db_port))?
@@ -346,6 +353,8 @@ pub fn run(config_path: PathBuf, answers_path: &Path, error_file: Option<&Path>,
     let _ = std::fs::remove_file(answers_path);
     let result = (|| {
         if options.keep_existing && config_path.exists() {
+            // Kept, not trusted blindly: the service that runs as LocalSystem will use it.
+            Config::load(Some(&config_path)).map_err(|e| anyhow!("{e}"))?;
             return Ok(format!("kept the existing configuration {}", config_path.display()));
         }
         let raw = match raw {
@@ -391,7 +400,11 @@ pub fn record_outcome<T>(error_file: &Path, headline: &str, advice: &str, result
         Err(e) => {
             let text = format!("{headline}\r\n\r\nReason: {e:#}\r\n\r\nNothing was installed. {advice}\r\n");
             let _ = error_file.parent().map(std::fs::create_dir_all);
-            let _ = std::fs::write(error_file, text);
+            // Replace, never write through, whatever is there: other users may create files in this folder.
+            let _ = std::fs::remove_file(error_file);
+            if let Ok(mut f) = std::fs::OpenOptions::new().write(true).create_new(true).open(error_file) {
+                let _ = std::io::Write::write_all(&mut f, text.as_bytes());
+            }
         }
     }
 }
@@ -420,7 +433,7 @@ mod tests {
         .unwrap();
         assert!(matches!(&a.db_mode, DbMode::Existing { password } if password.as_str() == "p@ss:w/rd"));
         assert_eq!(a.hostnames, ["a.example.org", "10.0.0.9"]);
-        assert_eq!(database_url(&a, "p@ss:w/rd"), "postgres://sec_app:p%40ss%3Aw%2Frd@10.0.0.5:6432/sec");
+        assert_eq!(database_url(&a, "p@ss:w/rd"), "postgres://sec_app:p%40ss%3Aw%2Frd@10.0.0.5:6432/sec?sslmode=require");
     }
 
     #[test]
@@ -467,6 +480,20 @@ mod tests {
         let opts: PgConnectOptions = cfg.database.url.parse().unwrap();
         assert_eq!(opts.get_username(), "ilios");
         assert_eq!(opts.get_database(), Some("ilios"));
+    }
+
+    #[test]
+    fn a_remote_database_is_used_encrypted_only() {
+        for (host, remote) in [("127.0.0.1", false), ("localhost", false), ("::1", false), ("db01.example.org", true), ("192.0.2.7", true)]
+        {
+            let a = parse_answers(&format!("{BASE}db_password=x\ndb_host={host}\n")).unwrap();
+            let url = database_url(&a, "x");
+            assert_eq!(url.ends_with("?sslmode=require"), remote, "{url}");
+            let opts: PgConnectOptions = url.parse().unwrap();
+            assert!(!db::unencrypted_remote(&opts), "{url}");
+            let plain: PgConnectOptions = url.replace("?sslmode=require", "").parse().unwrap();
+            assert_eq!(db::unencrypted_remote(&plain), remote, "{url}");
+        }
     }
 
     #[test]

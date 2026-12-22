@@ -37,8 +37,9 @@
     ConfigureServer / ConfigureServerQuiet   keep server.toml, or create it from the settings, or
                                              fail (wizard) / do nothing (unattended) without settings
     StartServer                              start the service when server.toml exists, wait until it runs
-  The settings are written by WriteIniValues to server\setup.ini (the folder is SYSTEM +
-  Administrators only) and deleted by the server. Passwords are never on a command line the MSI
+  The settings are written by WriteIniValues to %ProgramFiles%\ILIOS\server-setup\setup.ini (SYSTEM +
+  Administrators only, and below a folder that ordinary users cannot create beforehand, as they could
+  below %ProgramData%) and deleted by the server. Passwords are never on a command line the MSI
   builds and the password properties are hidden from the installer log.
 -->
 <Wix xmlns="http://wixtoolset.org/schemas/v4/wxs"
@@ -107,6 +108,33 @@
           <File Id="ServerLicensesFile" Name="THIRD-PARTY-LICENSES-ilios-server.txt" Source="$(var.LicensesFile)" KeyPath="yes" />
         </Component>
 
+        <Directory Id="ServerSetupDir" Name="server-setup">
+          <!-- The wizard's settings, for the ConfigureServer action (which deletes the file). -->
+          <Component Id="SetupAnswers" Bitness="always64">
+            <CreateFolder>
+              <PermissionEx Sddl="D:PAI(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)" />
+            </CreateFolder>
+            <RegistryValue Root="HKLM" Key="SOFTWARE\ILIOS\Server" Name="ConfiguredByInstaller" Type="integer" Value="1" KeyPath="yes" />
+            <IniFile Id="AnsDbHost" Action="addLine" Directory="ServerSetupDir" Name="setup.ini" Section="setup" Key="db_host" Value="[DB_HOST]" />
+            <IniFile Id="AnsDbPort" Action="addLine" Directory="ServerSetupDir" Name="setup.ini" Section="setup" Key="db_port" Value="[DB_PORT]" />
+            <IniFile Id="AnsHostnames" Action="addLine" Directory="ServerSetupDir" Name="setup.ini" Section="setup" Key="hostnames" Value="[SERVER_ADDRESS]" />
+            <IniFile Id="AnsDataDir" Action="addLine" Directory="ServerSetupDir" Name="setup.ini" Section="setup" Key="data_dir" Value="[ServerDataDir]" />
+            <IniFile Id="AnsStaticDir" Action="addLine" Directory="ServerSetupDir" Name="setup.ini" Section="setup" Key="static_dir" Value="[WebDir]" />
+            <IniFile Id="AnsLogFile" Action="addLine" Directory="ServerSetupDir" Name="setup.ini" Section="setup" Key="log_file" Value="[ServerLogDir]ilios-server.log" />
+          </Component>
+          <Component Id="SetupAnswersCreate" Condition="DB_MODE = &quot;create&quot;" Transitive="yes" Bitness="always64">
+            <RegistryValue Root="HKLM" Key="SOFTWARE\ILIOS\Server" Name="DatabaseCreatedByInstaller" Type="integer" Value="1" KeyPath="yes" />
+            <IniFile Id="AnsAdminUser" Action="addLine" Directory="ServerSetupDir" Name="setup.ini" Section="setup" Key="db_admin_user" Value="[DB_ADMIN_USER]" />
+            <IniFile Id="AnsAdminPassword" Action="addLine" Directory="ServerSetupDir" Name="setup.ini" Section="setup" Key="db_admin_password" Value="[DB_ADMIN_PASSWORD]" />
+          </Component>
+          <Component Id="SetupAnswersExisting" Condition="DB_MODE = &quot;existing&quot;" Transitive="yes" Bitness="always64">
+            <RegistryValue Root="HKLM" Key="SOFTWARE\ILIOS\Server" Name="DatabaseGivenToInstaller" Type="integer" Value="1" KeyPath="yes" />
+            <IniFile Id="AnsDbName" Action="addLine" Directory="ServerSetupDir" Name="setup.ini" Section="setup" Key="db_name" Value="[DB_NAME]" />
+            <IniFile Id="AnsDbUser" Action="addLine" Directory="ServerSetupDir" Name="setup.ini" Section="setup" Key="db_user" Value="[DB_USER]" />
+            <IniFile Id="AnsDbPassword" Action="addLine" Directory="ServerSetupDir" Name="setup.ini" Section="setup" Key="db_password" Value="[DB_PASSWORD]" />
+          </Component>
+        </Directory>
+
         <Directory Id="WebDir" Name="web" />
       </Directory>
     </StandardDirectory>
@@ -119,27 +147,6 @@
               <PermissionEx Sddl="D:PAI(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)" />
             </CreateFolder>
             <File Id="ServerExampleToml" Name="server.example.toml" Source="$(var.ExampleToml)" KeyPath="yes" />
-          </Component>
-          <!-- The wizard's settings, for the ConfigureServer action (which deletes the file). -->
-          <Component Id="SetupAnswers" Bitness="always64">
-            <RegistryValue Root="HKLM" Key="SOFTWARE\ILIOS\Server" Name="ConfiguredByInstaller" Type="integer" Value="1" KeyPath="yes" />
-            <IniFile Id="AnsDbHost" Action="addLine" Directory="ServerConfigDir" Name="setup.ini" Section="setup" Key="db_host" Value="[DB_HOST]" />
-            <IniFile Id="AnsDbPort" Action="addLine" Directory="ServerConfigDir" Name="setup.ini" Section="setup" Key="db_port" Value="[DB_PORT]" />
-            <IniFile Id="AnsHostnames" Action="addLine" Directory="ServerConfigDir" Name="setup.ini" Section="setup" Key="hostnames" Value="[SERVER_ADDRESS]" />
-            <IniFile Id="AnsDataDir" Action="addLine" Directory="ServerConfigDir" Name="setup.ini" Section="setup" Key="data_dir" Value="[ServerDataDir]" />
-            <IniFile Id="AnsStaticDir" Action="addLine" Directory="ServerConfigDir" Name="setup.ini" Section="setup" Key="static_dir" Value="[WebDir]" />
-            <IniFile Id="AnsLogFile" Action="addLine" Directory="ServerConfigDir" Name="setup.ini" Section="setup" Key="log_file" Value="[ServerLogDir]ilios-server.log" />
-          </Component>
-          <Component Id="SetupAnswersCreate" Condition="DB_MODE = &quot;create&quot;" Transitive="yes" Bitness="always64">
-            <RegistryValue Root="HKLM" Key="SOFTWARE\ILIOS\Server" Name="DatabaseCreatedByInstaller" Type="integer" Value="1" KeyPath="yes" />
-            <IniFile Id="AnsAdminUser" Action="addLine" Directory="ServerConfigDir" Name="setup.ini" Section="setup" Key="db_admin_user" Value="[DB_ADMIN_USER]" />
-            <IniFile Id="AnsAdminPassword" Action="addLine" Directory="ServerConfigDir" Name="setup.ini" Section="setup" Key="db_admin_password" Value="[DB_ADMIN_PASSWORD]" />
-          </Component>
-          <Component Id="SetupAnswersExisting" Condition="DB_MODE = &quot;existing&quot;" Transitive="yes" Bitness="always64">
-            <RegistryValue Root="HKLM" Key="SOFTWARE\ILIOS\Server" Name="DatabaseGivenToInstaller" Type="integer" Value="1" KeyPath="yes" />
-            <IniFile Id="AnsDbName" Action="addLine" Directory="ServerConfigDir" Name="setup.ini" Section="setup" Key="db_name" Value="[DB_NAME]" />
-            <IniFile Id="AnsDbUser" Action="addLine" Directory="ServerConfigDir" Name="setup.ini" Section="setup" Key="db_user" Value="[DB_USER]" />
-            <IniFile Id="AnsDbPassword" Action="addLine" Directory="ServerConfigDir" Name="setup.ini" Section="setup" Key="db_password" Value="[DB_PASSWORD]" />
           </Component>
           <Directory Id="ServerDataDir" Name="data">
             <Component Id="ServerDataFolder" Permanent="yes" Bitness="always64" Guid="9D2A7C61-0B7E-4C35-8E61-3F0A2B9C4D01">
@@ -186,14 +193,14 @@
          header for who decides what. With the wizard (UILevel 4 or 5) missing settings on an
          unconfigured computer are an error instead of a server that silently does nothing. -->
     <CustomAction Id="ConfigureServer" FileRef="ServerExeFile" Execute="deferred" Impersonate="no" Return="check"
-                  ExeCommand="--config &quot;[ServerConfigDir]server.toml&quot; setup --keep-existing --answers &quot;[ServerConfigDir]setup.ini&quot; --error-file &quot;[IliosData]setup-error.txt&quot;" />
+                  ExeCommand="--config &quot;[ServerConfigDir]server.toml&quot; setup --keep-existing --answers &quot;[ServerSetupDir]setup.ini&quot; --error-file &quot;[IliosData]setup-error.txt&quot;" />
     <CustomAction Id="ConfigureServerQuiet" FileRef="ServerExeFile" Execute="deferred" Impersonate="no" Return="check"
-                  ExeCommand="--config &quot;[ServerConfigDir]server.toml&quot; setup --keep-existing --optional --answers &quot;[ServerConfigDir]setup.ini&quot; --error-file &quot;[IliosData]setup-error.txt&quot;" />
+                  ExeCommand="--config &quot;[ServerConfigDir]server.toml&quot; setup --keep-existing --optional --answers &quot;[ServerSetupDir]setup.ini&quot; --error-file &quot;[IliosData]setup-error.txt&quot;" />
     <CustomAction Id="StartServer" FileRef="ServerExeFile" Execute="deferred" Impersonate="no" Return="check"
                   ExeCommand="--config &quot;[ServerConfigDir]server.toml&quot; installer-start --error-file &quot;[IliosData]setup-error.txt&quot;" />
     <InstallExecuteSequence>
-      <Custom Action="ConfigureServer" After="InstallServices" Condition="NOT REMOVE AND UILevel &gt;= 4" />
-      <Custom Action="ConfigureServerQuiet" After="ConfigureServer" Condition="NOT REMOVE AND UILevel &lt; 4" />
+      <Custom Action="ConfigureServer" After="InstallServices" Condition="NOT Installed AND UILevel &gt;= 4" />
+      <Custom Action="ConfigureServerQuiet" After="ConfigureServer" Condition="NOT Installed AND UILevel &lt; 4" />
       <Custom Action="StartServer" After="ConfigureServerQuiet" Condition="NOT REMOVE" />
     </InstallExecuteSequence>
 

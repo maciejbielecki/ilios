@@ -47,7 +47,7 @@ Server (Windows or Linux): HTTPS REST API and web UI, agent enrollment with a
 pinned internal CA and one-time tokens, mutual-TLS agent link, ingestion with
 idempotent at-least-once delivery, layered module configuration
 (global → system → agent), a YAML detection-rule language (match, threshold,
-sequence, absence) with 56 built-in rules, behaviour baselines, threat
+sequence, absence) with 60 built-in rules, behaviour baselines, threat
 intelligence indicators, OSV vulnerability matching against software
 inventory, incidents with timeline, comments, decisions and merge, a
 remediation catalog with mandatory human approval, AI analysis with

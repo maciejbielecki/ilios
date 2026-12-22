@@ -39,6 +39,9 @@ pub struct EnrollParams {
     pub name: Option<String>,
     pub force: bool,
     pub state_dir: PathBuf,
+    /// Pin the received update key for the privileged helper in this
+    /// directory. Set when enrolling with administrator rights.
+    pub helper_dir: Option<PathBuf>,
 }
 
 /// Largest bundle file accepted by [`read_bundle_file`] (a bundle is at most
@@ -331,6 +334,9 @@ pub async fn enroll(params: &EnrollParams) -> Result<Identity> {
         cert_not_after: not_after,
         agent_name: Some(name),
     };
+    if let Some(d) = &params.helper_dir {
+        crate::trust::pin_key(d, &ident.update_public_key)?;
+    }
     Identity::store(state, &ident, &Material { key_pem, cert_pem: resp.certificate_pem, ca_pem })?;
     tracing::info!(agent_id = %agent_id, system_id = %system_id, not_after = %not_after, "enrolled");
     Ok(ident)

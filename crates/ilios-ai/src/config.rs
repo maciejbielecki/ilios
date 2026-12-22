@@ -240,6 +240,14 @@ impl fmt::Debug for ProviderConfig {
 pub const MAX_TIMEOUT_SECS: u64 = 900;
 pub const MAX_RETRIES: u32 = 10;
 
+/// Host and port of an `http(s)` URL as the HTTP client reads them. A second
+/// URL parser could disagree about which part of a crafted URL is the host.
+pub fn url_host_port(url: &str) -> Option<(String, u16)> {
+    let u = url::Url::parse(url).ok().filter(|u| matches!(u.scheme(), "http" | "https"))?;
+    let host = u.host_str()?.trim_start_matches('[').trim_end_matches(']').to_string();
+    Some((host, u.port_or_known_default()?)).filter(|(h, _)| !h.is_empty())
+}
+
 impl ProviderConfig {
     /// New config with the kind's defaults (base URL, locality).
     pub fn new(kind: ProviderKind, name: impl Into<String>) -> Self {
@@ -293,6 +301,11 @@ impl ProviderConfig {
         b.trim_end_matches('/').to_string()
     }
 
+    /// Scheme, host and port the API key and the extra headers are sent to.
+    pub fn origin(&self) -> Option<String> {
+        url::Url::parse(&self.effective_base_url()).ok().map(|u| u.origin().ascii_serialization())
+    }
+
     /// A non-empty API key, if configured.
     pub fn key(&self) -> Option<&SecretString> {
         self.api_key.as_ref().filter(|k| !k.is_empty())
@@ -319,6 +332,9 @@ impl ProviderConfig {
         }
         if url.host_str().is_none() {
             return Err(LlmError::Config("base_url has no host".into()));
+        }
+        if url.fragment().is_some() {
+            return Err(LlmError::Config("base_url must not contain a fragment (#)".into()));
         }
         if self.timeout_secs == 0 || self.timeout_secs > MAX_TIMEOUT_SECS {
             return Err(LlmError::Config(format!("timeout_secs must be 1..={MAX_TIMEOUT_SECS}")));

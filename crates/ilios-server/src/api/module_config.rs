@@ -16,7 +16,7 @@ use sqlx::{PgConnection, Row};
 use uuid::Uuid;
 
 use super::common::{PageParams, Paginated};
-use crate::agents::config::{Scope, bump_for_scope, merge_json, validate_against_schema, validate_policy};
+use crate::agents::config::{Scope, bump_for_scope, mask_secrets, merge_json, validate_against_schema, validate_policy};
 use crate::agents::module_health::{HealthCounts, classify};
 use crate::audit;
 use crate::auth::{Authorized, perm};
@@ -32,10 +32,18 @@ pub fn router() -> Router<AppState> {
         .route("/agent-policies/{id}", delete(delete_policy))
 }
 
+/// Different manifests of one module that are looked at, at most.
+const MAX_VARIANTS: usize = 16;
+
 /// One catalog entry being accumulated.
+///
+/// Manifests are what agents say about themselves, and an agent may be in
+/// hostile hands. So the version number alone decides nothing: the manifest
+/// shown (its default settings are offered to operators) is the one most
+/// agents report, on a tie the one of the agent enrolled first.
 struct CatalogAcc {
-    manifest: Value,
-    version: String,
+    /// Different manifests and how many agents report each, in order of enrolment.
+    variants: Vec<(Value, i64)>,
     agents: i64,
     os: BTreeMap<String, BTreeMap<String, BTreeMap<String, i64>>>,
     /// Per OS: how many agents' reports read as working, limited, needing
@@ -43,30 +51,57 @@ struct CatalogAcc {
     health: BTreeMap<String, HealthCounts>,
 }
 
+impl CatalogAcc {
+    /// Most reported first; the sort is stable, so the earliest agent wins a tie.
+    fn ranked(&self) -> Vec<&Value> {
+        let mut v: Vec<&(Value, i64)> = self.variants.iter().collect();
+        v.sort_by_key(|(_, n)| std::cmp::Reverse(*n));
+        v.into_iter().map(|(m, _)| m).collect()
+    }
+}
+
 /// Build the module catalog from the latest Hello of every non-revoked agent.
-async fn build_catalog(conn: &mut PgConnection, os: Option<&str>) -> Result<BTreeMap<String, CatalogAcc>, sqlx::Error> {
-    let rows = sqlx::query("SELECT os_family, modules FROM agents WHERE status <> 'revoked' AND ($1::text IS NULL OR os_family = $1)")
-        .bind(os)
-        .fetch_all(&mut *conn)
-        .await?;
+/// `scope` limits it to the agents of one system or to one agent.
+async fn build_catalog(
+    conn: &mut PgConnection,
+    os: Option<&str>,
+    scope: Option<(Scope, Option<Uuid>)>,
+) -> Result<BTreeMap<String, CatalogAcc>, sqlx::Error> {
+    let (system, agent) = match scope {
+        Some((Scope::System, id)) => (id, None),
+        Some((Scope::Agent, id)) => (None, id),
+        _ => (None, None),
+    };
+    let rows = sqlx::query(
+        "SELECT os_family, modules FROM agents WHERE status <> 'revoked' AND ($1::text IS NULL OR os_family = $1)
+         AND ($2::uuid IS NULL OR system_id = $2) AND ($3::uuid IS NULL OR id = $3) ORDER BY created_at, id",
+    )
+    .bind(os)
+    .bind(system)
+    .bind(agent)
+    .fetch_all(&mut *conn)
+    .await?;
     let mut out: BTreeMap<String, CatalogAcc> = BTreeMap::new();
     for r in rows {
         let os: String = r.try_get("os_family")?;
         let modules: Value = r.try_get("modules")?;
         let Ok(reports) = serde_json::from_value::<Vec<ModuleReport>>(modules) else { continue };
         for rep in reports {
+            if rep.manifest.validate().is_err() {
+                continue;
+            }
             let id = rep.manifest.id.clone();
             let manifest = serde_json::to_value(&rep.manifest).unwrap_or(Value::Null);
             let e = out.entry(id).or_insert_with(|| CatalogAcc {
-                manifest: manifest.clone(),
-                version: rep.manifest.version.clone(),
+                variants: Vec::new(),
                 agents: 0,
                 os: BTreeMap::new(),
                 health: BTreeMap::new(),
             });
-            if crate::agents::compare_versions(&rep.manifest.version, &e.version) == std::cmp::Ordering::Greater {
-                e.manifest = manifest;
-                e.version = rep.manifest.version.clone();
+            if let Some((_, n)) = e.variants.iter_mut().find(|(m, _)| *m == manifest) {
+                *n += 1;
+            } else if e.variants.len() < MAX_VARIANTS {
+                e.variants.push((manifest, 1));
             }
             e.agents += 1;
             e.health.entry(os.clone()).or_default().add(classify(&rep));
@@ -80,16 +115,23 @@ async fn build_catalog(conn: &mut PgConnection, os: Option<&str>) -> Result<BTre
     Ok(out)
 }
 
-/// The config schema + defaults of a module, from the catalog or the
-/// server-side `modules` table. `None` = module unknown to the server.
-async fn module_schema(conn: &mut PgConnection, module_id: &str) -> Result<Option<(Value, Value)>, sqlx::Error> {
-    let cat = build_catalog(conn, None).await?;
-    if let Some(e) = cat.get(module_id) {
-        return Ok(Some((e.manifest["config_schema"].clone(), e.manifest["default_settings"].clone())));
+/// The config schemas + defaults of a module, from the agents the scope covers,
+/// else from all agents, else from the server-side `modules` table. Empty =
+/// module unknown to the server.
+async fn module_schemas(
+    conn: &mut PgConnection,
+    module_id: &str,
+    scope: Scope,
+    scope_id: Option<Uuid>,
+) -> Result<Vec<(Value, Value)>, sqlx::Error> {
+    for sc in [Some((scope, scope_id)), None] {
+        if let Some(e) = build_catalog(conn, None, sc).await?.get(module_id) {
+            return Ok(e.ranked().iter().map(|m| (m["config_schema"].clone(), m["default_settings"].clone())).collect());
+        }
     }
     let m: Option<Value> =
         sqlx::query_scalar("SELECT manifest FROM modules WHERE id = $1").bind(module_id).fetch_optional(&mut *conn).await?;
-    Ok(m.map(|m| (m["config_schema"].clone(), m["default_settings"].clone())))
+    Ok(m.map(|m| (m["config_schema"].clone(), m["default_settings"].clone())).into_iter().collect())
 }
 
 #[derive(Deserialize)]
@@ -107,10 +149,10 @@ async fn catalog(
         return Err(ApiError::validation("os", "os must be windows or linux"));
     }
     let mut conn = st.db.acquire().await?;
-    let cat = build_catalog(&mut conn, os).await?;
+    let cat = build_catalog(&mut conn, os, None).await?;
     let items: Vec<Value> = cat
         .into_values()
-        .map(|e| json!({ "manifest": e.manifest, "agents_reporting": e.agents, "capability_summary": e.os, "health_summary": e.health }))
+        .map(|e| json!({ "manifest": e.ranked().first(), "agents_reporting": e.agents, "capability_summary": e.os, "health_summary": e.health }))
         .collect();
     let total = items.len() as i64;
     Ok(axum::Json(json!({ "items": items, "total": total, "limit": total, "offset": 0 })))
@@ -140,7 +182,7 @@ fn config_json(r: &sqlx::postgres::PgRow) -> Result<Value, sqlx::Error> {
 }
 
 async fn list_configs(
-    _a: Authorized<perm::ModulesRead>,
+    auth: Authorized<perm::ModulesRead>,
     State(st): State<AppState>,
     Query(q): Query<ScopeQuery>,
     Query(p): Query<PageParams>,
@@ -156,7 +198,10 @@ async fn list_configs(
     .bind(q.module_id.as_deref().filter(|s| !s.is_empty()))
     .fetch_all(&st.db)
     .await?;
-    let items = rows.iter().map(config_json).collect::<Result<Vec<_>, _>>()?;
+    let mut items = rows.iter().map(config_json).collect::<Result<Vec<_>, _>>()?;
+    if !auth.has(ilios_core::Permission::ModulesWrite) {
+        items.iter_mut().for_each(|i| i["settings"] = mask_secrets(&i["settings"]));
+    }
     Ok(axum::Json(Paginated::from_vec(items, &p)))
 }
 
@@ -211,21 +256,28 @@ async fn put_config(
     }
     let mut tx = st.db.begin().await?;
     let scope_id = check_scope(&mut tx, scope, b.scope_id).await?;
-    let validated = match module_schema(&mut tx, &b.module_id).await? {
-        Some((schema, defaults)) => {
-            let mut merged = if defaults.is_object() { defaults } else { json!({}) };
-            merge_json(&mut merged, &settings);
-            if !schema.is_null() {
-                validate_against_schema(&schema, &merged).map_err(|m| {
-                    let mut f = Map::new();
-                    f.insert("settings".into(), json!(m));
-                    ApiError::validation_fields(f)
-                })?;
+    // Valid when one of the reported schemas accepts the settings: a single agent with a
+    // made-up schema must not block everybody's changes. Agents check settings themselves too.
+    let schemas = module_schemas(&mut tx, &b.module_id, scope, scope_id).await?;
+    let validated = !schemas.is_empty();
+    let mut first_error = None;
+    let mut accepted = !validated;
+    for (schema, defaults) in schemas {
+        let mut merged = if defaults.is_object() { defaults } else { json!({}) };
+        merge_json(&mut merged, &settings);
+        match if schema.is_null() { Ok(()) } else { validate_against_schema(&schema, &merged) } {
+            Ok(()) => {
+                accepted = true;
+                break;
             }
-            true
+            Err(m) => first_error = first_error.or(Some(m)),
         }
-        None => false,
-    };
+    }
+    if !accepted {
+        let mut f = Map::new();
+        f.insert("settings".into(), json!(first_error));
+        return Err(ApiError::validation_fields(f));
+    }
     let row = sqlx::query(
         "INSERT INTO module_configs (id, scope_type, scope_id, module_id, enabled, settings, updated_by, updated_at)
          VALUES ($1, $2, $3, $4, $5, $6, $7, now())
@@ -248,7 +300,7 @@ async fn put_config(
         &mut tx,
         &auth.audit("module_config.upsert").target("module_config", id).details(json!({
             "scope_type": scope.as_str(), "scope_id": scope_id, "module_id": b.module_id, "enabled": b.enabled,
-            "settings": settings, "agents_affected": bumped, "schema_validated": validated,
+            "settings": mask_secrets(&settings), "agents_affected": bumped, "schema_validated": validated,
         })),
     )
     .await?;

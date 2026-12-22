@@ -263,6 +263,18 @@ impl ilios_proto::AgentLink for AgentLinkService {
             .execute(&mut *tx)
             .await
             .map_err(internal)?;
+        // The one in use stays valid until the agent has stored the new one; everything older ends
+        // here, so renewing cannot collect a stock of valid certificates.
+        sqlx::query(
+            "UPDATE agent_certificates SET revoked_at = now(), revoke_reason = 'superseded by renewal'
+             WHERE agent_id = $1 AND revoked_at IS NULL AND serial <> $2 AND serial <> $3",
+        )
+        .bind(agent.agent_id)
+        .bind(&agent.serial)
+        .bind(&cert.serial_hex)
+        .execute(&mut *tx)
+        .await
+        .map_err(internal)?;
         let e = AuditEntry::new("agent.certificate_renew")
             .actor(ActorType::Agent, Some(agent.agent_id.to_string()), agent.name.clone())
             .target("agent", agent.agent_id)
@@ -341,6 +353,13 @@ impl ilios_proto::AgentLink for AgentLinkService {
             return Ok(Response::new(UpdateCheckResponse { available: false, ..Default::default() }));
         };
         let id: Uuid = row.try_get("id").map_err(internal)?;
+        // Signed here rather than stored, so that updates published before this signature existed have one too.
+        let (version, package): (String, String) = (row.try_get("version").map_err(internal)?, row.try_get("package").map_err(internal)?);
+        let sha256: String = row.try_get("sha256").map_err(internal)?;
+        let digest: [u8; 32] =
+            hex::decode(&sha256).ok().and_then(|d| d.try_into().ok()).ok_or_else(|| Status::internal("invalid stored digest"))?;
+        let info = ilios_pki::signing::UpdateInfo { version: &version, os: agent.os.as_str(), arch: &r.arch, package: &package };
+        let signature_v2 = st.pki.sign_update_info(&info, &digest).map_err(internal)?;
         Ok(Response::new(UpdateCheckResponse {
             available: true,
             version: row.try_get("version").map_err(internal)?,
@@ -350,6 +369,7 @@ impl ilios_proto::AgentLink for AgentLinkService {
             signature: row.try_get("signature").map_err(internal)?,
             file_name: row.try_get("file_name").map_err(internal)?,
             release_notes: row.try_get("release_notes").map_err(internal)?,
+            signature_v2,
         }))
     }
 

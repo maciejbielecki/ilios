@@ -107,10 +107,10 @@ impl HelperLink {
 
     /// Ask the helper to verify and install a package. Fails when the helper
     /// is not connected.
-    pub async fn install_package(&self, path: String, kind: String, sha256: String, signature: String) -> Result<String> {
+    pub async fn install_package(&self, path: String, version: String, kind: String, sha256: String, signature: String) -> Result<String> {
         let (tx, rx) = oneshot::channel();
         self.install
-            .send((ToHelper::InstallPackage { path, kind, sha256, signature }, tx))
+            .send((ToHelper::InstallPackage { path, version, kind, sha256, signature }, tx))
             .await
             .map_err(|_| anyhow!("helper link stopped"))?;
         rx.await.map_err(|_| anyhow!("helper session ended before the installation finished"))?
@@ -298,7 +298,8 @@ mod tests {
                     host: HostInfo { hostname: "hh".into(), ..Default::default() },
                     privilege: PrivilegeLevel::Full,
                     module_state: dir.join("m"),
-                    state_dir: dir.clone(),
+                    helper_dir: dir.clone(),
+                    update: Default::default(),
                     shutdown_timeout: Duration::from_secs(1),
                 };
                 let _ = serve_session(s, env, CancellationToken::new()).await;
@@ -379,8 +380,8 @@ mod tests {
         let link = HelperLink::spawn_with(connector, vec!["x.y".into()], tx, cancel.clone());
         tokio::time::sleep(Duration::from_millis(100)).await;
         assert_eq!(link.health()["x.y"].state, HealthState::Failed);
-        let r =
-            tokio::time::timeout(Duration::from_millis(300), link.install_package("p".into(), "deb".into(), "s".into(), "g".into())).await;
+        let req = link.install_package("p".into(), "9.0.0".into(), "deb".into(), "s".into(), "g".into());
+        let r = tokio::time::timeout(Duration::from_millis(300), req).await;
         // no session → the request is queued but never answered within the timeout
         assert!(r.is_err() || r.unwrap().is_err());
         cancel.cancel();

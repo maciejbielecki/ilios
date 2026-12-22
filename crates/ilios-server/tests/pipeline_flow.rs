@@ -169,8 +169,12 @@ async fn bruteforce_lifecycle_escalation_sequence_and_reopen() {
     let (_, dets) = admin.get(&format!("/detections?rule_id=auth-bruteforce-source&incident_id={id}")).await;
     assert_eq!(dets["total"], json!(4), "{dets}");
     assert_eq!(dets["items"][0]["incident_ref"], d["ref"]);
-    let (_, rl) = admin.get("/rules/auth-bruteforce-source").await;
-    assert_eq!(rl["hit_count"], json!(4), "{rl}");
+    // the counter is updated just after the detection is committed
+    let rl = wait_for(20, "rule hit count", || async {
+        let (_, rl) = admin.get("/rules/auth-bruteforce-source").await;
+        (rl["hit_count"] == json!(4)).then_some(rl)
+    })
+    .await;
     assert!(rl["last_hit_at"].is_string());
 
     // sequence rule: failures then success for one account/source
@@ -236,8 +240,11 @@ async fn suppression_records_detection_without_incident() {
     assert!(det["incident_id"].is_null());
     processed(&admin, 12).await;
     assert!(incidents(&admin, "").await.is_empty(), "suppressed detections never open incidents");
-    let (_, sup) = admin.get(&format!("/suppressions/{sid}")).await;
-    assert_eq!(sup["hit_count"], json!(1), "{sup}");
+    wait_for(20, "suppression hit count", || async {
+        let (_, sup) = admin.get(&format!("/suppressions/{sid}")).await;
+        (sup["hit_count"] == json!(1)).then_some(())
+    })
+    .await;
 
     // another source is not suppressed
     a.send(&failures(12, "root", "198.51.100.8")).await;
@@ -347,8 +354,12 @@ async fn threat_intel_and_external_detector_hits() {
     let inc = wait_for(20, "threat-intel incident", || async { incidents(&admin, "source=threat_intel").await.into_iter().next() }).await;
     assert_eq!(inc["severity"], "critical");
     assert_eq!(inc["agent_id"], json!(a.id));
-    let (_, list) = admin.get("/threat-indicators?q=192.0.2.66").await;
-    assert_eq!(list["items"][0]["hit_count"], json!(1), "{list}");
+    // the counters are updated just after the detection is committed
+    wait_for(20, "indicator hit count", || async {
+        let (_, list) = admin.get("/threat-indicators?q=192.0.2.66").await;
+        (list["items"][0]["hit_count"] == json!(1)).then_some(())
+    })
+    .await;
 
     // external detector hook: detections flow the same path with source=plugin
     let reg = external_detectors(&srv.state);

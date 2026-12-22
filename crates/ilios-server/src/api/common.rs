@@ -59,19 +59,21 @@ pub fn parse_duration(s: &str) -> Option<Duration> {
     if s.is_empty() {
         return None;
     }
+    // Longer spans make no sense and would overflow when subtracted from a date.
+    let sane = |d: Option<Duration>| d.filter(|d| *d <= Duration::days(36_500));
     if let Ok(n) = s.parse::<i64>() {
-        return (n > 0).then(|| Duration::seconds(n));
+        return sane(Duration::try_seconds(n).filter(|_| n > 0));
     }
-    let (num, unit) = s.split_at(s.len() - 1);
-    let n: i64 = num.parse().ok().filter(|n| *n > 0)?;
-    match unit {
-        "s" => Some(Duration::seconds(n)),
-        "m" => Some(Duration::minutes(n)),
-        "h" => Some(Duration::hours(n)),
-        "d" => Some(Duration::days(n)),
-        "w" => Some(Duration::weeks(n)),
+    let unit = s.chars().last()?;
+    let n: i64 = s.strip_suffix(unit)?.parse().ok().filter(|n| *n > 0)?;
+    sane(match unit {
+        's' => Duration::try_seconds(n),
+        'm' => Duration::try_minutes(n),
+        'h' => Duration::try_hours(n),
+        'd' => Duration::try_days(n),
+        'w' => Duration::try_weeks(n),
         _ => None,
-    }
+    })
 }
 
 /// The values REST.md lists for `range`.
@@ -198,6 +200,9 @@ mod tests {
         assert_eq!(parse_duration("0"), None);
         assert_eq!(parse_duration("x"), None);
         assert_eq!(parse_duration("5y"), None);
+        for hostile in ["9223372036854775807", "9223372036854775807w", "99999999d", "1ż", "ż", "-5m"] {
+            assert_eq!(parse_duration(hostile), None, "{hostile}");
+        }
     }
 
     #[test]

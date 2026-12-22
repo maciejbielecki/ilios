@@ -231,9 +231,15 @@ impl Config {
     pub fn load_with_env(path: Option<&Path>, env: impl IntoIterator<Item = (String, String)>) -> Result<Config, ConfigError> {
         let mut root = toml::Table::new();
         if let Some(p) = path {
+            ilios_pki::secure_fs::check_privileged_config(p, is_default_location(p)).map_err(|e| ConfigError(e.to_string()))?;
             match std::fs::read_to_string(p) {
                 Ok(text) => {
-                    root = text.parse::<toml::Table>().map_err(|e| ConfigError(format!("{}: invalid TOML: {e}", p.display())))?;
+                    root = text.parse::<toml::Table>().map_err(|e| {
+                        // The parser's own text quotes the line, which may hold the database password.
+                        let line = e.span().map(|s| text[..s.start.min(text.len())].matches('\n').count() + 1);
+                        let at = line.map(|l| format!(" in line {l}")).unwrap_or_default();
+                        ConfigError(format!("{}: invalid TOML{at}: {}", p.display(), e.message()))
+                    })?;
                 }
                 Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
                     return Err(ConfigError(format!(
@@ -364,11 +370,28 @@ impl Config {
     }
 }
 
-/// `postgres://user:secret@host/db` → `postgres://user:***@host/db`.
+/// `%ProgramData%\ILIOS\server\server.toml`, where the installers put it.
+fn is_default_location(p: &Path) -> bool {
+    std::env::var_os("ProgramData").is_some_and(|d| p == Path::new(&d).join("ILIOS").join("server").join("server.toml"))
+}
+
+/// `postgres://user:secret@host/db` → `postgres://user:***@host/db`. Meant for
+/// display, so it hides too much rather than too little: an unescaped `@` in
+/// the password and a `password=` parameter are covered.
 pub fn mask_url_password(url: &str) -> String {
+    let masked = mask_userinfo(url);
+    let Some((base, query)) = masked.split_once('?') else { return masked };
+    let hide = |kv: &str| match kv.split_once('=') {
+        Some((k, _)) if k.to_ascii_lowercase().contains("password") => format!("{k}=***"),
+        _ => kv.to_string(),
+    };
+    format!("{base}?{}", query.split('&').map(hide).collect::<Vec<_>>().join("&"))
+}
+
+fn mask_userinfo(url: &str) -> String {
     if let Some(scheme_end) = url.find("://") {
         let rest = &url[scheme_end + 3..];
-        if let Some(at) = rest.find('@') {
+        if let Some(at) = rest.rfind('@') {
             let userinfo = &rest[..at];
             if let Some(colon) = userinfo.find(':') {
                 return format!("{}{}:***{}", &url[..scheme_end + 3], &userinfo[..colon], &rest[at..]);

@@ -48,6 +48,32 @@ toml_get() {
       print v; exit
     }' "$3"
 }
+# Command lines are readable by every local user, so the password goes to the PostgreSQL tools in
+# PGPASSWORD: split_db_url sets PG_URL (without the password) and exports PGPASSWORD if there is one.
+url_decode() { local s="${1//\\/\\\\}"; printf '%b' "${s//%/\\x}"; }
+split_db_url() {
+  local url="$1" rest authority tail user pw=""
+  PG_URL="$url"
+  case "$url" in *://*) ;; *) return 0 ;; esac
+  rest="${url#*://}"; authority="${rest%%[/?]*}"; tail="${rest#"$authority"}"
+  if [[ "$authority" == *@* ]]; then
+    user="${authority%@*}"
+    if [[ "$user" == *:* ]]; then pw="${user#*:}"; authority="${user%%:*}@${authority##*@}"; fi
+  fi
+  if [[ "$tail" =~ ([?\&])password=([^\&]*)(\&?) ]]; then
+    pw="${BASH_REMATCH[2]}"
+    if [ -n "${BASH_REMATCH[3]}" ]; then tail="${tail/"${BASH_REMATCH[0]}"/"${BASH_REMATCH[1]}"}"; else tail="${tail/"${BASH_REMATCH[0]}"/}"; fi
+  fi
+  PG_URL="${url%%://*}://$authority$tail"
+  if [ -n "$pw" ]; then PGPASSWORD="$(url_decode "$pw")"; export PGPASSWORD; fi
+}
+# A container does not inherit the environment: `-e PGPASSWORD` hands the variable over by name.
+pg_cmd() {
+  case "$1" in
+    "docker exec "*|"podman exec "*) printf '%s exec -e PGPASSWORD %s' "${1%% *}" "${1#* exec }" ;;
+    *) printf '%s' "$1" ;;
+  esac
+}
 ENV_FILE="$(dirname "$CONFIG")/server.env"
 env_get() { [ -f "$ENV_FILE" ] && sed -n "s/^$1=//p" "$ENV_FILE" | tail -1 | sed 's/^"\(.*\)"$/\1/'; }
 
@@ -80,18 +106,21 @@ fi
 [ -n "$DATA_DIR" ] || { [ -f "$CONFIG" ] && DATA_DIR="$(toml_get server data_dir "$CONFIG")"; } || true
 [ -n "$DATA_DIR" ] || DATA_DIR="/var/lib/ilios"
 
+split_db_url "$DB_URL"
+PSQL="$(pg_cmd "$PSQL")"; PG_RESTORE="$(pg_cmd "$PG_RESTORE")"
+
 # Target checks
 # shellcheck disable=SC2086
-n="$($PSQL -X -At --no-password --dbname="$DB_URL" -c "SELECT count(*) FROM pg_tables WHERE schemaname = 'public'")" \
+n="$($PSQL -X -At --no-password --dbname="$PG_URL" -c "SELECT count(*) FROM pg_tables WHERE schemaname = 'public'")" \
   || die "cannot connect to the target database (create it first; it must be empty)"
 [ "$n" = 0 ] || die "target database is not empty ($n tables in schema public); restore needs an empty database"
 if [ "$DB_ONLY" = 0 ] && [ -d "$DATA_DIR" ] && [ -n "$(ls -A "$DATA_DIR")" ]; then
   die "data directory $DATA_DIR is not empty; move it away first (or --database-only)"
 fi
 
-echo "==> pg_restore into ${DB_URL##*/}"
+echo "==> pg_restore into ${PG_URL##*/}"
 # shellcheck disable=SC2086
-$PG_RESTORE --no-owner --no-acl --exit-on-error --single-transaction --no-password --dbname="$DB_URL" < "$B/database.dump"
+$PG_RESTORE --no-owner --no-acl --exit-on-error --single-transaction --no-password --dbname="$PG_URL" < "$B/database.dump"
 
 if [ "$DB_ONLY" = 1 ]; then
   echo "==> database restored; data directory left unchanged (--database-only)"

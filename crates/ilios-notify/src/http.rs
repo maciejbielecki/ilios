@@ -304,6 +304,14 @@ pub(crate) fn map_reqwest_error(e: reqwest::Error) -> NotifyError {
 /// provider-specific JSON body fields (`parameters.retry_after` — Telegram,
 /// `retry_after` seconds — Discord/Slack, `retry_after_ms` — Matrix).
 pub(crate) fn retry_after(reply: &HttpReply) -> Option<Duration> {
+    // The value comes from the remote side; more than a day would overflow later arithmetic.
+    retry_after_raw(reply).map(|d| d.min(MAX_RETRY_AFTER))
+}
+
+const MAX_RETRY_AFTER: Duration = Duration::from_secs(24 * 3600);
+
+fn retry_after_raw(reply: &HttpReply) -> Option<Duration> {
+    let from_secs = |s: f64| Duration::try_from_secs_f64(s).unwrap_or(MAX_RETRY_AFTER);
     if let Some(v) = reply.headers.get(reqwest::header::RETRY_AFTER).and_then(|v| v.to_str().ok()) {
         let v = v.trim();
         if let Ok(secs) = v.parse::<u64>() {
@@ -313,7 +321,7 @@ pub(crate) fn retry_after(reply: &HttpReply) -> Option<Duration> {
             && secs.is_finite()
             && secs >= 0.0
         {
-            return Some(Duration::from_secs_f64(secs));
+            return Some(from_secs(secs));
         }
         if let Ok(t) = chrono::DateTime::parse_from_rfc2822(v) {
             let d = t.with_timezone(&chrono::Utc) - chrono::Utc::now();
@@ -323,13 +331,13 @@ pub(crate) fn retry_after(reply: &HttpReply) -> Option<Duration> {
     let j = reply.json()?;
     let secs = |v: &serde_json::Value| v.as_f64().filter(|s| s.is_finite() && *s >= 0.0);
     if let Some(s) = j.pointer("/parameters/retry_after").and_then(secs) {
-        return Some(Duration::from_secs_f64(s));
+        return Some(from_secs(s));
     }
     if let Some(s) = j.get("retry_after").and_then(secs) {
-        return Some(Duration::from_secs_f64(s));
+        return Some(from_secs(s));
     }
     if let Some(ms) = j.get("retry_after_ms").and_then(secs) {
-        return Some(Duration::from_secs_f64(ms / 1000.0));
+        return Some(from_secs(ms / 1000.0));
     }
     None
 }

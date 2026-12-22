@@ -177,6 +177,11 @@ impl Pki {
         signing::sign_digest(&self.update_secret, signing::Context::AgentUpdate, sha256)
     }
 
+    /// Signature over an update artifact and its version/platform/package.
+    pub fn sign_update_info(&self, info: &signing::UpdateInfo<'_>, sha256: &[u8; 32]) -> Result<String, ilios_pki::Error> {
+        signing::sign_update(&self.update_secret, info, sha256)
+    }
+
     /// Current server certificate material.
     pub fn server_cert(&self) -> ServerCert {
         match self.server.read() {

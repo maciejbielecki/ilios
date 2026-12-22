@@ -27,7 +27,7 @@ echo "==> removed services, /usr/bin/ilios-agent and /usr/share/doc/ilios-agent"
 if [ "$PURGE" = 1 ]; then
   rm -f /etc/ilios/agent.toml
   rmdir /etc/ilios 2>/dev/null || true
-  rm -rf /var/lib/ilios-agent /run/ilios-agent
+  rm -rf /var/lib/ilios-agent /var/lib/ilios-agent-helper /run/ilios-agent
   if getent passwd ilios-agent >/dev/null; then userdel ilios-agent; fi
   if getent group ilios-agent >/dev/null; then groupdel ilios-agent 2>/dev/null || true; fi
   echo "==> purged /etc/ilios/agent.toml, /var/lib/ilios-agent and user ilios-agent"

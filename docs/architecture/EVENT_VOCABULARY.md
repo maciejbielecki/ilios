@@ -279,7 +279,7 @@ whether the collector already honoured it.
 | `collect_cmdline` | `true` | When `false`: removes `process.cmdline`, `process.parent_cmdline` and `auth.command`. |
 | `collect_raw` | `false` | When `false`: removes `raw`. |
 | `collect_usernames` | `true` | When `false`: replaces `actor.user`, `process.user`, `auth.user`, `auth.target_user`, `file.owner` and `service.account` by `anon:<16 hex>` (SHA-256 over a random per-agent salt and the lower-cased name; the salt is stored in `privacy.salt` in the state directory). Values already starting with `anon:` are left alone. |
-| `redact_patterns` | three patterns (below) | Case-insensitive regexes; every match is replaced by `[REDACTED]` in `message`, `process.cmdline`, `process.parent_cmdline`, `auth.command`, `raw` and every string inside `fields` (recursively). Invalid patterns are skipped and reported. |
+| `redact_patterns` | three patterns (below) | Added to the built-in patterns, which always apply. Case-insensitive regexes; every match is replaced by `[REDACTED]` in `message`, `process.cmdline`, `process.parent_cmdline`, `auth.command`, `raw` and every string inside `fields` (recursively). Invalid patterns are skipped and reported. |
 | `max_field_len` | `8192` | Truncates the same strings to this many characters (a `…` is appended). |
 
 Default redaction patterns (from `default_redactions()`):
@@ -795,7 +795,7 @@ A dotted key is one map entry, not a nested object (see section 8).
 | `agent.metrics` (`performance_anomaly`) | `metric`, `value`, `limit`, `samples`, `labels` (object), `state` (`raised`/`cleared`); tag `infrastructure`; `high` when the value is 99 or more |
 | `agent.database` | `db.engine` (`postgresql`, `mysql`, `mssql`, `mongodb`), `db.statement_class` (`auth`, `dcl`, `ddl`, `admin`, `read`, `write`, `other`), `db.user`, `db.database`, `db.client`, `db.application`, `db.command`, `db.object`, `db.session`, `db.error`, `db.statement` (masked), `db.literals_masked`, `db.rows`, `db.duration_ms` |
 | `agent.fim` | `fim.root`, `fim.root_kind` (`integrity`, `suspicious`, `download`), `fim.trigger` (`realtime`, `rescan`, `startup`), `fim.magic`, `fim.old_target`, `fim.target` |
-| `agent.config_drift` | `config.change_type` (`created`, `deleted`, `modified`), `config.drift`, `config.drift_resolved`, `config.baseline_revision`, `config.added_lines`, `config.removed_lines`, `config.diff`, `config.diff_truncated`, `config.secret_values_changed`, `config.binary_or_large`, `config.baseline_accepted`, `config.files` |
+| `agent.config_drift` | `config.change_type` (`created`, `deleted`, `modified`), `config.drift`, `config.drift_resolved`, `config.baseline_revision`, `config.added_lines`, `config.removed_lines`, `config.diff`, `config.diff_truncated`, `config.secret_values_changed`, `config.binary_or_large`, `config.content_withheld` (the file holds credentials: change reported without content), `config.baseline_accepted`, `config.files` |
 | `agent.secrets` | `secret.type`, `secret.fingerprint`, `secret.line` |
 | `agent.logfile` | `log.source`, `log.path`, `log.level`, `log.suppressed`, `log.rate_limit_per_sec`, `log.rate_limit_state`, plus the named groups of the parser (for example `client_ip`, `method`, `path`, `status`, `bytes`, `referrer`, `user_agent`, `program`, `pid`; the exact set depends on the preset); `parse_error` |
 | `agent.core` | see 5.18 |

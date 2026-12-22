@@ -80,6 +80,10 @@ impl CustomSettings {
             if !matches!(parsed.scheme(), "http" | "https") || !parsed.username().is_empty() || parsed.password().is_some() {
                 return Err(LlmError::Config("custom: models_url must be http(s) without credentials".into()));
             }
+            // It receives the API key too, and only the base URL is checked for locality.
+            if Some(parsed.origin().ascii_serialization()) != cfg.origin() {
+                return Err(LlmError::Config("custom: models_url must have the same scheme, host and port as base_url".into()));
+            }
         }
         Ok(CustomSettings {
             request_template: tpl,

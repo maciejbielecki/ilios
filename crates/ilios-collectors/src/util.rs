@@ -56,7 +56,9 @@ pub fn save_state<T: Serialize>(dir: &Path, name: &str, value: &T) -> std::io::R
     let path = dir.join(name);
     let tmp = dir.join(format!("{name}.tmp"));
     {
-        let mut f = std::fs::File::create(&tmp)?;
+        // Never write through something that is already there (a planted link).
+        let _ = std::fs::remove_file(&tmp);
+        let mut f = std::fs::OpenOptions::new().write(true).create_new(true).open(&tmp)?;
         let data = serde_json::to_vec(value).map_err(std::io::Error::other)?;
         f.write_all(&data)?;
         f.sync_all()?;
@@ -403,7 +405,15 @@ mod tests {
     #[test]
     fn state_roundtrip_and_corruption() {
         let d = tempfile::tempdir().unwrap();
+        #[cfg(unix)]
+        {
+            // A link planted at the temporary name must not be followed: this runs as root in the helper.
+            std::fs::write(d.path().join("victim"), b"keep").unwrap();
+            std::os::unix::fs::symlink(d.path().join("victim"), d.path().join("s.json.tmp")).unwrap();
+        }
         save_state(d.path(), "s.json", &vec![1, 2, 3]).unwrap();
+        #[cfg(unix)]
+        assert_eq!(std::fs::read(d.path().join("victim")).unwrap(), b"keep");
         assert_eq!(load_state::<Vec<i32>>(d.path(), "s.json"), Some(vec![1, 2, 3]));
         std::fs::write(d.path().join("s.json"), b"{not json").unwrap();
         assert_eq!(load_state::<Vec<i32>>(d.path(), "s.json"), None);

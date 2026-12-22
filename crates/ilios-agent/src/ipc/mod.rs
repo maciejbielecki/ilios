@@ -21,7 +21,7 @@ use serde::{Deserialize, Serialize};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 
 /// IPC protocol version.
-pub const IPC_VERSION: u32 = 1;
+pub const IPC_VERSION: u32 = 2;
 
 /// Largest accepted frame (16 MiB, same as the gRPC message limit).
 pub const MAX_FRAME_BYTES: usize = ilios_proto::MAX_MESSAGE_BYTES;
@@ -41,9 +41,11 @@ pub enum ToHelper {
     /// Re-run `probe()` and send `Capabilities`.
     Probe,
     /// Install a verified OS package (deb/rpm/msi). The helper re-verifies
-    /// the SHA-256 and the Ed25519 signature itself before executing anything.
+    /// everything itself (against the update key in its own directory, on its
+    /// own copy of the file) before executing anything.
     InstallPackage {
         path: String,
+        version: String,
         kind: String,
         sha256: String,
         signature: String,
@@ -150,7 +152,7 @@ mod tests {
             write_frame(&mut a, &ToHelper::Stop).await.unwrap();
         });
         let m: ToHelper = read_frame(&mut b).await.unwrap().unwrap();
-        assert_eq!(m, ToHelper::Hello { version: 1 });
+        assert_eq!(m, ToHelper::Hello { version: IPC_VERSION });
         let m: FromHelper = read_frame(&mut b).await.unwrap().unwrap();
         match m {
             FromHelper::Events { events } => assert_eq!(events[0].message.len(), big.len()),

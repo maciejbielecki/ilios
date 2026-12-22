@@ -224,6 +224,11 @@ Three ways, in order of convenience:
    Package updates (`--package deb|rpm|msi`) are applied only on agents with
    `update.allow_package_updates = true` and are *implemented, not verified*;
    otherwise the agent reports that a manual installation is required.
+   Agents check that the build is newer than the installed one. After the
+   upgrade from 0.1.0 the helper takes the update key over from the enrollment at
+   its first start and pins it in `/var/lib/ilios-agent-helper` (Windows:
+   `%ProgramData%\ILIOS\agent\state-helper`). Later changes need
+   `ilios-agent pin-update-key` as root / Administrator.
    On Windows the running executable is moved aside to `.exe.old` (code path
    unit-tested only).
 
