@@ -18,8 +18,8 @@ use std::time::{Duration, Instant};
 use anyhow::Result;
 use chrono::{DateTime, Utc};
 use ilios_core::{
-    AgentHealth, AgentHello, AgentRuntimeConfig, Capability, Event, HealthState, HostInfo, ModuleHealth, ModuleManifest, ModuleReport,
-    PrivilegeLevel, Severity,
+    AgentHealth, AgentHello, AgentRuntimeConfig, Capability, DeliveryTracker, Event, HealthState, HostInfo, ModuleHealth, ModuleManifest,
+    ModuleReport, PrivilegeLevel, Severity,
 };
 use tokio::sync::{Notify, mpsc, watch};
 use tokio_util::sync::CancellationToken;
@@ -478,6 +478,7 @@ async fn pipeline(
     mut rx: mpsc::Receiver<Event>,
     mut helper_rx: mpsc::Receiver<HelperBatch>,
     mut privacy: watch::Receiver<Arc<PrivacyFilter>>,
+    tracker: DeliveryTracker,
 ) {
     let mut store = Store::new(&shared, stop.clone());
     let mut helper_open = true;
@@ -507,15 +508,21 @@ async fn pipeline(
                 }
             }
             batch.iter_mut().for_each(|ev| filter.apply(ev));
-            store.store(batch).await;
+            let ids: Vec<_> = batch.iter().map(|e| e.id).collect();
+            if store.store(batch).await {
+                tracker.stored(ids)
+            } else {
+                tracker.abandoned(ids)
+            }
             shared.buffered.notify_one();
         }
         if let Some(mut b) = from_helper {
             b.events.iter_mut().for_each(|ev| filter.apply(ev));
             // Given up while running: counted and reported, the helper need not keep it.
             // While stopping it stays with the helper for the next session.
-            if store.store(b.events).await || !stop.is_cancelled() {
-                let _ = b.done.send(());
+            let stored = store.store(b.events).await;
+            if stored || !stop.is_cancelled() {
+                let _ = b.done.send(stored);
             }
             shared.buffered.notify_one();
         }
@@ -557,7 +564,9 @@ pub async fn run(opts: AgentOptions, cancel: CancellationToken) -> Result<i32> {
     };
 
     let (tx, rx) = mpsc::channel(EVENT_CHANNEL);
+    let tracker = DeliveryTracker::default();
     let runtime = ModuleRuntime::new(local, host.clone(), privilege, state_dir.join("modules"), tx.clone())
+        .with_tracker(tracker.clone())
         .with_policy(opts.supervisor.clone())
         .with_stop_deadline(Duration::from_secs(cfg.shutdown_timeout_secs));
     let helper_cancel = CancellationToken::new();
@@ -603,7 +612,7 @@ pub async fn run(opts: AgentOptions, cancel: CancellationToken) -> Result<i32> {
     });
 
     let pipeline_stop = CancellationToken::new();
-    let pipe = tokio::spawn(pipeline(shared.clone(), pipeline_stop.clone(), rx, helper_rx, privacy_rx));
+    let pipe = tokio::spawn(pipeline(shared.clone(), pipeline_stop.clone(), rx, helper_rx, privacy_rx, tracker));
 
     tracing::info!(
         version = crate::VERSION,

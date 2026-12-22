@@ -9,7 +9,7 @@ use std::time::Duration;
 use ilios_collectors::harness;
 use ilios_collectors::logfile::LogfileCollector;
 use ilios_collectors::util;
-use ilios_core::{EventCategory, PrivacyPolicy};
+use ilios_core::{DeliveryTracker, Event, EventCategory, PrivacyPolicy};
 use serde_json::json;
 
 const T: Duration = Duration::from_secs(20);
@@ -104,5 +104,58 @@ async fn rate_limit_summary_and_truncation() {
     let summary = got.last().unwrap();
     assert_eq!(summary.action, "log_rate_limited");
     assert!(summary.fields["log.suppressed"].as_u64().unwrap() > 0);
+    r.stop().await.0.unwrap();
+}
+
+/// A crash between the emission of an event and its storage: the lines are read
+/// again, also those that came before the first saved position, and only until
+/// their events are stored.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn lines_that_were_not_stored_are_read_again() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = util::canonical_or_same(dir.path());
+    let log = root.join("app.log");
+    append(&log, "before the first start\n");
+    let state = tempfile::tempdir().unwrap();
+    let settings = json!({
+        "poll_interval_ms": 50,
+        "sources": [{ "name": "app", "paths": [util::normalize_for_match(&log)], "start_at": "end", "min_level": "info" }]
+    });
+    let start = |tracker: &DeliveryTracker| {
+        harness::start_with(
+            Arc::new(LogfileCollector),
+            settings.clone(),
+            state.path().into(),
+            PrivacyPolicy::default(),
+            Some(tracker.clone()),
+        )
+    };
+    let messages = |got: &[Event]| got.iter().map(|e| e.message.clone()).collect::<Vec<_>>();
+
+    // Received, but never stored; then the agent dies.
+    let mut r = start(&DeliveryTracker::default());
+    let saved = state.path().join("logfile_cursors.json");
+    while !saved.exists() {
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    append(&log, "one\ntwo\n");
+    let (got, ok) = r.wait_for(T, |e| e.message == "two").await;
+    assert!(ok, "{got:#?}");
+    r.task.abort();
+    let _ = r.task.await;
+
+    let tracker = DeliveryTracker::default();
+    let mut r = start(&tracker);
+    let (got, ok) = r.wait_for(T, |e| e.message == "two").await;
+    assert!(ok, "{got:#?}");
+    assert_eq!(messages(&got), ["one", "two"]);
+    tracker.stored(got.iter().map(|e| e.id));
+    r.stop().await.0.unwrap();
+
+    append(&log, "three\n");
+    let mut r = start(&DeliveryTracker::default());
+    let (got, ok) = r.wait_for(T, |e| e.message == "three").await;
+    assert!(ok, "{got:#?}");
+    assert_eq!(messages(&got), ["three"]);
     r.stop().await.0.unwrap();
 }

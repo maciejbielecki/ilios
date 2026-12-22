@@ -255,6 +255,15 @@ CRL/OCSP; revocation is the server-side serial lookup.
   events are dropped first and a `buffer_overflow` agent event is recorded.
   An agent that is not enrolled yet, or whose identity is revoked, keeps
   buffering.
+* Collectors that read a log save their position (journal cursor, event log
+  bookmark, file offset, kernel log sequence) only when the events up to it are
+  in the buffer (`ilios_core::delivery`: `DeliveryTracker`, `CursorKeeper`); for
+  collectors in the helper the acknowledgement of the main process decides.
+  After a crash of either process, or a power loss, they read the rest again.
+  Such events can therefore appear twice. Records of the journal, the Windows
+  event log, `/dev/kmsg`, the audit log and the container engine get the same
+  event id each time, which buffer and server ignore; lines of plain text files
+  do not, so there a crash can leave doubles.
 * **Privilege separation.** In `separated` mode the agent runs as two
   cooperating processes: the *main* process (unprivileged account; owns
   identity, buffer and the network connection) and a *privileged collector

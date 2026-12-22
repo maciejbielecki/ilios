@@ -199,9 +199,10 @@ impl Inner {
     fn open(path: &Path) -> Result<Inner> {
         let conn = Connection::open(path).with_context(|| format!("cannot open event buffer {}", path.display()))?;
         conn.busy_timeout(std::time::Duration::from_secs(5))?;
-        // WAL + NORMAL: durable across process crashes, one fsync per checkpoint.
+        // FULL: a commit survives a power loss. The collectors move their saved
+        // positions past an event as soon as its commit has returned.
         conn.pragma_update(None, "journal_mode", "WAL")?;
-        conn.pragma_update(None, "synchronous", "NORMAL")?;
+        conn.pragma_update(None, "synchronous", "FULL")?;
         conn.execute_batch(SCHEMA).context("cannot initialise event buffer schema")?;
         let (count, bytes): (i64, i64) =
             conn.query_row("SELECT COUNT(*), COALESCE(SUM(size), 0) FROM events", [], |r| Ok((r.get(0)?, r.get(1)?)))?;

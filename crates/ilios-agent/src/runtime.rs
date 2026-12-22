@@ -23,8 +23,8 @@ use std::time::{Duration, Instant};
 
 use futures::{FutureExt as _, StreamExt as _};
 use ilios_core::{
-    Capability, Collector, CollectorContext, Event, EventCategory, EventSink, HealthHandle, HealthState, HostInfo, ModuleHealth,
-    ModuleManifest, ModuleSettings, PrivacyPolicy, PrivilegeLevel, ProbeEnv, Severity,
+    Capability, Collector, CollectorContext, DeliveryTracker, Event, EventCategory, EventSink, HealthHandle, HealthState, HostInfo,
+    ModuleHealth, ModuleManifest, ModuleSettings, PrivacyPolicy, PrivilegeLevel, ProbeEnv, Severity,
 };
 use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
@@ -290,6 +290,7 @@ pub struct ModuleRuntime {
     desired: BTreeMap<String, ModuleSettings>,
     instances: HashMap<String, Instance>,
     stop_deadline: Duration,
+    tracker: Option<DeliveryTracker>,
 }
 
 impl ModuleRuntime {
@@ -313,7 +314,15 @@ impl ModuleRuntime {
             desired,
             instances: HashMap::new(),
             stop_deadline: Duration::from_secs(10),
+            tracker: None,
         }
+    }
+
+    /// What the receiver of the events reports to. Without one, events count as
+    /// stored as soon as they are in the channel.
+    pub fn with_tracker(mut self, t: DeliveryTracker) -> Self {
+        self.tracker = Some(t);
+        self
     }
 
     pub fn with_policy(mut self, p: SupervisorPolicy) -> Self {
@@ -426,6 +435,7 @@ impl ModuleRuntime {
             privilege: self.privilege,
             state_dir: self.state_root.join(sanitize(id)),
             events: self.events.clone(),
+            tracker: self.tracker.clone(),
             health,
             policy: self.policy.clone(),
             cancel: cancel.clone(),
@@ -508,6 +518,7 @@ struct Supervisor {
     privilege: PrivilegeLevel,
     state_dir: PathBuf,
     events: mpsc::Sender<Event>,
+    tracker: Option<DeliveryTracker>,
     health: HealthHandle,
     policy: SupervisorPolicy,
     cancel: CancellationToken,
@@ -525,10 +536,14 @@ impl Supervisor {
                 break;
             }
             self.health.set(HealthState::Starting, "");
+            let mut sink = EventSink::new(self.events.clone(), &self.id, &self.host.hostname, self.health.clone());
+            if let Some(t) = &self.tracker {
+                sink = sink.tracked(t.clone());
+            }
             let ctx = CollectorContext {
                 settings: self.settings.clone(),
                 privacy: self.privacy.clone(),
-                sink: EventSink::new(self.events.clone(), &self.id, &self.host.hostname, self.health.clone()),
+                sink,
                 health: self.health.clone(),
                 cancel: self.cancel.child_token(),
                 host: self.host.clone(),

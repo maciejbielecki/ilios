@@ -14,6 +14,7 @@
 //! This crate contains **no** operating-system specific code and performs no I/O.
 
 pub mod agent;
+pub mod delivery;
 pub mod event;
 pub mod module;
 pub mod net;
@@ -22,6 +23,7 @@ pub mod rbac;
 pub mod version;
 
 pub use agent::{AgentHealth, AgentHello, AgentRuntimeConfig, ModuleReport, ModuleSettings, PrivacyPolicy};
+pub use delivery::{CursorKeeper, DeliveryTracker, Mark, record_event_id};
 pub use event::{
     Actor, AuthInfo, Event, EventCategory, EventSource, FileInfo, MetricSample, NetworkInfo, OsFamily, Outcome, ProcessInfo, RegistryInfo,
     ServiceInfo, Severity,

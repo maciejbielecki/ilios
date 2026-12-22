@@ -5,6 +5,9 @@
 //!   restarts the child with exponential backoff when it exits.
 //! * [`FileTailer`] / [`tail_files`] — rotation- and truncation-aware tailing
 //!   of text log files with persisted `(inode, offset)` positions.
+//!
+//! Positions are saved only for records whose events are stored
+//! ([`ilios_core::delivery`]): after a crash the rest is read again.
 
 use std::collections::BTreeMap;
 use std::fs::File;
@@ -14,7 +17,7 @@ use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::time::{Duration, Instant};
 
-use ilios_core::{CollectorContext, CollectorError, Event};
+use ilios_core::{CollectorContext, CollectorError, CursorKeeper, Event, record_event_id};
 use serde::{Deserialize, Serialize};
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, BufReader};
 
@@ -73,9 +76,25 @@ pub fn journal_args(spec: &JournalSpec, cursor: Option<&str>) -> Vec<String> {
     a
 }
 
+/// How often a changed position is written.
+pub const SAVE_EVERY: Duration = Duration::from_secs(2);
+
+/// The cursor of the newest entry, where a follower that starts at the end begins.
+async fn newest_cursor(bin: &Path) -> Option<String> {
+    let run = tokio::process::Command::new(bin)
+        .args(["--output=json", "--output-fields=MESSAGE_ID", "--lines=1", "--no-pager", "--quiet"])
+        .stdin(Stdio::null())
+        .kill_on_drop(true)
+        .output();
+    let out = tokio::time::timeout(Duration::from_secs(20), run).await.ok()?.ok()?;
+    let v: serde_json::Value = serde_json::from_slice(&out.stdout).ok()?;
+    v["__CURSOR"].as_str().map(str::to_string)
+}
+
 /// Follow the journal until cancelled, calling `handle` for every entry and
-/// emitting what it returns. The cursor is persisted after the events of an
-/// entry have been handed to the sink (at-least-once).
+/// emitting what it returns. The cursor is persisted once the events of an
+/// entry are stored (at-least-once). An entry read again gives the same event
+/// ids: the cursor names it uniquely (journal file, boot, clocks and content).
 pub async fn follow_journal<F>(ctx: &CollectorContext, spec: &JournalSpec, mut handle: F) -> Result<(), CollectorError>
 where
     F: FnMut(&LogRecord) -> Vec<Event> + Send,
@@ -84,11 +103,27 @@ where
     let cursor_file = ctx.state_dir.join(&spec.cursor_name);
     let mut backoff = Backoff::new(Duration::from_secs(1), Duration::from_secs(60));
     let keep_raw = ctx.privacy.collect_raw;
+    let mut start = std::fs::read_to_string(&cursor_file).ok().map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
+    let mut keeper = CursorKeeper::new(&ctx.sink, SAVE_EVERY, move |c: &String| save_cursor(&cursor_file, c));
+    if start.is_none() && !spec.replay_current_boot {
+        // Saved before the first entry: a crash must not move the beginning.
+        // Can take many seconds when the journal is not in the file cache.
+        start = tokio::select! {
+            c = newest_cursor(&bin) => c,
+            _ = ctx.cancel.cancelled() => return Ok(()),
+        };
+    }
+    if let Some(c) = &start {
+        keeper.push(c.clone());
+        keeper.tick();
+    }
     loop {
         if ctx.cancel.is_cancelled() {
+            keeper.finish().await;
             return Ok(());
         }
-        let cursor = std::fs::read_to_string(&cursor_file).ok().map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
+        // After a restart of journalctl: behind the last entry read, stored or not.
+        let cursor = keeper.last().cloned();
         let mut cmd = tokio::process::Command::new(&bin);
         cmd.args(journal_args(spec, cursor.as_deref()))
             .stdin(Stdio::null())
@@ -100,9 +135,7 @@ where
             Ok(c) => c,
             Err(e) => {
                 ctx.health.error(format!("cannot start journalctl: {e}"));
-                if !sleep_or_cancel(&ctx.cancel, backoff.next_delay()).await {
-                    return Ok(());
-                }
+                sleep_or_cancel(&ctx.cancel, backoff.next_delay()).await;
                 continue;
             }
         };
@@ -117,19 +150,16 @@ where
             return Err(CollectorError::other("journalctl stdout not captured"));
         };
         let mut lines = BufReader::new(stdout).lines();
-        let mut last_cursor: Option<String> = None;
-        let mut last_save = Instant::now();
-        let mut unsaved = 0usize;
+        let mut tick = tokio::time::interval(SAVE_EVERY);
+        tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         ctx.health.healthy();
         let result: Result<bool, CollectorError> = loop {
             let line = tokio::select! {
                 _ = ctx.cancel.cancelled() => break Ok(true),
                 l = lines.next_line() => l,
-                // The journal went quiet: without this a crash would repeat what was reported last.
-                _ = tokio::time::sleep(Duration::from_secs(2)), if unsaved > 0 => {
-                    save_cursor(&cursor_file, last_cursor.as_deref());
-                    unsaved = 0;
-                    last_save = Instant::now();
+                // Also while the journal is quiet: the last events are confirmed later.
+                _ = tick.tick() => {
+                    keeper.tick();
                     continue;
                 }
             };
@@ -140,7 +170,12 @@ where
                     };
                     let rec = from_journal(&map, keep_raw.then_some(line));
                     let mut closed = false;
-                    for ev in handle(&rec) {
+                    for (i, mut ev) in handle(&rec).into_iter().enumerate() {
+                        if let Some(c) = &rec.record_id
+                            && let Some(id) = record_event_id(&ctx.host, ctx.sink.module_id(), c, &ev.action, i)
+                        {
+                            ev.id = id;
+                        }
                         if ctx.sink.emit(ev).await.is_err() {
                             closed = true;
                             break;
@@ -150,20 +185,13 @@ where
                         break Err(CollectorError::SinkClosed);
                     }
                     if let Some(c) = rec.record_id {
-                        last_cursor = Some(c);
-                        unsaved += 1;
-                    }
-                    if unsaved > 0 && (unsaved >= 200 || last_save.elapsed() > Duration::from_secs(2)) {
-                        save_cursor(&cursor_file, last_cursor.as_deref());
-                        unsaved = 0;
-                        last_save = Instant::now();
+                        keeper.push(c);
                     }
                 }
                 Ok(None) => break Ok(false),
                 Err(e) => break Err(CollectorError::Io(e)),
             }
         };
-        save_cursor(&cursor_file, last_cursor.as_deref());
         let _ = child.start_kill();
         let status = child.wait().await.ok();
         let stderr = match stderr_task {
@@ -171,7 +199,7 @@ where
             None => String::new(),
         };
         match result {
-            Ok(true) => return Ok(()),
+            Ok(true) => continue,
             Err(CollectorError::SinkClosed) => return Err(CollectorError::SinkClosed),
             Err(e) => ctx.health.error(format!("journal read error: {e}")),
             Ok(false) => {
@@ -187,18 +215,13 @@ where
         if started.elapsed() > Duration::from_secs(60) {
             backoff.reset();
         }
-        if !sleep_or_cancel(&ctx.cancel, backoff.next_delay()).await {
-            return Ok(());
-        }
+        sleep_or_cancel(&ctx.cancel, backoff.next_delay()).await;
+        keeper.tick();
     }
 }
 
-fn save_cursor(path: &Path, cursor: Option<&str>) {
-    if let Some(c) = cursor
-        && let Err(e) = crate::util::write_atomic(path, c.as_bytes())
-    {
-        tracing::warn!(error = %e, "cannot persist journal cursor");
-    }
+fn save_cursor(path: &Path, cursor: &str) -> bool {
+    crate::util::write_atomic(path, cursor.as_bytes()).inspect_err(|e| tracing::warn!(error = %e, "cannot persist journal cursor")).is_ok()
 }
 
 // ---------------------------------------------------------------------------
@@ -232,6 +255,8 @@ pub struct FileTailer {
     file: Option<File>,
     pos: TailPos,
     saved: Option<TailPos>,
+    /// Where reading began.
+    began: Option<TailPos>,
     start_at_end: bool,
     partial: Vec<u8>,
     partial_start: u64,
@@ -241,7 +266,7 @@ impl FileTailer {
     /// `saved` is the persisted position (if any); without one the tailer
     /// starts at the end of the file (`start_at_end`) or at its beginning.
     pub fn new(path: PathBuf, saved: Option<TailPos>, start_at_end: bool) -> Self {
-        FileTailer { path, file: None, pos: TailPos::default(), saved, start_at_end, partial: Vec::new(), partial_start: 0 }
+        FileTailer { path, file: None, pos: TailPos::default(), saved, began: None, start_at_end, partial: Vec::new(), partial_start: 0 }
     }
 
     pub fn path(&self) -> &Path {
@@ -252,6 +277,12 @@ impl FileTailer {
     pub fn position(&self) -> Option<TailPos> {
         // Persist the start of an incomplete line so it is re-read in full.
         self.file.as_ref().map(|_| TailPos { offset: self.partial_start, ..self.pos })
+    }
+
+    /// Where reading began (to persist before the first event: a crash must not
+    /// move the beginning).
+    pub fn began(&self) -> Option<TailPos> {
+        self.began
     }
 
     fn open(&mut self) -> std::io::Result<bool> {
@@ -287,6 +318,7 @@ impl FileTailer {
         };
         f.seek(SeekFrom::Start(offset))?;
         self.pos = TailPos { dev, inode: ino, offset };
+        self.began.get_or_insert(self.pos);
         self.partial.clear();
         self.partial_start = offset;
         self.file = Some(f);
@@ -370,7 +402,9 @@ impl FileTailer {
 }
 
 /// Tail several files, parsing each line as syslog and handing records to
-/// `handle`. Positions are persisted in `<state_dir>/<state_name>`.
+/// `handle`. Positions are persisted in `<state_dir>/<state_name>`. A line read
+/// again after a crash gives an event with a new id: a place in a file does not
+/// identify it for ever (truncation, reused inodes).
 pub async fn tail_files<F>(
     ctx: &CollectorContext,
     files: &[PathBuf],
@@ -383,12 +417,14 @@ where
 {
     let state = StateFile::new(&ctx.state_dir, state_name);
     let saved: BTreeMap<String, TailPos> = state.load().unwrap_or_default();
+    let mut positions = saved.clone();
+    let mut keeper = CursorKeeper::new(&ctx.sink, SAVE_EVERY, save_positions(ctx, state));
     let mut tailers: Vec<FileTailer> =
         files.iter().map(|p| FileTailer::new(p.clone(), saved.get(&p.display().to_string()).copied(), start_at_end)).collect();
     let keep_raw = ctx.privacy.collect_raw;
     loop {
-        let mut changed = false;
         for t in tailers.iter_mut() {
+            let key = t.path().display().to_string();
             let lines = match t.poll() {
                 Ok(l) => l,
                 Err(e) => {
@@ -396,11 +432,17 @@ where
                     continue;
                 }
             };
-            changed |= !lines.is_empty();
+            if !positions.contains_key(&key)
+                && let Some(p) = t.began()
+            {
+                positions.insert(key.clone(), p);
+                keeper.push(positions.clone());
+                keeper.save_now();
+            }
             let now = chrono::Utc::now();
             for l in lines {
                 let Some(mut rec) = parse_syslog_line(&l.text, now) else { continue };
-                rec.source_name = Some(t.path().display().to_string());
+                rec.source_name = Some(key.clone());
                 rec.record_id = Some(l.record_id);
                 if !keep_raw {
                     rec.raw = None;
@@ -409,18 +451,23 @@ where
                     ctx.sink.emit(ev).await?;
                 }
             }
-        }
-        if changed {
-            let map: BTreeMap<String, TailPos> =
-                tailers.iter().filter_map(|t| t.position().map(|p| (t.path().display().to_string(), p))).collect();
-            if let Err(e) = state.save(&map) {
-                ctx.health.error(format!("cannot persist tail offsets: {e}"));
+            if let Some(p) = t.position() {
+                positions.insert(key, p);
             }
         }
+        keeper.push(positions.clone());
+        keeper.tick();
         if !sleep_or_cancel(&ctx.cancel, Duration::from_secs(1)).await {
+            keeper.finish().await;
             return Ok(());
         }
     }
+}
+
+/// The `save` function of a [`CursorKeeper`] for tailed files.
+pub fn save_positions(ctx: &CollectorContext, state: StateFile) -> impl FnMut(&BTreeMap<String, TailPos>) -> bool + Send + 'static {
+    let health = ctx.health.clone();
+    move |m| state.save(m).inspect_err(|e| health.error(format!("cannot persist the read position: {e}"))).is_ok()
 }
 
 #[cfg(test)]
@@ -528,6 +575,76 @@ mod tests {
         rotate();
         let mut t = FileTailer::new(p.clone(), pos, true);
         assert_eq!(first + rest(&mut t), total, "restarted tailer");
+        std::fs::remove_dir_all(&d).ok();
+    }
+
+    /// Lines whose events were not stored are read again after a crash, also
+    /// those behind a filtered line and those before the first saved position.
+    #[tokio::test]
+    async fn unstored_lines_are_read_again() {
+        use ilios_core::{DeliveryTracker, EventCategory, EventSink, HealthHandle};
+        let d = tmpdir("unstored");
+        let p = d.join("auth.log");
+        append(&p, "Dec 17 10:00:00 h sshd[1]: before the first start\n");
+        let run = |tracker: DeliveryTracker| {
+            let (tx, rx) = tokio::sync::mpsc::channel(100);
+            let cancel = tokio_util::sync::CancellationToken::new();
+            let ctx = CollectorContext {
+                settings: Default::default(),
+                privacy: Default::default(),
+                sink: EventSink::new(tx, "m.x", "h", HealthHandle::new()).tracked(tracker),
+                health: HealthHandle::new(),
+                cancel: cancel.clone(),
+                host: Default::default(),
+                privilege: Default::default(),
+                state_dir: d.join("state"),
+            };
+            let files = [p.clone()];
+            let task = tokio::spawn(async move {
+                tail_files(&ctx, &files, "tail.json", true, |r| {
+                    let ev = Event::new("", EventCategory::Log, "log_record").message(r.message.clone());
+                    if r.message.contains("filtered") { vec![] } else { vec![ev] }
+                })
+                .await
+            });
+            (rx, cancel, task)
+        };
+        let state = StateFile::new(&d.join("state"), "tail.json");
+        let offset = || state.load::<BTreeMap<String, TailPos>>().and_then(|m| m.into_values().next()).map(|p| p.offset);
+        let len = || std::fs::metadata(&p).unwrap().len();
+        let wait = Duration::from_secs(20);
+
+        let (mut rx, _cancel, task) = run(DeliveryTracker::default());
+        while offset().is_none() {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        let begin = len();
+        append(&p, "Dec 17 10:00:01 h sshd[1]: one\nDec 17 10:00:02 h sshd[1]: filtered\nDec 17 10:00:03 h sshd[1]: two\n");
+        for want in ["one", "two"] {
+            assert_eq!(tokio::time::timeout(wait, rx.recv()).await.unwrap().unwrap().message, want);
+        }
+        tokio::time::sleep(Duration::from_millis(2500)).await;
+        assert_eq!(offset(), Some(begin), "nothing is stored");
+        task.abort();
+        let _ = task.await;
+
+        let tracker = DeliveryTracker::default();
+        let (mut rx, cancel, task) = run(tracker.clone());
+        for want in ["one", "two"] {
+            let ev = tokio::time::timeout(wait, rx.recv()).await.unwrap().unwrap();
+            assert_eq!(ev.message, want);
+            tracker.stored([ev.id]);
+        }
+        append(&p, "Dec 17 10:00:04 h sshd[1]: filtered\n");
+        tokio::time::timeout(wait, async {
+            while offset() != Some(len()) {
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+        })
+        .await
+        .expect("filtered lines move the position");
+        cancel.cancel();
+        task.await.unwrap().unwrap();
         std::fs::remove_dir_all(&d).ok();
     }
 

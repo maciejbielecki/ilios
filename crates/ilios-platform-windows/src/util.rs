@@ -236,7 +236,11 @@ pub(crate) fn save_bytes(dir: &Path, name: &str, data: &[u8]) -> std::io::Result
     let tmp: PathBuf = dir.join(format!("{name}.tmp"));
     // Never write through something that is already there (a planted link).
     let _ = std::fs::remove_file(&tmp);
-    std::io::Write::write_all(&mut std::fs::OpenOptions::new().write(true).create_new(true).open(&tmp)?, data)?;
+    let mut f = std::fs::OpenOptions::new().write(true).create_new(true).open(&tmp)?;
+    std::io::Write::write_all(&mut f, data)?;
+    // Or a power loss could leave an empty file under the new name.
+    f.sync_all()?;
+    drop(f);
     std::fs::rename(&tmp, dir.join(name))
 }
 

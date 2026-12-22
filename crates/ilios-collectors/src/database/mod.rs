@@ -631,10 +631,11 @@ impl Collector for DatabaseCollector {
         }
         let mut classifier = Classifier::new(cfg.clone());
         let mut cursors: BTreeMap<String, Cursor> = util::load_state(&ctx.state_dir, STATE_FILE).unwrap_or_default();
+        let mut keeper = util::keep_state(&ctx, STATE_FILE);
         let poll = Duration::from_millis(cfg.poll_interval_ms);
         let refresh_every = Duration::from_secs(cfg.glob_refresh_secs.max(1));
         let mut last_refresh: Option<Instant> = None;
-        let mut last_save = Instant::now();
+        let mut last_report = Instant::now();
         loop {
             let refresh = last_refresh.is_none_or(|t| t.elapsed() >= refresh_every);
             let c2 = cursors.clone();
@@ -663,6 +664,12 @@ impl Collector for DatabaseCollector {
             if refresh {
                 last_refresh = Some(Instant::now());
             }
+            let known = cursors.len();
+            sources.iter().for_each(|s| Groups::began(&s.files, &mut cursors));
+            if cursors.len() > known {
+                keeper.push(cursors.clone());
+                keeper.save_now();
+            }
             for (s, recs) in sources.iter().zip(batches) {
                 for (path, raw, rec) in recs {
                     if let Some(mut ev) = classifier.event(s.adapter.as_ref(), rec, &raw, &ctx.privacy) {
@@ -676,11 +683,10 @@ impl Collector for DatabaseCollector {
             for s in &sources {
                 s.groups.cursors(&s.files, &mut cursors);
             }
-            if last_save.elapsed() >= Duration::from_secs(5) {
-                if let Err(e) = util::save_state(&ctx.state_dir, STATE_FILE, &cursors) {
-                    ctx.health.error(format!("cannot persist offsets: {e}"));
-                }
-                last_save = Instant::now();
+            keeper.push(cursors.clone());
+            keeper.tick();
+            if last_report.elapsed() >= Duration::from_secs(5) {
+                last_report = Instant::now();
                 let errs: Vec<String> =
                     sources.iter().flat_map(|s| s.files.errors.iter().map(|(p, e)| format!("{p}: {e}"))).take(5).collect();
                 if !errs.is_empty() {
@@ -690,7 +696,7 @@ impl Collector for DatabaseCollector {
                 }
             }
             if util::sleep_or_cancel(&ctx.cancel, poll).await {
-                let _ = util::save_state(&ctx.state_dir, STATE_FILE, &cursors);
+                keeper.finish().await;
                 return Ok(());
             }
         }

@@ -2,8 +2,9 @@
 //!
 //! One worker thread per channel: a failing channel (missing, disabled,
 //! access denied) is reported and retried without affecting the others.
-//! Bookmarks are persisted per channel in the module state directory, so a
-//! restarted agent resumes exactly after the last emitted record.
+//! Bookmarks are persisted per channel in the module state directory once the
+//! events up to them are stored, so a restarted agent resumes exactly after the
+//! last stored record.
 
 pub(crate) mod api;
 pub(crate) mod normalize;
@@ -12,12 +13,12 @@ pub(crate) mod xml;
 use std::collections::{BTreeMap, HashSet};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use async_trait::async_trait;
 use ilios_core::{
-    AuthenticationMonitor, Capability, Collector, CollectorContext, CollectorError, EventCollector, EventSink, HealthHandle,
-    ModuleManifest, ProbeEnv,
+    AuthenticationMonitor, Capability, Collector, CollectorContext, CollectorError, CursorKeeper, EventCollector, EventSink, HealthHandle,
+    HostInfo, ModuleManifest, ProbeEnv, record_event_id,
 };
 use serde::Deserialize;
 use serde_json::json;
@@ -110,8 +111,9 @@ known records to the ILIOS vocabulary (see the normalization table in
 `action = log_record` with the EventData in `fields`.
 
 * **Gap-free resume:** a bookmark per channel is stored in the module state
-  directory after every batch; on restart the subscription continues after
-  the last emitted record (`start_at` only applies to the very first start).
+  directory once the events up to it are stored; on restart the subscription
+  continues after that record (`start_at` only applies to the very first
+  start). Records read again after a crash give events with the same ids.
 * **Isolation:** every channel runs on its own thread. A channel that is
   missing, disabled or not readable is reported as `unavailable` with the
   exact Win32 error and retried every `retry_secs`; the others keep running.
@@ -332,6 +334,7 @@ impl Collector for EventLogCollector {
         let shared = Arc::new(Shared {
             sink: ctx.sink.clone(),
             health: ctx.health.clone(),
+            host: ctx.host.clone(),
             opts: NormalizeOptions { privacy: ctx.privacy.clone(), max_script_len: s.max_script_len, max_value_len: s.max_value_len },
             suppress,
             render_messages: s.render_messages,
@@ -407,6 +410,7 @@ impl AuthenticationMonitor for EventLogCollector {
 struct Shared {
     sink: EventSink,
     health: HealthHandle,
+    host: HostInfo,
     opts: NormalizeOptions,
     suppress: HashSet<(String, u32)>,
     render_messages: bool,
@@ -440,17 +444,25 @@ enum Stop {
 }
 
 fn channel_worker(ch: Channel, shared: Arc<Shared>, cancel: Arc<WinEvent>) {
+    let (sh, file) = (shared.clone(), bookmark_file(&ch));
+    let mut keeper = CursorKeeper::new(&shared.sink, shared.flush, move |xml: &String| {
+        util::save_bytes(&sh.state_dir, &file, xml.as_bytes())
+            .inspect_err(|e| sh.health.error(format!("{file}: cannot persist bookmark: {e}")))
+            .is_ok()
+    });
     loop {
-        match subscription_loop(&ch, &shared, &cancel) {
-            Stop::Cancelled | Stop::SinkClosed => return,
+        match subscription_loop(&ch, &shared, &cancel, &mut keeper) {
+            Stop::Cancelled => return keeper.finish_blocking(),
+            Stop::SinkClosed => return,
             Stop::Retry(detail, wait) => {
                 tracing::warn!(channel = %ch.name, "{detail}");
                 shared.set_status(&ch, false, detail);
                 // SAFETY: waiting on a valid event handle owned by `cancel`.
                 let r = unsafe { windows::Win32::System::Threading::WaitForSingleObject(cancel.raw(), wait.as_millis() as u32) };
                 if r == WAIT_OBJECT_0 {
-                    return;
+                    return keeper.finish_blocking();
                 }
+                keeper.tick();
             }
         }
     }
@@ -460,15 +472,26 @@ fn bookmark_file(ch: &Channel) -> String {
     format!("bookmark_{}.xml", util::safe_file_name(&ch.name))
 }
 
-fn subscription_loop(ch: &Channel, sh: &Shared, cancel: &WinEvent) -> Stop {
+fn subscription_loop(ch: &Channel, sh: &Shared, cancel: &WinEvent, keeper: &mut CursorKeeper<String>) -> Stop {
     let probe = channel_capability(ch);
     if probe.status != ilios_core::CapabilityStatus::Supported {
         return Stop::Retry(probe.detail, sh.retry);
     }
-    let bm_path = sh.state_dir.join(bookmark_file(ch));
-    let saved = std::fs::read_to_string(&bm_path).ok();
+    // After a retry: behind the last record read, stored or not.
+    let saved = keeper.last().cloned().or_else(|| std::fs::read_to_string(sh.state_dir.join(bookmark_file(ch))).ok());
     let (bookmark, start) = match saved.as_deref().map(|x| api::create_bookmark(Some(x))) {
         Some(Ok(b)) => (b, Start::AfterBookmark),
+        // Start behind the newest record and save that before the first event:
+        // a crash must not move the beginning.
+        _ if sh.start == Start::Future
+            && let Ok(Some(b)) = api::newest_bookmark(&ch.name) =>
+        {
+            if let Ok(x) = api::render_bookmark(&b) {
+                keeper.push(x);
+                keeper.save_now();
+            }
+            (b, Start::AfterBookmark)
+        }
         _ => match api::create_bookmark(None) {
             Ok(b) => (b, sh.start),
             Err(c) => return Stop::Retry(format!("EvtCreateBookmark failed: {}", win32_error_text(c)), sh.retry),
@@ -485,21 +508,9 @@ fn subscription_loop(ch: &Channel, sh: &Shared, cancel: &WinEvent) -> Stop {
     sh.set_status(ch, true, String::new());
     tracing::info!(channel = %ch.name, resumed = (start == Start::AfterBookmark), "event log subscription active");
     let mut pubs = api::Publishers::default();
-    let mut dirty = false;
-    let mut last_flush = Instant::now();
-    let flush = |dirty: &mut bool, last: &mut Instant| {
-        if *dirty {
-            match api::render_bookmark(&bookmark) {
-                Ok(x) => {
-                    if let Err(e) = util::save_bytes(&sh.state_dir, &bookmark_file(ch), x.as_bytes()) {
-                        sh.health.error(format!("{}: cannot persist bookmark: {e}", ch.name));
-                    }
-                }
-                Err(c) => sh.health.error(format!("{}: cannot render bookmark: {}", ch.name, win32_error_text(c))),
-            }
-            *dirty = false;
-            *last = Instant::now();
-        }
+    let reached = |keeper: &mut CursorKeeper<String>| match api::render_bookmark(&bookmark) {
+        Ok(x) => keeper.push(x),
+        Err(c) => sh.health.error(format!("{}: cannot render bookmark: {}", ch.name, win32_error_text(c))),
     };
     let mut first = true;
     loop {
@@ -508,16 +519,13 @@ fn subscription_loop(ch: &Channel, sh: &Shared, cancel: &WinEvent) -> Stop {
             // SAFETY: both handles are valid events that outlive the wait.
             let w = unsafe { WaitForMultipleObjects(&handles, false, sh.flush.as_millis().max(500) as u32) };
             if w == WAIT_OBJECT_0 {
-                flush(&mut dirty, &mut last_flush);
                 return Stop::Cancelled;
             }
+            keeper.tick();
             if w.0 != WAIT_OBJECT_0.0 + 1 {
                 // Timeout: no new events. EvtNext must only be called when the
                 // subscription signalled — on an idle subscription it fails
                 // with ERROR_INVALID_OPERATION (4317), found in live testing.
-                if last_flush.elapsed() >= sh.flush {
-                    flush(&mut dirty, &mut last_flush);
-                }
                 continue;
             }
         }
@@ -527,7 +535,6 @@ fn subscription_loop(ch: &Channel, sh: &Shared, cancel: &WinEvent) -> Stop {
             let batch = match api::next(&sub, sh.batch, 0) {
                 Ok(b) => b,
                 Err(c) => {
-                    flush(&mut dirty, &mut last_flush);
                     let wait = if c == api::ERROR_EVT_QUERY_RESULT_STALE { Duration::from_secs(1) } else { Duration::from_secs(10) };
                     return Stop::Retry(format!("EvtNext failed: {}", win32_error_text(c)), wait);
                 }
@@ -538,29 +545,20 @@ fn subscription_loop(ch: &Channel, sh: &Shared, cancel: &WinEvent) -> Stop {
             // Also while catching up with a long log: what is left is read after the restart.
             // SAFETY: a valid event handle; a zero timeout only looks at its state.
             if unsafe { windows::Win32::System::Threading::WaitForSingleObject(cancel.raw(), 0) } == WAIT_OBJECT_0 {
-                flush(&mut dirty, &mut last_flush);
                 return Stop::Cancelled;
             }
             for h in batch {
                 match handle_event(ch, sh, &h, &mut pubs) {
                     Ok(()) => {}
-                    Err(Stop::SinkClosed) => {
-                        flush(&mut dirty, &mut last_flush);
-                        return Stop::SinkClosed;
-                    }
+                    Err(Stop::SinkClosed) => return Stop::SinkClosed,
                     Err(_) => {}
                 }
                 if let Err(c) = api::update_bookmark(&bookmark, &h) {
                     sh.health.error(format!("{}: EvtUpdateBookmark: {}", ch.name, win32_error_text(c)));
                 }
-                dirty = true;
             }
-            if last_flush.elapsed() >= sh.flush {
-                flush(&mut dirty, &mut last_flush);
-            }
-        }
-        if last_flush.elapsed() >= sh.flush {
-            flush(&mut dirty, &mut last_flush);
+            reached(keeper);
+            keeper.tick();
         }
     }
 }
@@ -585,7 +583,15 @@ fn handle_event(ch: &Channel, sh: &Shared, h: &EvtHandle, pubs: &mut api::Publis
         return Ok(());
     }
     let message = if sh.render_messages && normalize::find_rule(&pe).is_none() { pubs.format(&pe.provider, h) } else { None };
-    let ev = normalize::normalize(&pe, &sh.opts, message, Some(&xml));
+    let mut ev = normalize::normalize(&pe, &sh.opts, message, Some(&xml));
+    // The whole record, not its number: numbers start again when a log is
+    // cleared, while time (100 ns), computer and content do not repeat with them.
+    if pe.record_id.is_some()
+        && pe.time_created.is_some()
+        && let Some(id) = record_event_id(&sh.host, sh.sink.module_id(), &xml, &ev.action, 0)
+    {
+        ev.id = id;
+    }
     sh.sink.blocking_emit(ev).map_err(|_| Stop::SinkClosed)
 }
 
@@ -619,6 +625,66 @@ mod tests {
             let auth = caps.iter().find(|c| c.id == "auth.logon").unwrap();
             assert_eq!(auth.status, ilios_core::CapabilityStatus::Unavailable);
         }
+    }
+
+    /// Records whose events were not stored are read again with the same ids;
+    /// the bookmark stays behind the stored ones. Reads the Application log.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn bookmark_follows_the_stored_events() {
+        let dir = tempfile::tempdir().unwrap();
+        let start = |tracker: &ilios_core::DeliveryTracker| {
+            // Room for one event: the worker cannot run ahead of the test.
+            let (tx, rx) = tokio::sync::mpsc::channel(1);
+            let health = HealthHandle::new();
+            let cancel = tokio_util::sync::CancellationToken::new();
+            let ctx = CollectorContext {
+                settings: json!({
+                    "channels": ["Application"], "start_at": "oldest", "batch_size": 5, "bookmark_flush_secs": 1, "render_messages": false
+                }),
+                privacy: Default::default(),
+                sink: EventSink::new(tx, ID, "test", health.clone()).tracked(tracker.clone()),
+                health,
+                cancel: cancel.clone(),
+                host: crate::host::host_info(),
+                privilege: Default::default(),
+                state_dir: dir.path().to_path_buf(),
+            };
+            (rx, cancel, tokio::spawn(async move { EventLogCollector.run(ctx).await }))
+        };
+        async fn take(rx: &mut tokio::sync::mpsc::Receiver<ilios_core::Event>, n: usize) -> Vec<ilios_core::Event> {
+            let mut v = Vec::new();
+            while v.len() < n {
+                v.push(tokio::time::timeout(Duration::from_secs(20), rx.recv()).await.expect("an event").expect("sink open"));
+            }
+            v
+        }
+        let keys = |v: &[ilios_core::Event]| v.iter().map(|e| (e.id.to_string(), e.ts)).collect::<Vec<_>>();
+        let bookmark = dir.path().join("bookmark_Application.xml");
+
+        let (mut rx, cancel, task) = start(&Default::default());
+        let first = take(&mut rx, 12).await;
+        drop(rx);
+        cancel.cancel();
+        task.await.unwrap().unwrap();
+        assert!(!bookmark.exists(), "nothing was stored");
+
+        let tracker = ilios_core::DeliveryTracker::default();
+        let (mut rx, cancel, task) = start(&tracker);
+        let again = take(&mut rx, 5).await;
+        assert_eq!(keys(&again), keys(&first[..5]));
+        tracker.stored(again.iter().map(|e| e.id));
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        take(&mut rx, 6).await;
+        drop(rx);
+        cancel.cancel();
+        task.await.unwrap().unwrap();
+        assert!(bookmark.exists());
+
+        let (mut rx, cancel, task) = start(&Default::default());
+        assert_eq!(keys(&take(&mut rx, 1).await), keys(&first[5..6]), "continues behind the stored ones");
+        drop(rx);
+        cancel.cancel();
+        task.await.unwrap().unwrap();
     }
 
     /// Writes a real Application event (Windows PowerShell `Write-EventLog`

@@ -5,20 +5,20 @@ use std::collections::BTreeMap;
 use std::io::{Read, Seek, SeekFrom};
 use std::os::fd::AsRawFd;
 use std::os::unix::fs::OpenOptionsExt;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use ilios_core::{
-    Capability, Collector, CollectorContext, CollectorError, Event, EventCategory, EventSource, ModuleManifest, Outcome, PrivacyPolicy,
-    ProbeEnv, Severity,
+    Capability, Collector, CollectorContext, CollectorError, CursorKeeper, Event, EventCategory, EventSource, ModuleManifest, Outcome,
+    PrivacyPolicy, ProbeEnv, Severity, record_event_id,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
 use crate::messages::normalize;
 use crate::record::LogRecord;
-use crate::sources::{JournalSpec, follow_journal, journalctl};
+use crate::sources::{JournalSpec, SAVE_EVERY, follow_journal, journalctl};
 use crate::util::{StateFile, manifest, parse_settings, read_trim, sleep_or_cancel};
 
 pub const ID: &str = "linux.kernel";
@@ -98,7 +98,7 @@ pub fn kmsg_to_record(k: &KmsgRecord, boot_time: Option<i64>, boot_id: &str) -> 
     }
 }
 
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 struct KmsgState {
     boot_id: String,
     seq: u64,
@@ -119,7 +119,7 @@ fn wait_readable(fd: i32, ms: i32) {
 }
 
 /// Blocking reader loop (runs on a blocking thread).
-fn kmsg_loop(ctx: &CollectorContext, cfg: &Config, state: &StateFile) -> Result<(), CollectorError> {
+fn kmsg_loop(ctx: &CollectorContext, cfg: &Config, state: StateFile) -> Result<(), CollectorError> {
     let mut f = std::fs::OpenOptions::new().read(true).custom_flags(libc::O_NONBLOCK).open(KMSG).map_err(|e| {
         if e.kind() == std::io::ErrorKind::PermissionDenied {
             CollectorError::PermissionDenied(format!("{KMSG}: {e}"))
@@ -135,10 +135,11 @@ fn kmsg_loop(ctx: &CollectorContext, cfg: &Config, state: &StateFile) -> Result<
     }
     let btime = crate::procfs::boot_time();
     let mut buf = vec![0u8; 16 * 1024];
-    let mut last_seq = resume.unwrap_or(0);
     let mut expected: Option<u64> = resume.map(|s| s + 1);
-    let mut last_save = Instant::now();
-    let mut dirty = false;
+    let health = ctx.health.clone();
+    let mut keeper = CursorKeeper::new(&ctx.sink, SAVE_EVERY, move |s: &KmsgState| {
+        state.save(s).inspect_err(|e| health.error(format!("cannot persist kmsg position: {e}"))).is_ok()
+    });
     ctx.health.healthy();
     while !ctx.cancel.is_cancelled() {
         match f.read(&mut buf) {
@@ -155,11 +156,22 @@ fn kmsg_loop(ctx: &CollectorContext, cfg: &Config, state: &StateFile) -> Result<
                     ctx.health.degraded(format!("kernel ring buffer overwritten: {} records lost", k.seq - exp));
                 }
                 expected = Some(k.seq + 1);
-                last_seq = k.seq;
-                dirty = true;
-                if let Some(ev) = to_event(&kmsg_to_record(&k, btime, &boot), cfg, &ctx.privacy) {
+                if resume.is_none() && keeper.last().is_none() && k.seq > 0 {
+                    // Where reading began: a crash must not move the beginning.
+                    keeper.push(KmsgState { boot_id: boot.clone(), seq: k.seq - 1 });
+                    keeper.save_now();
+                }
+                let rec = kmsg_to_record(&k, btime, &boot);
+                if let Some(mut ev) = to_event(&rec, cfg, &ctx.privacy) {
+                    // Boot id and sequence number: unique for ever.
+                    if let Some(r) = rec.record_id.filter(|_| !boot.is_empty())
+                        && let Some(id) = record_event_id(&ctx.host, ctx.sink.module_id(), &r, &ev.action, 0)
+                    {
+                        ev.id = id;
+                    }
                     ctx.sink.blocking_emit(ev)?;
                 }
+                keeper.push(KmsgState { boot_id: boot.clone(), seq: k.seq });
             }
             Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => wait_readable(f.as_raw_fd(), 500),
             // EPIPE: records were overwritten while we read; the next read continues.
@@ -169,17 +181,9 @@ fn kmsg_loop(ctx: &CollectorContext, cfg: &Config, state: &StateFile) -> Result<
             Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
             Err(e) => return Err(CollectorError::Io(e)),
         }
-        if dirty && last_save.elapsed() > Duration::from_secs(2) {
-            if let Err(e) = state.save(&KmsgState { boot_id: boot.clone(), seq: last_seq }) {
-                ctx.health.error(format!("cannot persist kmsg position: {e}"));
-            }
-            last_save = Instant::now();
-            dirty = false;
-        }
+        keeper.tick();
     }
-    if dirty {
-        let _ = state.save(&KmsgState { boot_id: boot, seq: last_seq });
-    }
+    keeper.finish_blocking();
     Ok(())
 }
 
@@ -415,7 +419,7 @@ impl Collector for Kernel {
             let cf = cfg.clone();
             Some(tokio::task::spawn_blocking(move || {
                 let st = StateFile::new(&c.state_dir, "kernel-kmsg.json");
-                kmsg_loop(&c, &cf, &st)
+                kmsg_loop(&c, &cf, st)
             }))
         } else if cfg.log_source != "kmsg" && journalctl().is_ok() {
             let c = ctx.clone();
@@ -471,9 +475,10 @@ impl Collector for Kernel {
             }
         };
         if let Some(t) = log_task {
-            // The blocking reader observes the cancellation token within 500 ms.
+            // The blocking reader observes the cancellation token within 500 ms
+            // and then waits for the confirmation of its last events.
             if ctx.cancel.is_cancelled() {
-                let _ = tokio::time::timeout(Duration::from_secs(2), t).await;
+                let _ = tokio::time::timeout(Duration::from_secs(4), t).await;
             } else {
                 t.abort();
             }
@@ -486,7 +491,8 @@ const DOCS: &str = r#"# linux.kernel
 
 **Kernel log.** Reads `/dev/kmsg` directly (structured records with
 sequence numbers; position `(boot_id, seq)` is persisted, so a restart in the
-same boot resumes without loss or duplicates; first start begins at the end
+same boot resumes without loss or duplicates (after a crash the records that
+were not stored yet are read again, with the same event ids); first start begins at the end
 unless `start_at_end=false`). Ring-buffer overruns (EPIPE / sequence gaps) set
 the health to degraded. If `/dev/kmsg` is not readable (needs root or
 CAP_SYSLOG with `kernel.dmesg_restrict=1`) the journal's kernel transport is
