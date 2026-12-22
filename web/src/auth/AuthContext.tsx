@@ -10,12 +10,24 @@ import type { LoginResponse, MeResponse, Permission, User } from '../api/types';
 export const ME_KEY = ['auth', 'me'] as const;
 export const SETUP_KEY = ['auth', 'setup-status'] as const;
 
+/** The server could not say who is signed in: it, or its database, is away. The session itself may still be valid. */
+export interface Outage {
+  error: ApiError;
+  /** When the next attempt starts (ms since 1970). */
+  nextTry: number;
+  trying: boolean;
+}
+
 export interface AuthState {
   /** null = not authenticated; undefined = still loading */
   me: MeResponse | null | undefined;
   user: User | null;
   permissions: ReadonlySet<Permission>;
   meError: ApiError | null;
+  /** Set until the first answer about the session; the console waits and asks again by itself. */
+  outage: Outage | null;
+  /** Ask now instead of waiting for the next attempt. */
+  retryNow(): void;
   /** True after an explicit sign-out, until the next successful login. */
   signedOut: boolean;
   needsSetup: boolean | undefined;
@@ -63,9 +75,14 @@ async function fetchMe(): Promise<MeResponse | null> {
   }
 }
 
+/** Any answer but "you are not signed in" to a question everybody may ask means that the server has a problem. */
 function serverDown(e: ApiError | null): boolean {
-  return !!e && (e.status === 0 || e.status >= 500);
+  return !!e && (e.status === 0 || e.status >= 500 || e.isBusy);
 }
+
+/** Ask again by itself while there is no answer yet. */
+const untilAnswered = (q: { state: { data: unknown; status: string; error: ApiError | null } }): number | false =>
+  q.state.data === undefined && q.state.status === 'error' && serverDown(q.state.error) ? q.state.error!.retryDelay : false;
 
 export function AuthProvider({ children }: { children: ReactNode }) {
   const qc = useQueryClient();
@@ -78,12 +95,14 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     queryFn: () => api.get('/setup/status', undefined, { skipAuthRedirect: true }),
     staleTime: Infinity,
     retry: 1,
+    refetchInterval: untilAnswered,
   });
 
   const meQ = useQuery<MeResponse | null, ApiError>({
     queryKey: ME_KEY,
     queryFn: fetchMe,
     staleTime: 60_000,
+    refetchInterval: untilAnswered,
     retry: (n, e) => !(e instanceof ApiError && e.status < 500 && e.status !== 0) && n < 1,
     // when /setup/status itself is unreachable (network / 5xx) there is no point probing /auth/me;
     // a 4xx there (endpoint missing) still lets an existing session through
@@ -143,14 +162,21 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     if (seenUserId && !signedOut) rememberUser(seenUserId);
   }, [seenUserId, signedOut]);
 
+  // before the first answer only; a later failure leaves the session that is known
+  const waiting = signedOut ? null : setup.data === undefined && serverDown(setup.error) ? setup : meQ.data === undefined && serverDown(meQ.error) ? meQ : null;
+  const outageError = waiting?.error ?? null;
+  const failedAt = waiting?.errorUpdatedAt ?? 0;
+  const trying = waiting?.isFetching ?? false;
+  const refetch = waiting?.refetch;
+  const outage = useMemo<Outage | null>(() => (outageError ? { error: outageError, nextTry: failedAt + outageError.retryDelay, trying } : null), [outageError, failedAt, trying]);
+  const retryNow = useCallback(() => void refetch?.(), [refetch]);
+
   const value = useMemo<AuthState>(() => {
     let me: MeResponse | null | undefined;
     if (signedOut) me = null;
     else if (setup.isPending) me = undefined;
     else if (setup.data?.needs_setup) me = null;
-    else if (setup.isError && serverDown(setup.error)) me = null;
-    else if (meQ.isPending) me = undefined;
-    else if (meQ.isError) me = null;
+    else if (outage || meQ.isPending) me = undefined;
     else me = meQ.data ?? null;
     const perms = new Set<Permission>(me?.permissions ?? []);
     return {
@@ -158,6 +184,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       user: me?.user ?? null,
       permissions: perms,
       meError: meQ.error ?? null,
+      outage,
+      retryNow,
       signedOut,
       needsSetup: setup.data?.needs_setup,
       setupError: setup.error ?? null,
@@ -168,7 +196,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       logout,
       refresh: () => qc.invalidateQueries({ queryKey: ME_KEY }),
     };
-  }, [signedOut, setup.isPending, setup.isError, setup.data, setup.error, meQ.data, meQ.error, meQ.isPending, meQ.isError, login, verifyMfa, logout, qc]);
+  }, [signedOut, outage, retryNow, setup.isPending, setup.data, setup.error, meQ.data, meQ.error, meQ.isPending, login, verifyMfa, logout, qc]);
 
   return <Ctx.Provider value={value}>{children}</Ctx.Provider>;
 }

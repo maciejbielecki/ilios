@@ -4,6 +4,7 @@
 // requests of cookie-authenticated sessions, and a global 401 hook.
 
 import type { ApiErrorBody, ListResponse, Page } from './types';
+import { t, tServer } from '../i18n';
 
 export const API_BASE = '/api/v1';
 
@@ -32,6 +33,19 @@ export class ApiError extends Error {
   /** The server refused the request only because it has too much to do: the same request works a moment later. */
   get isBusy(): boolean {
     return this.status === 429;
+  }
+
+  /**
+   * The server, a proxy in front of it or its database is away. Nothing is wrong with the request: it works again by
+   * itself once they are back. (`query_timeout` is a 503 too, but repeating that search does not help.)
+   */
+  get isOutage(): boolean {
+    return this.status === 0 || this.status === 502 || this.status === 504 || (this.status === 503 && (!this.envelope || this.code === 'database_unavailable'));
+  }
+
+  /** Milliseconds to wait before asking again: what the server asks for, within reason, otherwise five seconds. */
+  get retryDelay(): number {
+    return Math.min(60, Math.max(2, this.retryAfter ?? 5)) * 1000;
   }
 
   /** Network error / server unreachable (status 0). */
@@ -159,14 +173,16 @@ const MUTATING = new Set(['POST', 'PUT', 'PATCH', 'DELETE']);
 
 /** What the server says in the words of an API, in the words of this console. */
 const PLAIN_MESSAGE: Record<string, string> = {
-  rate_limited: 'The server is busy right now. Try again in a moment.',
-  dry_run_busy: 'Another rule test is still running. Try again in a moment.',
-  session_required: 'Only a person who is signed in can do this, not an API token.',
+  rate_limited: t('The server is busy right now. Try again in a moment.'),
+  dry_run_busy: t('Another rule test is still running. Try again in a moment.'),
+  internal_error: t('The server ran into a problem with this request. Its log says more.'),
+  database_unavailable: t('The server works, but it has no connection to its database right now.'),
+  session_required: t('Only a person who is signed in can do this, not an API token.'),
 };
 
 async function parseError(res: Response, path: string): Promise<ApiError> {
   let code = `http_${res.status}`;
-  let message = res.statusText || `HTTP ${res.status}`;
+  let message = res.statusText || t('HTTP {status}', { status: res.status });
   let details: Record<string, unknown> | undefined;
   let envelope = false;
   const text = await res.text().catch(() => '');
@@ -186,7 +202,7 @@ async function parseError(res: Response, path: string): Promise<ApiError> {
   }
   // signing in is limited per address against guessing: that is not a busy server
   const guessing = code === 'rate_limited' && /^\/(auth|setup)\b/.test(path);
-  message = guessing ? 'Too many attempts. Wait a moment and try again.' : (PLAIN_MESSAGE[code] ?? message);
+  message = guessing ? t('Too many attempts. Wait a moment and try again.') : (PLAIN_MESSAGE[code] ?? tServer(message));
   const after = Number.parseInt(res.headers.get('retry-after') ?? '', 10);
   return new ApiError(res.status, code, message, details, envelope, Number.isNaN(after) ? null : after);
 }
@@ -213,7 +229,7 @@ export async function request<T>(method: string, path: string, opts: RequestOpti
     });
   } catch (e) {
     if (e instanceof DOMException && e.name === 'AbortError') throw e;
-    throw new ApiError(0, 'network_error', 'The ILIOS server could not be reached.');
+    throw new ApiError(0, 'network_error', t('The ILIOS server could not be reached.'));
   }
 
   if (!res.ok) {
@@ -268,7 +284,7 @@ export async function downloadFile(path: string, query?: QueryParams, fallbackNa
   try {
     res = await fetch(apiUrl(path, query), { credentials: 'same-origin' });
   } catch {
-    throw new ApiError(0, 'network_error', 'The ILIOS server could not be reached.');
+    throw new ApiError(0, 'network_error', t('The ILIOS server could not be reached.'));
   }
   if (!res.ok) {
     const err = await parseError(res, path);
