@@ -6,6 +6,8 @@ import type { ApiToken, ListResponse, MfaSetupResponse, SessionInfo } from '../.
 import { useAuth } from '../../auth/AuthContext';
 import { BoolBadge, Time } from '../../components/badges';
 import { DataTable, type Column } from '../../components/DataTable';
+import { PASSWORD_RULE } from '../../lib/password';
+import { QrCode } from '../../components/QrCode';
 import { QueryState } from '../../components/QueryState';
 import { useToast } from '../../components/Toasts';
 import {
@@ -49,7 +51,7 @@ function PasswordPanel() {
         <Field label="Current password" htmlFor="pp-cur" required>
           <Input id="pp-cur" type="password" autoComplete="current-password" value={f.cur} onChange={(e) => setF({ ...f, cur: e.target.value })} />
         </Field>
-        <Field label="New password" htmlFor="pp-new" required>
+        <Field label="New password" htmlFor="pp-new" required hint={PASSWORD_RULE}>
           <Input id="pp-new" type="password" autoComplete="new-password" value={f.pw} onChange={(e) => setF({ ...f, pw: e.target.value })} />
         </Field>
         <Field label="Confirm new password" htmlFor="pp-conf" required error={mismatch ? 'Passwords do not match.' : null}>
@@ -154,8 +156,12 @@ function MfaPanel() {
           }}
         >
           <p className="muted" style={{ margin: 0 }}>
-            Add this account to your authenticator app (TOTP) by entering the secret, or paste the <span className="mono">otpauth://</span> URI into an app that accepts it.
-            Then enter the 6-digit code it shows.
+            Open an authenticator app on your phone, for example Microsoft Authenticator, Google Authenticator or Aegis. Add an account and scan this picture. Then enter the 6-digit code
+            the app shows.
+          </p>
+          <QrCode text={setup.otpauth_url} label="QR code for your authenticator app" />
+          <p className="muted small" style={{ margin: 0 }}>
+            If you cannot scan it, choose “enter a setup key” in the app and type the secret below. Do not show the picture or the secret to anybody.
           </p>
           <Field label="Secret">
             <div className="input-group">
