@@ -630,7 +630,7 @@ mod tests {
     #[test]
     fn lost_work_is_shown_for_a_day_after_the_last_loss() {
         let t = Instant::now();
-        let at = |h| t + Duration::from_secs(h * 3600);
+        let at = |h: u64| t + Duration::from_secs(h * 3600);
         let mut seen = (0, None);
         assert!(!grew_lately(&mut seen, 0, at(0)));
         assert!(grew_lately(&mut seen, 5, at(1)));
