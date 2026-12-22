@@ -7,8 +7,9 @@
   * copies ilios-agent.exe to %ProgramFiles%\ILIOS
   * %ProgramData%\ILIOS\agent\agent.toml (from the example; kept if present),
     folder ACL: SYSTEM + Administrators full, NT SERVICE\ilios-agent read;
-    logs\ writable by NT SERVICE\ilios-agent (the services write logs\agent.log and logs\helper.log;
-    ilios-agent service install does not create that folder)
+    logs\ writable by NT SERVICE\ilios-agent (the service writes logs\agent.log;
+    ilios-agent service install does not create that folder),
+    state-helper\ (the privileged helper's own folder) SYSTEM + Administrators only
   * registers both services through the binary itself (ilios-agent.exe service install):
       ilios-agent-helper  LocalSystem, privileged collectors, no network
       ilios-agent         NT SERVICE\ilios-agent (virtual account), network + identity
@@ -63,6 +64,7 @@ $srcCfg = Join-Path $From "config\agent.toml.example"
 $exe = Join-Path $InstallDir "ilios-agent.exe"
 $agentDir = Join-Path $env:ProgramData "ILIOS\agent"
 $stateDir = Join-Path $agentDir "state"
+$helperDir = Join-Path $agentDir "state-helper"
 $logDir = Join-Path $agentDir "logs"
 $cfg = Join-Path $agentDir "agent.toml"
 $svcAccount = "NT SERVICE\ilios-agent"
@@ -70,6 +72,19 @@ $svcAccount = "NT SERVICE\ilios-agent"
 function Invoke-Icacls([string[]] $Arguments) {
     $null = & icacls.exe @Arguments
     if ($LASTEXITCODE -ne 0) { throw "icacls $($Arguments -join ' ') failed" }
+}
+
+# Let everything below $Folder inherit its permissions. Not `icacls /reset /T`: the service account
+# can write there, and a junction or hard link it left would give it access to files elsewhere.
+function Reset-ChildAcl([string] $Folder) {
+    foreach ($item in Get-ChildItem -LiteralPath $Folder -Force) {
+        if ($item.LinkType -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+            Write-Warning "$($item.FullName) is a link, which the agent never creates: its permissions are left alone"
+            continue
+        }
+        Invoke-Icacls @($item.FullName, "/reset", "/L", "/Q")
+        if ($item.PSIsContainer) { Reset-ChildAcl $item.FullName }
+    }
 }
 
 # 1. stop running services before replacing the binary
@@ -98,10 +113,11 @@ function Assert-AdminOwned([string[]] $Paths) {
 }
 
 # 2. config folder + agent.toml
-Assert-AdminOwned (Split-Path $agentDir), $agentDir, $cfg, $stateDir, $logDir
+Assert-AdminOwned (Split-Path $agentDir), $agentDir, $cfg, $stateDir, $helperDir, $logDir
 if ($PSCmdlet.ShouldProcess($agentDir, "create; ACL SYSTEM + Administrators full (inheritance removed); write agent.toml if missing")) {
-    New-Item -ItemType Directory -Force $agentDir, $logDir | Out-Null
+    New-Item -ItemType Directory -Force $agentDir, $logDir, $helperDir | Out-Null
     Invoke-Icacls @($agentDir, "/inheritance:r", "/grant:r", "*S-1-5-18:(OI)(CI)F", "/grant:r", "*S-1-5-32-544:(OI)(CI)F")
+    Invoke-Icacls @($helperDir, "/inheritance:r", "/grant:r", "*S-1-5-18:(OI)(CI)F", "/grant:r", "*S-1-5-32-544:(OI)(CI)F")
     Invoke-Icacls @($agentDir, "/setowner", "*S-1-5-32-544")
     if (Test-Path $cfg) { Invoke-Icacls @($cfg, "/setowner", "*S-1-5-32-544") }
     if (-not (Test-Path $cfg)) {
@@ -154,7 +170,7 @@ $Bundle = $null
 if ($PSCmdlet.ShouldProcess($stateDir, "ACL SYSTEM + Administrators full, $svcAccount modify; reset children to inherit")) {
     New-Item -ItemType Directory -Force $stateDir | Out-Null
     Invoke-Icacls @($stateDir, "/inheritance:r", "/grant:r", "*S-1-5-18:(OI)(CI)F", "/grant:r", "*S-1-5-32-544:(OI)(CI)F", "/grant:r", "$($svcAccount):(OI)(CI)M")
-    if (Get-ChildItem -Force $stateDir) { Invoke-Icacls @((Join-Path $stateDir "*"), "/reset", "/T", "/C", "/Q") }
+    Reset-ChildAcl $stateDir
 }
 
 # 5. start

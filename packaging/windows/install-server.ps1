@@ -162,6 +162,16 @@ if (-not (Get-Service ilios-server -ErrorAction SilentlyContinue)) {
         if ($LASTEXITCODE -ne 0) { throw "service install failed" }
     }
 } else { Write-Host "==> service ilios-server already registered" }
+# After a reboot PostgreSQL may not accept connections yet: start later than the ordinary services,
+# restart after 10 s when the server fails, and also when it ends with an error instead of crashing.
+if ($PSCmdlet.ShouldProcess("ilios-server", "delayed automatic start; restart after a failure")) {
+    foreach ($a in @("config", "ilios-server", "start=", "delayed-auto"),
+        @("failure", "ilios-server", "reset=", "86400", "actions=", "restart/10000/restart/10000/restart/10000"),
+        @("failureflag", "ilios-server", "1")) {
+        $null = & sc.exe @a
+        if ($LASTEXITCODE -ne 0) { throw "sc.exe $($a -join ' ') failed" }
+    }
+}
 
 # 5. firewall
 if (-not $NoFirewall -and $PSCmdlet.ShouldProcess("Windows Firewall", "allow inbound TCP $HttpPort,$GrpcPort for $exe (profiles: $($FirewallProfile -join ','))")) {
