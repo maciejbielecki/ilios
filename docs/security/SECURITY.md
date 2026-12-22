@@ -362,8 +362,8 @@ MFA verify and `/auth/me`. Bearer-token requests do not need it. Verified:
   working.
 * Operations that change who controls ILIOS or what leaves it require an
   interactive session: bearer callers get **`403 session_required`** on
-  `/auth/password`, `/auth/confirm`, `/auth/mfa/*`, `/auth/sessions`,
-  `/auth/tokens` (except revoking itself), every change of `/users`, approving a
+  `/auth/password`, `/auth/confirm`, `/auth/mfa/*`, `/auth/passkeys`,
+  `/auth/sessions`, `/auth/tokens` (except revoking itself), every change of `/users`, approving a
   remediation, remediation policies, AI egress, and `PUT /settings/{key}` for
   `security.*`, `remediation.*`, `monitoring.*`, `notifications.*` and
   `retention.*`. A leaked token of an administrator can still do everything else
@@ -391,7 +391,21 @@ MFA verify and `/auth/me`. Bearer-token requests do not need it. Verified:
   `security.require_mfa_for_admins` (its default comes from
   `[security] require_mfa_for_admins`). When on, an admin without MFA gets a
   restricted session (`403 mfa_enrollment_required` except `/auth/me`,
-  `/auth/logout`, `/auth/mfa/setup|enable`).
+  `/auth/logout`, `/auth/password`, `/auth/confirm` and the routes that set up an
+  authenticator app or a passkey).
+* **Passkeys** (`auth/webauthn/`, `auth/passkeys.rs`): WebAuthn with ES256, EdDSA
+  and RS256, verified with `ring`; CBOR is read by a small decoder that accepts
+  only the canonical form. Checked are purpose, challenge, exact origin, no
+  embedding, the hash of the host name, user presence, signature and counter;
+  attestation is not evaluated. Challenges carry a MAC with a key of the process,
+  belong to one purpose and session, live 5 minutes and work once. A login
+  without a password needs user verification. A counter that does not grow is
+  refused and opens an incident. Adding and removing needs a confirmed session.
+  A password reset does not remove passkeys; `reset-mfa` does.
+  Verified: unit tests with answers recorded from Microsoft Edge (virtual
+  authenticator) and mutated ones, `passkey_as_second_factor_login_and_confirmation`,
+  `copied_passkey_is_refused_and_reported`,
+  `passkey_next_to_an_authenticator_app_and_recovery`.
 * The UI shows the TOTP secret and the `otpauth://` URI as text; no QR service
   is contacted (frontend.md).
 * Verified: `mfa_enrollment_login_and_recovery`,

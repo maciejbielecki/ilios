@@ -21,7 +21,7 @@ use uuid::Uuid;
 use super::common::{PageParams, Paginated, bounded, like_escape};
 use crate::audit;
 use crate::auth::alerts::{self, SelfAlert};
-use crate::auth::{AuthContext, Authorized, password, perm, session, tokens};
+use crate::auth::{AuthContext, Authorized, passkeys, password, perm, session, tokens};
 use crate::error::{ApiError, ApiResult, Json, Path, Query};
 use crate::state::AppState;
 
@@ -348,10 +348,11 @@ async fn reset_password(
     let revoked = session::revoke_all(&mut tx, id, None).await?;
     // A reset is what one does with a stolen account: tokens made by the thief must go too.
     let tokens = tokens::revoke_all(&mut tx, id, &[]).await?;
-    let revoked_json = json!({ "sessions_revoked": revoked, "api_tokens_revoked": tokens });
+    let left = passkeys::count(&mut tx, id).await?;
+    let revoked_json = json!({ "sessions_revoked": revoked, "api_tokens_revoked": tokens, "passkeys": left });
     audit::append(&mut tx, &auth.audit("user.reset_password").target("user", id).details(revoked_json)).await?;
     tx.commit().await?;
-    Ok(axum::Json(json!({ "ok": true, "sessions_revoked": revoked, "api_tokens_revoked": tokens })))
+    Ok(axum::Json(json!({ "ok": true, "sessions_revoked": revoked, "api_tokens_revoked": tokens, "passkeys": left })))
 }
 
 async fn reset_mfa(auth: Authorized<perm::UsersManage>, State(st): State<AppState>, Path(id): Path<Uuid>) -> ApiResult<impl IntoResponse> {
@@ -359,14 +360,8 @@ async fn reset_mfa(auth: Authorized<perm::UsersManage>, State(st): State<AppStat
     not_oneself(&auth, id, "POST /api/v1/auth/mfa/disable")?;
     let mut tx = st.db.begin().await?;
     let cur = load(&mut tx, id).await?;
-    sqlx::query(
-        "UPDATE users SET mfa_enabled = false, mfa_secret_enc = NULL, mfa_pending_secret_enc = NULL,
-                mfa_recovery_hashes = '{}', updated_at = now() WHERE id = $1",
-    )
-    .bind(id)
-    .execute(&mut *tx)
-    .await?;
-    audit::append(&mut tx, &auth.audit("user.reset_mfa").target("user", id)).await?;
+    let n = passkeys::reset_mfa(&mut tx, id).await?;
+    audit::append(&mut tx, &auth.audit("user.reset_mfa").target("user", id).details(json!({ "passkeys_removed": n }))).await?;
     tx.commit().await?;
     if cur.mfa_enabled {
         alerts::raise(&st, SelfAlert::MfaReset { username: cur.username, by: auth.username.clone() });

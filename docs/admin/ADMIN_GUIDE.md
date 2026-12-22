@@ -137,7 +137,8 @@ Rules enforced by the server:
   - unlocks the account;
   - revokes the user's sessions and API tokens;
   - sets `must_change_password`.
-- `reset-mfa` clears the user's TOTP secret and recovery codes.
+- `reset-mfa` removes the user's authenticator app, passkeys and recovery codes. After an account was
+  taken over do both: a password reset alone leaves passkeys, which open the account without a password.
 - Neither works on your own account (409 `own_account`): change your password and MFA on the
   profile page, which asks for the current ones.
 
@@ -162,7 +163,7 @@ ilios-server admin accept-audit-tail
 - `reset-password` unlocks the account and revokes its sessions and, without `--keep-api-tokens`,
   its API tokens. Unlike the API reset it does **not** set `must_change_password`. It does not touch
   MFA.
-- `reset-mfa` switches MFA off, unlocks the account and revokes its sessions. The password stays.
+- `reset-mfa` switches MFA off, removes all passkeys, unlocks the account and revokes its sessions. The password stays.
 - `accept-audit-tail` is for the time after a database restore; see
   [../install/BACKUP_RESTORE.md](../install/BACKUP_RESTORE.md).
 
@@ -190,7 +191,7 @@ ILIOS server can always get back in:
 | Lost | What to do |
 |---|---|
 | Password | `admin reset-password --username <U>` |
-| Phone and recovery codes | `admin reset-mfa --username <U>`, log in with the password, set MFA up again on the profile page |
+| Phone or passkey, and recovery codes | `admin reset-mfa --username <U>`, log in with the password, set MFA up again on the profile page |
 | Both | both commands |
 | User name | `admin list-users` |
 
@@ -247,7 +248,9 @@ Behaviour:
 
 ## 2. Account security
 
-### 2.1 Multi-factor authentication (TOTP)
+### 2.1 Multi-factor authentication
+
+A second factor is an authenticator app (TOTP) or a passkey (section 2.4); a user can have both.
 
 From `crates/ilios-server/src/auth/mfa.rs` and `crates/ilios-server/src/api/auth.rs`.
 
@@ -265,13 +268,14 @@ Errors:
 
 | Code | Meaning |
 |---|---|
-| 409 `mfa_already_enabled` | MFA is already on |
+| 409 `mfa_already_enabled` | an authenticator app is already set up |
 | 409 `mfa_setup_required` | `enable` was called before `setup` |
 | 401 `invalid_code` | wrong TOTP or recovery code |
 
 **Enforcing MFA for administrators.** Set `security.require_mfa_for_admins` to `true` (runtime
-setting, section 13). An admin without MFA then gets 403 `mfa_enrollment_required` on everything
-except `/auth/me`, `/auth/logout`, `/auth/password`, `/auth/mfa/setup` and `/auth/mfa/enable`.
+setting, section 13). An admin without an authenticator app or passkey then gets 403
+`mfa_enrollment_required` on everything except `/auth/me`, `/auth/logout`, `/auth/password`,
+`/auth/confirm` and the routes that set up one of them.
 
 **Login with MFA.** A login for a user with MFA returns `{mfa_required: true}`. Until the code is
 verified, other calls return 401 `mfa_required`.
@@ -315,7 +319,7 @@ Some operations need an interactive session. Calls with a token return 403 `sess
 ("this operation requires an interactive session, not an API token"). These are:
 
 - `POST /auth/password`;
-- `POST /auth/mfa/setup`, `POST /auth/mfa/enable`, `POST /auth/mfa/disable`;
+- `POST /auth/mfa/setup`, `POST /auth/mfa/enable`, `POST /auth/mfa/disable`, `/auth/passkeys`;
 - `/auth/sessions` and `/auth/tokens` (a token cannot mint, list or revoke tokens; it may revoke
   itself);
 - creating, changing, deleting and resetting users;
@@ -328,6 +332,37 @@ Example: a read-only token for a monitoring script.
 ```bash
 curl -s -H "Authorization: Bearer $ILIOS_API_TOKEN" https://ilios.example.org:8443/api/v1/incidents/stats
 ```
+
+### 2.4 Passkeys
+
+A passkey is a key kept by a device, a password manager or a security key. It replaces the code after
+the password, or, unlocked with a PIN, fingerprint or face, the whole login. It cannot be guessed and
+does not work on a forged login page.
+
+**What you have to set up once.** Enter the address people open ILIOS under in the setting
+`notifications.public_base_url`, for example `https://ilios.example.org:8443`:
+
+- It must be a name. Browsers do not allow passkeys for an IP address such as
+  `https://192.168.1.10:8443`; give the server a name in your DNS or in the `hosts` files.
+- It must start with `https://`, and the browser must trust the certificate. After clicking away a
+  certificate warning browsers refuse passkeys; import the ILIOS CA certificate or use a certificate
+  of your own ([../install/INSTALL.md](../install/INSTALL.md)).
+- Everybody must open ILIOS under exactly this address, including the port.
+- Choose the name for good: passkeys belong to it. After a change of the name they no longer work
+  (they are shown as unusable); users log in with an authenticator app or a recovery code and add new
+  ones. An administrator helps with `reset-mfa`.
+
+**Users** add, rename and remove passkeys on their own (up to 20 each), after a confirmation with the
+password. The first second factor of an account comes with 10 recovery codes, shown once. A passkey
+fulfils `security.require_mfa_for_admins`.
+
+**Lost device:** log in with another passkey, the authenticator app or a recovery code and remove the
+lost one. Without any of these an administrator resets MFA (section 1.2) or uses the command line
+(section 1.3).
+
+**"A passkey of ILIOS account … may have been copied"** is an incident ILIOS opens when the counter
+some security keys keep went backwards: two devices may hold the same key. The login was refused. Ask
+the user, then remove the passkey and add a new one.
 
 ```powershell
 Invoke-RestMethod -Headers @{ Authorization = "Bearer $env:ILIOS_API_TOKEN" } -Uri https://ilios.example.org:8443/api/v1/incidents/stats
@@ -1735,7 +1770,7 @@ Runtime settings are stored in the database and changed without a restart (unles
 | `rules.test_max_range_days` | 7 | 1–30 | dry-run window cap |
 | `remediation.proposal_expiry_hours` | 72 | 1–8760 | undecided proposals expire |
 | `notifications.allow_private_addresses` | true | bool | channels may use loopback and private addresses |
-| `notifications.public_base_url` | empty | ≤ 256 chars | base URL for deep links |
+| `notifications.public_base_url` | empty | ≤ 256 chars | address people open ILIOS under: links in notifications, passkeys (section 2.4). Changing the host name makes existing passkeys unusable |
 | `notifications.retry_hours` | 24 | 0–168 | how long a delivery is tried again; 0 = only at once |
 | `monitoring.heartbeat_url` | empty | http(s) URL | external monitor, see section 14 |
 | `monitoring.min_free_disk_mb` | 2048 | 0–100000000 | free space of the data directory below which the server reports a problem; 0 = never |

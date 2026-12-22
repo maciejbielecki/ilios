@@ -8,18 +8,20 @@
 //!   `async fn h(auth: Authorized<perm::UsersManage>, ...)`. It derefs to
 //!   [`AuthContext`].
 //!
-//! Sub-modules: passwords, sessions, API tokens, TOTP MFA, rate limiting,
+//! Sub-modules: passwords, sessions, API tokens, TOTP MFA, passkeys, rate limiting,
 //! client IP resolution, failed logins of unknown names, alerts about attacks
 //! on ILIOS itself.
 
 pub mod alerts;
 pub mod clientip;
 pub mod mfa;
+pub mod passkeys;
 pub mod password;
 pub mod ratelimit;
 pub mod session;
 pub mod tokens;
 pub mod unknown;
+pub mod webauthn;
 
 use std::marker::PhantomData;
 use std::ops::Deref;
@@ -115,7 +117,7 @@ impl AuthContext {
         self.require_session()?;
         match &self.via {
             AuthVia::Session { confirmed_until: Some(_), .. } => Ok(()),
-            _ => Err(ApiError::new(StatusCode::FORBIDDEN, "reauth_required", "confirm your password first (POST /api/v1/auth/confirm)")
+            _ => Err(ApiError::new(StatusCode::FORBIDDEN, "reauth_required", "confirm that it is you first (POST /api/v1/auth/confirm)")
                 .with_details(json!({ "code_required": self.mfa_enabled }))),
         }
     }
@@ -195,7 +197,15 @@ fn allowed_when_restricted(path: &str, mfa_enrollment: bool) -> bool {
     if base.contains(&p) {
         return true;
     }
-    mfa_enrollment && (p == "/api/v1/auth/mfa/setup" || p == "/api/v1/auth/mfa/enable")
+    // adding a passkey needs a recent confirmation, so that must be possible too
+    let enrollment = [
+        "/api/v1/auth/mfa/setup",
+        "/api/v1/auth/mfa/enable",
+        "/api/v1/auth/passkeys",
+        "/api/v1/auth/passkeys/register/options",
+        "/api/v1/auth/confirm",
+    ];
+    mfa_enrollment && enrollment.contains(&p)
 }
 
 impl FromRequestParts<AppState> for AuthContext {
@@ -277,7 +287,7 @@ impl FromRequestParts<AppState> for AuthContext {
                 return Err(ApiError::new(
                     StatusCode::FORBIDDEN,
                     "mfa_enrollment_required",
-                    "administrators must enable MFA first (POST /api/v1/auth/mfa/setup, then /auth/mfa/enable)",
+                    "administrators must set up a second factor first: an authenticator app (POST /api/v1/auth/mfa/setup, then /auth/mfa/enable) or a passkey",
                 ));
             }
             AuthContext {
@@ -403,6 +413,7 @@ mod tests {
         assert!(allowed_when_restricted("/api/v1/auth/password", false));
         assert!(!allowed_when_restricted("/api/v1/auth/mfa/setup", false));
         assert!(allowed_when_restricted("/api/v1/auth/mfa/setup", true));
+        assert!(allowed_when_restricted("/api/v1/auth/passkeys", true) && !allowed_when_restricted("/api/v1/auth/passkeys", false));
         assert!(!allowed_when_restricted("/api/v1/users", true));
     }
 }

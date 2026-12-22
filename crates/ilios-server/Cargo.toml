@@ -63,6 +63,8 @@ zeroize = { version = "1", features = ["derive"] }
 subtle = "2"
 hmac = "0.12"
 sha1 = "0.10"
+# signatures of passkeys and ID tokens; the version rustls uses
+ring = "0.17"
 data-encoding = "2"
 ipnet = "2"
 boon = "0.6"
