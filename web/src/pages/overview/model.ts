@@ -149,7 +149,7 @@ export function buildPipeline(f: OverviewFacts): PipelineModel {
       value: '0',
       sublabel: 'No agents enrolled yet',
       to: a.agents ? '/agents' : undefined,
-      action: a.enroll ? { label: 'Add a host', to: '/agents/enroll' } : undefined,
+      action: a.enroll ? { label: 'Add computer', to: '/agents/enroll' } : undefined,
     });
   } else {
     const off = hc.offline;
@@ -346,7 +346,7 @@ export function buildSummary(f: OverviewFacts): SummaryModel | null {
       key: 'noagents',
       text: 'No agents are enrolled yet, so ILIOS has nothing to watch.',
       tone: 'warn',
-      action: f.access.enroll ? { label: 'Add a host', to: '/agents/enroll' } : undefined,
+      action: f.access.enroll ? { label: 'Add computer', to: '/agents/enroll' } : undefined,
     });
   }
 

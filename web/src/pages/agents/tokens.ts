@@ -9,7 +9,7 @@ export function tokenState(t: EnrollmentToken, now: number = Date.now()): { key:
   return { key: 'active', label: 'Active', tone: 'good' };
 }
 
-/** A token that can still enroll a host (and therefore can still be revoked). */
+/** A token that can still connect a computer (and therefore can still be revoked). */
 export function isUsableToken(t: EnrollmentToken, now: number = Date.now()): boolean {
   return tokenState(t, now).key === 'active';
 }

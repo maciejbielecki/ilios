@@ -12,7 +12,7 @@ import { buildPipeline, hostCounts, type Access, type OverviewFacts, type StageI
 export const STAGE_COPY: Record<StageId, { what: string; todo: string }> = {
   hosts: {
     what: 'Hosts are the computers you watch. Each one runs an ILIOS agent that collects events and reports to the server over a mutually authenticated TLS link.',
-    todo: 'You add a host once with an enrolment token, then keep an eye on whether it is still reporting.',
+    todo: 'You add a computer once with an install code, then keep an eye on whether it is still reporting.',
   },
   events: {
     what: 'An event is one normalised record of something that happened on a host: a process started, a login failed, a file changed. Every collector writes the same shape, so rules and people read them the same way.',
@@ -122,7 +122,7 @@ export const GLOSSARY: GlossaryEntry[] = [
 
 /** "Where to go next": a task, the page, and who may do it. */
 export const NEXT_STEPS: { text: string; to: string; perm: Permission }[] = [
-  { text: 'Add your first host', to: '/agents/enroll', perm: 'agents:enroll' },
+  { text: 'Add your first computer', to: '/agents/enroll', perm: 'agents:enroll' },
   { text: 'See what is open right now', to: '/incidents', perm: 'incidents:read' },
   { text: 'Decide what is waiting for approval', to: '/approvals', perm: 'remediation:read' },
   { text: 'Set up who is told', to: '/notifications', perm: 'integrations:write' },

@@ -38,7 +38,7 @@ export function aiUsable(s: AiStatusResponse): boolean {
 export function buildSteps(f: SetupFacts, can: { enroll: boolean }): SetupStep[] {
   const steps: SetupStep[] = [];
   if (can.enroll && f.agentCount !== null) {
-    steps.push({ id: 'host', title: 'Add your first host', why: 'ILIOS sees nothing until an agent reports from a computer you want to watch.', to: '/agents/enroll', done: f.agentCount > 0 });
+    steps.push({ id: 'host', title: 'Add your first computer', why: 'ILIOS sees nothing until an agent reports from a computer you want to watch.', to: '/agents/enroll', done: f.agentCount > 0 });
   }
   if (f.channels && f.policies) {
     steps.push({ id: 'notify', title: 'Get notified', why: 'Send new incidents to e-mail, chat or a webhook so you do not have to watch this screen.', to: '/notifications', done: notificationsConfigured(f.channels, f.policies) });
@@ -67,7 +67,7 @@ function readDismissed(userId: string): boolean {
 
 /**
  * The first-run checklist. With `only`, just those steps and a compact one-line form: the Overview's pipeline
- * already carries "Add a host", "Set up notifications" and "Turn on AI analysis" on its own stages, so it asks
+ * already carries "Add computer", "Set up notifications" and "Turn on AI analysis" on its own stages, so it asks
  * for `only={['mfa']}` (MFA is about the account, not a stage). Dismissal is shared and remembered per user.
  */
 export function GetStarted({ only }: { only?: readonly SetupStep['id'][] } = {}) {

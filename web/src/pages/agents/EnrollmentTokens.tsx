@@ -21,7 +21,7 @@ export function EnrollmentTokens() {
   const q = useApiQuery<ListResponse<EnrollmentToken>>('/enrollment-tokens', { limit: 500 });
   const revoke = useApiMutation((id: string) => api.del(`/enrollment-tokens/${id}`), {
     invalidate: ['/enrollment-tokens'],
-    onSuccess: () => toast.success('Install command revoked'),
+    onSuccess: () => toast.success('Install code revoked'),
     onError: (e) => toast.error('Revoke failed', errorMessage(e)),
   });
   return (
@@ -41,7 +41,7 @@ export function EnrollmentTokens() {
             <DataTable<EnrollmentToken>
               rows={rows}
               rowKey={(t) => t.id}
-              empty={all.length === 0 ? 'No install commands yet. Use “Add host” to create one.' : 'No active install commands.'}
+              empty={all.length === 0 ? 'No install codes yet. Use “Add computer” to create one.' : 'No active install codes.'}
               defaultSort={{ key: 'created', dir: 'desc' }}
               columns={[
                 { id: 'name', header: 'Label', sortValue: (t) => t.name, cell: (t) => t.name || <span className="muted">(no label)</span> },
@@ -60,8 +60,8 @@ export function EnrollmentTokens() {
                       <ConfirmButton
                         size="sm"
                         variant="ghost"
-                        title={`Revoke install command "${t.name || `${t.token_prefix}…`}"?`}
-                        message="Hosts that are already connected stay connected. The command can no longer be used to add a host."
+                        title={`Revoke install code "${t.name || `${t.token_prefix}…`}"?`}
+                        message="Computers that are already connected stay connected. The code can no longer be used to add a computer."
                         confirmLabel="Revoke"
                         onConfirm={() => revoke.mutateAsync(t.id)}
                       >

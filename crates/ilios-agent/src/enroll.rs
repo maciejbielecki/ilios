@@ -99,7 +99,7 @@ pub fn read_bundle_file(path: &std::path::Path) -> Result<String> {
 /// be used.
 pub fn read_installer_answers(path: &std::path::Path) -> Result<String> {
     const NO_BUNDLE: &str = "no enrollment bundle was entered and this computer is not connected to an ILIOS server yet. \
-                             Run Setup again and paste the bundle from the ILIOS console (Agents, Enroll an agent)";
+                             Run Setup again and paste the bundle from the ILIOS console (Agents, Add computer)";
     let raw = std::fs::read(path);
     let _ = std::fs::remove_file(path);
     // No file at all: the installer had nothing to write.

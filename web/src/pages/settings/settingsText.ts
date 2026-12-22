@@ -35,7 +35,7 @@ export function sectionState(id: string, get: Get): string | null {
     }
     case 'enrollment': {
       const h = num(get('enrollment.default_expiry_hours'));
-      if (h !== null) parts.push(`A new install command works for ${hours(h)} unless you choose another lifetime.`);
+      if (h !== null) parts.push(`A new install code works for ${hours(h)} unless you choose another lifetime.`);
       break;
     }
     case 'retention': {
@@ -99,7 +99,7 @@ const ASIDE: Record<string, AsideText> = {
     safe: 'Leave the defaults: 0 means three of the agent’s own check-ins, certificates last 90 days.',
   },
   enrollment: {
-    title: 'Install commands',
+    title: 'Install codes',
     what: 'How long the command that joins a new host can be used when you do not pick a lifetime.',
     change: 'Only commands created afterwards are affected; existing ones keep their expiry.',
     safe: 'A day is enough to install an agent; keep it short, because the command is a key.',
