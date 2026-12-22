@@ -22,8 +22,9 @@ pub fn router() -> Router<AppState> {
 }
 
 const SELECT: &str = "SELECT s.id, s.name, s.description, s.environment, s.criticality, s.owner, s.tags, s.created_at, s.updated_at,
-    (SELECT count(*) FROM agents a WHERE a.system_id = s.id) AS agent_count,
-    (SELECT count(*) FROM agents a WHERE a.system_id = s.id AND a.status = 'active' AND a.last_seen_at > now() - make_interval(secs => $1)) AS online_count,
+    (SELECT count(*) FROM agents a WHERE a.system_id = s.id AND a.kind = 'agent') AS agent_count,
+    (SELECT count(*) FROM agents a WHERE a.system_id = s.id AND a.kind = 'device') AS device_count,
+    (SELECT count(*) FROM agents a WHERE a.system_id = s.id AND a.kind = 'agent' AND a.status = 'active' AND a.last_seen_at > now() - make_interval(secs => $1)) AS online_count,
     (SELECT count(*) FROM incidents i WHERE i.system_id = s.id AND i.status IN ('open', 'investigating', 'contained')) AS open_incidents
     FROM systems s";
 
@@ -39,6 +40,7 @@ fn to_json(r: &sqlx::postgres::PgRow) -> Result<Value, sqlx::Error> {
         "created_at": r.try_get::<DateTime<Utc>, _>("created_at")?,
         "updated_at": r.try_get::<DateTime<Utc>, _>("updated_at")?,
         "agent_count": r.try_get::<i64, _>("agent_count")?,
+        "device_count": r.try_get::<i64, _>("device_count")?,
         "online_count": r.try_get::<i64, _>("online_count")?,
         "open_incidents": r.try_get::<i64, _>("open_incidents")?,
     }))
@@ -225,7 +227,7 @@ async fn remove(auth: Authorized<perm::SystemsWrite>, State(st): State<AppState>
     let agents: i64 = sqlx::query_scalar("SELECT count(*) FROM agents WHERE system_id = $1").bind(id).fetch_one(&mut *tx).await?;
     let incidents: i64 = sqlx::query_scalar("SELECT count(*) FROM incidents WHERE system_id = $1").bind(id).fetch_one(&mut *tx).await?;
     if agents > 0 || incidents > 0 {
-        return Err(ApiError::conflict("system_in_use", "the system still has agents or incidents; move or remove them first")
+        return Err(ApiError::conflict("system_in_use", "the system still has agents, devices or incidents; move or remove them first")
             .with_details(json!({ "agents": agents, "incidents": incidents })));
     }
     sqlx::query("DELETE FROM systems WHERE id = $1").bind(id).execute(&mut *tx).await?;

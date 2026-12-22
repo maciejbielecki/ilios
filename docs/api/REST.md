@@ -383,7 +383,7 @@ Errors listed are the route-specific ones in addition to the generic ones
 |---|---|---|---|---|
 | GET | `/health` | public | — | `{status:"ok", version}` |
 | GET | `/health/ready` | public | — | 200 `{status:"ok", database, migrated}`; 503 `{status:"unavailable", ...}` when the DB is unreachable or not migrated. The database is asked at most every 2 s |
-| GET | `/system/status` | `dashboard:read` | — | `{state, collected_at, version, started_at, components:[{id, name, state, detail, data}], heartbeat:{enabled, last_at, last_error}}`; `state` = `ok\|warning\|failed` (`unknown` in the first seconds after the start, with no components); component ids `database, detection, notifications, retention, disk, certificate, tasks`, and `downloads` once a scheduled download is switched on; `detail` is a sentence for a person, `data` holds the numbers. Collected every 15 s |
+| GET | `/system/status` | `dashboard:read` | — | `{state, collected_at, version, started_at, components:[{id, name, state, detail, data}], heartbeat:{enabled, last_at, last_error}}`; `state` = `ok\|warning\|failed` (`unknown` in the first seconds after the start, with no components); component ids `database, detection, notifications, retention, disk, certificate, tasks`, and `downloads` once a scheduled download is switched on and `syslog` when a syslog listener is configured; `detail` is a sentence for a person, `data` holds the numbers. Collected every 15 s |
 | GET | `/setup/status` | public | — | `{needs_setup}` (true while no user exists) |
 | POST | `/setup` | public (auth rate limit) | `{username, password, email?, display_name?}` | 201 `{user}` (role admin); 409 `setup_completed` once any user exists |
 | GET | `/pki/ca` | public | — | `{ca_pem, fingerprint_sha256, grpc_url}` (`grpc_url` = `server.public_grpc_url`) |
@@ -460,11 +460,11 @@ The five routes that change something need a confirmed session (403
 
 | Method | Path | Perm | Request | Response / errors |
 |---|---|---|---|---|
-| GET | `/systems?q=&environment=` | `systems:read` | | paginated `{id, name, description, environment, criticality (0..4), owner, tags, created_at, updated_at, agent_count, online_count, open_incidents}` |
+| GET | `/systems?q=&environment=` | `systems:read` | | paginated `{id, name, description, environment, criticality (0..4), owner, tags, created_at, updated_at, agent_count, online_count, device_count, open_incidents}` |
 | POST | `/systems` | `systems:write` | `{name, description?, environment?, criticality?, owner?, tags?}` | 201 system; 409 `name_taken` |
 | GET | `/systems/{id}` | `systems:read` | | system |
 | PATCH | `/systems/{id}` | `systems:write` | same fields, all optional | system; 409 `name_taken` |
-| DELETE | `/systems/{id}` | `systems:write` | | 204; 409 `system_in_use` (`details.agents`, `details.incidents`) |
+| DELETE | `/systems/{id}` | `systems:write` | | 204; 409 `system_in_use` (`details.agents`, `details.incidents`); devices count as agents here |
 
 ### Agents (`api/agents.rs`)
 
@@ -484,6 +484,39 @@ The five routes that change something need a confirmed session (403
 Agent summary: `{id, system_id, system_name, name, hostname, os_family, os_name, os_version, kernel, arch, machine_id, ip_addresses, agent_version, status (active|disabled|revoked), online, privilege_level, privilege_separated, config_version, applied_config_version, remote_addr, enrolled_at, last_seen_at, last_hello_at, last_event_at, created_at, updated_at, often_off}`.
 `online` = status `active` and last contact within setting
 `agents.offline_after_secs` (0 = 3 × the agent's heartbeat interval).
+
+### Devices without an agent (`api/devices.rs`)
+
+Routers, firewalls, NAS and the like that send syslog messages. Messages are
+accepted only from registered devices, by sender address. The listeners are
+configured in `server.toml` (`[syslog]`, off by default).
+
+| Method | Path | Perm | Request | Response / errors |
+|---|---|---|---|---|
+| GET | `/devices` | `agents:read` | | `{items: [device], listeners}`; `listeners` has a key `udp`, `tcp`, `tls` for each one that is configured: `{configured (address), listening, error}`. `{}` = syslog intake is off |
+| GET | `/devices/unknown` | `agents:write` | | `{items: [{address, transport, messages, first_seen, last_seen, hostname, app, sample}], dropped}`: up to 200 senders that are not registered, kept in memory since the start; `hostname`, `app` and `sample` come from the sender and can be null |
+| POST | `/devices` | `agents:write`, session | `{name, address, system_id, description?, enabled? (default true), silence_minutes? (5..10080, default null), max_per_minute? (1..60000, default 6000)}` | 201 device; 409 `address_in_use`, 409 `too_many_devices` (1000) |
+| GET | `/devices/{id}` | `agents:read` | | device |
+| PATCH | `/devices/{id}` | `agents:write`, session | the fields of POST, all optional; `silence_minutes: null` = do not report | device; 409 `address_in_use` |
+| DELETE | `/devices/{id}` | `agents:write` | | 204; its events and incidents stay |
+
+Device: `{id, name, address, description, system_id, system_name, enabled,
+silence_minutes, max_per_minute, last_message_at, silent, received, dropped,
+last_dropped_at, created_at, updated_at}`. `address` is one address or a network
+of at most /16 (IPv4) or /48 (IPv6); the narrowest entry wins. `silent` is null
+when silence is not watched or nothing has arrived yet. `received`, `dropped`
+(over the limit) and `last_dropped_at` count since the start of the server.
+
+A device `id` is used like an agent id in events, detections, incidents and
+suppressions (`agent_id`). Events, incidents and detections carry
+`agent_kind`: `agent` or `device`. `/agents`, the dashboard counters and agent
+updates know nothing of devices, and remediation actions that an agent would
+carry out answer 422 for them. To register an unknown sender, take `address`
+from `/devices/unknown`:
+
+```json
+{"name": "Router", "address": "192.168.1.1", "system_id": "018f...", "silence_minutes": 60}
+```
 
 ### Enrollment tokens (`api/enrollment.rs`) — `agents:enroll`
 
@@ -572,7 +605,7 @@ removes them.
 
 | Method | Path | Extra query | Response |
 |---|---|---|---|
-| GET | `/events` | `limit` (1..1000, default 100), `cursor` | `{items, next_cursor, from, to}`, newest first. Row: `{id, ts, received_at, agent_id, agent_name, system_id, system_name, os, host, module, category, action, outcome, severity, message, actor_user, process_name, process_pid, file_path, src_ip, dst_ip, dst_port, data}` (`data` = full event) |
+| GET | `/events` | `limit` (1..1000, default 100), `cursor` | `{items, next_cursor, from, to}`, newest first. Row: `{id, ts, received_at, agent_id, agent_name, agent_kind, system_id, system_name, os, host, module, category, action, outcome, severity, message, actor_user, process_name, process_pid, file_path, src_ip, dst_ip, dst_port, data}` (`data` = full event) |
 | GET | `/events/{id}?ts=` | `ts` optional (speeds up the lookup) | one row; 404 |
 | GET | `/events/top` | `field` = `process_name\|dst_ip\|src_ip\|file_path\|actor_user\|action\|module\|host\|category\|outcome\|os`, `limit` 1..100 (default 10) | bare array `[{value, count}]` |
 | GET | `/events/histogram` | `bucket`, `group_by` = `category` (default) `\|severity\|os\|module\|outcome\|system\|agent\|none` | `{buckets, series:[{key, values}], bucket_secs, from, to}` |
@@ -598,7 +631,7 @@ merged into, and the message names it too.
 
 | Method | Path | Perm | Request | Response / errors |
 |---|---|---|---|---|
-| GET | `/incidents` | `incidents:read` | `status` (comma list, `live`), `severity_min`, `system_id`, `agent_id`, `assignee_id`, `unassigned` (`true`: only incidents without an assignee; `false`: only assigned ones; 422 for `unassigned=true` together with `assignee_id`), `category` (comma list), `source`, `rule_id`, `q` (title/description/host/rule/number), `range\|from\|to` (activity overlap), `sort` = `number\|severity\|title\|status\|confidence\|event_count\|last_event_at\|created_at` (default `last_event_at`), `order` = `asc\|desc` (default `desc`) | paginated summaries `{id, number, ref, title, status, severity, confidence, category, system_id, system_name, agent_id, agent_name, host, os_family, source, rule_id, event_count, detection_count, first_event_at, last_event_at, created_at, updated_at, assignee_id, assignee_name, ai_status, mitre, tags, resolved_at, closed_at}` |
+| GET | `/incidents` | `incidents:read` | `status` (comma list, `live`), `severity_min`, `system_id`, `agent_id`, `assignee_id`, `unassigned` (`true`: only incidents without an assignee; `false`: only assigned ones; 422 for `unassigned=true` together with `assignee_id`), `category` (comma list), `source`, `rule_id`, `q` (title/description/host/rule/number), `range\|from\|to` (activity overlap), `sort` = `number\|severity\|title\|status\|confidence\|event_count\|last_event_at\|created_at` (default `last_event_at`), `order` = `asc\|desc` (default `desc`) | paginated summaries `{id, number, ref, title, status, severity, confidence, category, system_id, system_name, agent_id, agent_name, agent_kind, host, os_family, source, rule_id, event_count, detection_count, first_event_at, last_event_at, created_at, updated_at, assignee_id, assignee_name, ai_status, mitre, tags, resolved_at, closed_at}` |
 | POST | `/incidents` | `incidents:write` | `{title, severity, system_id, description?, agent_id?, category?, event_ids? (≤1000), tags?}` | 201 detail; 422 for unknown system/agent/events or an agent of another system |
 | GET | `/incidents/stats?range=&from=&to=&system_id=` | `incidents:read` | | `{from, to, total, open_now, by_status, by_severity, by_category, by_system:[{system_id, system_name, count}], mtta_secs:{avg, median, samples}, mttr_secs:{...}}` |
 | GET | `/incidents/{id}` | `incidents:read` | | summary + `description, group_key, potential_impact, recommended_response, ai_summary, resolution, rule{...}\|null, latest_analysis\|null, counters{events_linked, detections, comments, analyses, remediations, remediations_open}` |
@@ -613,7 +646,7 @@ merged into, and the message names it too.
 | POST | `/incidents/{id}/remediations` | `remediation:propose` | `{action_type, agent_id?, params?, rationale?}` | 201 remediation row (`status` `proposed` or `blocked_by_policy`); 422 for unknown action, bad params, missing agent |
 | GET | `/incidents/{id}/analyses` | `incidents:read` | | **bare array** of analyses (newest 200) |
 | POST | `/incidents/{id}/analyze` | `ai:analyze` | optional `{task?, model_id?}`; `task` = `investigation\|classification\|verification\|explanation\|recommendation` | 202 `{analysis_id, task, status:"queued"}`. 409 `ai_disabled`, 409 `no_route`, 503 `queue_full`, 503 `ai_unavailable`, 400 `bad_request` (invalid JSON) |
-| GET | `/detections` | `incidents:read` | `rule_id, system_id, agent_id, incident_id, suppressed, source, severity_min, range\|from\|to` | paginated `{id, ts, rule_id, rule_name, source, severity, confidence, system_id, system_name, agent_id, agent_name, host, group_key, title, summary, event_ids, context, incident_id, incident_ref, suppressed, suppression_id}` |
+| GET | `/detections` | `incidents:read` | `rule_id, system_id, agent_id, incident_id, suppressed, source, severity_min, range\|from\|to` | paginated `{id, ts, rule_id, rule_name, source, severity, confidence, system_id, system_name, agent_id, agent_name, agent_kind, host, group_key, title, summary, event_ids, context, incident_id, incident_ref, suppressed, suppression_id}` |
 
 ### Detection rules (`api/rules.rs`)
 

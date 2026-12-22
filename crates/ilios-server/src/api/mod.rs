@@ -18,6 +18,7 @@ pub mod artifact;
 pub mod audit;
 pub mod auth;
 pub mod dashboard;
+pub mod devices;
 pub mod enrollment;
 pub mod events;
 pub mod health;
@@ -57,6 +58,7 @@ pub fn router() -> Router<AppState> {
         .merge(dashboard::router())
         .merge(systems::router())
         .merge(agents::router())
+        .merge(devices::router())
         .merge(enrollment::router())
         .merge(module_config::router())
         .merge(events::router())

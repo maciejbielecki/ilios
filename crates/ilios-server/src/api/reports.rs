@@ -388,7 +388,7 @@ async fn build_overview(
     let agents = sqlx::query(
         "SELECT a.name, a.hostname, a.os_family, a.agent_version, a.status, a.last_seen_at, s.name AS system_name,
                 (a.status = 'active' AND a.last_seen_at > now() - make_interval(secs => $2)) AS online
-         FROM agents a JOIN systems s ON s.id = a.system_id WHERE ($1::uuid IS NULL OR a.system_id = $1) ORDER BY s.name, a.name",
+         FROM agents a JOIN systems s ON s.id = a.system_id WHERE a.kind = 'agent' AND ($1::uuid IS NULL OR a.system_id = $1) ORDER BY s.name, a.name",
     )
     .bind(system)
     .bind(online)

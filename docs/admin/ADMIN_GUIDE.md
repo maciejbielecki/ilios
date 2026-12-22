@@ -623,6 +623,45 @@ Module ids differ per platform; `ilios-agent modules` lists the ones present on 
   ([../status/agent-core.md](../status/agent-core.md)).
 - `ILIOS_AGENT_LOG` sets a log filter.
 
+### 3.8 Devices without an agent (syslog)
+
+Routers, firewalls and NAS boxes can send their log to ILIOS. The messages become events like those
+of agents: they can be searched, are checked by the rules and are deleted with the other events.
+
+1. Open a listener in `server.toml`, for example
+
+   ```toml
+   [syslog]
+   udp_bind = "0.0.0.0:5514"
+   ```
+
+   restart the server, and allow the port in the firewall of the server for your own network only.
+   `tcp_bind` and `tls_bind` (with the certificate of the web UI) work the same way; prefer them when
+   the device offers them. Ports below 1024 need an extra right on Linux, see the head of
+   `ilios-server.service`.
+2. Enter the server's address and this port as syslog or remote log target in the device.
+3. `GET /devices/unknown` now lists the device as a sender that is not registered. Its messages are
+   dropped until you register it: `POST /devices` with a name, this address and a system.
+
+- **Silence:** with `silence_minutes` the notification triggers `agent_offline` and `agent_online`
+  also report a device that has sent nothing for that long. Choose a time in which the device always
+  writes something. Off by default.
+- **Limits:** each device may send `max_per_minute` (6000) messages, all together `max_per_second`
+  (2000, `server.toml`). What exceeds them is dropped, counted and shown in `/system/status`.
+- **Recognised messages:** logins of OpenSSH, Dropbear, MikroTik and Synology and the firewall lines
+  of Linux (netfilter), pfSense and OPNsense become login and firewall events, so that the rules for
+  password guessing and port scans and the threat indicators apply. Everything else is stored as a log
+  entry with its text. These formats were implemented from their documentation and tested with
+  written samples, not with real devices.
+- **Time:** the device's own time is used only when it names its time zone and is plausible;
+  otherwise the time of arrival counts.
+- **Forged messages:** anybody who can reach the UDP port can send messages under the address of a
+  registered device. Treat events of devices as hints. Nothing automatic follows from them:
+  incidents that consist only of device events get no automatic AI analysis, and an agent cannot be
+  told to act on a device. With TCP or TLS a sender cannot pretend another address so easily; the
+  devices do not prove who they are in either case.
+- Passwords in messages are masked with the same patterns the agents use by default.
+
 ---
 
 ## 4. Agent configuration
@@ -1801,6 +1840,7 @@ Static configuration is read at start.
 | `[grpc]` | `bind` (`0.0.0.0:8444`), `max_connections` (8192), `max_connections_per_client` (1024; raise it when more agents than that share one address behind NAT) |
 | `[security]` | `login_max_failures` (5), `login_lockout_minutes` (15), `session_idle_minutes` (30), `session_absolute_hours` (12), `rate_limit_per_minute` (600), `auth_rate_limit_per_minute` (20), `require_mfa_for_admins` (initial value of the runtime setting) |
 | `[retention]` | `events_days` (30), `metrics_days` (14); initial values of the runtime settings |
+| `[syslog]` | `udp_bind`, `tcp_bind`, `tls_bind` (all empty = off), `max_per_second` (2000), see section 3.8 |
 | `[telemetry]` | `otlp_endpoint`: must stay empty (section 14) |
 | `[logging]` | `level` (`info`), `format` (`text` or `json`) |
 
@@ -1818,7 +1858,7 @@ authentication and without audit entries. Unmatched paths below `/health` or `/a
 |---|---|---|
 | `GET /health` | none | `{"status":"ok","version":"<version>"}`. Liveness: the process answers. |
 | `GET /health/ready` | none | `{"status":"ok"\|"unavailable","database":bool,"migrated":bool}`. 200 when the database is reachable and all migrations are applied, otherwise 503. |
-| `GET /system/status` | `dashboard:read` | state of the server's components: database, detection (backlog, lag), notifications, retention, disk space, certificates, background tasks, scheduled downloads |
+| `GET /system/status` | `dashboard:read` | state of the server's components: database, detection (backlog, lag), notifications, retention, disk space, certificates, background tasks, scheduled downloads, syslog intake |
 | `GET /pipeline/stats` | `rules:read` | queue, rules, indicators, suppressions, module switches |
 | Modules page / `GET /modules` | `modules:read` | health of built-in modules, computed from live data (for example `notify.<kind>` is degraded when the latest delivery of an enabled channel failed) |
 | Dashboard | `dashboard:read` | overview counters |

@@ -94,7 +94,7 @@ async fn list(
     let pattern = q.q.as_deref().filter(|s| !s.is_empty()).map(|s| format!("%{}%", like_escape(s)));
     let rows = sqlx::query(sqlf!(
         "SELECT {COLUMNS} FROM agents a JOIN systems s ON s.id = a.system_id
-         WHERE ($1::uuid IS NULL OR a.system_id = $1) AND ($2::text IS NULL OR a.os_family = $2)
+         WHERE a.kind = 'agent' AND ($1::uuid IS NULL OR a.system_id = $1) AND ($2::text IS NULL OR a.os_family = $2)
            AND ($3::text IS NULL OR a.status = $3)
            AND ($4::text IS NULL OR a.name ILIKE $4 OR a.hostname ILIKE $4 OR array_to_string(a.ip_addresses, ' ') ILIKE $4)
          ORDER BY lower(a.name), a.id"
@@ -117,7 +117,7 @@ async fn list(
 
 async fn get_one(_a: Authorized<perm::AgentsRead>, State(st): State<AppState>, Path(id): Path<Uuid>) -> ApiResult<impl IntoResponse> {
     let r = sqlx::query(sqlf!(
-        "SELECT {COLUMNS}, a.host_info, a.modules, a.health FROM agents a JOIN systems s ON s.id = a.system_id WHERE a.id = $1"
+        "SELECT {COLUMNS}, a.host_info, a.modules, a.health FROM agents a JOIN systems s ON s.id = a.system_id WHERE a.id = $1 AND a.kind = 'agent'"
     ))
     .bind(id)
     .fetch_optional(&st.db)
@@ -151,7 +151,7 @@ async fn get_one(_a: Authorized<perm::AgentsRead>, State(st): State<AppState>, P
 }
 
 async fn fetch_summary(st: &AppState, id: Uuid) -> ApiResult<Value> {
-    let r = sqlx::query(sqlf!("SELECT {COLUMNS} FROM agents a JOIN systems s ON s.id = a.system_id WHERE a.id = $1"))
+    let r = sqlx::query(sqlf!("SELECT {COLUMNS} FROM agents a JOIN systems s ON s.id = a.system_id WHERE a.id = $1 AND a.kind = 'agent'"))
         .bind(id)
         .fetch_optional(&st.db)
         .await?
@@ -179,8 +179,10 @@ async fn update(
         return Err(ApiError::validation("name", "name must not be empty"));
     }
     let mut tx = st.db.begin().await?;
-    let cur: Option<Uuid> =
-        sqlx::query_scalar("SELECT system_id FROM agents WHERE id = $1 FOR UPDATE").bind(id).fetch_optional(&mut *tx).await?;
+    let cur: Option<Uuid> = sqlx::query_scalar("SELECT system_id FROM agents WHERE id = $1 AND kind = 'agent' FOR UPDATE")
+        .bind(id)
+        .fetch_optional(&mut *tx)
+        .await?;
     let cur = cur.ok_or_else(|| ApiError::not_found("agent"))?;
     if let Some(sid) = b.system_id {
         let ok: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM systems WHERE id = $1)").bind(sid).fetch_one(&mut *tx).await?;
@@ -218,8 +220,10 @@ async fn update(
 /// Change an agent's status (also used by approved remediation actions).
 pub(crate) async fn set_status(st: &AppState, auth: &AuthContext, id: Uuid, to: &str, action: &str) -> ApiResult<Value> {
     let mut tx = st.db.begin().await?;
-    let cur: Option<String> =
-        sqlx::query_scalar("SELECT status FROM agents WHERE id = $1 FOR UPDATE").bind(id).fetch_optional(&mut *tx).await?;
+    let cur: Option<String> = sqlx::query_scalar("SELECT status FROM agents WHERE id = $1 AND kind = 'agent' FOR UPDATE")
+        .bind(id)
+        .fetch_optional(&mut *tx)
+        .await?;
     let cur = cur.ok_or_else(|| ApiError::not_found("agent"))?;
     if cur == "revoked" {
         return Err(ApiError::conflict("agent_revoked", "the agent identity has been revoked; it must re-enroll"));
@@ -254,7 +258,10 @@ async fn revoke(auth: Authorized<perm::AgentsWrite>, State(st): State<AppState>,
 
 async fn remove(auth: Authorized<perm::AgentsWrite>, State(st): State<AppState>, Path(id): Path<Uuid>) -> ApiResult<impl IntoResponse> {
     let mut tx = st.db.begin().await?;
-    let row = sqlx::query("SELECT status, name FROM agents WHERE id = $1 FOR UPDATE").bind(id).fetch_optional(&mut *tx).await?;
+    let row = sqlx::query("SELECT status, name FROM agents WHERE id = $1 AND kind = 'agent' FOR UPDATE")
+        .bind(id)
+        .fetch_optional(&mut *tx)
+        .await?;
     let row = row.ok_or_else(|| ApiError::not_found("agent"))?;
     let status: String = row.try_get("status")?;
     if status != "revoked" {
@@ -297,7 +304,8 @@ async fn software(
     Query(q): Query<SoftwareQuery>,
     Query(p): Query<PageParams>,
 ) -> ApiResult<impl IntoResponse> {
-    let exists: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM agents WHERE id = $1)").bind(id).fetch_one(&st.db).await?;
+    let exists: bool =
+        sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM agents WHERE id = $1 AND kind = 'agent')").bind(id).fetch_one(&st.db).await?;
     if !exists {
         return Err(ApiError::not_found("agent"));
     }

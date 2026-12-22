@@ -75,8 +75,10 @@ pub const POLICY_KEYS: [&str; 5] = ["heartbeat_interval_secs", "batch_max_events
 
 /// Compute the effective configuration for an agent. `None` if it does not exist.
 pub async fn effective(conn: &mut PgConnection, agent_id: Uuid) -> Result<Option<Effective>, sqlx::Error> {
-    let Some(row) =
-        sqlx::query("SELECT system_id, config_version FROM agents WHERE id = $1").bind(agent_id).fetch_optional(&mut *conn).await?
+    let Some(row) = sqlx::query("SELECT system_id, config_version FROM agents WHERE id = $1 AND kind = 'agent'")
+        .bind(agent_id)
+        .fetch_optional(&mut *conn)
+        .await?
     else {
         return Ok(None);
     };
@@ -245,9 +247,9 @@ pub fn mask_secrets(settings: &Value) -> Value {
 /// number of agents bumped.
 pub async fn bump_for_scope(conn: &mut PgConnection, scope: Scope, scope_id: Option<Uuid>) -> Result<u64, sqlx::Error> {
     let q = match scope {
-        Scope::Global => sqlx::query("UPDATE agents SET config_version = config_version + 1, updated_at = now() WHERE status <> 'revoked'"),
+        Scope::Global => sqlx::query("UPDATE agents SET config_version = config_version + 1, updated_at = now() WHERE status <> 'revoked' AND kind = 'agent'"),
         Scope::System => sqlx::query(
-            "UPDATE agents SET config_version = config_version + 1, updated_at = now() WHERE system_id = $1 AND status <> 'revoked'",
+            "UPDATE agents SET config_version = config_version + 1, updated_at = now() WHERE system_id = $1 AND status <> 'revoked' AND kind = 'agent'",
         )
         .bind(scope_id),
         Scope::Agent => {

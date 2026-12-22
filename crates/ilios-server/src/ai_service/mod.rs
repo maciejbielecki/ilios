@@ -503,6 +503,9 @@ async fn maybe_auto_analyze(state: &AppState, svc: &Arc<AiService>, incident: Uu
     if !policy.auto_applies(ilios_core::Severity::from_i16(sev)) {
         return Ok(());
     }
+    if crate::intake::syslog::only_from_device(&state.db, incident).await? {
+        return Ok(()); // possibly forged: must not spend the token budget unasked
+    }
     let Some(task) = auto_task(svc) else {
         tracing::debug!(incident = %incident, "no AI route configured for automatic analysis");
         return Ok(());

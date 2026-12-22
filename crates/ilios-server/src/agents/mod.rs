@@ -85,9 +85,11 @@ pub async fn liveness_loop(state: AppState) {
 
 /// One check; `observed` = seconds during which heartbeats could arrive.
 async fn check_liveness(state: &AppState, observed: i64) -> Result<(), sqlx::Error> {
-    let rows = sqlx::query("SELECT id, status, last_seen_at, offline_notified_at, often_off FROM agents WHERE status = 'active'")
-        .fetch_all(&state.db_work)
-        .await?;
+    let rows = sqlx::query(
+        "SELECT id, status, last_seen_at, offline_notified_at, often_off FROM agents WHERE status = 'active' AND kind = 'agent'",
+    )
+    .fetch_all(&state.db_work)
+    .await?;
     let mut agents = Vec::with_capacity(rows.len());
     for r in rows {
         let id: Uuid = r.try_get("id")?;

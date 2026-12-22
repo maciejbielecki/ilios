@@ -1,9 +1,10 @@
 //! Data that ILIOS fetches or receives from elsewhere, all of it off until
-//! an administrator sets it up: threat lists ([`threat_lists`]) and OSV
-//! advisories ([`osv_sync`]).
+//! an administrator sets it up: threat lists ([`threat_lists`]), OSV
+//! advisories ([`osv_sync`]) and the syslog messages of devices ([`syslog`]).
 
 pub mod list_parse;
 pub mod osv_sync;
+pub mod syslog;
 pub mod threat_lists;
 mod zip;
 
@@ -14,13 +15,16 @@ use ilios_notify::AddressPolicy;
 use serde_json::json;
 use sqlx::Row;
 
+use crate::grpc::SharedTls;
 use crate::state::AppState;
 use crate::system_status::{self, Component, Level};
 
-/// Start the background work of this module.
-pub fn start(state: &AppState) {
+/// Start the background work of this module. `tls`: the certificate of the
+/// server.
+pub fn start(state: &AppState, tls: SharedTls) {
     threat_lists::start(state);
     osv_sync::start(state);
+    syslog::start(state, tls);
 }
 
 /// Which addresses downloads may contact: the rule for notification channels.
@@ -43,6 +47,7 @@ pub async fn components(state: &AppState) -> Vec<Component> {
         Ok(c) => out.extend(c),
         Err(e) => out.push(system_status::unknown(DOWNLOADS.0, DOWNLOADS.1, &e)),
     }
+    out.extend(syslog::component(state));
     out
 }
 

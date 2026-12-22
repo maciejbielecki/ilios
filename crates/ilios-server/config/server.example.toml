@@ -97,3 +97,17 @@ format = "text"
 #   Windows: file = 'C:\ProgramData\ILIOS\server\logs\ilios-server.log'
 #   Linux:   file = "/var/log/ilios/ilios-server.log"
 file = ""
+
+[syslog]
+# Messages of devices without an agent (routers, firewalls, NAS). Off while the
+# addresses are empty. Only devices registered in ILIOS are accepted; others are
+# listed there as "seen, not registered". Restart the server after a change.
+# Ports below 1024 need extra rights on Linux (see the unit file); most devices
+# let you choose the port.
+# UDP: the sender address can be forged, so use it only in a network you trust.
+udp_bind = ""        # e.g. "0.0.0.0:5514"
+tcp_bind = ""        # e.g. "0.0.0.0:5514"
+# TCP with TLS, using the certificate of the web UI (http.tls).
+tls_bind = ""        # e.g. "0.0.0.0:6514"
+# Accepted from all devices together; each device has its own limit as well.
+max_per_second = 2000

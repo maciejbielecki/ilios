@@ -108,7 +108,7 @@ async fn compute_overview(st: &AppState, q: &OverviewQuery) -> ApiResult<Value> 
         sqlx::query_scalar("SELECT count(*) FROM systems WHERE ($1::uuid IS NULL OR id = $1)").bind(sid).fetch_one(db).await?;
 
     let agents = sqlx::query(
-        "SELECT id, status, last_seen_at, os_family FROM agents WHERE ($1::uuid IS NULL OR system_id = $1) AND status <> 'revoked'",
+        "SELECT id, status, last_seen_at, os_family FROM agents WHERE ($1::uuid IS NULL OR system_id = $1) AND status <> 'revoked' AND kind = 'agent'",
     )
     .bind(sid)
     .fetch_all(db)
