@@ -442,8 +442,14 @@ threshold:
 - `0` (the default) means 3 × the heartbeat interval. With the default heartbeat of 30 s this is
   90 s.
 - A server loop checks every 5 seconds. It logs `agent went offline` and publishes AgentOffline /
-  AgentOnline events. These events drive the `agent_offline` and `agent_online` notification
-  triggers.
+  AgentOnline events.
+- The notification triggers `agent_offline` and `agent_online` follow what has been reported, which
+  is stored: an agent that disappears while the server is down is reported after the start, and
+  "back online" is sent only for an agent that was reported offline.
+- After a start or a database outage the agents first get `agents.offline_grace_secs` (at least the
+  offline threshold) to send a heartbeat.
+- For a computer that is often switched off (a laptop), `PATCH /agents/{id}` with
+  `{"often_off": true}` turns these notifications off.
 
 Per-agent data is available on the agent detail page and through these endpoints:
 
@@ -1419,8 +1425,15 @@ Triggers (`crates/ilios-notify/src/model.rs`):
 - `remediation_pending`
 - `system_health`
 
-`system_health` is rejected by the server with "system_health is not produced by this server
-version".
+`min_severity` ranks incidents and what follows from them. It does not apply to `agent_offline` and
+`system_health`: a policy that names them gets them. Use `system_ids` to follow only some computers.
+
+`system_health` is sent when a component of the server itself (section 14) has needed attention for
+a minute, and when it has recovered.
+
+A new installation has the policy "Important alerts" (new incidents from medium severity,
+escalations, offline agents, system health). It has no channel: create one and add it to the policy.
+Upgraded installations keep the policies they have.
 
 **Throttling:**
 
@@ -1434,8 +1447,7 @@ version".
   held back, unless the severity rose.
 - `0` disables deduplication.
 
-Throttle and dedup state is in memory. After a restart, at most one extra window of alerts may be
-delivered.
+The state of both is stored in the database and survives a restart.
 
 ### 9.3 Deep links
 
@@ -1450,12 +1462,15 @@ contain no links.
 
 | Status | Meaning |
 |---|---|
+| `queued` | not sent yet; with `attempts` above 0 the channel did not accept it and it is tried again, at growing intervals up to 30 minutes, for `notifications.retry_hours` |
 | `sent` | delivered |
-| `failed` | delivery failed after retries |
+| `failed` | given up: the retries ran out, or the channel refused the message for good |
 | `throttled` | held back by throttling |
 | `deduplicated` | held back by deduplication |
 
-Each dispatch also adds a `notification` entry to the incident timeline.
+Each dispatch also adds a `notification` entry to the incident timeline, and another one when a later
+attempt settles it. Notifications survive a restart. If the server crashes at the moment of sending,
+a message can arrive twice.
 
 ---
 
@@ -1579,8 +1594,9 @@ The server does not prune the audit log.
 
 ### 13.1 Retention
 
-A daily maintenance task applies retention, first one minute after start
-(`crates/ilios-server/src/db/mod.rs`):
+A daily task applies retention, first one minute after start
+(`crates/ilios-server/src/db/maintenance.rs`). Its steps are independent; when one fails, the run is
+repeated every hour until it succeeds:
 
 | Data | Kept for |
 |---|---|
@@ -1588,14 +1604,18 @@ A daily maintenance task applies retention, first one minute after start
 | Metric samples | `retention.metrics_days` |
 | Expired or revoked sessions | removed 7 days after expiry or revocation |
 
-The server does not prune these:
+These are kept unless you set a number of days (0, the default, keeps them):
 
-- incidents and their event snapshots;
-- detections;
-- the audit log;
-- AI analyses;
-- notification deliveries;
-- reports.
+| Data | Setting |
+|---|---|
+| Resolved, closed and false-positive incidents with timeline, event snapshots, detections and AI analyses | `retention.closed_incidents_days` |
+| Detections without an incident | `retention.detections_days` |
+| Notification deliveries | `retention.deliveries_days` |
+| AI analyses of incidents that are no longer open | `retention.ai_analyses_days` |
+| Timeline entries of incidents that are no longer open | `retention.incident_timeline_days` |
+| Software versions a computer no longer reports | `retention.software_versions_days` |
+
+The server never prunes the audit log and reports.
 
 Plan database capacity accordingly. Backups: [../install/BACKUP_RESTORE.md](../install/BACKUP_RESTORE.md).
 
@@ -1614,6 +1634,7 @@ Runtime settings are stored in the database and changed without a restart (unles
 | `retention.metrics_days` | `[retention]` in server.toml (14) | 1–3650 | metric retention |
 | `security.require_mfa_for_admins` | `[security]` in server.toml (false) | bool | restrict admins without MFA |
 | `agents.offline_after_secs` | 0 | 0–86400 | offline threshold; 0 = 3 × heartbeat |
+| `agents.offline_grace_secs` | 120 | 0–86400 | time for heartbeats after a start or database outage before agents are reported offline |
 | `agents.certificate_days` | 90 | 1–825 | agent certificate validity |
 | `enrollment.default_expiry_hours` | 24 | 1–8760 | default enrollment token lifetime |
 | `events.default_range_hours` | 24 | 1–8760 | default window of `/events` |
@@ -1621,7 +1642,13 @@ Runtime settings are stored in the database and changed without a restart (unles
 | `ingest.max_future_skew_secs` | 300 | 0–86400 | event timestamps further in the future are clamped |
 | `ingest.max_batch_events` | 5000 | 1–100000 | events per agent batch |
 | `ui.instance_name` | `ILIOS` | ≤ 64 chars | shown in the UI and as the TOTP issuer |
-| `pipeline.max_queue_events` | 500000 | 1000–50000000 | detection queue size before shedding |
+| `events.search_indexes` | true | bool | indexes for the event search on past days (needs disk space) |
+| `retention.*_days` | 0 | 0–36500 | optional retention, see section 13.1 |
+| `pipeline.max_queue_events` | 500000 | 1000–50000000 | events waiting for detection in memory; more wait in the database |
+| `pipeline.max_queue_mb` | 256 | 8–65536 | the same limit by size |
+| `pipeline.backlog_max_hours` | 168 | 1–8760 | older events waiting in the database are given up (stored, not evaluated) |
+| `pipeline.backlog_max_events` | 5000000 | 10000–1000000000 | events that may wait in the database |
+| `pipeline.recurrence_notify_hours` | 24 | 0–8760 | a live incident detected again after this quiet time is notified again; 0 = never |
 | `pipeline.tick_secs` | 30 | 5–600 | detection clock tick (windows, absence) |
 | `pipeline.incident_max_linked_events` | 500 | 10–100000 | event snapshots per incident |
 | `pipeline.behavior_enabled` | true | bool | behaviour analytics; **restart required** |
@@ -1630,10 +1657,13 @@ Runtime settings are stored in the database and changed without a restart (unles
 | `rules.test_max_range_days` | 7 | 1–30 | dry-run window cap |
 | `remediation.proposal_expiry_hours` | 72 | 1–8760 | undecided proposals expire |
 | `notifications.public_base_url` | empty | ≤ 256 chars | base URL for deep links |
+| `notifications.retry_hours` | 24 | 0–168 | how long a delivery is tried again; 0 = only at once |
+| `monitoring.heartbeat_url` | empty | http(s) URL | external monitor, see section 14 |
+| `monitoring.min_free_disk_mb` | 2048 | 0–100000000 | free space of the data directory below which the server reports a problem; 0 = never |
 | `ai.*` | see section 8.3 and 8.4 | | AI policy |
 
 Sources: `crates/ilios-server/src/settings.rs`, `pipeline/mod.rs`, `ai_service/policy.rs`,
-`notify_service/mod.rs`.
+`notify_service/`, `db/maintenance.rs`, `system_status.rs`.
 
 ### 13.3 server.toml
 
@@ -1648,7 +1678,7 @@ Static configuration is read at start.
 | Section | Keys (defaults) |
 |---|---|
 | `[server]` | `data_dir` (`/var/lib/ilios` / `%ProgramData%\ILIOS\server\data`), `hostnames` (`["localhost"]`), `public_grpc_url` (`https://localhost:8444`, must start with `https://`) |
-| `[database]` | connection settings, `max_connections` (20), `connect_timeout_secs` (10) |
+| `[database]` | connection settings, `max_connections` (20; two fifths are reserved for events, detection and notifications, the rest serves the API and the UI), `connect_timeout_secs` (10) |
 | `[http]` | `bind` (`0.0.0.0:8443`), `tls` (`internal`, `files`, `off`), `static_dir` (`web/dist`), `trusted_proxies`, `max_body_bytes` (2 MiB), `max_upload_bytes` (512 MiB), `request_timeout_secs` (30) |
 | `[grpc]` | `bind` (`0.0.0.0:8444`) |
 | `[security]` | `login_max_failures` (5), `login_lockout_minutes` (15), `session_idle_minutes` (30), `session_absolute_hours` (12), `rate_limit_per_minute` (600), `auth_rate_limit_per_minute` (20), `require_mfa_for_admins` (initial value of the runtime setting) |
@@ -1670,6 +1700,7 @@ authentication and without audit entries. Unmatched paths below `/health` or `/a
 |---|---|---|
 | `GET /health` | none | `{"status":"ok","version":"<version>"}`. Liveness: the process answers. |
 | `GET /health/ready` | none | `{"status":"ok"\|"unavailable","database":bool,"migrated":bool}`. 200 when the database is reachable and all migrations are applied, otherwise 503. |
+| `GET /system/status` | `dashboard:read` | state of the server's components: database, detection (backlog, lag), notifications, retention, disk space, certificates, background tasks |
 | `GET /pipeline/stats` | `rules:read` | queue, rules, indicators, suppressions, module switches |
 | Modules page / `GET /modules` | `modules:read` | health of built-in modules, computed from live data (for example `notify.<kind>` is degraded when the latest delivery of an enabled channel failed) |
 | Dashboard | `dashboard:read` | overview counters |
@@ -1708,8 +1739,16 @@ read the certificate file.
 - **OpenTelemetry export is not implemented.** A non-empty `[telemetry] otlp_endpoint` makes
   configuration validation fail with `telemetry.otlp_endpoint: OpenTelemetry export is not
   implemented in this version; leave it empty`.
-- The pipeline sheds load when its queue exceeds `pipeline.max_queue_events`. Watch
-  `/pipeline/stats` on busy installations.
+- When events arrive faster than they are evaluated, they wait in the database and are caught up
+  later. `/system/status` shows the backlog and reports it when the oldest event waits longer than
+  10 minutes.
+- **External monitor:** ILIOS cannot report its own death. Set `monitoring.heartbeat_url` to an
+  address of a monitoring service that raises the alarm when requests stop ("dead man's switch").
+  The server requests it with GET every minute while no component has failed. This is outgoing
+  traffic to a place you choose; the request carries no data. An address in the own network works
+  as well.
+- **Background tasks** that fail are restarted. When one fails six times within ten minutes, the
+  server ends with an error so that systemd or the Windows service manager starts it afresh.
 
 ---
 

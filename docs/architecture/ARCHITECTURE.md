@@ -355,7 +355,10 @@ start against a database that holds secrets.
 
 Database migrations are embedded and run at start (`migrate` applies them
 and exits): `0001_init.sql`, `0002_metric_event_ids.sql`, `0010_pipeline.sql`,
-`0011_llm_provider_trust.sql` (`llm_providers.trusted_endpoint`).
+`0011_llm_provider_trust.sql` (`llm_providers.trusted_endpoint`),
+`0012_events_process_cmdline.sql`, and `0020` to `0025` (durable detection queue,
+notification outbox, offline state of agents, default notification policy,
+advisory lookup, event search).
 Events are stored in daily partitions; a daily retention job drops old event
 partitions and prunes metrics.
 
@@ -408,7 +411,9 @@ partitions and prunes metrics.
 ```
 src/
   main.rs  lib.rs  config.rs  state.rs  error.rs  crypto.rs  audit.rs  settings.rs  service.rs
-  db/            pool, migrations, partitions, retention
+  db/            pools (API / work), migrations, partitions, retention, search indexes, query limits
+  supervisor.rs  restarts background tasks; ends the server when one keeps failing
+  system_status.rs  state of the components, system_health notifications, heartbeat
   auth/          passwords, sessions, tokens, mfa, client IP, rate limit, permission extractors
   pki/           CA, server certs, CSR signing, update signing
   grpc/          Enrollment + AgentLink services, mTLS identity
@@ -457,10 +462,17 @@ REST.
 1. An agent collector produces an event → privacy stage → buffer → `SendEvents`.
 2. Ingest validates (size, batch size, timestamp sanity), stamps identity,
    stores (`events` / `metric_samples` / `software_inventory`) and hands
-   newly inserted non-metric events to the pipeline channel.
-3. The pipeline queue (bounded by `pipeline.max_queue_events`; when full,
-   whole batches are stored but not evaluated — "shed" — and counted in
-   `GET /pipeline/stats`) feeds the detection engine: match rules, stateful
+   newly inserted non-metric events to the pipeline channel. The same
+   transaction adds a row for the batch to `detection_queue`; it is deleted
+   when the detections of the batch are stored. An acknowledged event is
+   therefore evaluated also after a crash, a restart or a database outage.
+   Open windows of threshold and sequence rules are in memory only and start
+   empty after a restart.
+3. The pipeline queue in memory (bounded by `pipeline.max_queue_events` and
+   `pipeline.max_queue_mb`; when full, batches wait in `detection_queue` and
+   are evaluated later, in order, within `pipeline.backlog_max_hours` and
+   `pipeline.backlog_max_events`; what exceeds those is given up and counted
+   in `GET /pipeline/stats` and `GET /system/status`) feeds the detection engine: match rules, stateful
    threshold, sequence and absence rules, behavioural baselines,
    threat-intelligence indicators and detection plugins. The engine also
    ticks every `pipeline.tick_secs` for absence rules.
@@ -471,7 +483,8 @@ REST.
    escalates automatically; counts, time range, MITRE/tags and linked events
    (capped by `pipeline.incident_max_linked_events`) are updated; the
    timeline records everything. A resolved or closed incident is never
-   reopened by a new hit; a new incident is opened.
+   reopened by a new hit; a new incident is opened. A hit on a live incident
+   after `pipeline.recurrence_notify_hours` without one is notified again.
 6. `IncidentCreated` / `IncidentUpdated(Escalated)` trigger **AI analysis**
    when the AI policy allows it (AI is off until configured; minimum severity,
    a route for the task, data policy, local-only mode, daily token budget):
@@ -483,7 +496,11 @@ REST.
    incidents, never approves or executes anything.
 7. Notification policies are evaluated (trigger, severity, system, category),
    then throttling (with digests) and deduplication, then delivery with
-   status tracking.
+   status tracking. The need for a notification is stored in the transaction
+   of its cause (`notification_outbox`) and sent from the database
+   (`notification_deliveries`, status `queued`), with retries for
+   `notifications.retry_hours`. Delivery is at least once: a crash between
+   the answer of the provider and storing it repeats the message.
 8. Everything is written to `incident_timeline` and `audit_log`.
 
 ### AI safety rules
