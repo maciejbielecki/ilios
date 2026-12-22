@@ -26,11 +26,12 @@ import { useToast } from '../../components/Toasts';
 import { FlowDiagram } from '../../components/FlowDiagram';
 import { Summary } from '../../components/Summary';
 import { Badge, Button, InlineError, Modal, Panel, Select, Switch, cx } from '../../components/ui';
-import { catalogHint, remediationFlow } from './settingsText';
-import { humanize } from '../../lib/format';
+import { actionName, catalogHint, remediationFlow, riskWord } from './settingsText';
 import { useRemediationSettings, riskTone } from '../incidents/RemediationPanel';
 import { useApprovalQueues } from '../approvals/useApprovalQueues';
 import '../../styles/settings.css';
+import { t } from '../../i18n';
+import { T, TN } from '../../i18n/T';
 
 type PolicyChange = Pick<RemediationPolicy, 'action_type'> & Partial<Pick<RemediationPolicy, 'enabled' | 'allow_ai_proposal'>>;
 
@@ -44,8 +45,8 @@ function Policies() {
     ({ action_type, ...body }: PolicyChange) => api.put<RemediationPolicy>(`/remediation/policies/${encodeURIComponent(action_type)}`, body),
     {
       invalidate: ['/remediation/policies'],
-      onSuccess: (p) => toast.success(`Policy for ${p.label ?? p.action_type} saved`),
-      onError: (e) => toast.error('Could not save policy', errorMessage(e)),
+      onSuccess: (p) => toast.success(t('Policy for {label} saved', { label: actionName({ action_type: p.action_type, label: p.label ?? '' }) })),
+      onError: (e) => toast.error(t('Could not save policy'), errorMessage(e)),
     },
   );
 
@@ -54,10 +55,10 @@ function Policies() {
   const columns: Column<RemediationCatalogEntry>[] = [
     {
       id: 'action',
-      header: 'Action',
+      header: t('Action'),
       cell: (c) => (
         <div>
-          <div>{c.label || humanize(c.action_type)}</div>
+          <div>{actionName(c)}</div>
           <div className="mono small faint">{c.action_type}</div>
           {catalogHint(c.description) ? <div className="small muted">{catalogHint(c.description)}</div> : null}
         </div>
@@ -65,25 +66,25 @@ function Policies() {
     },
     {
       id: 'executor',
-      header: 'Executed by',
+      header: t('Executed by'),
       width: 130,
       hideBelow: 'md',
-      cell: (c) => <Badge tone="muted">{c.executor === 'manual' ? 'operator (manual task)' : 'ILIOS server'}</Badge>,
+      cell: (c) => <Badge tone="muted">{c.executor === 'manual' ? t('operator (manual task)') : t('ILIOS server')}</Badge>,
     },
-    { id: 'os', header: 'OS', width: 150, cell: (c) => <span className="row">{c.os.map((o) => <OsBadge key={o} os={o} />)}</span> },
-    { id: 'risk', header: 'Risk', width: 80, cell: (c) => <Badge tone={riskTone(c.risk)}>{c.risk}</Badge> },
+    { id: 'os', header: t('OS'), width: 150, cell: (c) => <span className="row">{c.os.map((o) => <OsBadge key={o} os={o} />)}</span> },
+    { id: 'risk', header: t('Risk'), width: 80, cell: (c) => <Badge tone={riskTone(c.risk)}>{riskWord(c.risk)}</Badge> },
     {
       id: 'enabled',
-      header: 'Enabled',
+      header: t('Enabled'),
       width: 110,
       cell: (c) => {
         const p = byType.get(c.action_type);
-        if (!p) return <span className="faint small">no policy</span>;
+        if (!p) return <span className="faint small">{t('no policy')}</span>;
         return (
           <Switch
             checked={p.enabled}
             disabled={!canWrite || put.isPending}
-            label={<span className="sr-only">Enabled for {c.action_type}</span>}
+            label={<span className="sr-only">{t('Enabled for {actionType}', { actionType: c.action_type })}</span>}
             onChange={(v) => put.mutate({ action_type: c.action_type, enabled: v })}
           />
         );
@@ -91,7 +92,7 @@ function Policies() {
     },
     {
       id: 'ai',
-      header: 'AI may propose',
+      header: t('AI may propose'),
       width: 130,
       cell: (c) => {
         const p = byType.get(c.action_type);
@@ -104,42 +105,42 @@ function Policies() {
             <Switch
               checked={p.allow_ai_proposal && !inactive}
               disabled={!canWrite || put.isPending || inactive}
-              label={<span className="sr-only">AI may propose {c.action_type}</span>}
+              label={<span className="sr-only">{t('AI may propose {actionType}', { actionType: c.action_type })}</span>}
               onChange={(v) => put.mutate({ action_type: c.action_type, allow_ai_proposal: v })}
             />
-            {inactive ? <span className="settings-inactive-note">Applies once the action is enabled{p.allow_ai_proposal ? ' (saved: on)' : ''}.</span> : null}
+            {inactive ? <span className="settings-inactive-note">{p.allow_ai_proposal ? t('Applies once the action is enabled (saved: on).') : t('Applies once the action is enabled.')}</span> : null}
           </div>
         );
       },
     },
     {
       id: 'approval',
-      header: 'Approval',
+      header: t('Approval'),
       width: 110,
       cell: () => (
-        <span className="row small muted" style={{ gap: 4 }} title="Automatic remediation is not supported; every action requires approval.">
-          <Lock size={12} aria-hidden /> required
+        <span className="row small muted" style={{ gap: 4 }} title={t('Automatic remediation is not supported; every action requires approval.')}>
+          <Lock size={12} aria-hidden />{' '}{t('required')}
         </span>
       ),
     },
   ];
 
   return (
-    <Panel flush title="Remediation policies">
+    <Panel flush title={t('Remediation policies')}>
       <div style={{ padding: '10px 14px' }} className="muted small settings-prose">
-        Rules, the AI and users can only propose an action; an administrator has to approve it. A proposal for a disabled action is recorded as blocked. Actions marked “operator” are manual tasks: ILIOS gives an operator the instructions for each operating system, and nothing is sent to the agent.{' '}
-        {canWrite ? null : <strong>Only administrators can change these policies.</strong>}
+        {t('Rules, the AI and users can only propose an action; an administrator has to approve it. A proposal for a disabled action is recorded as blocked. Actions marked “operator” are manual tasks: ILIOS gives an operator the instructions for each operating system, and nothing is sent to the agent.')}{' '}
+        {canWrite ? null : <strong>{t('Only administrators can change these policies.')}</strong>}
       </div>
       <QueryState query={catalog}>
         {(d) => (
           <>
             {policies.isError ? (
               <div className="banner banner-warn" style={{ margin: '0 14px 10px' }}>
-                Policies could not be loaded: {errorMessage(policies.error)}
+                {t('Policies could not be loaded: {reason}', { reason: errorMessage(policies.error) })}
               </div>
             ) : null}
             <div className={cx(!canWrite && 'settings-readonly')}>
-              <DataTable columns={columns} rows={asItems(d)} rowKey={(c) => c.action_type} empty="The server offers no remediation actions." />
+              <DataTable columns={columns} rows={asItems(d)} rowKey={(c) => c.action_type} empty={t('The server offers no remediation actions.')} />
             </div>
           </>
         )}
@@ -154,22 +155,22 @@ function WaitingLine() {
   const n = waiting.length + tasks.length;
   const loading = proposed.data === undefined || approved.data === undefined;
   return (
-    <Panel title="Approvals">
+    <Panel title={t('Approvals')}>
       <div className="row" style={{ gap: 12, alignItems: 'center' }}>
         <ClipboardCheck size={18} aria-hidden />
         <div style={{ flex: 1 }}>
           {loading ? (
-            <span className="muted">Checking what is waiting…</span>
+            <span className="muted">{t('Checking what is waiting…')}</span>
           ) : n === 0 ? (
-            <span>Nothing is waiting for a decision.</span>
+            <span>{t('Nothing is waiting for a decision.')}</span>
           ) : (
             <span>
-              <strong>{waiting.length} waiting for approval</strong>, {tasks.length} manual {tasks.length === 1 ? 'task' : 'tasks'} to complete.
+              <TN n={tasks.length} one="<b>{waiting} waiting for approval</b>, {n} manual task to complete." other="<b>{waiting} waiting for approval</b>, {n} manual tasks to complete." values={{ waiting: waiting.length }} tags={{ b: (c) => <strong>{c}</strong> }} />
             </span>
           )}
         </div>
         <Link to="/approvals" className="btn btn-secondary btn-sm">
-          Open Approvals
+          {t('Open Approvals')}
         </Link>
       </div>
     </Panel>
@@ -192,13 +193,13 @@ function FourEyesRule() {
     {
       invalidate: ['/remediation/settings', '/settings'],
       onSuccess: (_r, v) => {
-        toast.success(v ? 'Four-eyes rule turned on' : 'Four-eyes rule turned off');
+        toast.success(v ? t('Four-eyes rule turned on') : t('Four-eyes rule turned off'));
         setConfirm(null);
       },
     },
   );
   return (
-    <Panel title="Approval rule">
+    <Panel title={t('Approval rule')}>
       <QueryState query={q}>
         {(s) => (
           <div className={cx('stack-sm', !canWrite && 'settings-readonly')} aria-disabled={!canWrite ? true : undefined}>
@@ -210,18 +211,18 @@ function FourEyesRule() {
                   put.reset();
                   setConfirm(v);
                 }}
-                label="Require a different approver (four-eyes rule)"
+                label={t('Require a different approver (four-eyes rule)')}
                 hint={
                   s.require_distinct_approver
-                    ? 'On: you cannot approve your own proposal (you can withdraw it). AI and rule proposals are unaffected.'
-                    : 'Off: the user who proposed a remediation may also approve it.'
+                    ? t('On: you cannot approve your own proposal (you can withdraw it). AI and rule proposals are unaffected.')
+                    : t('Off: the user who proposed a remediation may also approve it.')
                 }
               />
-              <Badge tone={s.require_distinct_approver ? 'good' : 'warn'}>{s.require_distinct_approver ? 'On' : 'Off'}</Badge>
+              <Badge tone={s.require_distinct_approver ? 'good' : 'warn'}>{s.require_distinct_approver ? t('On') : t('Off')}</Badge>
             </div>
             <div className="small muted">
-              Proposals expire after {s.proposal_expiry_hours} h without a decision.{' '}
-              {canWrite ? null : <strong>Changing this rule requires settings:write (administrators).</strong>}
+              {t('Proposals expire after {hours} h without a decision.', { hours: s.proposal_expiry_hours })}{' '}
+              {canWrite ? null : <strong>{t('Changing this rule requires settings:write (administrators).')}</strong>}
             </div>
           </div>
         )}
@@ -229,29 +230,28 @@ function FourEyesRule() {
       <Modal
         open={confirm !== null}
         onOpenChange={(o) => !o && setConfirm(null)}
-        title={confirm ? 'Turn the four-eyes rule on?' : 'Turn the four-eyes rule off?'}
+        title={confirm ? t('Turn the four-eyes rule on?') : t('Turn the four-eyes rule off?')}
         footer={
           <>
             <Button variant="ghost" onClick={() => setConfirm(null)}>
-              Cancel
+              {t('Cancel')}
             </Button>
             <Button variant={confirm ? 'primary' : 'danger'} loading={put.isPending} onClick={() => confirm !== null && put.mutate(confirm)}>
-              {confirm ? 'Turn on' : 'Turn off'}
+              {confirm ? t('Turn on') : t('Turn off')}
             </Button>
           </>
         }
       >
         <div className="stack-sm">
           {confirm ? (
-            <p style={{ margin: 0 }}>Every user proposal will need approval by a different user with remediation:approve.</p>
+            <p style={{ margin: 0 }}>{t('Every user proposal will need approval by a different user with remediation:approve.')}</p>
           ) : (
             <p style={{ margin: 0 }}>
-              A single person will be able to propose <strong>and</strong> approve a remediation — including server-executed actions such as disabling
-              or revoking an agent — with no second person checking it. Only do this when there is just one administrator.
+              <T text="A single person will be able to propose <b>and</b> approve a remediation — including server-executed actions such as disabling or revoking an agent — with no second person checking it. Only do this when there is just one administrator." tags={{ b: (c) => <strong>{c}</strong> }} />
             </p>
           )}
           <p className="small muted" style={{ margin: 0 }}>
-            The change is recorded in the audit log (setting <span className="mono">{REMEDIATION_DISTINCT_APPROVER_KEY}</span>).
+            <T text="The change is recorded in the audit log (setting {key})." values={{ key: <span className="mono">{REMEDIATION_DISTINCT_APPROVER_KEY}</span> }} />
           </p>
           {put.error ? <InlineError error={put.error} /> : null}
         </div>
@@ -272,22 +272,22 @@ function WhatHappens() {
   const policy = asItems(policies.data).find((p) => p.action_type === chosen.action_type);
   const flow = remediationFlow(chosen, policy, settings.data);
   return (
-    <Panel title="What happens to a proposed action">
+    <Panel title={t('What happens to a proposed action')}>
       <div className="rem-flow-pick">
-        <label htmlFor="rem-flow-action">Show what happens to</label>
+        <label htmlFor="rem-flow-action">{t('Show what happens to')}</label>
         <Select
           id="rem-flow-action"
           value={chosen.action_type}
           onChange={(e) => setPick(e.target.value)}
-          options={entries.map((e) => ({ value: e.action_type, label: e.label || humanize(e.action_type) }))}
+          options={entries.map((e) => ({ value: e.action_type, label: actionName(e) }))}
         />
       </div>
       <Summary tone={policy?.enabled ? 'neutral' : 'off'}>{flow.sentence}</Summary>
       <div style={{ marginTop: 10 }}>
-        <FlowDiagram label={`What happens to a proposal of ${chosen.label || chosen.action_type}`} layout="pipeline" nodes={flow.nodes} edges={flow.edges} />
+        <FlowDiagram label={t('What happens to a proposal of {label}', { label: actionName(chosen) })} layout="pipeline" nodes={flow.nodes} edges={flow.edges} />
       </div>
       <p className="small muted" style={{ margin: '8px 0 0' }}>
-        Every action waits for a person; nothing runs automatically. The table below decides which actions are allowed and whether the AI may propose them.
+        {t('Every action waits for a person; nothing runs automatically. The table below decides which actions are allowed and whether the AI may propose them.')}
       </p>
     </Panel>
   );
