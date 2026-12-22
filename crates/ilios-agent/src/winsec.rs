@@ -12,11 +12,12 @@ use anyhow::{Result, bail};
 use windows_sys::Win32::Foundation::{CloseHandle, FILETIME, HANDLE, LocalFree};
 use windows_sys::Win32::Security::Authorization::{
     ConvertSecurityDescriptorToStringSecurityDescriptorW, ConvertSidToStringSidW, ConvertStringSecurityDescriptorToSecurityDescriptorW,
-    SDDL_REVISION_1, SE_FILE_OBJECT, SetNamedSecurityInfoW,
+    GetSecurityInfo, SDDL_REVISION_1, SE_FILE_OBJECT, SE_KERNEL_OBJECT, SetNamedSecurityInfoW,
 };
 use windows_sys::Win32::Security::{
     ACL, DACL_SECURITY_INFORMATION, GetFileSecurityW, GetSecurityDescriptorDacl, GetTokenInformation, LookupAccountNameW,
-    PROTECTED_DACL_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR, SECURITY_ATTRIBUTES, SID_NAME_USE, TOKEN_QUERY, TOKEN_USER, TokenUser,
+    OWNER_SECURITY_INFORMATION, PROTECTED_DACL_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR, SECURITY_ATTRIBUTES, SID_NAME_USE, TOKEN_QUERY,
+    TOKEN_USER, TokenUser,
 };
 use windows_sys::Win32::System::ProcessStatus::{K32GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS};
 use windows_sys::Win32::System::Threading::{
@@ -25,6 +26,9 @@ use windows_sys::Win32::System::Threading::{
 
 /// SID of LocalSystem.
 pub const SYSTEM_SID: &str = "S-1-5-18";
+/// SID of BUILTIN\Administrators: the owner of what LocalSystem and elevated
+/// administrators create.
+pub const ADMINISTRATORS_SID: &str = "S-1-5-32-544";
 
 fn wide(s: &str) -> Vec<u16> {
     s.encode_utf16().chain(std::iter::once(0)).collect()
@@ -109,6 +113,36 @@ pub fn process_user_sid(pid: u32) -> Option<String> {
     let h = OwnedHandle(h);
     let token = token_of(h.0)?;
     token_user_sid(&token)
+}
+
+/// SID of the owner of a kernel object such as a named pipe. The handle needs
+/// `READ_CONTROL`, which `GENERIC_READ` includes.
+///
+/// Windows lets a process make only its own user, or a group its token holds
+/// as an owner (Administrators, when elevated), the owner of an object.
+pub fn object_owner_sid(object: &impl std::os::windows::io::AsRawHandle) -> Result<String> {
+    let mut owner: *mut c_void = ptr::null_mut();
+    let mut sd: PSECURITY_DESCRIPTOR = ptr::null_mut();
+    // SAFETY: the handle is borrowed from a live object; `owner` and `sd` are valid out pointers.
+    let rc = unsafe {
+        GetSecurityInfo(
+            object.as_raw_handle() as HANDLE,
+            SE_KERNEL_OBJECT,
+            OWNER_SECURITY_INFORMATION,
+            &mut owner,
+            ptr::null_mut(),
+            ptr::null_mut(),
+            ptr::null_mut(),
+            &mut sd,
+        )
+    };
+    if rc != 0 {
+        bail!("cannot read the owner: {}", std::io::Error::from_raw_os_error(rc as i32));
+    }
+    let sid = if owner.is_null() { None } else { sid_to_string(owner) };
+    // SAFETY: `sd` was allocated by GetSecurityInfo with LocalAlloc; `owner` points into it and is not used again.
+    unsafe { LocalFree(sd) };
+    sid.ok_or_else(|| anyhow::anyhow!("the object has no owner"))
 }
 
 /// Resolve an account name (e.g. `NT SERVICE\ilios-agent`) to a SID string.
