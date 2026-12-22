@@ -17,6 +17,7 @@ use uuid::Uuid;
 
 use super::artifact::Artifact;
 use super::common::{PageParams, Paginated};
+use super::rollouts::{PlanBody, Platform};
 use crate::agents::compare_versions;
 use crate::audit;
 use crate::auth::alerts::{self, SelfAlert};
@@ -69,7 +70,12 @@ async fn list(_a: Authorized<perm::AgentsRead>, State(st): State<AppState>, Quer
         .bind(p.offset())
         .fetch_all(&st.db)
         .await?;
-    let items = rows.iter().map(to_json).collect::<Result<Vec<_>, _>>()?;
+    let ids = rows.iter().map(|r| r.try_get("id")).collect::<Result<Vec<Uuid>, _>>()?;
+    let mut rollouts = super::rollouts::of(&st.db, &ids).await?;
+    let mut items = rows.iter().map(to_json).collect::<Result<Vec<_>, _>>()?;
+    for (id, i) in ids.iter().zip(&mut items) {
+        i["rollout"] = json!(rollouts.remove(id));
+    }
     Ok(axum::Json(Paginated::new(items, total, &p)))
 }
 
@@ -141,7 +147,7 @@ async fn upload(auth: Authorized<perm::UpdatesManage>, State(st): State<AppState
                 f.flush().await.map_err(ApiError::internal)?;
                 f.sync_all().await.map_err(ApiError::internal)?;
                 file_info = Some((fname, size, h.finalize().into()));
-            } else if ["version", "os", "arch", "package", "release_notes"].contains(&name.as_str()) {
+            } else if ["version", "os", "arch", "package", "release_notes", "rollout"].contains(&name.as_str()) {
                 let t = field.text().await.map_err(|e| ApiError::bad_request(format!("multipart: {e}")))?;
                 if t.len() > 20_000 {
                     return Err(ApiError::validation(&name, "value too long"));
@@ -178,9 +184,21 @@ async fn upload(auth: Authorized<perm::UpdatesManage>, State(st): State<AppState
             return Err(ApiError::validation("package", "package must be msi, deb, rpm or binary"));
         }
         let notes = crate::api::common::bounded("release_notes", &get("release_notes"), 10_000)?;
-        Ok((version, os, arch, package, notes))
+        let mode = match get("rollout").trim() {
+            "" => st.settings.get_string(crate::rollouts::K_MODE),
+            m => m.to_string(),
+        };
+        let rollout: Option<PlanBody> = match mode.as_str() {
+            "all_at_once" => None,
+            "staged" => Some(PlanBody::default()),
+            plan => Some(
+                serde_json::from_str(plan)
+                    .map_err(|e| ApiError::validation("rollout", format!("rollout must be all_at_once, staged or a JSON object: {e}")))?,
+            ),
+        };
+        Ok((version, os, arch, package, notes, rollout))
     })();
-    let (version, os, arch, package, notes) = match parsed {
+    let (version, os, arch, package, notes, rollout) = match parsed {
         Ok(v) => v,
         Err(e) => return Err(cleanup(e).await),
     };
@@ -243,16 +261,27 @@ async fn upload(auth: Authorized<perm::UpdatesManage>, State(st): State<AppState
         .bind(auth.user_id)
         .fetch_one(&mut *tx)
         .await?;
+        let plan = match rollout {
+            Some(b) => Some(super::rollouts::check(&mut tx, b, Platform { os: &os, arch: &arch, package: &package }).await?),
+            None => None,
+        };
+        if let Some(p) = &plan {
+            crate::rollouts::create(&mut tx, id, p, auth.user_id).await?;
+        }
         audit::append(
             &mut tx,
             &auth.audit("agent_update.publish").target("agent_update", id).details(json!({
                 "version": version, "os": os, "arch": arch, "package": package, "sha256": sha_hex, "size_bytes": size,
-                "version_confirmed_by": version_source,
+                "version_confirmed_by": version_source, "rollout": plan.as_ref().map(super::rollouts::plan_json),
             })),
         )
         .await?;
         tx.commit().await?;
+        if plan.is_some() {
+            super::rollouts::check_now(&st).await;
+        }
         let mut v = to_json(&row)?;
+        v["rollout"] = json!(super::rollouts::of(&st.db, &[id]).await?.remove(&id));
         v["version_confirmed_by"] = json!(version_source);
         if version_source.is_none() {
             v["warning"] = json!("the version could not be read from this file: check that the label is right before agents install it");

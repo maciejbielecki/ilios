@@ -275,11 +275,14 @@ async fn config(auth: Authorized<perm::AgentsRead>, State(st): State<AppState>, 
     if !auth.has(ilios_core::Permission::ModulesWrite) {
         eff.config.modules.values_mut().for_each(|m| m.settings = crate::agents::config::mask_secrets(&m.settings));
     }
-    let sources: BTreeMap<String, &str> = eff.module_sources.iter().map(|(k, v)| (k.clone(), v.as_str())).collect();
+    let source = |id: &String| eff.module_sources.get(id).map_or("profile", |s| s.as_str());
+    let sources: BTreeMap<String, &str> = eff.config.modules.keys().map(|id| (id.clone(), source(id))).collect();
+    let profile = eff.profile.as_ref().map_or_else(|| json!({ "id": crate::agents::profiles::CUSTOM }), |p| json!(p));
     let applied: i64 = sqlx::query_scalar("SELECT applied_config_version FROM agents WHERE id = $1").bind(id).fetch_one(&mut *conn).await?;
     Ok(axum::Json(json!({
         "config": eff.config,
         "source_scope": sources,
+        "profile": profile,
         "policy_scopes": eff.policy_sources.iter().map(|s| s.as_str()).collect::<Vec<_>>(),
         "applied_version": applied,
     })))

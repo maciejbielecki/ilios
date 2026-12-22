@@ -1,0 +1,612 @@
+//! Staged agent updates. A build with a rollout is offered only to the
+//! members of the stages that have begun ([`OFFERED`]). [`tick`] follows what
+//! the members report, begins the next stage when the current one works, and
+//! stops the rollout when too many fail.
+//!
+//! The signals are those that every agent gives anyway: the version of its
+//! Hello, its heartbeats, the failed modules in its health, the download of
+//! the build, and the events `update_rolled_back`, `update_failed` and
+//! `update_rejected` ([`note_reports`]).
+//!
+//! Every build is looked at by itself: a rollout that was stopped keeps
+//! nobody from getting a later version.
+
+use std::collections::{HashMap, HashSet};
+use std::time::Duration;
+
+use chrono::{DateTime, Utc};
+use ilios_core::Event;
+use ilios_notify::Trigger;
+use serde_json::json;
+use sha2::{Digest, Sha256};
+use sqlx::postgres::PgRow;
+use sqlx::{PgConnection, Row};
+use uuid::Uuid;
+
+use crate::agents::{Computer, compare_versions, computers};
+use crate::audit::{self, AuditEntry};
+use crate::maintenance_windows::counted;
+use crate::notify_service::{self, clip, outbox};
+use crate::settings::{SettingDef, SettingKind};
+use crate::state::AppState;
+
+/// Setting: what happens with a new build when the upload does not say.
+pub const K_MODE: &str = "agents.update_rollout";
+/// Stages of a rollout that does not name any.
+pub const DEFAULT_PERCENTS: [i16; 2] = [10, 50];
+pub const DEFAULT_SOAK_MINUTES: i32 = 60;
+pub const DEFAULT_MAX_FAILED_PERCENT: i16 = 10;
+
+const INTERVAL: Duration = Duration::from_secs(30);
+/// An agent that began to update and is not heard of for this long counts as
+/// failed. Longer than the half hour after which an agent undoes an update
+/// with which it cannot reach the server.
+const SILENT_MINUTES: i64 = 45;
+/// An agent that ran this long with the new version is over the update: when
+/// it goes silent later, somebody has switched the computer off.
+const PROVEN_MINUTES: i64 = 5;
+/// A stage waits this long for reachable agents that do not take the update
+/// (updates switched off on the computer, or installed by hand). One that took
+/// it and still runs the old version after this time has failed.
+const PATIENCE_HOURS: i64 = 24;
+/// Failed computers named in a notification.
+const NAMED: usize = 5;
+
+/// Condition on `agent_updates u LEFT JOIN agent_rollouts r`: the build is
+/// offered to the agent `$1`.
+pub const OFFERED: &str = "(r.id IS NULL OR r.state = 'done' OR (r.state = 'running' AND EXISTS (
+        SELECT 1 FROM agent_rollout_members m WHERE m.rollout_id = r.id AND m.agent_id = $1 AND m.state <> 'failed')))";
+
+pub fn setting_definitions() -> Vec<SettingDef> {
+    vec![SettingDef {
+        key: K_MODE,
+        description: "How a new agent build is offered when the upload does not say it: all_at_once, or staged (10 %, 50 %, then all \
+             computers; the next stage begins when the updated ones have worked for an hour, and a failure stops it).",
+        kind: SettingKind::Enum(&["all_at_once", "staged"]),
+        default: json!("all_at_once"),
+    }]
+}
+
+/// What a new rollout is made of (checked by the API).
+#[derive(Debug, Clone)]
+pub struct Plan {
+    pub test_agents: Vec<Uuid>,
+    pub test_system_id: Option<Uuid>,
+    /// Ascending; 100 is added when it is missing.
+    pub percents: Vec<i16>,
+    pub soak_minutes: i32,
+    pub max_failed_percent: i16,
+}
+
+impl Default for Plan {
+    fn default() -> Self {
+        Plan {
+            test_agents: Vec::new(),
+            test_system_id: None,
+            percents: DEFAULT_PERCENTS.to_vec(),
+            soak_minutes: DEFAULT_SOAK_MINUTES,
+            max_failed_percent: DEFAULT_MAX_FAILED_PERCENT,
+        }
+    }
+}
+
+impl Plan {
+    pub fn has_test_group(&self) -> bool {
+        !self.test_agents.is_empty() || self.test_system_id.is_some()
+    }
+}
+
+/// Create the rollout of a build. It begins with the next [`tick`].
+pub async fn create(conn: &mut PgConnection, update: Uuid, p: &Plan, by: Uuid) -> Result<Uuid, sqlx::Error> {
+    let mut percents = p.percents.clone();
+    if percents.last() != Some(&100) {
+        percents.push(100);
+    }
+    let id = Uuid::now_v7();
+    sqlx::query(
+        "INSERT INTO agent_rollouts (id, update_id, test_agents, test_system_id, has_test_group, percents, soak_minutes, max_failed_percent,
+                                     created_by)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)",
+    )
+    .bind(id)
+    .bind(update)
+    .bind(&p.test_agents)
+    .bind(p.test_system_id)
+    .bind(p.has_test_group())
+    .bind(percents)
+    .bind(p.soak_minutes)
+    .bind(p.max_failed_percent)
+    .bind(by)
+    .execute(conn)
+    .await?;
+    Ok(id)
+}
+
+/// Remember reports about updates that did not work. Part of the ingest
+/// transaction; only versions that were published here are kept.
+pub async fn note_reports(conn: &mut PgConnection, agent: Uuid, events: &[Event]) -> Result<(), sqlx::Error> {
+    let failures = ["update_rolled_back", "update_failed", "update_rejected"];
+    for e in events.iter().filter(|e| e.module == "agent.core" && failures.contains(&e.action.as_str())) {
+        let Some(version) = e.fields.get("version").and_then(|v| v.as_str()) else { continue };
+        sqlx::query(
+            "INSERT INTO agent_update_reports (agent_id, version, action, detail)
+             SELECT $1, $2, $3, $4 WHERE EXISTS (SELECT 1 FROM agent_updates WHERE version = $2)
+             ON CONFLICT (agent_id, version) DO UPDATE SET action = EXCLUDED.action, detail = EXCLUDED.detail, received_at = now()",
+        )
+        .bind(agent)
+        .bind(version)
+        .bind(&e.action)
+        .bind(clip(&e.message, 500))
+        .execute(&mut *conn)
+        .await?;
+    }
+    Ok(())
+}
+
+/// Follow the rollouts.
+pub async fn run(state: AppState) {
+    let stop = state.tasks.stop_token();
+    loop {
+        if let Err(e) = tick(&state).await {
+            tracing::warn!("the rollouts of agent updates could not be checked: {e}");
+        }
+        tokio::select! {
+            _ = stop.cancelled() => return,
+            _ = tokio::time::sleep(INTERVAL) => {}
+        }
+    }
+}
+
+struct Rollout {
+    id: Uuid,
+    update_id: Uuid,
+    state: String,
+    version: String,
+    os: String,
+    arch: String,
+    package: String,
+    test_agents: Vec<Uuid>,
+    test_system_id: Option<Uuid>,
+    has_test_group: bool,
+    percents: Vec<i16>,
+    stage: i32,
+    soak_minutes: i32,
+    max_failed_percent: i16,
+}
+
+impl Rollout {
+    fn from_row(r: &PgRow) -> Result<Rollout, sqlx::Error> {
+        Ok(Rollout {
+            id: r.try_get("id")?,
+            update_id: r.try_get("update_id")?,
+            state: r.try_get("state")?,
+            version: r.try_get("version")?,
+            os: r.try_get("os")?,
+            arch: r.try_get("arch")?,
+            package: r.try_get("package")?,
+            test_agents: r.try_get("test_agents")?,
+            test_system_id: r.try_get("test_system_id")?,
+            has_test_group: r.try_get("has_test_group")?,
+            percents: r.try_get("percents")?,
+            stage: r.try_get("stage")?,
+            soak_minutes: r.try_get("soak_minutes")?,
+            max_failed_percent: r.try_get("max_failed_percent")?,
+        })
+    }
+
+    fn label(&self) -> String {
+        format!("{} for {} ({})", self.version, self.os, self.package)
+    }
+
+    /// Share of the computers in stage `n`; `None`: the test group.
+    fn percent(&self, n: i32) -> Option<i16> {
+        let i = usize::try_from(n - i32::from(self.has_test_group)).ok()?;
+        self.percents.get(i).copied()
+    }
+
+    fn stages(&self) -> i32 {
+        self.percents.len() as i32 + i32::from(self.has_test_group)
+    }
+
+    fn fits(&self, c: &Computer) -> bool {
+        fits(c, &self.os, &self.arch, &self.package)
+    }
+
+    fn has_it(&self, c: &Computer) -> bool {
+        compare_versions(&c.version, &self.version).is_ge()
+    }
+}
+
+/// Can the computer install a build for this platform?
+pub fn fits(c: &Computer, os: &str, arch: &str, package: &str) -> bool {
+    c.os == os && c.arch == arch && !c.version.is_empty() && c.package.as_deref().is_none_or(|p| p == package)
+}
+
+#[derive(Debug, Clone, Default, PartialEq)]
+struct Member {
+    agent: Uuid,
+    stage: i32,
+    state: String,
+    detail: String,
+    offered_at: DateTime<Utc>,
+    started_at: Option<DateTime<Utc>>,
+    updated_at: Option<DateTime<Utc>>,
+    failed_modules_before: i32,
+    retried: bool,
+}
+
+/// What a member's reports mean now.
+fn judge(m: &Member, r: &Rollout, c: &Computer, online: bool, report: Option<&str>, now: DateTime<Utc>) -> Member {
+    let mut n = m.clone();
+    let minutes = |t: DateTime<Utc>| (now - t).num_minutes();
+    let quiet = c.last_seen.map_or(i64::MAX, minutes);
+    n.detail.clear();
+    let state = if r.has_it(c) {
+        let since = *n.updated_at.get_or_insert(now);
+        if m.state == "healthy" {
+            "healthy"
+        } else if !online {
+            let proven = c.last_seen.is_some_and(|t| (t - since).num_minutes() >= PROVEN_MINUTES);
+            if quiet >= SILENT_MINUTES && !proven && !c.often_off {
+                n.detail = "not heard of since shortly after the update".into();
+                "silent"
+            } else {
+                "updated"
+            }
+        } else if c.failed_modules > m.failed_modules_before {
+            n.detail = "more modules fail than before the update".into();
+            if minutes(since) >= SILENT_MINUTES { "failed" } else { "updated" }
+        } else if minutes(since) >= i64::from(r.soak_minutes) {
+            "healthy"
+        } else {
+            "updated"
+        }
+    } else if let Some(d) = report {
+        n.detail = d.to_string();
+        "failed"
+    } else if m.updated_at.is_some() {
+        n.detail = format!("went back to version {}", c.version);
+        "failed"
+    } else if online && m.started_at.is_some_and(|t| minutes(t) >= PATIENCE_HOURS * 60) {
+        n.detail = "still runs the old version a day after the download".into();
+        "failed"
+    } else if m.started_at.is_some() {
+        if !online && quiet >= SILENT_MINUTES && !c.often_off {
+            n.detail = "began to update and was not heard of again".into();
+            "silent"
+        } else {
+            "installing"
+        }
+    } else {
+        "waiting"
+    };
+    n.state = state.to_string();
+    n
+}
+
+/// Does the current stage work, so that the next one may begin?
+fn complete(stage: &[(&Member, bool)], now: DateTime<Utc>) -> bool {
+    let holds_up = |(m, online): &(&Member, bool)| match m.state.as_str() {
+        "installing" | "updated" => true,
+        "waiting" => *online && !m.retried && (now - m.offered_at).num_hours() < PATIENCE_HOURS,
+        _ => false,
+    };
+    stage.is_empty() || (stage.iter().any(|(m, _)| m.state == "healthy") && !stage.iter().any(holds_up))
+}
+
+/// A fixed but different order of the computers for every rollout.
+fn draw(rollout: Uuid, agent: Uuid) -> [u8; 32] {
+    Sha256::new().chain_update(rollout.as_bytes()).chain_update(agent.as_bytes()).finalize().into()
+}
+
+/// The computers that join in stage `n`.
+fn choose<'a>(r: &Rollout, n: i32, all: &'a [Computer], members: &HashSet<Uuid>, online: impl Fn(&Computer) -> bool) -> Vec<&'a Computer> {
+    let fitting: Vec<&Computer> = all.iter().filter(|c| r.fits(c)).collect();
+    let mut free: Vec<&Computer> = fitting.iter().copied().filter(|c| !r.has_it(c) && !members.contains(&c.id)).collect();
+    let Some(percent) = r.percent(n) else {
+        free.retain(|c| r.test_agents.contains(&c.id) || r.test_system_id == Some(c.system_id));
+        return free;
+    };
+    // those that can tell soon whether it works come first
+    free.sort_by_cached_key(|c| (!online(c), c.often_off, draw(r.id, c.id)));
+    let wanted = (fitting.len() * percent.max(0) as usize).div_ceil(100);
+    let have = fitting.len() - free.len();
+    free.truncate(wanted.saturating_sub(have));
+    free
+}
+
+/// Look at every rollout that is not finished.
+pub async fn tick(state: &AppState) -> Result<(), sqlx::Error> {
+    let open: Vec<Uuid> =
+        sqlx::query_scalar("SELECT id FROM agent_rollouts WHERE state IN ('running', 'paused', 'stopped') ORDER BY created_at")
+            .fetch_all(&state.db_work)
+            .await?;
+    if open.is_empty() {
+        return Ok(());
+    }
+    let all = computers(&state.db_work).await?;
+    let mut failed = None;
+    for id in open {
+        if let Err(e) = follow(state, id, &all).await {
+            tracing::warn!(rollout = %id, "a rollout could not be checked: {e}");
+            failed = Some(e);
+        }
+    }
+    failed.map_or(Ok(()), Err)
+}
+
+async fn follow(state: &AppState, id: Uuid, all: &[Computer]) -> Result<(), sqlx::Error> {
+    let now = Utc::now();
+    let mut tx = state.db_work.begin().await?;
+    let row = sqlx::query(
+        "SELECT r.*, u.version, u.os, u.arch, u.package FROM agent_rollouts r JOIN agent_updates u ON u.id = r.update_id
+         WHERE r.id = $1 AND r.state IN ('running', 'paused', 'stopped') FOR UPDATE OF r",
+    )
+    .bind(id)
+    .fetch_optional(&mut *tx)
+    .await?;
+    let Some(mut r) = row.as_ref().map(Rollout::from_row).transpose()? else { return Ok(()) };
+    let by_id: HashMap<Uuid, &Computer> = all.iter().map(|c| (c.id, c)).collect();
+    let online = |c: &Computer| c.is_online(state);
+
+    let rows = sqlx::query(
+        "SELECT m.*, p.detail AS report FROM agent_rollout_members m
+         LEFT JOIN agent_update_reports p ON p.agent_id = m.agent_id AND p.version = $2 AND p.received_at >= m.offered_at
+         WHERE m.rollout_id = $1 ORDER BY m.agent_id",
+    )
+    .bind(id)
+    .bind(&r.version)
+    .fetch_all(&mut *tx)
+    .await?;
+    let mut members = Vec::with_capacity(rows.len());
+    for row in &rows {
+        let m = Member {
+            agent: row.try_get("agent_id")?,
+            stage: row.try_get("stage")?,
+            state: row.try_get("state")?,
+            detail: row.try_get("detail")?,
+            offered_at: row.try_get("offered_at")?,
+            started_at: row.try_get("started_at")?,
+            updated_at: row.try_get("updated_at")?,
+            failed_modules_before: row.try_get("failed_modules_before")?,
+            retried: row.try_get("retried")?,
+        };
+        // revoked, or it turned out to install another kind of package
+        let Some(c) = by_id.get(&m.agent).filter(|c| r.fits(c)) else {
+            sqlx::query("DELETE FROM agent_rollout_members WHERE rollout_id = $1 AND agent_id = $2")
+                .bind(id)
+                .bind(m.agent)
+                .execute(&mut *tx)
+                .await?;
+            continue;
+        };
+        let n = judge(&m, &r, c, online(c), row.try_get::<Option<String>, _>("report")?.as_deref(), now);
+        if n != m {
+            sqlx::query(
+                "UPDATE agent_rollout_members SET state = $3, detail = $4, updated_at = $5 WHERE rollout_id = $1 AND agent_id = $2",
+            )
+            .bind(id)
+            .bind(n.agent)
+            .bind(&n.state)
+            .bind(&n.detail)
+            .bind(n.updated_at)
+            .execute(&mut *tx)
+            .await?;
+        }
+        members.push(n);
+    }
+    let mut woken = false;
+    if r.state == "running" {
+        let bad: Vec<&Member> = members.iter().filter(|m| matches!(m.state.as_str(), "failed" | "silent")).collect();
+        if bad.len() * 100 > members.len() * r.max_failed_percent.max(0) as usize {
+            stop(&mut tx, &r, &bad, members.len(), &by_id).await?;
+            woken = true;
+        } else {
+            advance(&mut tx, &mut r, &members, all, &by_id, now, online).await?;
+        }
+    }
+    tx.commit().await?;
+    if woken {
+        notify_service::wake(state);
+    }
+    Ok(())
+}
+
+fn entry(action: &str, r: &Rollout, details: serde_json::Value) -> AuditEntry {
+    AuditEntry::new(action).target("agent_update", r.update_id).details(details)
+}
+
+async fn stop(tx: &mut PgConnection, r: &Rollout, bad: &[&Member], of: usize, by_id: &HashMap<Uuid, &Computer>) -> Result<(), sqlx::Error> {
+    let mut names: Vec<String> =
+        bad.iter().take(NAMED).map(|m| format!("{}: {}", by_id.get(&m.agent).map_or("?", |c| c.name.as_str()), m.detail)).collect();
+    if bad.len() > NAMED {
+        names.push(format!("and {} more", bad.len() - NAMED));
+    }
+    let reason = format!("{} of {} failed. {}", bad.len(), counted(of, "computer", "computers"), names.join("; "));
+    tracing::error!(version = r.version, os = r.os, "the rollout of an agent update was stopped: {reason}");
+    sqlx::query("UPDATE agent_rollouts SET state = 'stopped', reason = $2, updated_at = now() WHERE id = $1")
+        .bind(r.id)
+        .bind(clip(&reason, 2000))
+        .execute(&mut *tx)
+        .await?;
+    audit::append(tx, &entry("agent_rollout.stop", r, json!({ "version": r.version, "stage": r.stage, "reason": reason }))).await?;
+    let data = json!({
+        "title": format!("Agent update {} was stopped", r.label()),
+        "detail": format!("{reason}\nNo other computer gets this version until an administrator continues the rollout."),
+        "component": "Agent updates", "severity": "high", "recovered": false,
+    });
+    outbox::enqueue_for(tx, Trigger::SystemHealth, None, data).await
+}
+
+/// Begin the next stage when the current one is complete, and let computers
+/// join that belong to the last one.
+async fn advance(
+    tx: &mut PgConnection,
+    r: &mut Rollout,
+    members: &[Member],
+    all: &[Computer],
+    by_id: &HashMap<Uuid, &Computer>,
+    now: DateTime<Utc>,
+    online: impl Fn(&Computer) -> bool,
+) -> Result<(), sqlx::Error> {
+    let current: Vec<(&Member, bool)> =
+        members.iter().filter(|m| m.stage == r.stage).map(|m| (m, by_id.get(&m.agent).is_some_and(|c| online(c)))).collect();
+    let ids: HashSet<Uuid> = members.iter().map(|m| m.agent).collect();
+    let begun = r.stage;
+    let mut joining = Vec::new();
+    // enrolled since the last stage began
+    if r.stage >= 0 && r.stage == r.stages() - 1 {
+        joining = choose(r, r.stage, all, &ids, &online);
+    }
+    if joining.is_empty() && complete(&current, now) {
+        // stages without a computer are passed over
+        while joining.is_empty() && r.stage < r.stages() {
+            r.stage += 1;
+            joining = if r.stage < r.stages() { choose(r, r.stage, all, &ids, &online) } else { Vec::new() };
+        }
+    }
+    if !joining.is_empty() {
+        let (agents, failing): (Vec<Uuid>, Vec<i32>) = joining.iter().map(|c| (c.id, c.failed_modules)).unzip();
+        sqlx::query(
+            "INSERT INTO agent_rollout_members (rollout_id, agent_id, stage, failed_modules_before)
+             SELECT $1, a.id, $2, a.failing FROM unnest($3::uuid[], $4::int[]) AS a (id, failing)
+             WHERE EXISTS (SELECT 1 FROM agents WHERE id = a.id)",
+        )
+        .bind(r.id)
+        .bind(r.stage)
+        .bind(&agents)
+        .bind(&failing)
+        .execute(&mut *tx)
+        .await?;
+    }
+    if r.stage == begun {
+        return Ok(());
+    }
+    let done = r.stage >= r.stages();
+    sqlx::query(
+        "UPDATE agent_rollouts SET stage = $2, state = CASE WHEN $3 THEN 'done' ELSE state END, stage_started_at = now(), updated_at = now()
+         WHERE id = $1",
+    )
+    .bind(r.id)
+    .bind(if done { r.stages() - 1 } else { r.stage })
+    .bind(done)
+    .execute(&mut *tx)
+    .await?;
+    let (action, details) = if done {
+        ("agent_rollout.finish", json!({ "version": r.version }))
+    } else {
+        (
+            "agent_rollout.stage",
+            json!({ "version": r.version, "stage": r.stage, "percent": r.percent(r.stage), "computers": joining.len() }),
+        )
+    };
+    tracing::info!(version = r.version, os = r.os, stage = r.stage, joining = joining.len(), done, "agent update: next stage");
+    audit::append(tx, &entry(action, r, details)).await?;
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn rollout(test: &[Uuid], percents: &[i16]) -> Rollout {
+        Rollout {
+            id: Uuid::nil(),
+            update_id: Uuid::nil(),
+            state: "running".into(),
+            version: "2.0.0".into(),
+            os: "linux".into(),
+            arch: "x86_64".into(),
+            package: "binary".into(),
+            test_agents: test.to_vec(),
+            test_system_id: None,
+            has_test_group: !test.is_empty(),
+            percents: percents.to_vec(),
+            stage: 0,
+            soak_minutes: 60,
+            max_failed_percent: 10,
+        }
+    }
+
+    fn computer(version: &str, seen_minutes_ago: i64) -> Computer {
+        Computer {
+            id: Uuid::now_v7(),
+            system_id: Uuid::nil(),
+            name: "c".into(),
+            os: "linux".into(),
+            arch: "x86_64".into(),
+            version: version.into(),
+            package: None,
+            last_seen: Some(Utc::now() - chrono::Duration::minutes(seen_minutes_ago)),
+            often_off: false,
+            failed_modules: 0,
+        }
+    }
+
+    #[test]
+    fn stages_grow_to_everybody_and_skip_other_platforms() {
+        let mut all: Vec<Computer> = (0..20).map(|_| computer("1.0.0", 0)).collect();
+        all.push(Computer { os: "windows".into(), ..computer("1.0.0", 0) });
+        all.push(Computer { package: Some("deb".into()), ..computer("1.0.0", 0) });
+        let r = rollout(&[all[3].id, all[20].id], &[10, 50, 100]);
+        let mut members = HashSet::new();
+        let sizes: Vec<usize> = (0..r.stages())
+            .map(|n| {
+                let c = choose(&r, n, &all, &members, |_| true);
+                members.extend(c.iter().map(|c| c.id));
+                c.len()
+            })
+            .collect();
+        assert_eq!(sizes, [1, 1, 8, 10], "the test group counts towards the share");
+        // the reachable ones come first
+        let r = rollout(&[], &[10, 100]);
+        all[7].last_seen = None;
+        let c = choose(&r, 0, &all, &HashSet::new(), |c| c.id == all[5].id || c.id == all[6].id);
+        assert_eq!(c.len(), 2);
+        assert!(c.iter().all(|c| c.id == all[5].id || c.id == all[6].id));
+    }
+
+    #[test]
+    fn members_are_judged_by_what_they_report() {
+        let r = rollout(&[], &[100]);
+        let now = Utc::now();
+        let ago = |m: i64| Some(now - chrono::Duration::minutes(m));
+        let m = |started: Option<i64>, updated: Option<i64>| Member {
+            state: "waiting".into(),
+            offered_at: now,
+            started_at: started.and_then(ago),
+            updated_at: updated.and_then(ago),
+            ..Default::default()
+        };
+        let state = |m: &Member, c: &Computer, online: bool, report: Option<&str>| judge(m, &r, c, online, report, now).state;
+        assert_eq!(state(&m(None, None), &computer("1.0.0", 0), true, None), "waiting");
+        assert_eq!(state(&m(None, None), &computer("1.0.0", 9000), false, None), "waiting", "switched off all the time");
+        assert_eq!(state(&m(Some(5), None), &computer("1.0.0", 5), false, None), "installing");
+        assert_eq!(state(&m(Some(60), None), &computer("1.0.0", 60), false, None), "silent");
+        assert_eq!(state(&m(Some(60), None), &Computer { often_off: true, ..computer("1.0.0", 60) }, false, None), "installing");
+        assert_eq!(state(&m(Some(25 * 60), None), &computer("1.0.0", 0), true, None), "failed", "it cannot be started");
+        assert_eq!(state(&m(Some(5), None), &computer("1.0.0", 0), true, Some("undone")), "failed");
+        assert_eq!(state(&m(Some(5), Some(3)), &computer("1.0.0", 0), true, None), "failed", "back on the old version");
+        assert_eq!(state(&m(Some(5), None), &computer("2.0.0", 0), true, Some("an earlier attempt")), "updated");
+        assert_eq!(state(&m(Some(90), Some(70)), &computer("2.0.0", 0), true, None), "healthy");
+        assert_eq!(state(&m(Some(90), Some(70)), &computer("2.0.0", 69), false, None), "silent");
+        assert_eq!(state(&m(Some(900), Some(890)), &computer("2.0.0", 800), false, None), "updated", "switched off in the evening");
+        let broken = Computer { failed_modules: 1, ..computer("2.0.0", 0) };
+        assert_eq!(state(&m(Some(9), Some(7)), &broken, true, None), "updated");
+        assert_eq!(state(&m(Some(90), Some(70)), &broken, true, None), "failed");
+        assert_eq!(state(&Member { failed_modules_before: 1, ..m(Some(90), Some(70)) }, &broken, true, None), "healthy");
+    }
+
+    #[test]
+    fn a_stage_needs_a_success_and_nobody_in_between() {
+        let now = Utc::now();
+        let m = |s: &str| Member { state: s.into(), offered_at: now, ..Default::default() };
+        let (ok, wait, inst, bad) = (m("healthy"), m("waiting"), m("installing"), m("failed"));
+        assert!(complete(&[], now) && complete(&[(&ok, true)], now) && complete(&[(&ok, true), (&bad, true)], now));
+        assert!(complete(&[(&ok, true), (&wait, false)], now), "a computer that is switched off does not hold it up");
+        assert!(!complete(&[(&wait, false)], now) && !complete(&[(&ok, true), (&wait, true)], now));
+        assert!(!complete(&[(&ok, true), (&inst, true)], now));
+        let long = Member { offered_at: now - chrono::Duration::hours(25), ..wait };
+        assert!(complete(&[(&ok, true), (&long, true)], now));
+    }
+}

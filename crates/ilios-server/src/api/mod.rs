@@ -10,6 +10,7 @@ use axum::routing::get;
 
 use crate::state::AppState;
 
+pub mod collection_profiles;
 pub mod common;
 
 pub mod agent_updates;
@@ -22,14 +23,17 @@ pub mod enrollment;
 pub mod events;
 pub mod health;
 pub mod module_config;
+pub mod rollouts;
 pub mod settings;
 pub mod systems;
 pub mod users;
 
 // reserved for PIPELINE
 pub mod incidents;
+pub mod maintenance_windows;
 pub mod remediation;
 pub mod rules;
+pub mod summary;
 pub mod suppressions;
 pub mod threat_intel;
 pub mod vulnerabilities;
@@ -55,6 +59,8 @@ pub fn router() -> Router<AppState> {
         .merge(dashboard::router())
         .merge(systems::router())
         .merge(agents::router())
+        .merge(rollouts::router())
+        .merge(collection_profiles::router())
         .merge(enrollment::router())
         .merge(module_config::router())
         .merge(events::router())
@@ -64,12 +70,14 @@ pub fn router() -> Router<AppState> {
         .merge(incidents::router())
         .merge(rules::router())
         .merge(suppressions::router())
+        .merge(maintenance_windows::router())
         .merge(threat_intel::router())
         .merge(vulnerabilities::router())
         .merge(remediation::router())
         // AI-NOTIFY
         .merge(ai::router())
         .merge(notifications::router())
+        .merge(summary::router())
         .merge(modules::router())
         .merge(reports::router())
 }

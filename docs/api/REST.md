@@ -478,7 +478,7 @@ The five routes that change something need a confirmed session (403
 | POST | `/agents/{id}/enable` | `agents:write` | | summary; 409 `agent_revoked` |
 | POST | `/agents/{id}/revoke` | `agents:write` | | summary; revokes all its certificates (permanent); 409 `agent_revoked` if already revoked |
 | DELETE | `/agents/{id}` | `agents:write` | | 204; 409 `agent_not_revoked` |
-| GET | `/agents/{id}/config` | `agents:read` | | `{config (AgentRuntimeConfig), source_scope:{module_id:"global"\|"system"\|"agent"\|"default"}, policy_scopes[], applied_version}` |
+| GET | `/agents/{id}/config` | `agents:read` | | `{config (AgentRuntimeConfig), source_scope:{module_id:"global"\|"system"\|"agent"\|"profile"}, profile:{id, version, scope_type}, policy_scopes[], applied_version}`; `source_scope` holds the configured modules, `profile` means that only the collection profile sets it; `profile` is `{id:"custom"}` when none covers the agent |
 | GET | `/agents/{id}/software?q=` | `agents:read` | | paginated `{name, version, vendor, source, arch, first_seen, last_seen}` |
 | GET | `/agents/{id}/metrics?names=a,b&range=&from=&to=&bucket=` | `agents:read` | at most 50 names | `{from, to, bucket_secs, series:[{name, labels, points:[[ts, avg]]}], truncated}` (at most 200 series) |
 
@@ -498,9 +498,14 @@ Agent summary: `{id, system_id, system_name, name, hostname, os_family, os_name,
 
 | Method | Path | Perm | Request | Response / errors |
 |---|---|---|---|---|
-| GET | `/agent-updates` | `agents:read` | | paginated `{id, version, os, arch, package, file_name, size_bytes, sha256, signature, release_notes, enabled, published_by, published_at}` |
-| POST | `/agent-updates` | `updates:manage` | multipart: `version`, `os` (`windows` \| `linux`), `arch`, `package` (`msi` \| `deb` \| `rpm` \| `binary`), `release_notes?`, `file` | 201 record + `version_confirmed_by` (`file` \| `file_name` \| null) and, when it is null, `warning` (text); the server computes SHA-256 and signs it (Ed25519). 422 when the file contradicts `version`, `os`, `arch` or `package`. 409 `already_exists` (same version/os/arch/package), 413 `payload_too_large`, 400 `bad_request` (multipart) |
-| DELETE | `/agent-updates/{id}` | `updates:manage` | | 204 |
+| GET | `/agent-updates` | `agents:read` | | paginated `{id, version, os, arch, package, file_name, size_bytes, sha256, signature, release_notes, enabled, published_by, published_at, rollout}`; `rollout` is null (offered to everybody) or a rollout as below, without `agents` |
+| POST | `/agent-updates` | `updates:manage` | multipart: `version`, `os` (`windows` \| `linux`), `arch`, `package` (`msi` \| `deb` \| `rpm` \| `binary`), `release_notes?`, `rollout?`, `file` | 201 record + `version_confirmed_by` (`file` \| `file_name` \| null) and, when it is null, `warning` (text); the server computes SHA-256 and signs it (Ed25519). 422 when the file contradicts `version`, `os`, `arch` or `package`. 409 `already_exists` (same version/os/arch/package), 413 `payload_too_large`, 400 `bad_request` (multipart) |
+| DELETE | `/agent-updates/{id}` | `updates:manage` | | 204 (with its rollout) |
+| GET | `/agent-updates/{id}/rollout` | `agents:read` | | rollout + `agents`; 404 when the build has none |
+| POST | `/agent-updates/{id}/rollout` | `updates:manage` | plan (below); `{}` = the defaults | 201 rollout + `agents`; 409 `rollout_active` while one is `running` or `paused`. A finished, stopped or aborted one is replaced |
+| POST | `/agent-updates/{id}/rollout/pause` | `updates:manage` | | rollout; 409 `rollout_state` unless `running` |
+| POST | `/agent-updates/{id}/rollout/continue` | `updates:manage` | | rollout; 409 `rollout_state` unless `paused` or `stopped`. Failed and silent computers are offered the build again and count anew |
+| POST | `/agent-updates/{id}/rollout/abort` | `updates:manage` | | rollout; 409 `rollout_state` unless `running`, `paused` or `stopped` |
 
 The file is read, never run, to check its labels: the version of Windows
 programs and RPM packages, and the system and architecture also of Linux
@@ -509,13 +514,57 @@ compared; if there is none, `warning` says that the version could not be
 checked.
 
 An uploaded update is enabled at once and offered to every agent of that
-OS/architecture whose version is older (heartbeat `update_available`); there is
-no separate rollout switch. Agents verify the Ed25519 signature over the
+OS/architecture whose version is older (heartbeat `update_available`), unless it
+has a rollout. Agents verify the Ed25519 signature over the
 artifact's SHA-256 together with version, OS, architecture and package type (context `ILIOS-UPDATE-V2`) with the server's update-signing
 public key received at enrollment; the private key is stored in the database
 sealed with the server master key. Whether an agent installs it is decided by
 the agent's own configuration (`binary` packages by default, OS packages only
 with `allow_package_updates`).
+
+**Staged rollout.** The upload field `rollout` is `all_at_once`, `staged` (the
+default plan) or a plan as JSON; without it the setting `agents.update_rollout`
+decides (default `all_at_once`). The plan, every field optional:
+
+| Field | Default | Meaning |
+|---|---|---|
+| `test_agents` | `[]` | first stage: these agents (≤ 500) … |
+| `test_system_id` | null | … and those of this system. At least one of them must be able to install the build |
+| `percents` | `[10, 50]` | following stages, share of all computers that can install the build: up to 5 growing numbers 1..100; 100 is added at the end |
+| `soak_minutes` | 60 | 5..20160; how long an updated computer has to work before it counts as healthy |
+| `max_failed_percent` | 10 | 0..50; the rollout stops when more of the computers it reached failed or went silent |
+
+Violations give 422 with the field in `details.fields` (`rollout` when it is
+not valid JSON). The next stage begins when every computer of the current one is
+healthy. Computers that are switched off, or that do not take the build within
+24 hours, are not waited for as long as another one is healthy.
+
+`GET /agent-updates/{id}/rollout`:
+
+```json
+{
+  "state": "stopped",
+  "reason": "1 of 3 computers failed. db-2: update 9.0.0 was undone",
+  "stage": 1,
+  "stages": [{"test_group": true, "percent": null}, {"test_group": false, "percent": 50}, {"test_group": false, "percent": 100}],
+  "stage_started_at": "2026-05-04T10:00:00Z",
+  "counts": {"waiting": 1, "installing": 0, "updated": 0, "healthy": 1, "failed": 1, "silent": 0, "total": 3},
+  "test_agents": ["0197…"], "test_system_id": null, "soak_minutes": 60, "max_failed_percent": 10,
+  "created_by": "0197…", "created_at": "2026-05-04T08:00:00Z", "updated_at": "2026-05-04T10:20:00Z",
+  "agents": [{"agent_id": "0197…", "name": "db-2", "agent_version": "0.1.0", "stage": 1, "state": "failed",
+              "detail": "update 9.0.0 was undone", "offered_at": "…", "started_at": "…", "updated_at": null}]
+}
+```
+
+`state`: `running`, `paused`, `stopped` (by failures, see `reason`), `aborted`,
+`done`. `stage` counts from 0 into `stages`; null before the first one. Only a
+`running` rollout offers the build, and only to its members; a `done` one offers
+it to everybody. `agents` lists at most 1000 members, problems first. Member
+`state`: `waiting` (offered), `installing` (downloaded), `updated` (runs the
+version, not long enough yet), `healthy`, `failed` (undone, refused, installer
+error, old version 24 hours after the download, or more failed modules than before), `silent` (not heard of for 45
+minutes since the download or update). A stop sends the `system_health`
+notification. Later versions are not affected by a stopped or aborted rollout.
 
 ### Agent module configuration and policies (`api/module_config.rs`)
 
@@ -531,6 +580,34 @@ with `allow_package_updates`).
 
 Every change bumps `config_version` of the affected agents; they fetch the new
 configuration on their next heartbeat (see AGENT_PROTOCOL.md).
+
+**Collection profiles** (`api/collection_profiles.rs`): built-in presets below
+all individual settings.
+
+| Method | Path | Perm | Request | Response / errors |
+|---|---|---|---|---|
+| GET | `/collection-profiles` | `modules:read` | | `{items:[{id, name, description, version, policy:{key: value}, modules:{module_id:{enabled, settings}}}]}`; ids `workstation`, `server`, `minimal` |
+| GET | `/collection-profiles/assignments` | `modules:read` | | `{items:[{scope_type, scope_id, scope_name, profile, version, newer_version, applied_by, applied_at}]}`; `newer_version` is null or the version of the profile that this server has now |
+| POST | `/collection-profiles/diff` | `modules:read` | `{scope_type: global\|system\|agent, scope_id? (none for global), profile}`; `profile` is an id or `custom` (none) | what `PUT` would change; changes nothing. Values that look secret are masked without `modules:write` |
+| PUT | `/collection-profiles/assignments` | `modules:write` | same as diff | applies it, answers with the same diff |
+
+422 on `scope_type`, `scope_id` or `profile`. Answer of diff and `PUT`:
+
+```json
+{
+  "scope_type": "system", "scope_id": "0197…", "profile": "minimal", "version": 1,
+  "agents_affected": 4, "agents_changed": 3, "agents_with_own_profile": 1,
+  "changes": [{"module_id": "linux.process", "field": "enabled", "from": true, "to": false, "os": ["linux"], "agents": 3},
+              {"module_id": null, "field": "buffer_max_mb", "from": 1024, "to": 512, "os": ["linux"], "agents": 3}],
+  "kept": [{"module_id": "agent.metrics", "field": "interval_secs", "value": 30, "profile_value": 300, "agents": 3}]
+}
+```
+
+`changes` counts active agents and only modules they have reported; `field` is
+`enabled`, a setting of the module or, with `module_id` null, a policy key.
+`kept` lists values of the profile that an individual setting overrides.
+`agents_with_own_profile`: agents below the scope with a more specific profile,
+which do not change.
 
 **`health_summary` classes** (`agents/module_health.rs`; the web UI applies the
 same rule to single reports). Checked in this order for each agent's report of
@@ -648,6 +725,37 @@ the layering, not tested).
 | POST | `/threat-indicators` | `rules:write` | `{kind: ip\|cidr\|domain\|url\|sha256\|process_name\|file_path, value, severity?, source? (default "manual"), description?, expires_at?, enabled?}` | 201; 409 `already_exists` (kind+value+source) |
 | POST | `/threat-indicators/import` | `rules:write` | `{kind, source, values (one per line; blank and # lines skipped; ≤ 100000), severity? (default high), description?, expires_at?}` | `{kind, source, total, imported, duplicates, invalid, skipped, results:[{line, value, status: imported\|duplicate\|invalid, message?, id?}], results_truncated}` |
 | GET / PATCH / DELETE | `/threat-indicators/{id}` | read: `rules:read`; write: `rules:write` | PATCH `{severity?, description?, enabled?, expires_at? (null clears)}` | indicator / 204 |
+
+### Maintenance windows (`api/maintenance_windows.rs`)
+
+| Method | Path | Perm | Request | Response / errors |
+|---|---|---|---|---|
+| GET | `/maintenance-windows?active=` | `rules:read` | `active=true`: in progress now; `false`: the others | paginated windows |
+| POST | `/maintenance-windows` | `rules:write` | `{name, reason?, enabled? (true), scope_type: all\|system\|agent, scope_id (null for all), schedule, hold_critical? (false)}` | 201 window |
+| GET | `/maintenance-windows/{id}` | `rules:read` | | window |
+| PATCH | `/maintenance-windows/{id}` | `rules:write` | same fields, all optional; `schedule` as a whole; `scope_id` with `scope_type` | window |
+| DELETE | `/maintenance-windows/{id}` | `rules:write` | | 204; one in progress ends |
+
+`schedule` is `{"type":"once", "starts_at", "ends_at"}` (RFC 3339, at most 31
+days) or `{"type":"weekly", "weekdays":["mon".."sun"], "start_time":"22:00",
+"end_time":"02:00", "time_zone":"Europe/Warsaw"}`: local times of an IANA time
+zone; the weekday is that of the start, and an end not after the start is on the
+next day. 422 names the field, for example `details.fields["schedule.ends_at"]`.
+
+```json
+{
+  "id": "0197…", "name": "Patch night", "reason": "", "enabled": true, "state": "scheduled",
+  "scope_type": "system", "scope_id": "0197…", "scope_name": "Web shop",
+  "schedule": {"type": "weekly", "weekdays": ["sun"], "start_time": "22:00", "end_time": "02:00", "time_zone": "Europe/Warsaw"},
+  "hold_critical": false,
+  "next": {"starts_at": "2026-05-10T20:00:00Z", "ends_at": "2026-05-11T00:00:00Z"},
+  "last": {"starts_at": "2026-05-03T20:00:00Z", "ends_at": "2026-05-04T00:00:00Z", "finished": true, "held_incidents": 2, "silent_agents": 1},
+  "created_by": "0197…", "created_at": "…", "updated_at": "…"
+}
+```
+
+`state`: `active`, `scheduled`, `over` or `disabled`. `next` is the current
+occurrence while `active`; `last` the latest one that has begun, or null.
 
 ### Vulnerabilities (`api/vulnerabilities.rs`)
 
@@ -795,7 +903,7 @@ Real cloud providers were only tested against protocol-level mocks.
 | GET | `/notifications/policies` | `integrations:read` | | bare array `{id, name, enabled, triggers, min_severity, system_ids, categories, channel_ids, throttle_window_secs, throttle_max, dedup_window_secs, created_at, updated_at}` |
 | POST | `/notifications/policies` | `integrations:write` | same fields; `triggers` ≥ 1 of `incident_created, incident_escalated, incident_status_changed, incident_ai_analyzed, agent_offline, agent_online, remediation_pending, system_health`; `min_severity` does not apply to `agent_offline` and `system_health`; `channel_ids` ≥ 1 (≤ 50); `system_ids` ≤ 500; `categories` ≤ 50 | 201 policy |
 | GET / PATCH / DELETE | `/notifications/policies/{id}` | read / write | | policy / 204 |
-| GET | `/notifications/deliveries?status=&channel_id=&incident_id=&trigger=&from=&to=` | `integrations:read` | | paginated `{id, ts, policy_id, policy_name, channel_id, channel_name, channel_kind, incident_id, incident_ref, trigger, status, attempts, subject, error, sent_at}`; statuses `queued` (to be sent, or tried again when `attempts` > 0)`, sent, failed, throttled, deduplicated, test`; the digest uses trigger `throttle_digest` |
+| GET | `/notifications/deliveries?status=&channel_id=&incident_id=&trigger=&from=&to=` | `integrations:read` | | paginated `{id, ts, policy_id, policy_name, channel_id, channel_name, channel_kind, incident_id, incident_ref, trigger, status, attempts, subject, error, sent_at}`; statuses `queued` (to be sent, or tried again when `attempts` > 0)`, sent, failed, throttled, deduplicated, test`; the digest uses trigger `throttle_digest`, the summary at the end of a maintenance window `maintenance_summary`, the periodic one `summary` (neither can be chosen in a policy) |
 
 Channels never contact link-local or cloud metadata addresses. Loopback and
 private addresses are allowed (a mail server or Gotify in the own network)
@@ -804,6 +912,21 @@ The stored SMTP password belongs to host, port and `security`: when one of them
 changes it has to be entered again (422).
 
 Only protocol-level mocks of the third-party chat services were tested.
+
+### Summary (`api/summary.rs`)
+
+| Method | Path | Perm | Request | Response / errors |
+|---|---|---|---|---|
+| GET | `/summary` | `integrations:read` | | `{enabled, frequency, weekday, hour, time_zone, channel_ids, next_at, last_period_end}`; `next_at` is null while off |
+| PUT | `/summary` | `integrations:write` | `{enabled, frequency: daily\|weekly, weekday? (mon..sun, default mon; used for weekly), hour (0..23), time_zone (IANA name), channel_ids}` | as GET; 422 on the field (`channel_ids` must not be empty when enabled) |
+| POST | `/summary/send` | `integrations:write` | | 202 `{channels}` (their number): a summary of the last day or week goes to the saved channels now, also while the schedule is off; 409 `no_channel` when none of them is enabled |
+
+```json
+{"enabled": true, "frequency": "weekly", "weekday": "mon", "hour": 8, "time_zone": "Europe/Warsaw",
+ "channel_ids": ["0197…"], "next_at": "2026-05-11T06:00:00Z", "last_period_end": "2026-05-04T06:00:00Z"}
+```
+
+The outcome is in `/notifications/deliveries?trigger=summary`.
 
 ### Server modules and plugins (`api/modules.rs`)
 

@@ -28,10 +28,15 @@ pub enum Trigger {
     /// A flood-protection digest produced by [`crate::Throttle`]. Never matched by
     /// policies; emitted by the [`crate::Dispatcher`] itself.
     ThrottleDigest,
+    /// What was held back during a maintenance window. Not chosen in a policy:
+    /// it goes where the held back notifications would have gone.
+    MaintenanceSummary,
+    /// The periodic summary. Not chosen in a policy, it has its own channels.
+    Summary,
 }
 
 impl Trigger {
-    /// Triggers a policy may subscribe to (excludes `test` and `throttle_digest`).
+    /// Triggers a policy may subscribe to.
     pub const POLICY_TRIGGERS: [Trigger; 8] = [
         Trigger::IncidentCreated,
         Trigger::IncidentEscalated,
@@ -42,6 +47,9 @@ impl Trigger {
         Trigger::RemediationPending,
         Trigger::SystemHealth,
     ];
+
+    /// Triggers that no policy can name.
+    pub const OTHER_TRIGGERS: [Trigger; 4] = [Trigger::Test, Trigger::ThrottleDigest, Trigger::MaintenanceSummary, Trigger::Summary];
 
     /// Stable snake_case identifier.
     pub const fn as_str(self) -> &'static str {
@@ -56,6 +64,8 @@ impl Trigger {
             Trigger::SystemHealth => "system_health",
             Trigger::Test => "test",
             Trigger::ThrottleDigest => "throttle_digest",
+            Trigger::MaintenanceSummary => "maintenance_summary",
+            Trigger::Summary => "summary",
         }
     }
 
@@ -72,6 +82,8 @@ impl Trigger {
             Trigger::SystemHealth => "System health",
             Trigger::Test => "Test notification",
             Trigger::ThrottleDigest => "Alerts suppressed",
+            Trigger::MaintenanceSummary => "Maintenance finished",
+            Trigger::Summary => "Summary",
         }
     }
 }
@@ -87,7 +99,7 @@ impl FromStr for Trigger {
     fn from_str(s: &str) -> Result<Self, Self::Err> {
         Trigger::POLICY_TRIGGERS
             .iter()
-            .chain([Trigger::Test, Trigger::ThrottleDigest].iter())
+            .chain(&Trigger::OTHER_TRIGGERS)
             .copied()
             .find(|t| t.as_str() == s)
             .ok_or_else(|| format!("unknown notification trigger {s:?}"))
@@ -222,7 +234,7 @@ mod tests {
 
     #[test]
     fn trigger_round_trip() {
-        for t in Trigger::POLICY_TRIGGERS.iter().chain([Trigger::Test, Trigger::ThrottleDigest].iter()) {
+        for t in Trigger::POLICY_TRIGGERS.iter().chain(&Trigger::OTHER_TRIGGERS) {
             assert_eq!(t.as_str().parse::<Trigger>().unwrap(), *t);
             assert_eq!(serde_json::to_value(t).unwrap(), serde_json::json!(t.as_str()));
         }
