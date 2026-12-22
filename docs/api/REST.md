@@ -137,6 +137,7 @@ Every handler error is a JSON envelope (`crates/ilios-server/src/error.rs`):
 | 500 | `internal_error` | logged server-side; `details.error_id` correlates with the log |
 | 501 | `not_implemented` | defined in `error.rs`; no current route returns it |
 | 503 | route-specific (`unavailable`, `ai_unavailable`, `queue_full`) | a background service is not running or is full |
+| 503 | `database_unavailable` | the server cannot reach its database, or no connection became free in time; `Retry-After: 5` |
 | 503 | `query_timeout` | a database query ran longer than 120 s; choose a shorter period or add filters |
 
 **Validation errors** are 422 `validation_failed` with
