@@ -343,7 +343,7 @@ impl ilios_proto::AgentLink for AgentLinkService {
         // The successor must be what the caller says: a working agent of the same system that enrolled just now.
         let successor_name: Option<String> = sqlx::query_scalar(
             "SELECT name FROM agents
-             WHERE id = $1 AND system_id = $2 AND status = 'active' AND enrolled_at > now() - interval '15 minutes'",
+             WHERE id = $1 AND system_id = $2 AND kind = 'agent' AND status = 'active' AND enrolled_at > now() - interval '15 minutes'",
         )
         .bind(successor)
         .bind(agent.system_id)

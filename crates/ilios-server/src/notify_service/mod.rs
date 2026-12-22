@@ -248,7 +248,7 @@ pub async fn incident_context(state: &AppState, id: Uuid, trigger: Trigger) -> a
 /// criticality; back-online is `low`.
 pub async fn agent_context(state: &AppState, id: Uuid, trigger: Trigger) -> anyhow::Result<Option<NotificationContext>> {
     let Some(r) = sqlx::query(
-        "SELECT a.name, a.hostname, a.os_family, a.system_id, a.last_seen_at, s.name AS system_name, s.criticality
+        "SELECT a.name, a.hostname, a.os_family, a.kind, a.system_id, a.last_seen_at, s.name AS system_name, s.criticality
          FROM agents a JOIN systems s ON s.id = a.system_id WHERE a.id = $1",
     )
     .bind(id)
@@ -260,7 +260,14 @@ pub async fn agent_context(state: &AppState, id: Uuid, trigger: Trigger) -> anyh
     let name: String = r.try_get("name")?;
     let severity = if trigger == Trigger::AgentOffline { Severity::from_i16(r.try_get("criticality")?) } else { Severity::Low };
     let last_seen: Option<chrono::DateTime<chrono::Utc>> = r.try_get("last_seen_at")?;
-    let (title, body) = if trigger == Trigger::AgentOffline {
+    let device = r.try_get::<String, _>("kind")? == "device";
+    let since =
+        |t: Option<chrono::DateTime<chrono::Utc>>| t.map(|t| t.to_rfc3339_opts(chrono::SecondsFormat::Secs, true)).unwrap_or_default();
+    let (title, body) = if device && trigger == Trigger::AgentOffline {
+        (format!("Device {name} is silent"), format!("No syslog message since {}.", since(last_seen)))
+    } else if device {
+        (format!("Device {name} is back"), "Syslog messages are arriving again.".to_string())
+    } else if trigger == Trigger::AgentOffline {
         (
             format!("Agent {name} is offline"),
             match last_seen {
@@ -274,8 +281,10 @@ pub async fn agent_context(state: &AppState, id: Uuid, trigger: Trigger) -> anyh
     let mut n = Notification::new(trigger, severity, title, body);
     n.system = Some(r.try_get("system_name")?);
     n.host = Some(r.try_get::<String, _>("hostname")?).filter(|h| !h.is_empty());
-    n.os = os_of(Some(r.try_get::<String, _>("os_family")?.as_str()));
-    n.url = deep_link(state, &format!("/agents/{id}"));
+    if !device {
+        n.os = os_of(Some(r.try_get::<String, _>("os_family")?.as_str()));
+    }
+    n.url = deep_link(state, &if device { "/devices".to_string() } else { format!("/agents/{id}") });
     let mut ctx = NotificationContext::new(n);
     ctx.system_id = Some(r.try_get("system_id")?);
     // dedup per agent, not per system

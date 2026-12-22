@@ -193,8 +193,9 @@ pub async fn reload_threat_intel(state: &AppState) -> anyhow::Result<()> {
     let Some(svc) = super::service(state) else { return Ok(()) };
     let _g = svc.reload_lock.lock().await;
     let rows = sqlx::query(
-        "SELECT id, kind, value, severity, source, description, expires_at FROM threat_indicators
-         WHERE enabled AND (expires_at IS NULL OR expires_at > now())",
+        "SELECT t.id, t.kind, t.value, t.severity, t.source, t.description, LEAST(t.expires_at, l.valid_until) AS expires_at
+         FROM threat_indicators t LEFT JOIN threat_lists l ON l.id = t.list_id
+         WHERE t.enabled AND (t.expires_at IS NULL OR t.expires_at > now()) AND (t.list_id IS NULL OR (l.enabled AND l.valid_until > now()))",
     )
     .fetch_all(&state.db)
     .await?;

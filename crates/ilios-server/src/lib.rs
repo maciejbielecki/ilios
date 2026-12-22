@@ -39,6 +39,7 @@ pub mod grpc;
 pub mod healthcheck;
 pub mod http;
 pub mod ingest;
+pub mod intake;
 pub mod logfile;
 pub mod maintenance_windows;
 pub mod pki;
@@ -263,6 +264,11 @@ impl App {
 
         state.settings.register(db::maintenance::setting_definitions());
         state.settings.register(rollouts::setting_definitions());
+        // the certificate for listeners other than HTTP, which may be plain
+        let server_tls = match &https {
+            Some(t) => t.clone(),
+            None => Arc::new(RwLock::new(state.pki.https_tls_config()?)),
+        };
         // reserved entry points of other work packages
         pipeline::start(state.clone(), ingest_rx).await.context("starting the pipeline")?;
         ai_service::start(state.clone()).await.context("starting the AI service")?;
@@ -280,7 +286,8 @@ impl App {
         {
             let st = state.clone();
             let grpc_tls = grpc_tls.clone();
-            let https = if matches!(state.config.http.tls, HttpTls::Internal) { https.clone() } else { None };
+            // files are not re-issued by ILIOS
+            let internal = (!matches!(state.config.http.tls, HttpTls::Files)).then(|| server_tls.clone());
             let on_cert_change = move || {
                 match st.pki.grpc_tls_config() {
                     Ok(c) => {
@@ -290,7 +297,7 @@ impl App {
                     }
                     Err(e) => tracing::error!("rebuilding gRPC TLS config: {e:#}"),
                 }
-                if let Some(h) = &https {
+                if let Some(h) = &internal {
                     match st.pki.https_tls_config() {
                         Ok(c) => {
                             if let Ok(mut g) = h.write() {
@@ -314,6 +321,7 @@ impl App {
             let st = state.clone();
             state.tasks.spawn("search.indexes", move || db::search_index::run(st.clone()));
         }
+        intake::start(&state, server_tls);
         system_status::start(&state);
         {
             let st = state.clone();

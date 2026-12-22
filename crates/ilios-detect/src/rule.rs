@@ -240,7 +240,7 @@ fn is_slug(s: &str, max: usize) -> bool {
         && s.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, '-' | '_' | '.'))
 }
 
-fn is_mitre(s: &str) -> bool {
+pub(crate) fn is_mitre(s: &str) -> bool {
     let b = s.as_bytes();
     let digits = |x: &[u8]| !x.is_empty() && x.iter().all(u8::is_ascii_digit);
     if let Some(rest) = s.strip_prefix("TA") {

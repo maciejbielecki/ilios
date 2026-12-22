@@ -459,9 +459,12 @@ pub async fn propose(conn: &mut PgConnection, input: &ProposalInput, actor: &Act
     }
     if def.requires_agent {
         let a = agent_id.ok_or_else(|| ApiError::validation("agent_id", "this action needs an agent (agent_id)"))?;
-        let ok: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM agents WHERE id = $1)").bind(a).fetch_one(&mut *conn).await?;
+        let ok: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM agents WHERE id = $1 AND kind = 'agent')")
+            .bind(a)
+            .fetch_one(&mut *conn)
+            .await?;
         if !ok {
-            return Err(ApiError::validation("agent_id", "agent does not exist"));
+            return Err(ApiError::validation("agent_id", "agent does not exist, or it is a device without an agent"));
         }
     } else if let Some(a) = agent_id {
         let ok: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM agents WHERE id = $1)").bind(a).fetch_one(&mut *conn).await?;

@@ -385,8 +385,14 @@ After commit, the server publishes `EventsIngested` on the domain bus and
 hands the batch to the detection pipeline. `software_inventory` events also
 trigger vulnerability matching when `detect.vuln` is on.
 
-The server itself does not create telemetry events; all events originate on
-agents.
+Events originate on agents, with one exception: the syslog intake of the
+server (`crates/ilios-server/src/intake/syslog/`) turns messages of registered
+devices into events. Their module is `device.syslog`, they carry the tag
+`device`, `source.kind` `syslog`, and the parsed header in `fields.syslog`:
+`{sender, transport (udp|tcp|tls), facility, severity, hostname, app, procid,
+msgid, time, data, truncated}`. Recognised logins and firewall lines use the
+actions of 5.3 and 5.4 (`login_failed`, `login_success`, `firewall_*`),
+everything else is `log` / `log_record`.
 
 ---
 

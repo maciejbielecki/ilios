@@ -640,6 +640,45 @@ Module ids differ per platform; `ilios-agent modules` lists the ones present on 
   ([../status/agent-core.md](../status/agent-core.md)).
 - `ILIOS_AGENT_LOG` sets a log filter.
 
+### 3.8 Devices without an agent (syslog)
+
+Routers, firewalls and NAS boxes can send their log to ILIOS. The messages become events like those
+of agents: they can be searched, are checked by the rules and are deleted with the other events.
+
+1. Open a listener in `server.toml`, for example
+
+   ```toml
+   [syslog]
+   udp_bind = "0.0.0.0:5514"
+   ```
+
+   restart the server, and allow the port in the firewall of the server for your own network only.
+   `tcp_bind` and `tls_bind` (with the certificate of the web UI) work the same way; prefer them when
+   the device offers them. Ports below 1024 need an extra right on Linux, see the head of
+   `ilios-server.service`.
+2. Enter the server's address and this port as syslog or remote log target in the device.
+3. `GET /devices/unknown` now lists the device as a sender that is not registered. Its messages are
+   dropped until you register it: `POST /devices` with a name, this address and a system.
+
+- **Silence:** with `silence_minutes` the notification triggers `agent_offline` and `agent_online`
+  also report a device that has sent nothing for that long. Choose a time in which the device always
+  writes something. Off by default.
+- **Limits:** each device may send `max_per_minute` (6000) messages, all together `max_per_second`
+  (2000, `server.toml`). What exceeds them is dropped, counted and shown in `/system/status`.
+- **Recognised messages:** logins of OpenSSH, Dropbear, MikroTik and Synology and the firewall lines
+  of Linux (netfilter), pfSense and OPNsense become login and firewall events, so that the rules for
+  password guessing and port scans and the threat indicators apply. Everything else is stored as a log
+  entry with its text. These formats were implemented from their documentation and tested with
+  written samples, not with real devices.
+- **Time:** the device's own time is used only when it names its time zone and is plausible;
+  otherwise the time of arrival counts.
+- **Forged messages:** anybody who can reach the UDP port can send messages under the address of a
+  registered device. Treat events of devices as hints. Nothing automatic follows from them:
+  incidents that consist only of device events get no automatic AI analysis, and an agent cannot be
+  told to act on a device. With TCP or TLS a sender cannot pretend another address so easily; the
+  devices do not prove who they are in either case.
+- Passwords in messages are masked with the same patterns the agents use by default.
+
 ---
 
 ## 4. Agent configuration
@@ -1019,6 +1058,23 @@ unchanged rules is kept.
 | Validate | `POST /rules/validate` | syntax, semantics and embedded tests |
 | Engine statistics | `GET /pipeline/stats` | loaded and rejected rules, indicators, suppressions, module switches |
 
+**Sigma rules** can be imported (`crates/ilios-detect/src/sigma.rs`):
+
+1. Send the files to `POST /rules/sigma/preview`. It shows each converted rule and, for a rule that
+   cannot be converted, every part that has no counterpart here.
+2. `POST /rules/sigma/import` stores the converted rules as drafts, which means switched off.
+3. Test a draft against stored events (section 5.5) and enable it.
+
+- Translated are the categories `process_creation`, `network_connection`, `file_event`,
+  `file_delete`, `dns_query`, `registry_*`, on Windows also `ps_script` and the categories only
+  Sysmon supplies (such as `image_load`), the Windows logs the agents read (such as `security`), and
+  the messages of `sshd`, `su` and `login` on Linux.
+- Not translated are counting and time windows, correlation rules, encodings (`base64`, `wide`),
+  comparisons of two fields, placeholders and regular expressions with look-around. Such a rule is
+  refused as a whole.
+- Many Windows rules look at fields that only Sysmon records. They are converted, and a note says so.
+- Mind the licence of the rules. Author, references and the Sigma id are kept in the converted rule.
+
 ### 5.5 Testing a rule against stored events (dry run)
 
 `POST /rules/test` with either `yaml` or `rule_id`. Optional fields:
@@ -1088,6 +1144,31 @@ Invoke-RestMethod -Method Post -Headers @{ Authorization = "Bearer $env:ILIOS_AP
   -Body $body -Uri https://ilios.example.org:8443/api/v1/threat-indicators/import
 ```
 
+**Threat lists** are downloaded by the server on a schedule. None is set up after installation.
+
+1. Look at `GET /threat-lists/suggestions`: it names a few well-known free lists with their licence
+   terms. Check that the terms allow your use. Any other text or CSV list of addresses, domains or
+   SHA-256 hashes works too, also one on a server of your own.
+2. Try it with `POST /threat-lists/preview`. The answer shows how many entries were found, some
+   examples, and what would be left out.
+3. Create it with `POST /threat-lists` and `"enabled": true`. The first download starts at once.
+
+What the server takes care of:
+
+- Entries that have left the list are removed; entries you switched off by hand stay off.
+- Private addresses, the server's own address and very large networks are never imported.
+- When a download fails, or a list suddenly arrives empty or loses more than half of its entries,
+  the stored entries stay and `/system/status` (component `downloads`) reports it. If the short list
+  is right, accept it with `POST /threat-lists/{id}/run` and `{"accept_shrink": true}`.
+- After `keep_days` (14) without a successful download the entries are no longer matched, because
+  old addresses belong to somebody else.
+- One download may have 64 MiB and `max_entries` (200000) entries; all lists together one million.
+- Addresses in your own network are contacted only while `notifications.allow_private_addresses`
+  is on; link-local and cloud metadata addresses never.
+
+A list tells the operator of its server that you use it, and from which address. Lists of addresses
+can contain errors: watch the detections of a new list for some days before you act on them.
+
 ### 5.8 Behaviour analytics
 
 The server runs six behaviour analyzers (`crates/ilios-detect/src/behavior.rs`):
@@ -1120,7 +1201,21 @@ UI: **Detection Rules → Vulnerabilities**.
 - Advisories are matched against the software inventory that agents report.
 - Findings are listed with `GET /vulnerabilities/findings`. Set their status with
   `PATCH /vulnerabilities/findings/{id}` and `{status: open|accepted|fixed}`.
-- There is no automatic advisory feed. Matching limits are listed in [../status/detect.md](../status/detect.md).
+- Packages of Debian, Ubuntu, AlmaLinux and Rocky Linux are compared only with advisories for the
+  release the agent runs on. Matching limits are listed in [../status/detect.md](../status/detect.md).
+
+**Automatic synchronisation** is off after installation. To let the server fetch advisories:
+
+1. Choose the distributions you run: `PUT /vulnerabilities/sync` with
+   `{"enabled": true, "ecosystems": ["Debian"]}`. `GET /vulnerabilities/sync` lists the names;
+   those with `in_inventory` can match something the agents report.
+2. The first run downloads the whole archive of each ecosystem into the data directory, up to 2 GiB,
+   and deletes it afterwards. Later runs (every 24 hours by default) fetch only what changed.
+3. The result per ecosystem is in `GET /vulnerabilities/sync`; failures also appear in
+   `/system/status` (component `downloads`).
+
+Without internet access, set `base_url` to a mirror in your own network. The server sends no
+inventory anywhere: it downloads complete lists and compares them itself.
 
 ### 5.10 Maintenance windows
 
@@ -1801,7 +1896,7 @@ Runtime settings are stored in the database and changed without a restart (unles
 | `rules.test_max_events` | 50000 | 100–1000000 | dry-run event cap |
 | `rules.test_max_range_days` | 7 | 1–30 | dry-run window cap |
 | `remediation.proposal_expiry_hours` | 72 | 1–8760 | undecided proposals expire |
-| `notifications.allow_private_addresses` | true | bool | channels may use loopback and private addresses |
+| `notifications.allow_private_addresses` | true | bool | channels, threat lists and the advisory synchronisation may use loopback and private addresses |
 | `notifications.public_base_url` | empty | ≤ 256 chars | base URL for deep links |
 | `notifications.retry_hours` | 24 | 0–168 | how long a delivery is tried again; 0 = only at once |
 | `monitoring.heartbeat_url` | empty | http(s) URL | external monitor, see section 14 |
@@ -1829,6 +1924,7 @@ Static configuration is read at start.
 | `[grpc]` | `bind` (`0.0.0.0:8444`), `max_connections` (8192), `max_connections_per_client` (1024; raise it when more agents than that share one address behind NAT) |
 | `[security]` | `login_max_failures` (5), `login_lockout_minutes` (15), `session_idle_minutes` (30), `session_absolute_hours` (12), `rate_limit_per_minute` (600), `auth_rate_limit_per_minute` (20), `require_mfa_for_admins` (initial value of the runtime setting) |
 | `[retention]` | `events_days` (30), `metrics_days` (14); initial values of the runtime settings |
+| `[syslog]` | `udp_bind`, `tcp_bind`, `tls_bind` (all empty = off), `max_per_second` (2000), see section 3.8 |
 | `[telemetry]` | `otlp_endpoint`: must stay empty (section 14) |
 | `[logging]` | `level` (`info`), `format` (`text` or `json`) |
 
@@ -1846,7 +1942,7 @@ authentication and without audit entries. Unmatched paths below `/health` or `/a
 |---|---|---|
 | `GET /health` | none | `{"status":"ok","version":"<version>"}`. Liveness: the process answers. |
 | `GET /health/ready` | none | `{"status":"ok"\|"unavailable","database":bool,"migrated":bool}`. 200 when the database is reachable and all migrations are applied, otherwise 503. |
-| `GET /system/status` | `dashboard:read` | state of the server's components: database, detection (backlog, lag), notifications, retention, disk space, certificates, background tasks |
+| `GET /system/status` | `dashboard:read` | state of the server's components: database, detection (backlog, lag), notifications, retention, disk space, certificates, background tasks, scheduled downloads, syslog intake |
 | `GET /pipeline/stats` | `rules:read` | queue, rules, indicators, suppressions, module switches |
 | Modules page / `GET /modules` | `modules:read` | health of built-in modules, computed from live data (for example `notify.<kind>` is degraded when the latest delivery of an enabled channel failed) |
 | Dashboard | `dashboard:read` | overview counters |

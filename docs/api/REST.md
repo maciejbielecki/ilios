@@ -384,7 +384,7 @@ Errors listed are the route-specific ones in addition to the generic ones
 |---|---|---|---|---|
 | GET | `/health` | public | — | `{status:"ok", version}` |
 | GET | `/health/ready` | public | — | 200 `{status:"ok", database, migrated}`; 503 `{status:"unavailable", ...}` when the DB is unreachable or not migrated. The database is asked at most every 2 s |
-| GET | `/system/status` | `dashboard:read` | — | `{state, collected_at, version, started_at, components:[{id, name, state, detail, data}], heartbeat:{enabled, last_at, last_error}}`; `state` = `ok\|warning\|failed` (`unknown` in the first seconds after the start, with no components); component ids `database, detection, notifications, retention, disk, certificate, tasks`; `detail` is a sentence for a person, `data` holds the numbers. Collected every 15 s |
+| GET | `/system/status` | `dashboard:read` | — | `{state, collected_at, version, started_at, components:[{id, name, state, detail, data}], heartbeat:{enabled, last_at, last_error}}`; `state` = `ok\|warning\|failed` (`unknown` in the first seconds after the start, with no components); component ids `database, detection, notifications, retention, disk, certificate, tasks`, and `downloads` once a scheduled download is switched on and `syslog` when a syslog listener is configured; `detail` is a sentence for a person, `data` holds the numbers. Collected every 15 s |
 | GET | `/setup/status` | public | — | `{needs_setup}` (true while no user exists) |
 | POST | `/setup` | public (auth rate limit) | `{username, password, email?, display_name?}` | 201 `{user}` (role admin); 409 `setup_completed` once any user exists |
 | GET | `/pki/ca` | public | — | `{ca_pem, fingerprint_sha256, grpc_url}` (`grpc_url` = `server.public_grpc_url`) |
@@ -461,11 +461,11 @@ The five routes that change something need a confirmed session (403
 
 | Method | Path | Perm | Request | Response / errors |
 |---|---|---|---|---|
-| GET | `/systems?q=&environment=` | `systems:read` | | paginated `{id, name, description, environment, criticality (0..4), owner, tags, created_at, updated_at, agent_count, online_count, open_incidents}` |
+| GET | `/systems?q=&environment=` | `systems:read` | | paginated `{id, name, description, environment, criticality (0..4), owner, tags, created_at, updated_at, agent_count, online_count, device_count, open_incidents}` |
 | POST | `/systems` | `systems:write` | `{name, description?, environment?, criticality?, owner?, tags?}` | 201 system; 409 `name_taken` |
 | GET | `/systems/{id}` | `systems:read` | | system |
 | PATCH | `/systems/{id}` | `systems:write` | same fields, all optional | system; 409 `name_taken` |
-| DELETE | `/systems/{id}` | `systems:write` | | 204; 409 `system_in_use` (`details.agents`, `details.incidents`) |
+| DELETE | `/systems/{id}` | `systems:write` | | 204; 409 `system_in_use` (`details.agents`, `details.incidents`); devices count as agents here |
 
 ### Agents (`api/agents.rs`)
 
@@ -485,6 +485,39 @@ The five routes that change something need a confirmed session (403
 Agent summary: `{id, system_id, system_name, name, hostname, os_family, os_name, os_version, kernel, arch, machine_id, ip_addresses, agent_version, status (active|disabled|revoked), online, privilege_level, privilege_separated, config_version, applied_config_version, remote_addr, enrolled_at, last_seen_at, last_hello_at, last_event_at, created_at, updated_at, often_off}`.
 `online` = status `active` and last contact within setting
 `agents.offline_after_secs` (0 = 3 × the agent's heartbeat interval).
+
+### Devices without an agent (`api/devices.rs`)
+
+Routers, firewalls, NAS and the like that send syslog messages. Messages are
+accepted only from registered devices, by sender address. The listeners are
+configured in `server.toml` (`[syslog]`, off by default).
+
+| Method | Path | Perm | Request | Response / errors |
+|---|---|---|---|---|
+| GET | `/devices` | `agents:read` | | `{items: [device], listeners}`; `listeners` has a key `udp`, `tcp`, `tls` for each one that is configured: `{configured (address), listening, error}`. `{}` = syslog intake is off |
+| GET | `/devices/unknown` | `agents:write` | | `{items: [{address, transport, messages, first_seen, last_seen, hostname, app, sample}], dropped}`: up to 200 senders that are not registered, kept in memory since the start; `hostname`, `app` and `sample` come from the sender and can be null |
+| POST | `/devices` | `agents:write`, session | `{name, address, system_id, description?, enabled? (default true), silence_minutes? (5..10080, default null), max_per_minute? (1..60000, default 6000)}` | 201 device; 409 `address_in_use`, 409 `too_many_devices` (1000) |
+| GET | `/devices/{id}` | `agents:read` | | device |
+| PATCH | `/devices/{id}` | `agents:write`, session | the fields of POST, all optional; `silence_minutes: null` = do not report | device; 409 `address_in_use` |
+| DELETE | `/devices/{id}` | `agents:write` | | 204; its events and incidents stay |
+
+Device: `{id, name, address, description, system_id, system_name, enabled,
+silence_minutes, max_per_minute, last_message_at, silent, received, dropped,
+last_dropped_at, created_at, updated_at}`. `address` is one address or a network
+of at most /16 (IPv4) or /48 (IPv6); the narrowest entry wins. `silent` is null
+when silence is not watched or nothing has arrived yet. `received`, `dropped`
+(over the limit) and `last_dropped_at` count since the start of the server.
+
+A device `id` is used like an agent id in events, detections, incidents and
+suppressions (`agent_id`). Events, incidents and detections carry
+`agent_kind`: `agent` or `device`. `/agents`, the dashboard counters and agent
+updates know nothing of devices, and remediation actions that an agent would
+carry out answer 422 for them. To register an unknown sender, take `address`
+from `/devices/unknown`:
+
+```json
+{"name": "Router", "address": "192.168.1.1", "system_id": "018f...", "silence_minutes": 60}
+```
 
 ### Enrollment tokens (`api/enrollment.rs`) — `agents:enroll`
 
@@ -650,7 +683,7 @@ removes them.
 
 | Method | Path | Extra query | Response |
 |---|---|---|---|
-| GET | `/events` | `limit` (1..1000, default 100), `cursor` | `{items, next_cursor, from, to}`, newest first. Row: `{id, ts, received_at, agent_id, agent_name, system_id, system_name, os, host, module, category, action, outcome, severity, message, actor_user, process_name, process_pid, file_path, src_ip, dst_ip, dst_port, data}` (`data` = full event) |
+| GET | `/events` | `limit` (1..1000, default 100), `cursor` | `{items, next_cursor, from, to}`, newest first. Row: `{id, ts, received_at, agent_id, agent_name, agent_kind, system_id, system_name, os, host, module, category, action, outcome, severity, message, actor_user, process_name, process_pid, file_path, src_ip, dst_ip, dst_port, data}` (`data` = full event) |
 | GET | `/events/{id}?ts=` | `ts` optional (speeds up the lookup) | one row; 404 |
 | GET | `/events/top` | `field` = `process_name\|dst_ip\|src_ip\|file_path\|actor_user\|action\|module\|host\|category\|outcome\|os`, `limit` 1..100 (default 10) | bare array `[{value, count}]` |
 | GET | `/events/histogram` | `bucket`, `group_by` = `category` (default) `\|severity\|os\|module\|outcome\|system\|agent\|none` | `{buckets, series:[{key, values}], bucket_secs, from, to}` |
@@ -676,7 +709,7 @@ merged into, and the message names it too.
 
 | Method | Path | Perm | Request | Response / errors |
 |---|---|---|---|---|
-| GET | `/incidents` | `incidents:read` | `status` (comma list, `live`), `severity_min`, `system_id`, `agent_id`, `assignee_id`, `unassigned` (`true`: only incidents without an assignee; `false`: only assigned ones; 422 for `unassigned=true` together with `assignee_id`), `category` (comma list), `source`, `rule_id`, `q` (title/description/host/rule/number), `range\|from\|to` (activity overlap), `sort` = `number\|severity\|title\|status\|confidence\|event_count\|last_event_at\|created_at` (default `last_event_at`), `order` = `asc\|desc` (default `desc`) | paginated summaries `{id, number, ref, title, status, severity, confidence, category, system_id, system_name, agent_id, agent_name, host, os_family, source, rule_id, event_count, detection_count, first_event_at, last_event_at, created_at, updated_at, assignee_id, assignee_name, ai_status, mitre, tags, resolved_at, closed_at}` |
+| GET | `/incidents` | `incidents:read` | `status` (comma list, `live`), `severity_min`, `system_id`, `agent_id`, `assignee_id`, `unassigned` (`true`: only incidents without an assignee; `false`: only assigned ones; 422 for `unassigned=true` together with `assignee_id`), `category` (comma list), `source`, `rule_id`, `q` (title/description/host/rule/number), `range\|from\|to` (activity overlap), `sort` = `number\|severity\|title\|status\|confidence\|event_count\|last_event_at\|created_at` (default `last_event_at`), `order` = `asc\|desc` (default `desc`) | paginated summaries `{id, number, ref, title, status, severity, confidence, category, system_id, system_name, agent_id, agent_name, agent_kind, host, os_family, source, rule_id, event_count, detection_count, first_event_at, last_event_at, created_at, updated_at, assignee_id, assignee_name, ai_status, mitre, tags, resolved_at, closed_at}` |
 | POST | `/incidents` | `incidents:write` | `{title, severity, system_id, description?, agent_id?, category?, event_ids? (≤1000), tags?}` | 201 detail; 422 for unknown system/agent/events or an agent of another system |
 | GET | `/incidents/stats?range=&from=&to=&system_id=` | `incidents:read` | | `{from, to, total, open_now, by_status, by_severity, by_category, by_system:[{system_id, system_name, count}], mtta_secs:{avg, median, samples}, mttr_secs:{...}}` |
 | GET | `/incidents/{id}` | `incidents:read` | | summary + `description, group_key, potential_impact, recommended_response, ai_summary, resolution, rule{...}\|null, latest_analysis\|null, counters{events_linked, detections, comments, analyses, remediations, remediations_open}` |
@@ -691,7 +724,7 @@ merged into, and the message names it too.
 | POST | `/incidents/{id}/remediations` | `remediation:propose` | `{action_type, agent_id?, params?, rationale?}` | 201 remediation row (`status` `proposed` or `blocked_by_policy`); 422 for unknown action, bad params, missing agent |
 | GET | `/incidents/{id}/analyses` | `incidents:read` | | **bare array** of analyses (newest 200) |
 | POST | `/incidents/{id}/analyze` | `ai:analyze` | optional `{task?, model_id?}`; `task` = `investigation\|classification\|verification\|explanation\|recommendation` | 202 `{analysis_id, task, status:"queued"}`. 409 `ai_disabled`, 409 `no_route`, 503 `queue_full`, 503 `ai_unavailable`, 400 `bad_request` (invalid JSON) |
-| GET | `/detections` | `incidents:read` | `rule_id, system_id, agent_id, incident_id, suppressed, source, severity_min, range\|from\|to` | paginated `{id, ts, rule_id, rule_name, source, severity, confidence, system_id, system_name, agent_id, agent_name, host, group_key, title, summary, event_ids, context, incident_id, incident_ref, suppressed, suppression_id}` |
+| GET | `/detections` | `incidents:read` | `rule_id, system_id, agent_id, incident_id, suppressed, source, severity_min, range\|from\|to` | paginated `{id, ts, rule_id, rule_name, source, severity, confidence, system_id, system_name, agent_id, agent_name, agent_kind, host, group_key, title, summary, event_ids, context, incident_id, incident_ref, suppressed, suppression_id}` |
 
 ### Detection rules (`api/rules.rs`)
 
@@ -708,6 +741,44 @@ merged into, and the message names it too.
 | POST | `/rules/test` | `rules:read` | `{yaml \| rule_id, range\|from\|to, system_id?, agent_id?, limit?}` | dry run over stored events, writes nothing: `{events_scanned, events_unreadable, truncated, limit, from, to, duration_ms, detection_count, detections[≤1000]}`. Window ≤ setting `rules.test_max_range_days`, events ≤ `rules.test_max_events`; 408 `timeout` after 60 s. One dry run per user and two on the server at a time, else 429 `dry_run_busy` with `Retry-After` |
 | GET | `/pipeline/stats` | `rules:read` | | pipeline counters (queue, events deferred to the database, events given up, lag, engine timings); 503 `unavailable` when the pipeline is not running |
 
+#### Sigma import (`api/sigma.rs`)
+
+Converts [Sigma](https://sigmahq.io) rules and stores them as custom rules that
+are switched off. A rule is converted only when all of it can be translated.
+
+| Method | Path | Perm | Request | Response / errors |
+|---|---|---|---|---|
+| POST | `/rules/sigma/preview` | `rules:read` | `{files: [{name?, content}]}` | `{items, counts}`; stores nothing |
+| POST | `/rules/sigma/import` | `rules:write` | the same, and `rule_ids?` (import only these; all when absent) | `{items, counts}`; audited as `rule.import` |
+
+`content` is the text of a YAML file with one or more documents (`---`). At most
+500 files and 1000 rules at once (422), and `http.max_body_bytes` for the whole
+request (413); send more in several requests. Broken files do not fail the call;
+they are items with the status `refused`.
+
+Item: `{file, line, title, sigma_id, status, rule_id, severity, problems:
+[{line, column, message}], notes: [text], yaml}`. `line` is where the document
+starts, lines in `problems` count from the start of the file. `yaml` (the
+converted rule, preview only), `rule_id` and `severity` are null for refused
+rules. `notes` tell what a rule needs, for example Sysmon. `rule_id` is
+`sigma-<id of the Sigma rule>`. `counts` has the number of items per status:
+
+| Status | Preview | Import |
+|---|---|---|
+| `ready` | can be imported | |
+| `imported` | | stored, disabled |
+| `refused` | cannot be translated, see `problems` | the same |
+| `exists` | a rule with this id is stored already | left as it is |
+| `duplicate` | the same id occurs earlier in the request | not imported again |
+| `skipped` | | not in `rule_ids` |
+
+```json
+{"items": [{"file": "a.yml", "line": 1, "title": "Too many failures", "sigma_id": null, "status": "refused",
+  "rule_id": null, "severity": null, "yaml": null, "notes": [],
+  "problems": [{"line": 9, "column": 16, "message": "condition: counting and other aggregations over several events ('|') cannot be translated"}]}],
+ "counts": {"refused": 1}}
+```
+
 Note: with the default `http.request_timeout_secs = 30`, a dry run longer than
 30 s is cut by the generic 408 before the 60 s handler timeout (inferred from
 the layering, not tested).
@@ -721,10 +792,64 @@ the layering, not tested).
 | GET | `/suppressions/{id}` | `rules:read` | | suppression |
 | PATCH | `/suppressions/{id}` | `rules:write` | same fields; `null` clears `rule_id`/`system_id`/`agent_id`/`expires_at` | suppression; 422 when nothing would limit it any more |
 | DELETE | `/suppressions/{id}` | `rules:write` | | 204 |
-| GET | `/threat-indicators?kind=&source=&enabled=&q=` | `rules:read` | | paginated `{id, kind, value, severity, source, description, enabled, expires_at, expired, hit_count, last_hit_at, created_by, created_at}` |
+| GET | `/threat-indicators?kind=&source=&enabled=&q=` | `rules:read` | | paginated `{id, kind, value, severity, source, description, enabled, expires_at, expired, hit_count, last_hit_at, created_by, created_at, list_id}`; `list_id` is the threat list an entry came from, else null |
 | POST | `/threat-indicators` | `rules:write` | `{kind: ip\|cidr\|domain\|url\|sha256\|process_name\|file_path, value, severity?, source? (default "manual"), description?, expires_at?, enabled?}` | 201; 409 `already_exists` (kind+value+source) |
 | POST | `/threat-indicators/import` | `rules:write` | `{kind, source, values (one per line; blank and # lines skipped; ≤ 100000), severity? (default high), description?, expires_at?}` | `{kind, source, total, imported, duplicates, invalid, skipped, results:[{line, value, status: imported\|duplicate\|invalid, message?, id?}], results_truncated}` |
-| GET / PATCH / DELETE | `/threat-indicators/{id}` | read: `rules:read`; write: `rules:write` | PATCH `{severity?, description?, enabled?, expires_at? (null clears)}` | indicator / 204 |
+| GET / PATCH / DELETE | `/threat-indicators/{id}` | read: `rules:read`; write: `rules:write` | PATCH `{severity?, description?, enabled?, expires_at? (null clears)}` | indicator / 204; DELETE of an entry of a threat list: 409 `managed_by_list` (switch it off with PATCH `{enabled: false}` instead, which later downloads respect) |
+
+#### Threat lists (`api/threat_lists.rs`)
+
+Lists of addresses, domains or file hashes that the server downloads on a
+schedule. Their entries are ordinary threat indicators with the source
+`list: <name>`. Nothing is configured after installation. "Session" means an
+interactive login: an API token gets 403 `session_required`, because these
+calls choose an address the server contacts.
+
+| Method | Path | Perm | Request | Response / errors |
+|---|---|---|---|---|
+| GET | `/threat-lists` | `rules:read` | | `{items: [list]}`, by name |
+| GET | `/threat-lists/suggestions` | `rules:read` | | `{items: [{name, url, kind, format, csv_column, interval_hours, needs_secret, license, terms_url, note}]}`: well-known lists to prefill the form; contacts nobody |
+| POST | `/threat-lists/preview` | `rules:write`, session | `{url, secret?, kind, format?, csv_column?}` | downloads the list and stores nothing. Always 200: `{ok: true, entries, invalid, excluded, samples: [{kind, value}] (≤ 20), left_out: [{value, reason}]}` or `{ok: false, error}` with a sentence for a person. Two at a time on the server, else 429 `rate_limited`; ends after 15 s |
+| POST | `/threat-lists` | `rules:write`, session | `{name, url, kind, secret?, format?, csv_column?, severity? (default high), description?, enabled? (default false), interval_hours? (1..168, default 24), keep_days? (1..365, default 14), max_entries? (1..500000, default 200000)}` | 201 list; 409 `name_taken`, 409 `too_many_lists` (50) |
+| GET | `/threat-lists/{id}` | `rules:read` | | list |
+| PATCH | `/threat-lists/{id}` | `rules:write`, session | the fields of POST, all optional; `secret: ""` removes the secret | list; 422 `secret` when the address moves to another server and the secret is not entered again |
+| DELETE | `/threat-lists/{id}` | `rules:write` | | 204; deletes its entries as well |
+| POST | `/threat-lists/{id}/run` | `rules:write` | `{}` or `{accept_shrink: true}` | 202 list; the download follows in the background, poll the list until `last_attempt_at` changes. 409 `list_disabled` |
+
+Fields of a request:
+
+* `kind`: `ip` (addresses and networks), `domain` or `sha256`.
+* `format`: `text` (one entry per line; comments with `#` or `;` and further
+  words on the line are ignored) or `csv` with `csv_column`, counted from 1.
+* `url`: `https://` or `http://`. `{secret}` in it is replaced by `secret`
+  (letters, digits, `-._~`, at most 256), which is stored encrypted and never
+  returned; the list shows `has_secret`.
+
+List: `{id, name, source, url, has_secret, kind, format, csv_column, severity,
+description, enabled, interval_hours, keep_days, max_entries, last_result,
+last_error, last_counts, failures, entries, active, valid_until, next_run_at,
+last_attempt_at, last_success_at, last_changed_at, created_at, updated_at}`.
+`url` is null without `rules:write`. `last_result`:
+
+| Value | Meaning |
+|---|---|
+| `never` | not downloaded yet |
+| `ok` | downloaded and stored; `last_counts` = `{added, removed, invalid, excluded}` |
+| `unchanged` | the server of the list reported no change |
+| `held` | the answer lost more than half of the entries (or all): the stored entries stay, `last_error` says so. `run` with `accept_shrink: true` takes it over |
+| `failed` | `last_error` says why; the stored entries stay, the next attempt comes sooner than the usual interval |
+
+`active` is true while the entries are matched: the list is enabled and its last
+successful download is not older than `keep_days`. `excluded` counts entries that
+are never imported: private, loopback, link-local and other special addresses,
+networks that contain them or are very large, and the server's own names and
+addresses.
+
+Example body of `POST /threat-lists`:
+
+```json
+{"name": "Block list", "url": "https://lists.example.org/bad.txt", "kind": "ip", "enabled": true}
+```
 
 ### Maintenance windows (`api/maintenance_windows.rs`)
 
@@ -765,6 +890,29 @@ occurrence while `active`; `last` the latest one that has begun, or null.
 | PATCH | `/vulnerabilities/findings/{id}` | `incidents:write` | `{status: open\|accepted\|fixed}` | finding |
 | GET | `/vulnerabilities/advisories?q=&severity_min=` | `events:read` | | paginated advisories with `open_findings` |
 | POST | `/vulnerabilities/advisories/import` | `rules:write` | OSV JSON: one advisory object or an array | `{imported, findings_created, errors}`; 422 when no advisory is valid (`details.errors`) |
+
+#### Advisory synchronisation (`api/osv_sync.rs`)
+
+Scheduled download of OSV advisories, off after installation.
+
+| Method | Path | Perm | Request | Response / errors |
+|---|---|---|---|---|
+| GET | `/vulnerabilities/sync` | `rules:read` | | `{enabled, base_url, interval_hours, ecosystems: [{ecosystem, last_result, last_error, last_counts, failures, next_run_at, last_attempt_at, last_success_at, last_changed_at}], available: [{ecosystem, in_inventory}]}` |
+| PUT | `/vulnerabilities/sync` | `rules:write`, session | `{enabled?, base_url?, interval_hours? (1..168), ecosystems? (names from `available`)}`; absent fields stay | the same as GET; 422 `base_url`, `ecosystems`, `interval_hours` |
+| POST | `/vulnerabilities/sync/run` | `rules:write` | `{}` | 202, the same as GET; the download follows in the background. 409 `sync_disabled` when it is off or no ecosystem is chosen |
+
+`base_url` (null without `rules:write`) defaults to the public OSV storage,
+`https://storage.googleapis.com/osv-vulnerabilities`. A mirror has to offer
+`<base_url>/<ecosystem>/all.zip`; with `<ecosystem>/modified_id.csv` and
+`<ecosystem>/<id>.json` as well, later runs fetch only what changed.
+`in_inventory` is true for the ecosystems whose packages the agents report.
+`last_result` is `never`, `ok`, `unchanged` or `failed`; `last_counts` is
+`{read, stored, withdrawn, skipped}`. Advisories of an ecosystem that is no
+longer chosen stay stored and are not updated.
+
+```json
+{"enabled": true, "ecosystems": ["Debian", "Ubuntu"]}
+```
 
 ### Remediation (`api/remediation.rs`)
 

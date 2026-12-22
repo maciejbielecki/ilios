@@ -21,6 +21,7 @@ pub struct Config {
     pub retention: RetentionSection,
     pub telemetry: TelemetrySection,
     pub logging: LoggingSection,
+    pub syslog: SyslogSection,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -227,6 +228,24 @@ impl Default for LoggingSection {
     }
 }
 
+/// Syslog intake for devices without an agent. An empty address = off.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct SyslogSection {
+    pub udp_bind: String,
+    pub tcp_bind: String,
+    /// TCP with TLS (certificate of this server).
+    pub tls_bind: String,
+    /// Messages per second accepted from all devices together.
+    pub max_per_second: u32,
+}
+
+impl Default for SyslogSection {
+    fn default() -> Self {
+        SyslogSection { udp_bind: String::new(), tcp_bind: String::new(), tls_bind: String::new(), max_per_second: 2000 }
+    }
+}
+
 /// Configuration loading / validation failure. The message is meant for an
 /// administrator and lists every problem found.
 #[derive(Debug, thiserror::Error)]
@@ -375,6 +394,14 @@ impl Config {
         if !self.telemetry.otlp_endpoint.trim().is_empty() {
             errs.push("telemetry.otlp_endpoint: OpenTelemetry export is not implemented in this version; leave it empty".into());
         }
+        for (k, v) in [("udp_bind", &self.syslog.udp_bind), ("tcp_bind", &self.syslog.tcp_bind), ("tls_bind", &self.syslog.tls_bind)] {
+            if !v.trim().is_empty() && v.trim().parse::<SocketAddr>().is_err() {
+                errs.push(format!("syslog.{k} {v:?} is not an address like 0.0.0.0:5514 (empty = off)"));
+            }
+        }
+        if !(1..=100_000).contains(&self.syslog.max_per_second) {
+            errs.push("syslog.max_per_second must be between 1 and 100000".into());
+        }
         if tracing_subscriber::EnvFilter::try_new(&self.logging.level).is_err() {
             errs.push(format!("logging.level {:?} is not a valid filter (e.g. \"info\" or \"ilios_server=debug\")", self.logging.level));
         }
@@ -439,7 +466,7 @@ fn valid_hostname(h: &str) -> bool {
         })
 }
 
-const SECTIONS: [&str; 8] = ["server", "database", "http", "grpc", "security", "retention", "telemetry", "logging"];
+const SECTIONS: [&str; 9] = ["server", "database", "http", "grpc", "security", "retention", "telemetry", "logging", "syslog"];
 
 /// Apply `ILIOS_<SECTION>__<KEY>=value` variables. Values are parsed as TOML
 /// literals when possible (`true`, `42`, `["a","b"]`); list-typed keys also
@@ -542,10 +569,12 @@ mod tests {
         c.http.bind = "nope".into();
         c.server.public_grpc_url = "http://x".into();
         c.telemetry.otlp_endpoint = "http://otel:4317".into();
+        c.syslog.udp_bind = "514".into();
         let e = c.validate().unwrap_err().0;
         assert!(e.contains("http.bind"));
         assert!(e.contains("public_grpc_url"));
         assert!(e.contains("not implemented"));
+        assert!(e.contains("syslog.udp_bind"));
     }
 
     #[test]

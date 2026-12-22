@@ -70,7 +70,7 @@ pub async fn computers(db: impl sqlx::PgExecutor<'_>) -> Result<Vec<Computer>, s
         "SELECT id, system_id, name, os_family, arch, agent_version, update_package, last_seen_at, often_off,
                 (SELECT count(*) FROM jsonb_each(CASE jsonb_typeof(health->'modules') WHEN 'object' THEN health->'modules' ELSE '{}' END) m
                  WHERE m.value->>'state' = 'failed')::int AS failed_modules
-         FROM agents WHERE status = 'active' -- computers only
+         FROM agents WHERE status = 'active' AND kind = 'agent'
          ORDER BY name, id",
     )
     .fetch_all(db)
@@ -163,9 +163,11 @@ pub async fn liveness_loop(state: AppState) {
 
 /// One check; `observed` = seconds during which heartbeats could arrive.
 async fn check_liveness(state: &AppState, observed: i64) -> Result<(), sqlx::Error> {
-    let rows = sqlx::query("SELECT id, status, last_seen_at, offline_notified_at, often_off FROM agents WHERE status = 'active'")
-        .fetch_all(&state.db_work)
-        .await?;
+    let rows = sqlx::query(
+        "SELECT id, status, last_seen_at, offline_notified_at, often_off FROM agents WHERE status = 'active' AND kind = 'agent'",
+    )
+    .fetch_all(&state.db_work)
+    .await?;
     let mut agents = Vec::with_capacity(rows.len());
     for r in rows {
         let id: Uuid = r.try_get("id")?;

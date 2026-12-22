@@ -73,7 +73,7 @@ async fn build_catalog(
         _ => (None, None),
     };
     let rows = sqlx::query(
-        "SELECT os_family, modules FROM agents WHERE status <> 'revoked' AND ($1::text IS NULL OR os_family = $1)
+        "SELECT os_family, modules FROM agents WHERE status <> 'revoked' AND kind = 'agent' AND ($1::text IS NULL OR os_family = $1)
          AND ($2::uuid IS NULL OR system_id = $2) AND ($3::uuid IS NULL OR id = $3) ORDER BY created_at, id",
     )
     .bind(os)
@@ -216,7 +216,10 @@ pub(super) async fn check_scope(conn: &mut PgConnection, scope: Scope, scope_id:
             if ok { Ok(Some(id)) } else { Err(ApiError::validation("scope_id", "system does not exist")) }
         }
         (Scope::Agent, Some(id)) => {
-            let ok: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM agents WHERE id = $1)").bind(id).fetch_one(&mut *conn).await?;
+            let ok: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM agents WHERE id = $1 AND kind = 'agent')")
+                .bind(id)
+                .fetch_one(&mut *conn)
+                .await?;
             if ok { Ok(Some(id)) } else { Err(ApiError::validation("scope_id", "agent does not exist")) }
         }
     }

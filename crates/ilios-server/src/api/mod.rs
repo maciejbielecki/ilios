@@ -19,6 +19,7 @@ pub mod artifact;
 pub mod audit;
 pub mod auth;
 pub mod dashboard;
+pub mod devices;
 pub mod enrollment;
 pub mod events;
 pub mod health;
@@ -31,11 +32,14 @@ pub mod users;
 // reserved for PIPELINE
 pub mod incidents;
 pub mod maintenance_windows;
+pub mod osv_sync;
 pub mod remediation;
 pub mod rules;
+pub mod sigma;
 pub mod summary;
 pub mod suppressions;
 pub mod threat_intel;
+pub mod threat_lists;
 pub mod vulnerabilities;
 
 // reserved for AI-NOTIFY
@@ -61,6 +65,7 @@ pub fn router() -> Router<AppState> {
         .merge(agents::router())
         .merge(rollouts::router())
         .merge(collection_profiles::router())
+        .merge(devices::router())
         .merge(enrollment::router())
         .merge(module_config::router())
         .merge(events::router())
@@ -69,10 +74,13 @@ pub fn router() -> Router<AppState> {
         // PIPELINE
         .merge(incidents::router())
         .merge(rules::router())
+        .merge(sigma::router())
         .merge(suppressions::router())
         .merge(maintenance_windows::router())
         .merge(threat_intel::router())
+        .merge(threat_lists::router())
         .merge(vulnerabilities::router())
+        .merge(osv_sync::router())
         .merge(remediation::router())
         // AI-NOTIFY
         .merge(ai::router())

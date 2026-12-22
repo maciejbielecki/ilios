@@ -1748,6 +1748,7 @@ dependencies = [
  "chrono",
  "clap",
  "data-encoding",
+ "flate2",
  "futures",
  "hex",
  "hmac 0.12.1",
