@@ -96,6 +96,23 @@ export function setUnauthorizedHandler(fn: ((path: string) => void) | null): voi
   unauthorizedHandler = fn;
 }
 
+let reauthHandler: (() => Promise<boolean>) | null = null;
+let reauthPending: Promise<boolean> | null = null;
+
+/** Asks the user to confirm the password after an error `reauth_required`; resolves to whether they did. */
+export function setReauthHandler(fn: (() => Promise<boolean>) | null): void {
+  reauthHandler = fn;
+}
+
+/** Requests refused at the same time share one question. */
+function confirmPassword(): Promise<boolean> {
+  if (!reauthHandler) return Promise.resolve(false);
+  reauthPending ??= reauthHandler().finally(() => {
+    reauthPending = null;
+  });
+  return reauthPending;
+}
+
 /** Serialize query parameters; empty values are omitted, arrays become comma lists. */
 export function buildQuery(params?: QueryParams): string {
   if (!params) return '';
@@ -124,6 +141,8 @@ export interface RequestOptions {
   signal?: AbortSignal;
   /** Do not trigger the global 401 handler (login, /auth/me probing). */
   skipAuthRedirect?: boolean;
+  /** Do not ask for the password again on `reauth_required` (the confirmation itself, and the one retry). */
+  skipReauth?: boolean;
   headers?: Record<string, string>;
 }
 
@@ -179,6 +198,11 @@ export async function request<T>(method: string, path: string, opts: RequestOpti
 
   if (!res.ok) {
     const err = await parseError(res);
+    if (err.code === 'reauth_required') {
+      // the session is valid, whatever the status says
+      if (!opts.skipReauth && (await confirmPassword())) return request<T>(method, path, { ...opts, skipReauth: true });
+      throw err;
+    }
     if (res.status === 401 && !opts.skipAuthRedirect) unauthorizedHandler?.(path);
     throw err;
   }

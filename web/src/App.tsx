@@ -1,14 +1,16 @@
-import { lazy, type ReactNode } from 'react';
+import { lazy, Suspense, type ReactNode } from 'react';
 import { Link, Navigate, Route, Routes, useLocation } from 'react-router';
 import { useAuth } from './auth/AuthContext';
 import { RequirePerm } from './auth/Can';
 import type { Permission } from './api/types';
 import { AppShell } from './layout/AppShell';
+import { ReauthDialog } from './components/ReauthDialog';
 import { FullScreenLoader } from './pages/auth/AuthLayout';
 import LoginPage from './pages/auth/LoginPage';
 import SetupPage from './pages/auth/SetupPage';
 import ChangePasswordPage from './pages/auth/ChangePasswordPage';
 
+const Trust = lazy(() => import('./pages/auth/TrustPage'));
 const Overview = lazy(() => import('./pages/overview/OverviewPage'));
 const HowItWorks = lazy(() => import('./pages/help/HowItWorksPage'));
 const Systems = lazy(() => import('./pages/systems/SystemsPage'));
@@ -84,10 +86,12 @@ export function App() {
     <Routes>
       <Route path="/login" element={<LoginPage />} />
       <Route path="/setup" element={<SetupPage />} />
+      <Route path="/trust" element={<Suspense fallback={<FullScreenLoader />}><Trust /></Suspense>} />
       <Route
         element={
           <RequireAuth>
             <AppShell />
+            <ReauthDialog />
           </RequireAuth>
         }
       >
