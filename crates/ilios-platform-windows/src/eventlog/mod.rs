@@ -535,6 +535,12 @@ fn subscription_loop(ch: &Channel, sh: &Shared, cancel: &WinEvent) -> Stop {
             if batch.is_empty() {
                 break;
             }
+            // Also while catching up with a long log: what is left is read after the restart.
+            // SAFETY: a valid event handle; a zero timeout only looks at its state.
+            if unsafe { windows::Win32::System::Threading::WaitForSingleObject(cancel.raw(), 0) } == WAIT_OBJECT_0 {
+                flush(&mut dirty, &mut last_flush);
+                return Stop::Cancelled;
+            }
             for h in batch {
                 match handle_event(ch, sh, &h, &mut pubs) {
                     Ok(()) => {}

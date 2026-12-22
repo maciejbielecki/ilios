@@ -17,7 +17,7 @@ use serde_json::json;
 use crate::messages::{CRON_IDENTS, Domain, domain, normalize};
 use crate::modules::systemd::{scan_units, unit_dirs};
 use crate::sources::{JournalSpec, follow_journal, journalctl, tail_files};
-use crate::util::{StateFile, fnv1a64, list_dir, manifest, parse_settings, sleep_or_cancel, user_name};
+use crate::util::{StateFile, fnv1a64, list_dir, manifest, parse_settings, read_user_text, sleep_or_cancel, user_name};
 
 pub const ID: &str = "linux.cron";
 
@@ -155,7 +155,7 @@ const PERIODIC: &[(&str, &str)] =
 pub fn collect_tasks(include_timers: bool) -> Vec<Task> {
     let mut v = Vec::new();
     let mut add_crontab = |path: &Path, ttype: &str, system: bool, default_user: Option<String>| {
-        let Ok(text) = std::fs::read_to_string(path) else { return };
+        let Ok(text) = read_user_text(path) else { return };
         for (i, (schedule, user, command)) in parse_crontab(&text, system).into_iter().enumerate() {
             v.push(Task {
                 file: path.display().to_string(),
@@ -215,7 +215,7 @@ pub fn collect_tasks(include_timers: bool) -> Vec<Task> {
             if !f.is_file() || name.starts_with('.') {
                 continue;
             }
-            let text = std::fs::read_to_string(&f).unwrap_or_default();
+            let text = read_user_text(&f).unwrap_or_default();
             v.push(Task {
                 file: f.display().to_string(),
                 task_type: "at_job".into(),

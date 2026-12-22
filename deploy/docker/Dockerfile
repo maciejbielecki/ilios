@@ -4,6 +4,9 @@
 #   docker build -f deploy/docker/Dockerfile -t ilios-server:local .
 # Agents are native (MSI / deb / rpm / binary) and are never containerised.
 
+# Rust version of the build stage: --build-arg RUST_VERSION=1.100.0 (releases name one); default: newest 1.x.
+ARG RUST_VERSION=1
+
 # ---------------------------------------------------------------- 1. web UI
 FROM node:24-trixie-slim AS web
 WORKDIR /web
@@ -13,7 +16,7 @@ COPY web/ ./
 RUN npm run build
 
 # ---------------------------------------------------------------- 2. server binary
-FROM rust:1-trixie AS build
+FROM rust:${RUST_VERSION}-trixie AS build
 WORKDIR /src
 # Optional: --build-arg BUILD_JOBS=2 limits compile parallelism (memory); empty = cargo default.
 # Build stage only, the runtime image is unchanged.

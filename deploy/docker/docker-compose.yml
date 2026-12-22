@@ -9,6 +9,9 @@
 #   docker compose logs server | grep -i fingerprint   # CA fingerprint to compare with GET /api/v1/pki/ca
 #   open https://<host>:8443/ and create the first administrator
 #
+# A published image instead of a local build: set ILIOS_IMAGE in .env (see .env.example), then
+#   docker compose pull && docker compose up -d --no-build
+#
 # Optional local LLM: docker compose -f docker-compose.yml -f docker-compose.ollama.yml up -d
 #
 # Data lives in two named volumes: db-data (PostgreSQL) and server-data

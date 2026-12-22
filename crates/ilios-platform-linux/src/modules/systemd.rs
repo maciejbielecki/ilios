@@ -13,7 +13,7 @@ use ilios_core::{
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use crate::util::{StateFile, fnv1a64, list_dir, manifest, parse_settings, sleep_or_cancel, user_homes, which};
+use crate::util::{StateFile, fnv1a64, list_dir, manifest, parse_settings, read_user_text, sleep_or_cancel, user_homes, which};
 
 pub const ID: &str = "linux.systemd";
 
@@ -173,9 +173,9 @@ fn fingerprint(p: &Path, kind: &str, prev: &BTreeMap<String, Fp>) -> Option<Fp> 
     {
         return Some(old.clone());
     }
-    let content = if link.as_deref() == Some("/dev/null") { Vec::new() } else { std::fs::read(p).unwrap_or_default() };
-    let text = String::from_utf8_lossy(&content);
-    Some(Fp { kind: kind.into(), hash: fnv1a64(&content), link, mtime, size, ino, settings: parse_unit(&text) })
+    // Not a plain read: users write to ~/.config/systemd/user.
+    let text = if link.as_deref() == Some("/dev/null") { String::new() } else { read_user_text(p).unwrap_or_default() };
+    Some(Fp { kind: kind.into(), hash: fnv1a64(text.as_bytes()), link, mtime, size, ino, settings: parse_unit(&text) })
 }
 
 /// All unit directories (system, user-global and per-user).

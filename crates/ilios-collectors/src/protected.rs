@@ -168,19 +168,23 @@ fn real_path(file: &File, path: &Path) -> PathBuf {
     util::canonical_or_same(path)
 }
 
-/// Opens `path` and says whether its name, or the name of the file a link
-/// leads to, is one of a secret file.
+/// Opens `path`, a regular file and no link to one, and says whether its name is one of a secret file.
 pub fn open(path: &Path) -> io::Result<(File, Option<&'static str>)> {
-    let f = File::open(path)?;
-    let why = secret_path(path).or_else(|| secret_path(&real_path(&f, path)));
+    let f = util::open_regular(path)?;
+    let why = secret_name(&f, path);
     Ok((f, why))
 }
 
-/// Opens a log file, or refuses it when it is a secret file.
+/// Judges the name of an open file, and the name of the file a link leads to.
+fn secret_name(f: &File, path: &Path) -> Option<&'static str> {
+    secret_path(path).or_else(|| secret_path(&real_path(f, path)))
+}
+
+/// Opens a log file (or a link to one), or refuses it when it is a secret file.
 pub fn open_log(path: &Path) -> io::Result<File> {
     use std::io::{Read, Seek, SeekFrom};
-    let (mut f, why) = open(path)?;
-    let why = match why {
+    let mut f = util::open_regular_follow(path)?;
+    let why = match secret_name(&f, path) {
         Some(w) => Some(w),
         None => {
             let mut head = Vec::new();

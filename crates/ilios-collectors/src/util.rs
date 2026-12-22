@@ -59,8 +59,11 @@ pub fn save_state<T: Serialize>(dir: &Path, name: &str, value: &T) -> std::io::R
         // Never write through something that is already there (a planted link).
         let _ = std::fs::remove_file(&tmp);
         let mut f = std::fs::OpenOptions::new().write(true).create_new(true).open(&tmp)?;
-        let data = serde_json::to_vec(value).map_err(std::io::Error::other)?;
-        f.write_all(&data)?;
+        // Not into a buffer first: some states are tens of MiB.
+        let mut w = std::io::BufWriter::new(&mut f);
+        serde_json::to_writer(&mut w, value).map_err(std::io::Error::other)?;
+        w.flush()?;
+        drop(w);
         f.sync_all()?;
     }
     std::fs::rename(&tmp, &path)
@@ -71,9 +74,119 @@ pub fn sha256_hex(data: &[u8]) -> String {
     hex::encode(Sha256::digest(data))
 }
 
-/// Streaming SHA-256 of a file.
+/// Open a regular file for reading. The collectors run as root or LocalSystem
+/// and look into folders other users can write to, so what was a file when it
+/// was listed may be a FIFO (opening it would block for ever), a device or a
+/// link by now. Anything but a regular file is an error.
+pub fn open_regular(path: &Path) -> std::io::Result<std::fs::File> {
+    open_checked(path, false)
+}
+
+/// [`open_regular`] for paths where a link is legitimate (log files, explicitly
+/// configured files): it is followed, but must lead to a regular file.
+pub fn open_regular_follow(path: &Path) -> std::io::Result<std::fs::File> {
+    open_checked(path, true)
+}
+
+fn open_checked(path: &Path, follow: bool) -> std::io::Result<std::fs::File> {
+    let mut o = std::fs::OpenOptions::new();
+    o.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        // O_NONBLOCK: opening a FIFO returns at once; it has no effect on regular files.
+        o.custom_flags(libc::O_NONBLOCK | libc::O_NOCTTY | if follow { 0 } else { libc::O_NOFOLLOW });
+    }
+    // Windows has no FIFOs in the file system, links need a privilege to create, and
+    // opening the reparse point itself would break files kept in the cloud.
+    #[cfg(not(unix))]
+    let _ = follow;
+    let f = o.open(path)?;
+    if !f.metadata()?.is_file() {
+        return Err(not_regular());
+    }
+    Ok(f)
+}
+
+fn not_regular() -> std::io::Error {
+    std::io::Error::new(std::io::ErrorKind::InvalidInput, "not a regular file")
+}
+
+/// Whether `open_regular` failed because there is something other than a
+/// regular file (as opposed to a file that cannot be read).
+pub fn is_not_regular(e: &std::io::Error) -> bool {
+    #[cfg(unix)]
+    if e.raw_os_error() == Some(libc::ELOOP) {
+        return true;
+    }
+    e.kind() == std::io::ErrorKind::InvalidInput && e.raw_os_error().is_none()
+}
+
+/// Whether a file or folder can be opened for reading; `false` when it does
+/// not exist. For configured paths check [`check_local`] first.
+pub fn probe_readable(path: &Path) -> std::io::Result<bool> {
+    let r = match std::fs::metadata(path) {
+        Ok(m) if m.is_dir() => std::fs::read_dir(path).map(|_| ()),
+        Ok(_) => open_regular_follow(path).map(|_| ()),
+        Err(e) => Err(e),
+    };
+    match r {
+        Ok(()) => Ok(true),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(e) => Err(e),
+    }
+}
+
+/// Why a configured path is refused.
+pub const REMOTE_PATH: &str = "network and device paths are not monitored (the service would sign in to the other computer)";
+
+/// Whether a Windows path leads to another computer or to a device:
+/// `\\host\share`, `\\?\UNC\…`, `\\.\…`, `\??\…`, also with forward slashes.
+/// `\\?\C:\…` is an ordinary local path.
+fn is_remote_or_device(p: &str) -> bool {
+    let p = p.trim_start().replace('/', r"\");
+    if let Some(rest) = p.strip_prefix(r"\\?\") {
+        let b = rest.as_bytes();
+        return !(b.len() >= 3 && b[0].is_ascii_alphabetic() && b[1] == b':' && b[2] == b'\\');
+    }
+    p.starts_with(r"\\") || p.starts_with(r"\??\")
+}
+
+/// Refuse a configured path (after [`expand_env`]) that leads to another
+/// computer. The collectors run as LocalSystem on Windows: merely opening
+/// `\\host\share` makes the computer account authenticate to a host chosen by
+/// whoever may edit the settings.
+pub fn check_local(expanded: &str) -> Result<(), String> {
+    if cfg!(windows) && is_remote_or_device(expanded) { Err(REMOTE_PATH.into()) } else { Ok(()) }
+}
+
+/// A configured path with environment references expanded and links resolved,
+/// or why it is refused ([`check_local`], also for the target of a link).
+pub fn local_root(configured: &str) -> Result<PathBuf, String> {
+    let p = expand_env(configured);
+    check_local(&p)?;
+    let p = canonical_or_same(Path::new(&p));
+    check_local(&p.to_string_lossy())?;
+    Ok(p)
+}
+
+/// [`local_root`] for a list of paths; refused ones go to `refused` with the reason.
+pub fn local_roots(configured: &[String], refused: &mut BTreeMap<String, String>) -> Vec<PathBuf> {
+    let mut roots = Vec::new();
+    for c in configured {
+        match local_root(c) {
+            Ok(p) => roots.push(p),
+            Err(e) => {
+                refused.insert(c.clone(), e);
+            }
+        }
+    }
+    roots
+}
+
+/// Streaming SHA-256 of a regular file (links are not followed).
 pub fn sha256_file(path: &Path) -> std::io::Result<String> {
-    let mut f = std::fs::File::open(path)?;
+    let mut f = open_regular(path)?;
     let mut h = Sha256::new();
     let mut buf = vec![0u8; 64 * 1024];
     loop {
@@ -86,9 +199,9 @@ pub fn sha256_file(path: &Path) -> std::io::Result<String> {
     Ok(hex::encode(h.finalize()))
 }
 
-/// Read at most `max` bytes from the start of a file.
+/// Read at most `max` bytes from the start of a regular file (links are followed).
 pub fn read_head(path: &Path, max: usize) -> std::io::Result<Vec<u8>> {
-    let f = std::fs::File::open(path)?;
+    let f = open_regular_follow(path)?;
     let mut buf = Vec::with_capacity(max.min(8192));
     f.take(max as u64).read_to_end(&mut buf)?;
     Ok(buf)
@@ -118,6 +231,17 @@ impl GlobFilter {
             Some(inc) => inc.is_match(&s),
             None => true,
         }
+    }
+
+    /// True when a walk of `root` that skips excluded directories gets to
+    /// `path` and the path passes the filter.
+    pub fn covers(&self, root: &Path, path: &Path) -> bool {
+        self.allows(path) && self.reaches(root, path)
+    }
+
+    /// True when `path` is below `root` and not below an excluded directory.
+    pub fn reaches(&self, root: &Path, path: &Path) -> bool {
+        is_under(path, root) && !path.ancestors().skip(1).take_while(|a| is_under(a, root) && !is_under(root, a)).any(|a| self.excludes(a))
     }
 
     /// True when the path is excluded (used to prune directories).
@@ -382,6 +506,11 @@ mod tests {
         assert!(f.allows(Path::new("/etc/nginx/nginx.conf")));
         assert!(!f.allows(Path::new("/etc/nginx/skip/a.conf")));
         assert!(!f.allows(Path::new("/etc/passwd")));
+        let f = GlobFilter::new(&[], &["**/skip".into()]).unwrap();
+        assert!(f.covers(Path::new("/etc"), Path::new("/etc/a/b.conf")));
+        assert!(!f.covers(Path::new("/etc"), Path::new("/etc/skip/b.conf")), "below an excluded folder");
+        assert!(f.covers(Path::new("/etc/skip"), Path::new("/etc/skip/b.conf")), "the folder itself was asked for");
+        assert!(!f.covers(Path::new("/etc"), Path::new("/var/b.conf")));
         assert!(GlobFilter::new(&["[".into()], &[]).is_err());
     }
 
@@ -393,6 +522,66 @@ mod tests {
         assert_eq!(executable_magic(b"hello"), None);
         assert!(shannon_entropy("aaaaaaaa") < 0.1);
         assert!(shannon_entropy("Zx9!qP2#Lm7&") > 3.0);
+    }
+
+    #[test]
+    fn remote_and_device_paths() {
+        for p in [
+            r"\\host\share\x",
+            "//host/share/x",
+            r"/\host\share",
+            r"\\?\UNC\host\share",
+            "//?/unc/host/share",
+            r"\\.\PhysicalDrive0",
+            "//./pipe/x",
+            r"\??\UNC\host\share",
+            r"\\?\GLOBALROOT\Device\Mup\host\share",
+            r"\\?\Volume{0}\x",
+            r" \\host\share",
+        ] {
+            assert!(is_remote_or_device(p), "{p}");
+        }
+        for p in [r"C:\Windows", "C:/Windows", r"\\?\C:\Windows", "//?/c:/x", r"%ProgramData%\x", r"\Windows", "relative", "/etc"] {
+            assert!(!is_remote_or_device(p), "{p}");
+        }
+        let mut refused = BTreeMap::new();
+        let roots = local_roots(&["//host/share".into(), "/etc".into()], &mut refused);
+        if cfg!(windows) {
+            assert_eq!(roots, [PathBuf::from("/etc")]);
+            assert_eq!(refused["//host/share"], REMOTE_PATH);
+        } else {
+            assert_eq!(roots.len(), 2, "ordinary paths on Linux");
+        }
+    }
+
+    /// A FIFO in place of a file must not block a collector that runs as root.
+    #[cfg(unix)]
+    #[test]
+    fn only_regular_files_are_opened() {
+        let d = tempfile::tempdir().unwrap();
+        let (fifo, file, link) = (d.path().join("fifo"), d.path().join("file"), d.path().join("link"));
+        let c = std::ffi::CString::new(fifo.to_str().unwrap()).unwrap();
+        // SAFETY: a valid NUL-terminated path.
+        assert_eq!(unsafe { libc::mkfifo(c.as_ptr(), 0o600) }, 0);
+        std::fs::write(&file, b"abc").unwrap();
+        std::os::unix::fs::symlink(&file, &link).unwrap();
+        std::os::unix::fs::symlink(&fifo, d.path().join("to_fifo")).unwrap();
+        let dir = d.path().to_path_buf();
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let refused = |r: std::io::Result<String>| r.is_err_and(|e| is_not_regular(&e));
+            let _ = tx.send([
+                refused(sha256_file(&dir.join("fifo"))),
+                refused(sha256_file(&dir.join("link"))),
+                refused(sha256_file(&dir)),
+                refused(read_head(&dir.join("to_fifo"), 4).map(|_| String::new())),
+                refused(probe_readable(&dir.join("fifo")).map(|_| String::new())),
+            ]);
+        });
+        assert_eq!(rx.recv_timeout(Duration::from_secs(10)).expect("blocked by the FIFO"), [true; 5]);
+        assert_eq!(sha256_file(&file).unwrap(), sha256_hex(b"abc"));
+        assert_eq!(read_head(&link, 2).unwrap(), b"ab", "log files may be links");
+        assert!(!probe_readable(&d.path().join("missing")).unwrap());
     }
 
     #[test]

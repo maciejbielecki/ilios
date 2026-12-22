@@ -150,6 +150,16 @@ Wait-Until "the main service does not claim administrator rights" 90 { $a = @(Ge
 Assert (@(Get-Agents)[0].id -eq $agentId) "it kept its identity"
 Assert (-not (Test-Path $reason)) "no failure reason is left behind"
 
+Step "recovery settings and the helper's folder"
+foreach ($s in $agentServices + "ilios-server") {
+    $k = Get-ItemProperty "HKLM:\SYSTEM\CurrentControlSet\Services\$s"
+    Assert ($k.PSObject.Properties["FailureActionsOnNonCrashFailures"] -and $k.FailureActionsOnNonCrashFailures -eq 1) "$s is restarted also when it ends with an error"
+}
+Assert ($k.PSObject.Properties["DelayedAutostart"] -and $k.DelayedAutostart -eq 1) "the server starts delayed, after the database"
+$acl = Get-Acl "$data\agent\state-helper"
+$sids = @($acl.GetAccessRules($true, $true, [Security.Principal.SecurityIdentifier]) | ForEach-Object { $_.IdentityReference.Value } | Sort-Object -Unique)
+Assert ($acl.AreAccessRulesProtected -and ($sids -join " ") -eq "S-1-5-18 S-1-5-32-544") "only SYSTEM and Administrators may enter state-helper ($sids)"
+
 Step "uninstall"
 Assert ((Invoke-Msi "/x" (Get-Msi $New "agent")) -eq 0) "agent uninstalled"
 Assert ((Invoke-Msi "/x" (Get-Msi $New "server")) -eq 0) "server uninstalled"

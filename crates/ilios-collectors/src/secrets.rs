@@ -7,6 +7,7 @@
 //! type and a salted, non-reversible fingerprint — never the secret itself.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
 use std::time::Duration;
@@ -345,6 +346,8 @@ struct Scanner {
     cfg: SecretsSettings,
     filter: GlobFilter,
     roots: Vec<PathBuf>,
+    /// Configured paths that are not scanned, with the reason.
+    refused: BTreeMap<String, String>,
     state: State,
     state_dir: PathBuf,
     errors: BTreeMap<String, String>,
@@ -362,12 +365,13 @@ struct Report {
 impl Scanner {
     fn new(cfg: SecretsSettings, state_dir: PathBuf) -> Result<Self, CollectorError> {
         let filter = cfg.validate()?;
-        let roots = cfg.paths.iter().map(|p| util::canonical_or_same(Path::new(&util::expand_env(p)))).collect();
+        let mut refused = BTreeMap::new();
+        let roots = util::local_roots(&cfg.paths, &mut refused);
         let mut state: State = util::load_state(&state_dir, STATE_FILE).unwrap_or_default();
         if state.salt.is_empty() {
             state.salt = hex::encode(rand::random::<[u8; 32]>());
         }
-        Ok(Scanner { cfg, filter, roots, state, state_dir, errors: BTreeMap::new(), truncated: false })
+        Ok(Scanner { cfg, filter, roots, refused, state, state_dir, errors: BTreeMap::new(), truncated: false })
     }
 
     fn persist(&self) -> std::io::Result<()> {
@@ -397,13 +401,24 @@ impl Scanner {
             self.state.findings.remove(&key);
             return Vec::new();
         }
-        let data = match std::fs::read(path) {
-            Ok(d) => d,
+        let mut data = Vec::new();
+        // one byte more than allowed: the file may have grown since
+        let read = util::open_regular(path).and_then(|f| f.take(self.cfg.max_file_size_bytes.saturating_add(1)).read_to_end(&mut data));
+        match read {
+            Ok(n) if n as u64 > self.cfg.max_file_size_bytes => {
+                self.state.findings.remove(&key);
+                return Vec::new();
+            }
+            Ok(_) => {}
+            Err(e) if util::is_not_regular(&e) => {
+                self.state.findings.remove(&key);
+                return Vec::new();
+            }
             Err(e) => {
                 self.errors.insert(key, e.to_string());
                 return Vec::new();
             }
-        };
+        }
         let mut findings = Vec::new();
         if !data[..data.len().min(8192)].contains(&0) {
             let text = String::from_utf8_lossy(&data);
@@ -566,15 +581,11 @@ impl Collector for SecretsCollector {
         let mut denied = Vec::new();
         let mut ok = 0;
         for p in &cfg.paths {
-            let p = PathBuf::from(util::expand_env(p));
-            match std::fs::read_dir(&p) {
-                Ok(_) => ok += 1,
-                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-                Err(e) if p.is_file() => {
-                    let _ = e;
-                    ok += 1
-                }
-                Err(e) => denied.push(format!("{} ({e})", p.display())),
+            let e = util::expand_env(p);
+            match util::check_local(&e).and_then(|()| util::probe_readable(Path::new(&e)).map_err(|e| e.to_string())) {
+                Ok(true) => ok += 1,
+                Ok(false) => {}
+                Err(why) => denied.push(format!("{e} ({why})")),
             }
         }
         vec![
@@ -652,7 +663,7 @@ impl Collector for SecretsCollector {
                     let (s, reports) = run_blocking(scanner, |s| s.full_scan()).await?;
                     scanner = s;
                     emit(&ctx, &scanner, &reports).await?;
-                    let mut problems = Vec::new();
+                    let mut problems: Vec<String> = scanner.refused.iter().map(|(p, e)| format!("{p}: {e}")).collect();
                     if !scanner.errors.is_empty() {
                         let ex: Vec<_> = scanner.errors.iter().take(3).map(|(p, e)| format!("{p}: {e}")).collect();
                         problems.push(format!("{} path(s) unreadable (e.g. {})", scanner.errors.len(), ex.join("; ")));

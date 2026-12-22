@@ -2,15 +2,17 @@
 //! security-relevant keys combined with value snapshots, so every event says
 //! exactly which value was added / changed / deleted (old and new data).
 
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, LazyLock, Mutex};
 use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
 use ilios_core::{
     Capability, CapabilityStatus, Collector, CollectorContext, CollectorError, Event, EventCategory, HealthHandle, ModuleManifest,
-    ProbeEnv, RegistryInfo, Severity,
+    PrivacyPolicy, ProbeEnv, RegistryInfo, Severity,
 };
+use regex::{Regex, RegexBuilder};
 use serde::Deserialize;
 use serde_json::json;
 use windows::Win32::Foundation::{ERROR_SUCCESS, WAIT_OBJECT_0};
@@ -250,6 +252,45 @@ fn reg_event(action: &str, info: RegistryInfo, change: Option<&str>) -> Event {
     ev
 }
 
+/// Value names whose data is a secret as a whole (`DefaultPassword` of an
+/// automatic logon, tokens of services).
+static SECRET_NAME: LazyLock<Regex> = LazyLock::new(|| {
+    #[allow(clippy::unwrap_used)]
+    Regex::new(r"(?i)passw(or)?d|passphrase|pwd|secret|token|api[_-]?key|access[_-]?key|private[_-]?key|credential").unwrap()
+});
+
+/// Removes secrets from registry data before it is put into an event.
+struct Redactor(Vec<Regex>);
+
+impl Redactor {
+    /// The built-in patterns and those of the policy. The agent validates the
+    /// policy and reports a pattern that does not compile; here it is skipped.
+    fn new(privacy: &PrivacyPolicy) -> Self {
+        let mut all = ilios_core::agent::default_redactions();
+        all.extend(privacy.redact_patterns.iter().filter(|p| !p.is_empty()).cloned());
+        all.sort();
+        all.dedup();
+        Redactor(all.iter().filter_map(|p| RegexBuilder::new(p).case_insensitive(true).build().ok()).collect())
+    }
+
+    fn apply(&self, info: &mut RegistryInfo) {
+        // Numbers are switches such as `LimitBlankPasswordUse`, not secrets.
+        let number = matches!(info.value_type.as_deref(), Some("REG_DWORD" | "REG_QWORD" | "REG_DWORD_BIG_ENDIAN"));
+        let whole = !number && info.value_name.as_deref().is_some_and(|n| SECRET_NAME.is_match(n));
+        for data in [&mut info.value_data, &mut info.old_value_data].into_iter().flatten() {
+            if whole && !data.is_empty() {
+                *data = "[REDACTED]".into();
+                continue;
+            }
+            for r in &self.0 {
+                if let Cow::Owned(s) = r.replace_all(data, "[REDACTED]") {
+                    *data = s;
+                }
+            }
+        }
+    }
+}
+
 /// Diff two snapshots of the key at `base`.
 pub(crate) fn diff_snaps(base: &str, old: &Snap, new: &Snap, max: usize) -> Vec<Event> {
     let mut out = Vec::new();
@@ -367,6 +408,7 @@ impl Collector for RegistryCollector {
         let shared = Arc::new(RegShared {
             sink: ctx.sink.clone(),
             health: ctx.health.clone(),
+            redactor: Redactor::new(&ctx.privacy),
             max: s.max_value_len,
             coalesce: Duration::from_millis(s.coalesce_ms),
             retry: Duration::from_secs(s.retry_secs),
@@ -391,6 +433,7 @@ impl Collector for RegistryCollector {
 struct RegShared {
     sink: ilios_core::EventSink,
     health: HealthHandle,
+    redactor: Redactor,
     max: usize,
     coalesce: Duration,
     retry: Duration,
@@ -535,7 +578,11 @@ fn reg_thread(targets: Vec<Target>, sh: Arc<RegShared>, cancel: Arc<WinEvent>) {
             w.next_retry = now + sh.retry;
             evs.extend(w.try_open(&sh, false));
         }
-        for ev in evs {
+        for mut ev in evs {
+            // Only now: the severity depends on the data.
+            if let Some(info) = ev.registry.as_mut() {
+                sh.redactor.apply(info);
+            }
             if sh.sink.blocking_emit(ev).is_err() {
                 return;
             }
@@ -575,6 +622,29 @@ mod tests {
         let d = evs.iter().find(|e| e.action == "registry_delete").unwrap();
         assert_eq!(d.registry.as_ref().unwrap().old_value_data.as_deref(), Some("gone.exe"));
         assert!(evs.iter().any(|e| e.action == "registry_key_create" && e.registry.as_ref().unwrap().key.ends_with(r"Run\Sub")));
+    }
+
+    #[test]
+    fn secrets_in_value_data_are_redacted() {
+        let r = Redactor::new(&PrivacyPolicy { redact_patterns: vec!["internal-[0-9]+".into(), "(".into()], ..Default::default() });
+        let apply = |name: &str, kind: &str, data: &str| {
+            let mut i = RegistryInfo {
+                value_name: Some(name.into()),
+                value_type: Some(kind.into()),
+                value_data: Some(data.into()),
+                old_value_data: Some(data.into()),
+                ..Default::default()
+            };
+            r.apply(&mut i);
+            assert_eq!(i.value_data, i.old_value_data);
+            i.value_data.unwrap()
+        };
+        assert_eq!(apply("DefaultPassword", "REG_SZ", "Correct horse"), "[REDACTED]");
+        assert_eq!(apply("Updater", "REG_SZ", r"C:\u.exe --token abc123 --quiet"), r"C:\u.exe --[REDACTED] --quiet");
+        assert_eq!(apply("Sync", "REG_SZ", "sync https://bob:hunter2@host/x"), "sync https[REDACTED]host/x");
+        assert_eq!(apply("Sync", "REG_SZ", "run internal-42"), "run [REDACTED]");
+        assert_eq!(apply("LimitBlankPasswordUse", "REG_DWORD", "0 (0x0)"), "0 (0x0)", "a switch, not a secret");
+        assert_eq!(apply("Shell", "REG_SZ", "explorer.exe"), "explorer.exe");
     }
 
     #[test]

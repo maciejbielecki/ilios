@@ -19,7 +19,7 @@ use serde::{Deserialize, Serialize};
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, BufReader};
 
 use crate::record::{LogRecord, from_journal, parse_syslog_line};
-use crate::util::{Backoff, StateFile, sleep_or_cancel, which};
+use crate::util::{Backoff, StateFile, open_regular, sleep_or_cancel, which};
 
 // ---------------------------------------------------------------------------
 // journald
@@ -125,6 +125,13 @@ where
             let line = tokio::select! {
                 _ = ctx.cancel.cancelled() => break Ok(true),
                 l = lines.next_line() => l,
+                // The journal went quiet: without this a crash would repeat what was reported last.
+                _ = tokio::time::sleep(Duration::from_secs(2)), if unsaved > 0 => {
+                    save_cursor(&cursor_file, last_cursor.as_deref());
+                    unsaved = 0;
+                    last_save = Instant::now();
+                    continue;
+                }
             };
             match line {
                 Ok(Some(line)) => {
@@ -215,6 +222,8 @@ pub struct TailLine {
 }
 
 const MAX_LINE: usize = 64 * 1024;
+/// Lines after which one poll stops reading, so that memory stays bounded.
+const MAX_BATCH: usize = 10_000;
 
 /// Rotation-aware tailer for one path.
 #[derive(Debug)]
@@ -245,14 +254,14 @@ impl FileTailer {
         self.file.as_ref().map(|_| TailPos { offset: self.partial_start, ..self.pos })
     }
 
-    fn open(&mut self, out: &mut Vec<TailLine>) -> std::io::Result<bool> {
-        let mut f = match File::open(&self.path) {
+    fn open(&mut self) -> std::io::Result<bool> {
+        let mut f = match open_regular(&self.path) {
             Ok(f) => f,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(false),
             Err(e) => return Err(e),
         };
         let m = f.metadata()?;
-        let (dev, ino, len) = (m.dev(), m.ino(), m.len());
+        let (mut dev, mut ino, len) = (m.dev(), m.ino(), m.len());
         let offset = match self.saved.take() {
             Some(s) if s.inode == ino && s.dev == dev => {
                 if s.offset <= len {
@@ -262,9 +271,16 @@ impl FileTailer {
                 }
             }
             Some(s) => {
-                // Rotated while we were not running: finish the rotated file first.
-                self.drain_rotated(s, out);
-                0
+                // Rotated while we were not running: finish the rotated file
+                // first; `poll` then moves on to the new one.
+                match self.open_rotated(s) {
+                    Some(old) => {
+                        f = old;
+                        (dev, ino) = (s.dev, s.inode);
+                        s.offset
+                    }
+                    None => 0,
+                }
             }
             None if self.start_at_end => len,
             None => 0,
@@ -277,39 +293,22 @@ impl FileTailer {
         Ok(true)
     }
 
-    /// Read the rest of a rotated file (`<path>.1`) that still has our inode.
-    fn drain_rotated(&mut self, s: TailPos, out: &mut Vec<TailLine>) {
-        let rotated = PathBuf::from(format!("{}.1", self.path.display()));
-        let Ok(mut f) = File::open(&rotated) else { return };
-        let Ok(m) = f.metadata() else { return };
-        if m.ino() != s.inode || m.dev() != s.dev || s.offset > m.len() {
-            return;
-        }
-        if f.seek(SeekFrom::Start(s.offset)).is_err() {
-            return;
-        }
-        let mut buf = Vec::new();
-        if f.read_to_end(&mut buf).is_ok() {
-            let mut off = s.offset;
-            for chunk in buf.split_inclusive(|b| *b == b'\n') {
-                if chunk.ends_with(b"\n") {
-                    out.push(TailLine {
-                        text: String::from_utf8_lossy(chunk).trim_end_matches(['\n', '\r']).to_string(),
-                        record_id: format!("{}:{}:{}", rotated.display(), s.inode, off),
-                    });
-                }
-                off += chunk.len() as u64;
-            }
-        }
+    /// The rotated file (`<path>.1`), if it is the one read before.
+    fn open_rotated(&self, s: TailPos) -> Option<File> {
+        let f = open_regular(&PathBuf::from(format!("{}.1", self.path.display()))).ok()?;
+        let m = f.metadata().ok()?;
+        (m.ino() == s.inode && m.dev() == s.dev && s.offset <= m.len()).then_some(f)
     }
 
-    fn read_available(&mut self, out: &mut Vec<TailLine>) -> std::io::Result<()> {
-        let Some(f) = self.file.as_mut() else { return Ok(()) };
+    /// Read complete lines; returns whether the end of the file was reached
+    /// (otherwise the batch is full and the next poll continues).
+    fn read_available(&mut self, out: &mut Vec<TailLine>) -> std::io::Result<bool> {
+        let Some(f) = self.file.as_mut() else { return Ok(true) };
         let mut buf = vec![0u8; 64 * 1024];
         loop {
             let n = f.read(&mut buf)?;
             if n == 0 {
-                break;
+                return Ok(true);
             }
             for &b in &buf[..n] {
                 self.pos.offset += 1;
@@ -324,20 +323,22 @@ impl FileTailer {
                     self.partial.push(b);
                 }
             }
-            if out.len() > 10_000 {
-                break;
+            if out.len() > MAX_BATCH {
+                return Ok(false);
             }
         }
-        Ok(())
     }
 
     /// Return all complete lines appended since the last poll.
     pub fn poll(&mut self) -> std::io::Result<Vec<TailLine>> {
         let mut out = Vec::new();
-        if self.file.is_none() && !self.open(&mut out)? {
+        if self.file.is_none() && !self.open()? {
             return Ok(out);
         }
-        self.read_available(&mut out)?;
+        if !self.read_available(&mut out)? {
+            // More to read: only a file read to its end may be left for its successor.
+            return Ok(out);
+        }
         // Rotation / truncation check.
         match std::fs::metadata(&self.path) {
             Ok(m) if m.ino() != self.pos.inode || m.dev() != self.pos.dev => {
@@ -345,7 +346,7 @@ impl FileTailer {
                 self.file = None;
                 self.saved = None;
                 self.start_at_end = false;
-                if self.open(&mut out)? {
+                if self.open()? {
                     self.read_available(&mut out)?;
                 }
             }
@@ -486,6 +487,47 @@ mod tests {
         let mut t = FileTailer::new(p.clone(), Some(pos), true);
         let l: Vec<String> = t.poll().unwrap().into_iter().map(|x| x.text).collect();
         assert_eq!(l, vec!["missed-while-down", "new-file"]);
+        std::fs::remove_dir_all(&d).ok();
+    }
+
+    #[test]
+    fn rotation_while_catching_up_loses_nothing() {
+        let d = tmpdir("catchup");
+        let p = d.join("syslog");
+        // Three polls' worth of lines, so that the rotation comes in the middle.
+        let total = 3 * MAX_BATCH;
+        let text: String = (0..total).map(|i| format!("line {i:0>40}\n")).collect();
+        let rotate = || {
+            std::fs::rename(&p, d.join("syslog.1")).unwrap();
+            append(&p, "after-rotate\n");
+        };
+        let rest = |t: &mut FileTailer| {
+            let mut n = 0;
+            for _ in 0..20 {
+                let l = t.poll().unwrap();
+                n += l.iter().filter(|x| x.text.starts_with("line ")).count();
+                if l.last().is_some_and(|x| x.text == "after-rotate") {
+                    break;
+                }
+            }
+            n
+        };
+        append(&p, &text);
+        let mut t = FileTailer::new(p.clone(), None, false);
+        let first = t.poll().unwrap().len();
+        assert!(first < total, "one poll does not read everything");
+        rotate();
+        assert_eq!(first + rest(&mut t), total, "running tailer");
+
+        // The same with a restart after the rotation.
+        std::fs::remove_file(&p).unwrap();
+        append(&p, &text);
+        let mut t = FileTailer::new(p.clone(), None, false);
+        let first = t.poll().unwrap().len();
+        let pos = t.position();
+        rotate();
+        let mut t = FileTailer::new(p.clone(), pos, true);
+        assert_eq!(first + rest(&mut t), total, "restarted tailer");
         std::fs::remove_dir_all(&d).ok();
     }
 

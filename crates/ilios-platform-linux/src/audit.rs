@@ -230,6 +230,11 @@ impl Assembler {
         out
     }
 
+    /// Records of an event that is not complete yet are held back.
+    pub fn is_pending(&self) -> bool {
+        !self.pending.is_empty()
+    }
+
     /// Flush events without `EOE` that are older than `max_age`.
     pub fn flush_stale(&mut self, max_age: Duration) -> Vec<AuditEvent> {
         let stale: Vec<u64> = self.pending.iter().filter(|(_, (t, _))| t.elapsed() >= max_age).map(|(s, _)| *s).collect();

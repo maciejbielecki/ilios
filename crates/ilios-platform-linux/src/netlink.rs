@@ -184,6 +184,24 @@ pub fn in_initial_pid_namespace() -> Option<bool> {
     pid_ns_is_initial(&link.to_string_lossy())
 }
 
+/// Whether the network namespace of this process is the one of PID 1, i.e.
+/// whether `/proc/net` and the `net.*` sysctls describe this host. `Err` says
+/// what is wrong; when it cannot be determined (not root), `Ok`.
+pub fn network_namespace() -> Result<(), String> {
+    let link = |p: &str| std::fs::read_link(p).ok().map(|l| l.to_string_lossy().into_owned());
+    same_network_namespace(link("/proc/self/ns/net"), link("/proc/1/ns/net"))
+}
+
+fn same_network_namespace(own: Option<String>, init: Option<String>) -> Result<(), String> {
+    match (own, init) {
+        (Some(own), Some(init)) if own != init => Err(format!(
+            "this process runs in a network namespace of its own ({own}, the host uses {init}) and cannot see the network of the host; \
+             remove PrivateNetwork=yes from the service unit"
+        )),
+        _ => Ok(()),
+    }
+}
+
 /// Probe: can the connector be opened and subscribed here, and are its events usable?
 ///
 /// The connector reports PIDs of the *initial* PID namespace and events of every
@@ -197,6 +215,8 @@ pub fn connector_available() -> Result<(), String> {
                     (container, LXC, systemd-nspawn or WSL2): the kernel reports host PIDs that do not match this /proc"
             .to_string());
     }
+    // Process events are multicast in the initial network namespace only.
+    network_namespace().map_err(|e| format!("netlink process connector is unusable: {e}"))?;
     ProcConnector::open().map(|_| ()).map_err(|e| match e.raw_os_error() {
         Some(libc::EPERM) | Some(libc::EACCES) => "netlink process connector needs root or CAP_NET_ADMIN".to_string(),
         Some(libc::EPROTONOSUPPORT) => "kernel without CONFIG_CONNECTOR/CONFIG_PROC_EVENTS".to_string(),
@@ -221,6 +241,15 @@ mod tests {
         assert_eq!(pid_ns_is_initial("pid:[4026532213]\n"), Some(false), "WSL2 / container namespace");
         assert_eq!(pid_ns_is_initial(""), None);
         assert_eq!(pid_ns_is_initial("net:[4026531840]"), None);
+    }
+
+    #[test]
+    fn network_namespace_comparison() {
+        let ns = |n: u64| Some(format!("net:[{n}]"));
+        assert!(same_network_namespace(ns(4026531840), ns(4026531840)).is_ok());
+        let e = same_network_namespace(ns(4026532999), ns(4026531840)).unwrap_err();
+        assert!(e.contains("4026532999") && e.contains("PrivateNetwork"), "{e}");
+        assert!(same_network_namespace(ns(1), None).is_ok(), "unknown without root");
     }
 
     fn datagram(what: u32, data: &[u32]) -> Vec<u8> {

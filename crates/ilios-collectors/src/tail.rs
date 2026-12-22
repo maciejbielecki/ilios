@@ -22,6 +22,7 @@ use globset::GlobMatcher;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
+use crate::logparse::Multiline;
 use crate::util;
 
 const HEAD_LEN: usize = 256;
@@ -67,6 +68,16 @@ pub struct Line {
     pub path: PathBuf,
     pub text: String,
     pub truncated: bool,
+    /// Where the line starts, for a cursor that comes back to it ([`Groups`]).
+    at: Position,
+}
+
+/// A place in one of the files a path has led to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Position {
+    /// Incremented whenever the path is read from the start again.
+    generation: u64,
+    offset: u64,
 }
 
 fn file_id(md: &std::fs::Metadata) -> Option<String> {
@@ -112,6 +123,7 @@ pub struct Tailer {
     file: Option<File>,
     /// Bytes consumed from the current file (including the pending partial line).
     offset: u64,
+    generation: u64,
     file_id: Option<String>,
     head: Option<(String, u64)>,
     enc: Encoding,
@@ -131,6 +143,7 @@ impl Tailer {
             path,
             file: None,
             offset: 0,
+            generation: 0,
             file_id: None,
             head: None,
             enc: Encoding::Utf8,
@@ -209,6 +222,7 @@ impl Tailer {
         f.seek(SeekFrom::Start(offset))?;
         self.file = Some(f);
         self.offset = offset;
+        self.generation += 1;
         self.file_id = id;
         self.head = head;
         self.enc = enc;
@@ -288,6 +302,7 @@ impl Tailer {
                 f.seek(SeekFrom::Start(0))?;
             }
             self.offset = 0;
+            self.generation += 1;
             self.head = None;
         }
         Ok(())
@@ -297,11 +312,17 @@ impl Tailer {
         if self.partial.is_empty() {
             return;
         }
+        let at = self.at(0);
         let bytes = std::mem::take(&mut self.partial);
         let text = self.decode(&bytes);
         if !text.trim().is_empty() {
-            out.push(Line { path: self.path.clone(), text, truncated: false });
+            out.push(Line { path: self.path.clone(), text, truncated: false, at });
         }
+    }
+
+    /// The position of byte `i` of the pending data.
+    fn at(&self, i: usize) -> Position {
+        Position { generation: self.generation, offset: self.offset.saturating_sub((self.partial.len() - i) as u64) }
     }
 
     fn decode(&self, bytes: &[u8]) -> String {
@@ -342,7 +363,7 @@ impl Tailer {
                         end = start + self.max_line - self.max_line % unit;
                     }
                     let text = self.decode(&self.partial[start..end]);
-                    out.push(Line { path: self.path.clone(), text, truncated });
+                    out.push(Line { path: self.path.clone(), text, truncated, at: self.at(start) });
                 }
                 start = i + unit;
             }
@@ -354,7 +375,7 @@ impl Tailer {
                 let mut cut = self.max_line;
                 cut -= cut % unit;
                 let text = self.decode(&self.partial[..cut]);
-                out.push(Line { path: self.path.clone(), text, truncated: true });
+                out.push(Line { path: self.path.clone(), text, truncated: true, at: self.at(0) });
                 self.discarding = true;
             }
             // keep alignment for UTF-16
@@ -401,8 +422,13 @@ pub struct FileSet {
 impl FileSet {
     pub fn new(patterns: &[String], exclude: &[String], start_at_end: bool, enc: EncodingSetting, max_line: usize) -> Result<Self, String> {
         let mut pats = Vec::new();
+        let mut errors = BTreeMap::new();
         for p in patterns {
             let e = util::expand_env(p);
+            if let Err(why) = util::check_local(&e) {
+                errors.insert(p.clone(), why);
+                continue;
+            }
             let m = util::compile_glob(&e)?;
             let base = glob_base(&e);
             let rest = e.replace('\\', "/");
@@ -422,7 +448,7 @@ impl FileSet {
             enc,
             max_line,
             first_refresh: true,
-            errors: BTreeMap::new(),
+            errors,
         })
     }
 
@@ -496,13 +522,58 @@ impl FileSet {
             }
         }
     }
+}
 
-    /// Cursors of all tailers (merged into `into`).
-    pub fn cursors(&self, into: &mut BTreeMap<String, Cursor>) {
-        for (p, t) in &self.tailers {
-            if let Some(c) = t.cursor() {
-                into.insert(util::path_key(p), c);
+/// Groups the lines of each file into records and remembers where a record
+/// that is still open began, so that the persisted offset does not pass it.
+#[derive(Default)]
+pub struct Groups(BTreeMap<String, Group>);
+
+struct Group {
+    lines: Multiline,
+    open: Option<Position>,
+}
+
+impl Groups {
+    /// Feed one line; complete records are appended to `out` with their path.
+    /// `new` makes the grouper of a file seen for the first time.
+    pub fn push(&mut self, line: Line, new: impl FnOnce() -> Multiline, out: &mut Vec<(String, String)>) {
+        let key = util::path_key(&line.path);
+        let g = self.0.entry(key.clone()).or_insert_with(|| Group { lines: new(), open: None });
+        let mut done = Vec::new();
+        g.lines.push(line.text, &mut done);
+        if !g.lines.is_open() {
+            g.open = None;
+        } else if g.open.is_none() || !done.is_empty() {
+            g.open = Some(line.at);
+        }
+        out.extend(done.into_iter().map(|r| (key.clone(), r)));
+    }
+
+    /// Records that have been idle for the grouping timeout, or all with `force`.
+    pub fn flush(&mut self, force: bool, out: &mut Vec<(String, String)>) {
+        for (key, g) in &mut self.0 {
+            let mut done = Vec::new();
+            g.lines.flush(force, &mut done);
+            if !done.is_empty() {
+                g.open = None;
+                out.extend(done.into_iter().map(|r| (key.clone(), r)));
             }
+        }
+    }
+
+    /// The cursors to persist: those of `files`, but not beyond an open record,
+    /// whose lines would be lost if the agent ended now.
+    pub fn cursors(&self, files: &FileSet, into: &mut BTreeMap<String, Cursor>) {
+        for (p, t) in &files.tailers {
+            let Some(mut c) = t.cursor() else { continue };
+            let key = util::path_key(p);
+            if let Some(open) = self.0.get(&key).and_then(|g| g.open)
+                && open.generation == t.generation
+            {
+                c.offset = c.offset.min(open.offset);
+            }
+            into.insert(key, c);
         }
     }
 }
@@ -552,6 +623,48 @@ mod tests {
         out.clear();
         t.poll(&mut out, 1 << 20).unwrap();
         assert_eq!(texts(&out), ["after restart"]);
+    }
+
+    #[test]
+    fn cursor_stays_before_an_open_record() {
+        let d = tempfile::tempdir().unwrap();
+        let p = d.path().join("app.log");
+        std::fs::write(&p, "START a\n more\nSTART b\n trace 1\n").unwrap();
+        let pattern = [d.path().join("*.log").to_string_lossy().into_owned()];
+        let new = || Multiline::with_start(regex::Regex::new("^START").unwrap(), 4096);
+        let start = |cursors: &BTreeMap<String, Cursor>| {
+            let mut fs = FileSet::new(&pattern, &[], false, EncodingSetting::Auto, 1024).unwrap();
+            fs.refresh(cursors);
+            (fs, Groups::default())
+        };
+        let read = |fs: &mut FileSet, g: &mut Groups| {
+            let (mut lines, mut recs) = (Vec::new(), Vec::new());
+            fs.poll(&mut lines, 1 << 20);
+            lines.into_iter().for_each(|l| g.push(l, new, &mut recs));
+            recs.into_iter().map(|r| r.1).collect::<Vec<_>>()
+        };
+        let mut cursors = BTreeMap::new();
+        let (mut fs, mut g) = start(&cursors);
+        assert_eq!(read(&mut fs, &mut g), ["START a\n more"]);
+        g.cursors(&fs, &mut cursors);
+        assert_eq!(cursors.values().next().unwrap().offset, 14, "the start of record b");
+
+        // The agent is killed here; the next one reads record b as a whole.
+        std::fs::OpenOptions::new().append(true).open(&p).unwrap().write_all(b" trace 2\nSTART c\n").unwrap();
+        let (mut fs, mut g) = start(&cursors);
+        assert_eq!(read(&mut fs, &mut g), ["START b\n trace 1\n trace 2"]);
+        let mut rest = Vec::new();
+        g.flush(true, &mut rest);
+        assert_eq!(rest[0].1, "START c");
+        g.cursors(&fs, &mut cursors);
+        assert_eq!(cursors.values().next().unwrap().offset, std::fs::metadata(&p).unwrap().len(), "nothing is open");
+    }
+
+    #[test]
+    fn network_globs_are_refused() {
+        let fs = FileSet::new(&["//host/share/*.log".into()], &[], false, EncodingSetting::Auto, 1024).unwrap();
+        assert_eq!(fs.patterns.is_empty(), cfg!(windows));
+        assert_eq!(fs.errors.contains_key("//host/share/*.log"), cfg!(windows));
     }
 
     #[test]

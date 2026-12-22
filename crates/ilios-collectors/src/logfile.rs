@@ -20,7 +20,7 @@ use serde::Deserialize;
 use serde_json::json;
 
 use crate::logparse::{self, Multiline, MultilineSettings, Parser, ParserKind, RateLimiter};
-use crate::tail::{Cursor, EncodingSetting, FileSet, Line};
+use crate::tail::{Cursor, EncodingSetting, FileSet, Groups, Line};
 use crate::util;
 
 /// Module id.
@@ -172,7 +172,7 @@ struct Source {
     files: FileSet,
     parser: Parser,
     /// One multiline grouper per file.
-    groups: BTreeMap<String, Multiline>,
+    groups: Groups,
     limiter: RateLimiter,
     last_summary: Instant,
 }
@@ -316,7 +316,7 @@ impl Collector for LogfileCollector {
             match FileSet::new(&s.paths, &s.exclude, true, s.encoding, cfg.max_line_bytes) {
                 Ok(mut fs) => {
                     for p in fs.matching() {
-                        match std::fs::File::open(&p) {
+                        match util::open_regular_follow(&p) {
                             Ok(_) => found += 1,
                             Err(e) => errors.push(format!("{} ({e})", p.display())),
                         }
@@ -355,7 +355,7 @@ impl Collector for LogfileCollector {
                 files: FileSet::new(&s.paths, &s.exclude, s.start_at == StartAt::End, s.encoding, cfg.max_line_bytes)
                     .map_err(|e| util::config_err(ID, e))?,
                 parser: Parser::new(s.parser, s.pattern.as_deref()).map_err(|e| util::config_err(ID, e))?,
-                groups: BTreeMap::new(),
+                groups: Groups::default(),
                 limiter: RateLimiter::new(s.rate_limit_per_sec, s.burst),
                 last_summary: Instant::now(),
                 cfg: s.clone(),
@@ -380,24 +380,18 @@ impl Collector for LogfileCollector {
                     let mut lines: Vec<Line> = Vec::new();
                     s.files.poll(&mut lines, 4 * 1024 * 1024);
                     let mut records = Vec::new();
+                    let multiline = s.cfg.multiline.as_ref();
+                    let new_group = || {
+                        Multiline::new(multiline, max_line).unwrap_or_else(|_| {
+                            // validated at startup; fall back to single-line
+                            #[allow(clippy::unwrap_used)]
+                            Multiline::new(None, max_line).unwrap()
+                        })
+                    };
                     for l in lines {
-                        let key = util::path_key(&l.path);
-                        let g = s.groups.entry(key.clone()).or_insert_with(|| {
-                            Multiline::new(s.cfg.multiline.as_ref(), max_line).unwrap_or_else(|_| {
-                                // validated at startup; fall back to single-line
-                                #[allow(clippy::unwrap_used)]
-                                Multiline::new(None, max_line).unwrap()
-                            })
-                        });
-                        let mut out = Vec::new();
-                        g.push(l.text, &mut out);
-                        records.extend(out.into_iter().map(|r| (key.clone(), r)));
+                        s.groups.push(l, new_group, &mut records);
                     }
-                    for (key, g) in s.groups.iter_mut() {
-                        let mut out = Vec::new();
-                        g.flush(false, &mut out);
-                        records.extend(out.into_iter().map(|r| (key.clone(), r)));
-                    }
+                    s.groups.flush(false, &mut records);
                     batches.push(records);
                 }
                 (srcs, batches)
@@ -440,7 +434,7 @@ impl Collector for LogfileCollector {
             }
 
             for s in &sources {
-                s.files.cursors(&mut cursors);
+                s.groups.cursors(&s.files, &mut cursors);
             }
             if last_save.elapsed() >= Duration::from_secs(5) {
                 save(&ctx, &cursors);
@@ -448,16 +442,20 @@ impl Collector for LogfileCollector {
                 report_health(&ctx, &sources);
             }
             if util::sleep_or_cancel(&ctx.cancel, poll).await {
-                // records still grouped by multiline would otherwise be lost
-                // (their lines are already behind the persisted offset)
+                // Report the records that are still open; one that is not accepted
+                // is read again at the next start, from the cursor saved above.
                 for s in sources.iter_mut() {
-                    for (path, g) in s.groups.iter_mut() {
-                        let mut out = Vec::new();
-                        g.flush(true, &mut out);
-                        for rec in out {
-                            let parsed = s.parser.parse(&rec);
-                            let ev = record_event(ID, &s.cfg.name, path, &rec, parsed, s.cfg.category, &ctx.privacy, &s.cfg.tags);
-                            ctx.sink.try_emit(ev);
+                    let mut out = Vec::new();
+                    s.groups.flush(true, &mut out);
+                    let mut done = BTreeMap::new();
+                    s.groups.cursors(&s.files, &mut done);
+                    for (path, rec) in out {
+                        let parsed = s.parser.parse(&rec);
+                        let ev = record_event(ID, &s.cfg.name, &path, &rec, parsed, s.cfg.category, &ctx.privacy, &s.cfg.tags);
+                        if ctx.sink.try_emit(ev)
+                            && let Some(c) = done.remove(&path)
+                        {
+                            cursors.insert(path, c);
                         }
                     }
                 }
