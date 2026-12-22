@@ -30,6 +30,7 @@ use crate::helper_link::{HelperBatch, HelperLink, Outputs};
 use crate::privacy::PrivacyFilter;
 use crate::rollback::{self, REPORT_INTERVAL, ServerContact, Verdict, Watch};
 use crate::runtime::{ApplyReport, ModuleRuntime, Registry, SupervisorPolicy, agent_event, backoff_delay, effective_settings};
+use crate::state_lock::StateLock;
 use crate::status::StatusSnapshot;
 use crate::transport::link::LinkTuning;
 use crate::update::BinaryCheck;
@@ -51,6 +52,8 @@ pub struct AgentOptions {
     /// Started by the service manager.
     pub service: bool,
     pub binary_check: BinaryCheck,
+    /// The lock on the state directory, if it was taken already.
+    pub lock: Option<StateLock>,
 }
 
 impl AgentOptions {
@@ -64,6 +67,7 @@ impl AgentOptions {
             status_interval: Duration::from_secs(5),
             service: false,
             binary_check: Arc::new(crate::update::check_binary),
+            lock: None,
         }
     }
 }
@@ -546,6 +550,8 @@ pub async fn run(opts: AgentOptions, cancel: CancellationToken) -> Result<i32> {
     let cfg = opts.config.clone();
     let state_dir = cfg.state_dir.clone();
     crate::secure_state::ensure_state_dir(&state_dir)?;
+    // Before anything in the directory is opened, and until everything is closed.
+    let _lock = StateLock::or_acquire(opts.lock, &state_dir).await?;
 
     let cached = load_cached_config(&state_dir);
     let buffer = Buffer::open(&state_dir.join("buffer.db"), cached.buffer_max_mb.max(1) as u64 * 1024 * 1024)?;

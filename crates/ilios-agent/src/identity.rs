@@ -132,15 +132,20 @@ impl Identity {
         crate::fsutil::write_atomic(&p(state_dir, IDENTITY_FILE), &json)
     }
 
-    /// Swap in a renewed key + certificate (crash-safe, see module docs).
+    /// Swap in a renewed key + certificate (crash-safe, see module docs) of
+    /// `agent_id`.
     pub fn store_renewed(
         state_dir: &Path,
+        agent_id: Uuid,
         key_pem: &str,
         cert_pem: &str,
         not_before: DateTime<Utc>,
         not_after: DateTime<Utc>,
     ) -> Result<Identity> {
         let mut ident = Identity::load(state_dir)?;
+        if ident.agent_id != agent_id {
+            bail!("this computer was enrolled anew during the certificate renewal; the new identity is kept");
+        }
         let key_new = new_of(state_dir, KEY_FILE);
         let crt_new = new_of(state_dir, CERT_FILE);
         crate::secure_state::write_key(&key_new, key_pem.as_bytes(), crate::secure_state::key_grant().as_deref())?;
@@ -238,7 +243,10 @@ mod tests {
         // renewal
         let (k2, c2) = issue(&ca, id);
         let info = ilios_pki::cert_info_from_pem(&c2).unwrap();
-        Identity::store_renewed(&st, &k2, &c2, info.not_before, info.not_after).unwrap();
+        // `enroll --force` in the meantime: its identity must survive.
+        assert!(Identity::store_renewed(&st, Uuid::new_v4(), &k2, &c2, info.not_before, info.not_after).is_err());
+        assert_ne!(Identity::load_material(&st).unwrap().1.cert_pem, c2);
+        Identity::store_renewed(&st, id, &k2, &c2, info.not_before, info.not_after).unwrap();
         let (_, m) = Identity::load_material(&st).unwrap();
         assert_eq!(m.cert_pem, c2);
 

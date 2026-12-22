@@ -30,6 +30,7 @@ use crate::ipc::{FromHelper, IPC_VERSION, ToHelper, write_frame};
 use crate::outbox::Outbox;
 use crate::rollback::{self, Verdict, Watch};
 use crate::runtime::{AbortOnDrop, ModuleRuntime, Registry, agent_event, needs_elevation};
+use crate::state_lock::StateLock;
 
 /// Largest event batch sent in one frame.
 const BATCH_EVENTS: usize = 500;
@@ -100,11 +101,13 @@ impl HelperEnv {
 /// Entry point of `ilios-agent helper`.
 ///
 /// Returns the exit code: [`crate::service::EXIT_RESTART`] when the executable
-/// was replaced. `service`: started by the service manager.
-pub async fn run_helper(cfg: AgentConfig, service: bool, cancel: CancellationToken) -> Result<i32> {
+/// was replaced. `service`: started by the service manager. `lock`: the one on
+/// the helper's directory, if it was taken already.
+pub async fn run_helper(cfg: AgentConfig, service: bool, lock: Option<StateLock>, cancel: CancellationToken) -> Result<i32> {
     let (_, registry) = Registry::builtin().split(|m| runs_in_helper(m, &cfg));
     let helper_dir = cfg.helper_dir();
     crate::trust::prepare(&helper_dir)?;
+    let _lock = StateLock::or_acquire(lock, &helper_dir).await?;
     crate::trust::adopt_key_once(&helper_dir, &cfg.state_dir)?;
     crate::trust::migrate_module_state(&cfg.state_dir.join("helper-modules"), &helper_dir.join("modules"));
     let env = HelperEnv::new(registry, helper_dir, cfg.update.clone(), Duration::from_secs(cfg.shutdown_timeout_secs));

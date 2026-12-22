@@ -285,6 +285,11 @@ CRL/OCSP; revocation is the server-side serial lookup.
   when the new version does not work (`rollback.rs`). Package updates (deb/rpm/msi) run
   through the helper only with `update.allow_package_updates = true`. The helper
   verifies its own copy against its own pinned key, both in `<state_dir>-helper`.
+* One process per state directory: `run` locks `state_dir` and `helper` its own
+  `<state_dir>-helper` for as long as they live (`state_lock.rs`; the operating
+  system releases the lock when the process ends in any way). A second process waits
+  up to 10 s for the first one to end, then exits with code 1 and says that the service
+  is probably running; this does not count as a failed start of an update.
 
 Default paths:
 
