@@ -36,7 +36,7 @@ pub fn router() -> Router<AppState> {
         .route("/notifications/deliveries", get(list_deliveries))
 }
 
-async fn reload(st: &AppState) {
+pub(super) async fn reload(st: &AppState) {
     if let Some(s) = notify_service::service(st)
         && let Err(e) = s.reload(st).await
     {
@@ -289,7 +289,8 @@ async fn test_channel(
     let name: String = row.try_get("name")?;
     let kind: String = row.try_get("kind")?;
     let cfg = open_config(&st, id, &row.try_get::<Vec<u8>, _>("config_enc")?).map_err(ApiError::internal)?;
-    let channel: Box<dyn Channel> = ilios_notify::build_channel(&kind, &cfg).map_err(|e| notify_err("config", &e))?;
+    let channel: Box<dyn Channel> =
+        ilios_notify::build_channel_with(&kind, &cfg, &notify_service::channel_options(&st)).map_err(|e| notify_err("config", &e))?;
     let msg = Notification::test_message();
     let (ok, attempts, detail, code) = match channel.deliver(&msg).await {
         Ok(r) => (true, r.attempts, if r.detail.is_empty() { "test message delivered".to_string() } else { r.detail }, None),

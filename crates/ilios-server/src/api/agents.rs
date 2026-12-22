@@ -261,6 +261,7 @@ async fn remove(auth: Authorized<perm::AgentsWrite>, State(st): State<AppState>,
 async fn config(auth: Authorized<perm::AgentsRead>, State(st): State<AppState>, Path(id): Path<Uuid>) -> ApiResult<impl IntoResponse> {
     let mut conn = st.db.acquire().await?;
     let mut eff = crate::agents::config::effective(&mut conn, id).await?.ok_or_else(|| ApiError::not_found("agent"))?;
+    crate::grpc::link::clamp_config(&st, &mut eff.config);
     if !auth.has(ilios_core::Permission::ModulesWrite) {
         eff.config.modules.values_mut().for_each(|m| m.settings = crate::agents::config::mask_secrets(&m.settings));
     }

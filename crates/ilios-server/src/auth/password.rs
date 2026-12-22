@@ -1,7 +1,10 @@
 //! Argon2id password hashing (PHC strings) and the password policy.
 
+use std::sync::{Arc, LazyLock};
+
 use argon2::password_hash::{PasswordHash, PasswordHasher, PasswordVerifier, SaltString};
 use argon2::{Algorithm, Argon2, Params, Version};
+use tokio::sync::Semaphore;
 use zeroize::Zeroizing;
 
 /// Minimum password length (characters).
@@ -48,17 +51,39 @@ pub fn verify_blocking(password: &str, phc: &str) -> bool {
     }
 }
 
+/// Hash computations running at once: each takes 19 MiB and one core, and
+/// anybody can cause one with a login attempt. More than this wait their turn.
+fn slots() -> Arc<Semaphore> {
+    static SLOTS: LazyLock<Arc<Semaphore>> = LazyLock::new(|| {
+        let cores = std::thread::available_parallelism().map_or(2, |n| n.get());
+        Arc::new(Semaphore::new(cores.clamp(2, 8)))
+    });
+    SLOTS.clone()
+}
+
+/// Run `f` on a blocking thread in one of the [`slots`]. The slot belongs to
+/// the computation, not to the caller: a request that is given up keeps it
+/// until the hash is done.
+async fn in_slot<T: Send + 'static>(slots: Arc<Semaphore>, f: impl FnOnce() -> T + Send + 'static) -> anyhow::Result<T> {
+    let slot = slots.acquire_owned().await?;
+    Ok(tokio::task::spawn_blocking(move || {
+        let _slot = slot;
+        f()
+    })
+    .await?)
+}
+
 /// Async wrapper around [`hash_blocking`].
 pub async fn hash(password: &str) -> anyhow::Result<String> {
     let pw = Zeroizing::new(password.to_string());
-    tokio::task::spawn_blocking(move || hash_blocking(&pw)).await?.map_err(|e| anyhow::anyhow!("password hashing failed: {e}"))
+    in_slot(slots(), move || hash_blocking(&pw)).await?.map_err(|e| anyhow::anyhow!("password hashing failed: {e}"))
 }
 
 /// Async wrapper around [`verify_blocking`]. With `phc = None` a dummy hash is
 /// verified so that unknown users take as long as known ones.
 pub async fn verify(password: &str, phc: Option<String>) -> bool {
     let pw = Zeroizing::new(password.to_string());
-    tokio::task::spawn_blocking(move || match phc {
+    in_slot(slots(), move || match phc {
         Some(p) => verify_blocking(&pw, &p),
         None => {
             // same cost as a real verification, never succeeds
@@ -95,6 +120,32 @@ mod tests {
         assert!(check_policy("aaaaaaaaaaaa", "bob").is_err());
         assert!(check_policy("my-bob-password", "bob").is_err());
         assert!(check_policy("a long enough passphrase", "bob").is_ok());
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn computations_are_bounded_even_when_abandoned() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use std::time::Duration;
+        let (running, peak) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)));
+        let slots = Arc::new(Semaphore::new(2));
+        let mut callers = Vec::new();
+        for _ in 0..8 {
+            let (r, p, s) = (running.clone(), peak.clone(), slots.clone());
+            callers.push(tokio::spawn(async move {
+                let job = in_slot(s, move || {
+                    p.fetch_max(r.fetch_add(1, Ordering::SeqCst) + 1, Ordering::SeqCst);
+                    std::thread::sleep(Duration::from_millis(60));
+                    r.fetch_sub(1, Ordering::SeqCst);
+                });
+                // every caller gives up before its computation is done
+                let _ = tokio::time::timeout(Duration::from_millis(30), job).await;
+            }));
+        }
+        for c in callers {
+            c.await.unwrap();
+        }
+        let _all = tokio::time::timeout(Duration::from_secs(5), slots.acquire_many(2)).await.unwrap().unwrap();
+        assert!((1..=2).contains(&peak.load(Ordering::SeqCst)));
     }
 
     #[tokio::test]

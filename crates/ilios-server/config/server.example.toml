@@ -50,10 +50,18 @@ trusted_proxies = []
 max_body_bytes = 2097152
 max_upload_bytes = 536870912
 request_timeout_secs = 30
+# Open connections in total and per client (IPv4 address or IPv6 /64); the
+# second limit does not apply to trusted_proxies.
+max_connections = 2048
+max_connections_per_client = 256
 
 [grpc]
 # Agent port: Enrollment (TLS + one-time token) and AgentLink (mutual TLS).
 bind = "0.0.0.0:8444"
+# Open agent connections in total and from one address (raise the second one
+# when more agents than that share one address behind NAT).
+max_connections = 8192
+max_connections_per_client = 1024
 
 [security]
 session_idle_minutes = 30

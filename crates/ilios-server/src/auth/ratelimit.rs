@@ -1,4 +1,5 @@
-//! Per-client-IP token-bucket rate limiting.
+//! Per-client token-bucket rate limiting. A client is an IPv4 address or an
+//! IPv6 /64 ([`super::clientip::limit_key`]).
 //!
 //! Two classes: [`Class::General`] (every `/api` request) and [`Class::Auth`]
 //! (login, setup, MFA verification, gRPC enrollment).
@@ -46,6 +47,7 @@ impl RateLimiter {
         }
         .max(1) as f64;
         let rate = per_min / 60.0;
+        let ip = super::clientip::limit_key(ip);
         let Ok(mut m) = self.buckets.lock() else { return Ok(()) };
         if m.len() > 100_000 {
             m.retain(|_, b| now.duration_since(b.last).as_secs() < 120);
@@ -75,6 +77,19 @@ impl RateLimiter {
 mod tests {
     use super::*;
     use std::time::Duration;
+
+    #[test]
+    fn ipv6_is_counted_by_prefix() {
+        let rl = RateLimiter::new(600, 2);
+        let t0 = Instant::now();
+        let check = |ip: &str| rl.check_at(Class::Auth, ip.parse().unwrap(), t0);
+        assert!(check("2001:db8:1:2::1").is_ok());
+        assert!(check("2001:db8:1:2:aaaa::2").is_ok());
+        assert!(check("2001:db8:1:2:ffff:ffff:ffff:ffff").is_err(), "a new address of the same /64 got a new bucket");
+        assert!(check("2001:db8:1:3::1").is_ok());
+        assert!(check("192.0.2.1").is_ok() && check("::ffff:192.0.2.1").is_ok());
+        assert!(check("192.0.2.1").is_err(), "a mapped address is the IPv4 client");
+    }
 
     #[test]
     fn bucket_limits_and_refills() {

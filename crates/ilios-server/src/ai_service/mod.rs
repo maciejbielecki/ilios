@@ -149,6 +149,8 @@ pub struct ProviderRow {
     pub enabled: bool,
     /// Admin override: `is_local` is trusted without the address check.
     pub trusted_endpoint: bool,
+    /// A provider that is not local may be reached at a private address.
+    pub private_allowed: bool,
     pub updated_at: DateTime<Utc>,
     pub config: ProviderConfig,
 }
@@ -156,7 +158,7 @@ pub struct ProviderRow {
 /// Load one provider (decrypting its API key and extra headers).
 pub async fn load_provider(state: &AppState, id: Uuid) -> anyhow::Result<Option<ProviderRow>> {
     let row = sqlx::query(
-        "SELECT id, name, kind, base_url, api_key_enc, extra_headers_enc, is_local, trusted_endpoint, enabled, timeout_secs, max_retries, settings, updated_at
+        "SELECT id, name, kind, base_url, api_key_enc, extra_headers_enc, is_local, trusted_endpoint, private_allowed, enabled, timeout_secs, max_retries, settings, updated_at
          FROM llm_providers WHERE id = $1",
     )
     .bind(id)
@@ -190,6 +192,7 @@ fn provider_from_row(state: &AppState, r: &sqlx::postgres::PgRow) -> anyhow::Res
         id,
         enabled: r.try_get("enabled")?,
         trusted_endpoint: r.try_get("trusted_endpoint")?,
+        private_allowed: r.try_get("private_allowed")?,
         updated_at: r.try_get("updated_at")?,
         config: cfg,
     })
@@ -197,9 +200,14 @@ fn provider_from_row(state: &AppState, r: &sqlx::postgres::PgRow) -> anyhow::Res
 
 /// Build a provider client from a stored configuration. A provider marked
 /// local that is not a trusted endpoint gets the address checks of
-/// [`locality`]: before every request, and in its resolver.
+/// [`locality`]: before every request, and in its resolver. One that is not
+/// local reaches private addresses only when an administrator saved it so.
 pub fn build(row: &ProviderRow) -> Result<Arc<dyn LlmProvider>, ilios_ai::LlmError> {
     let cfg = &row.config;
+    if !cfg.is_local && !row.private_allowed && !row.trusted_endpoint && !locality::proxy_configured() {
+        let opts = ilios_ai::BuildOptions { address_filter: Some(locality::is_public_ip), ..Default::default() };
+        return ilios_ai::build_provider_with(cfg, opts);
+    }
     if !cfg.is_local || row.trusted_endpoint {
         return ilios_ai::build_provider(cfg);
     }
@@ -265,7 +273,7 @@ impl AiService {
         self.sync_policy(&policy);
         let disabled = disabled_kinds(state).await?;
         let rows = sqlx::query(
-            "SELECT id, name, kind, base_url, api_key_enc, extra_headers_enc, is_local, trusted_endpoint, enabled, timeout_secs, max_retries, settings, updated_at
+            "SELECT id, name, kind, base_url, api_key_enc, extra_headers_enc, is_local, trusted_endpoint, private_allowed, enabled, timeout_secs, max_retries, settings, updated_at
              FROM llm_providers",
         )
         .fetch_all(&state.db)

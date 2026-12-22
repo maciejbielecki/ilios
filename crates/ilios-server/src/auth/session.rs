@@ -14,6 +14,9 @@ use crate::state::AppState;
 
 /// Lifetime of a session that still waits for MFA verification.
 pub const PENDING_MFA_MINUTES: i64 = 5;
+/// How long a session counts as confirmed after the user proved who they are
+/// (login or `POST /auth/confirm`). Not extended by use.
+pub const CONFIRM_MINUTES: i32 = 10;
 
 /// A newly created session; `token` goes into the cookie exactly once.
 pub struct NewSession {
@@ -23,7 +26,8 @@ pub struct NewSession {
     pub expires_at: DateTime<Utc>,
 }
 
-/// Create a session. `mfa_verified = false` creates a short-lived pending session.
+/// Create a session. `mfa_verified = false` creates a short-lived pending
+/// session; a complete login starts out confirmed ([`CONFIRM_MINUTES`]).
 pub async fn create(
     conn: &mut PgConnection,
     state: &AppState,
@@ -44,8 +48,8 @@ pub async fn create(
     let token = Zeroizing::new(random_token(32));
     let csrf = random_token(24);
     sqlx::query(
-        "INSERT INTO sessions (id, user_id, token_hash, csrf_token, mfa_verified, ip, user_agent, expires_at, idle_expires_at)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)",
+        "INSERT INTO sessions (id, user_id, token_hash, csrf_token, mfa_verified, ip, user_agent, expires_at, idle_expires_at, confirmed_until)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, CASE WHEN $5 THEN now() + make_interval(mins => $10) END)",
     )
     .bind(id)
     .bind(user_id)
@@ -56,6 +60,7 @@ pub async fn create(
     .bind(user_agent)
     .bind(expires_at)
     .bind(idle.min(expires_at))
+    .bind(CONFIRM_MINUTES)
     .execute(conn)
     .await?;
     Ok(NewSession { id, token, csrf_token: csrf, expires_at })
@@ -89,6 +94,8 @@ pub struct SessionInfo {
     pub role: Role,
     pub mfa_enabled: bool,
     pub must_change_password: bool,
+    /// Set while the session counts as confirmed (see [`confirm`]).
+    pub confirmed_until: Option<DateTime<Utc>>,
 }
 
 /// Look up a session by token (`None` = unknown/expired/revoked/user disabled)
@@ -99,6 +106,7 @@ pub async fn authenticate(state: &AppState, token: &str) -> Result<Option<Sessio
     }
     let row = sqlx::query(
         "SELECT s.id, s.user_id, s.csrf_token, s.mfa_verified, s.last_seen_at,
+                CASE WHEN s.confirmed_until > now() THEN s.confirmed_until END AS confirmed_until,
                 u.username, u.role, u.disabled, u.mfa_enabled, u.must_change_password
          FROM sessions s JOIN users u ON u.id = s.user_id
          WHERE s.token_hash = $1 AND s.revoked_at IS NULL AND s.expires_at > now() AND s.idle_expires_at > now()",
@@ -121,6 +129,7 @@ pub async fn authenticate(state: &AppState, token: &str) -> Result<Option<Sessio
         role,
         mfa_enabled: r.try_get("mfa_enabled")?,
         must_change_password: r.try_get("must_change_password")?,
+        confirmed_until: r.try_get("confirmed_until")?,
     };
     let last_seen: DateTime<Utc> = r.try_get("last_seen_at")?;
     if info.mfa_verified && Utc::now() - last_seen > Duration::seconds(15) {
@@ -153,6 +162,15 @@ pub async fn pending(state: &AppState, token: &str) -> Result<Option<(Uuid, Uuid
         Some(r) => Some((r.try_get("id")?, r.try_get("user_id")?)),
         None => None,
     })
+}
+
+/// Mark a session as confirmed for [`CONFIRM_MINUTES`]; returns until when.
+pub async fn confirm(conn: &mut PgConnection, session_id: Uuid) -> Result<DateTime<Utc>, sqlx::Error> {
+    sqlx::query_scalar("UPDATE sessions SET confirmed_until = now() + make_interval(mins => $2) WHERE id = $1 RETURNING confirmed_until")
+        .bind(session_id)
+        .bind(CONFIRM_MINUTES)
+        .fetch_one(conn)
+        .await
 }
 
 /// Revoke every session of `user_id` except `keep`.

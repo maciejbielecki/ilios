@@ -2,6 +2,9 @@
 //! statistics (`/pipeline/stats`). Every rule change hot-reloads the engine;
 //! the state of unchanged rules is kept.
 
+use std::collections::HashSet;
+use std::sync::{Arc, LazyLock, Mutex, PoisonError};
+
 use axum::Router;
 use axum::extract::State;
 use axum::http::StatusCode;
@@ -14,6 +17,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use sqlx::Row;
 use sqlx::postgres::PgRow;
+use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 use uuid::Uuid;
 
 use super::common::{PageParams, Paginated, like_escape, parse_severity, severity_str, time_window};
@@ -388,8 +392,45 @@ struct TestBody {
     limit: Option<i64>,
 }
 
+/// Dry-runs running at once on the server, and the users they belong to. One
+/// run holds up to `rules.test_max_events` events in memory and one core.
+const MAX_DRY_RUNS: usize = 2;
+/// How long a dry-run waits for its turn.
+const DRY_RUN_WAIT: std::time::Duration = std::time::Duration::from_secs(5);
+
+static DRY_RUNS: LazyLock<Arc<Semaphore>> = LazyLock::new(|| Arc::new(Semaphore::new(MAX_DRY_RUNS)));
+static DRY_RUN_USERS: LazyLock<Mutex<HashSet<Uuid>>> = LazyLock::new(|| Mutex::new(HashSet::new()));
+
+/// The place of one dry-run. Moved into the blocking task: a run whose
+/// request timed out keeps its place until it really ends.
+struct DryRun {
+    user: Uuid,
+    _slot: Option<OwnedSemaphorePermit>,
+}
+
+impl DryRun {
+    async fn start(user: Uuid) -> ApiResult<DryRun> {
+        let busy = |m: &str| ApiError::new(StatusCode::TOO_MANY_REQUESTS, "dry_run_busy", m).with_retry_after(5);
+        if !DRY_RUN_USERS.lock().unwrap_or_else(PoisonError::into_inner).insert(user) {
+            return Err(busy("your previous dry-run is still running; wait for it to end"));
+        }
+        let mut run = DryRun { user, _slot: None }; // from here on Drop frees the user
+        match tokio::time::timeout(DRY_RUN_WAIT, DRY_RUNS.clone().acquire_owned()).await {
+            Ok(Ok(slot)) => run._slot = Some(slot),
+            _ => return Err(busy("other users are running dry-runs; try again in a moment")),
+        }
+        Ok(run)
+    }
+}
+
+impl Drop for DryRun {
+    fn drop(&mut self) {
+        DRY_RUN_USERS.lock().unwrap_or_else(PoisonError::into_inner).remove(&self.user);
+    }
+}
+
 /// Dry-run a rule against stored events (never writes anything).
-async fn test(_a: Authorized<perm::RulesRead>, State(st): State<AppState>, Json(b): Json<TestBody>) -> ApiResult<impl IntoResponse> {
+async fn test(auth: Authorized<perm::RulesRead>, State(st): State<AppState>, Json(b): Json<TestBody>) -> ApiResult<impl IntoResponse> {
     let rule = match (&b.yaml, &b.rule_id) {
         (Some(y), _) => check_rule_with(y.clone(), ilios_detect::validate).await?.map_err(|d| diagnostics_error(&d))?,
         (None, Some(id)) => {
@@ -405,6 +446,7 @@ async fn test(_a: Authorized<perm::RulesRead>, State(st): State<AppState>, Json(
     if to - from > Duration::days(max_days) {
         return Err(ApiError::validation("range", format!("a dry-run covers at most {max_days} days")));
     }
+    let place = DryRun::start(auth.user_id).await?;
     let max_events = st.settings.get_i64("rules.test_max_events").max(1);
     let limit = b.limit.unwrap_or(max_events).clamp(1, max_events);
     let rows = sqlx::query(
@@ -428,7 +470,10 @@ async fn test(_a: Authorized<perm::RulesRead>, State(st): State<AppState>, Json(
         }
     }
     let started = std::time::Instant::now();
-    let task = tokio::task::spawn_blocking(move || ilios_detect::test_rule(&rule, &events));
+    let task = tokio::task::spawn_blocking(move || {
+        let _place = place;
+        ilios_detect::test_rule(&rule, &events)
+    });
     let dets = match tokio::time::timeout(std::time::Duration::from_secs(60), task).await {
         Ok(Ok(Ok(d))) => d,
         Ok(Ok(Err(d))) => return Err(diagnostics_error(&d)),
@@ -456,4 +501,22 @@ async fn stats(_a: Authorized<perm::RulesRead>, State(st): State<AppState>) -> A
     let svc = crate::pipeline::service(&st)
         .ok_or_else(|| ApiError::new(StatusCode::SERVICE_UNAVAILABLE, "unavailable", "the pipeline is not running"))?;
     Ok(axum::Json(svc.stats_json(&st)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn dry_runs_are_limited() {
+        let (a, b, c) = (Uuid::now_v7(), Uuid::now_v7(), Uuid::now_v7());
+        let first = DryRun::start(a).await.unwrap();
+        let e = DryRun::start(a).await.err().unwrap();
+        assert_eq!((e.status, e.code), (StatusCode::TOO_MANY_REQUESTS, "dry_run_busy"), "one per user");
+        let _second = DryRun::start(b).await.unwrap();
+        assert!(DryRun::start(c).await.is_err(), "two on the server");
+        drop(first);
+        drop(DryRun::start(c).await.unwrap());
+        drop(DryRun::start(a).await.unwrap());
+    }
 }

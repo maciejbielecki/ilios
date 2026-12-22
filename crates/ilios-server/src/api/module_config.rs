@@ -379,6 +379,13 @@ async fn put_policy(
     let scope =
         parse_scope("scope_type", Some(&b.scope_type))?.ok_or_else(|| ApiError::validation("scope_type", "scope_type is required"))?;
     validate_policy(&b.policy).map_err(|m| ApiError::validation("policy", m))?;
+    let max = st.settings.get_i64("ingest.max_batch_events");
+    if b.policy.get("batch_max_events").and_then(Value::as_i64).is_some_and(|n| n > max) {
+        return Err(ApiError::validation(
+            "policy",
+            format!("batch_max_events must not exceed {max}, the largest batch the server accepts (setting ingest.max_batch_events)"),
+        ));
+    }
     let mut tx = st.db.begin().await?;
     let scope_id = check_scope(&mut tx, scope, b.scope_id).await?;
     let row = sqlx::query(
