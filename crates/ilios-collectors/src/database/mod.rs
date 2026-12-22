@@ -32,7 +32,7 @@ use serde::Deserialize;
 use serde_json::json;
 
 use crate::logparse::Multiline;
-use crate::tail::{Cursor, EncodingSetting, FileSet};
+use crate::tail::{Cursor, EncodingSetting, FileSet, Groups};
 use crate::util;
 
 /// Module id.
@@ -492,7 +492,7 @@ fn client_ip(c: &str) -> String {
 struct Source {
     adapter: Arc<dyn DatabaseAdapter>,
     files: FileSet,
-    groups: BTreeMap<String, Multiline>,
+    groups: Groups,
 }
 
 /// The `agent.database` collector.
@@ -573,7 +573,7 @@ impl Collector for DatabaseCollector {
                     let mut denied = Vec::new();
                     if let Ok(mut fs) = FileSet::new(&paths, &s.exclude, true, s.encoding, 65536) {
                         for p in fs.matching() {
-                            match std::fs::File::open(&p) {
+                            match util::open_regular_follow(&p) {
                                 Ok(_) => readable += 1,
                                 Err(e) => denied.push(format!("{} ({e})", p.display())),
                             }
@@ -623,7 +623,7 @@ impl Collector for DatabaseCollector {
             sources.push(Source {
                 files: FileSet::new(&paths, &s.exclude, s.start_at_end, s.encoding, 256 * 1024).map_err(|e| util::config_err(ID, e))?,
                 adapter: a,
-                groups: BTreeMap::new(),
+                groups: Groups::default(),
             });
         }
         if sources.is_empty() {
@@ -649,18 +649,9 @@ impl Collector for DatabaseCollector {
                     s.files.poll(&mut lines, 4 * 1024 * 1024);
                     let mut records = Vec::new();
                     for l in lines {
-                        let key = util::path_key(&l.path);
-                        let adapter = s.adapter.clone();
-                        let g = s.groups.entry(key.clone()).or_insert_with(|| Multiline::with_start(adapter.record_start(), 256 * 1024));
-                        let mut out = Vec::new();
-                        g.push(l.text, &mut out);
-                        records.extend(out.into_iter().map(|r| (key.clone(), r)));
+                        s.groups.push(l, || Multiline::with_start(s.adapter.record_start(), 256 * 1024), &mut records);
                     }
-                    for (key, g) in s.groups.iter_mut() {
-                        let mut out = Vec::new();
-                        g.flush(false, &mut out);
-                        records.extend(out.into_iter().map(|r| (key.clone(), r)));
-                    }
+                    s.groups.flush(false, &mut records);
                     let parsed: Vec<_> = records.into_iter().filter_map(|(k, r)| s.adapter.parse(&r).map(|p| (k, r, p))).collect();
                     batches.push(parsed);
                 }
@@ -683,7 +674,7 @@ impl Collector for DatabaseCollector {
                 }
             }
             for s in &sources {
-                s.files.cursors(&mut cursors);
+                s.groups.cursors(&s.files, &mut cursors);
             }
             if last_save.elapsed() >= Duration::from_secs(5) {
                 if let Err(e) = util::save_state(&ctx.state_dir, STATE_FILE, &cursors) {

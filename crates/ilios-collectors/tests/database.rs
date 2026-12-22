@@ -151,3 +151,30 @@ async fn all_engines_end_to_end() {
     }
     r.stop().await.0.unwrap();
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_record_that_was_open_at_the_stop_is_reported_once_after_the_restart() {
+    let dir = tempfile::tempdir().unwrap();
+    let pg = util::canonical_or_same(dir.path()).join("postgresql.log");
+    append(&pg, "2026-12-17 10:00:00.000 UTC [101] alice@shop LOG:  statement: DROP TABLE first_one\n");
+    append(&pg, "2026-12-17 10:00:01.000 UTC [101] alice@shop LOG:  statement: DROP TABLE second_one\n");
+    let state = tempfile::tempdir().unwrap();
+    let settings = json!({
+        "auto_discover": false,
+        "poll_interval_ms": 100,
+        "sources": [{"engine": "postgresql", "paths": [util::path_key(&pg)], "start_at_end": false}]
+    });
+    let run = || harness::start(Arc::new(DatabaseCollector), settings.clone(), state.path().into(), PrivacyPolicy::default());
+
+    // The second line may be continued by the next one, so it is held back; stop before its timeout.
+    let mut r = run();
+    let (mut all, ok) = r.wait_for(Duration::from_secs(20), |e| e.action == "db_schema_change").await;
+    assert!(ok);
+    all.extend(r.stop().await.2);
+
+    let mut r = run();
+    all.extend(r.wait_for(Duration::from_secs(4), |_| false).await.0);
+    r.stop().await.0.unwrap();
+    let count = |t: &str| all.iter().filter(|e| e.fields["db.statement"].as_str().is_some_and(|s| s.contains(t))).count();
+    assert_eq!((count("first_one"), count("second_one")), (1, 1));
+}
