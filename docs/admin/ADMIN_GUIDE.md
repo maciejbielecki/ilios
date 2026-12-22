@@ -531,9 +531,26 @@ The server hashes the file (SHA-256), signs it with its Ed25519 update key and s
 - 409 `already_exists`: the version/os/arch/package combination already exists;
 - 413 `payload_too_large`: the file is over the size limit.
 
-**An upload is offered immediately.** There is no API to stage or disable an uploaded update.
-Every agent with a matching os, arch and package type and an older version is offered the newest
-newer version at its next heartbeat. Remove an update with `DELETE /agent-updates/{id}`.
+**An upload is offered immediately**, unless it is rolled out in stages (below). Every agent with a
+matching os, arch and package type and an older version is offered the newest newer version at its
+next heartbeat. Remove an update with `DELETE /agent-updates/{id}`.
+
+**Staged rollout.** Set `agents.update_rollout` to `staged`, or choose it for one upload, and a build
+goes to a few computers first:
+
+- Stages: an optional test group (chosen agents or a system), then 10 %, then 50 %, then all
+  computers that can install the build. Computers that are online come first.
+- The next stage begins by itself when the updated computers of the current one have worked for an
+  hour. Computers that are switched off are not waited for.
+- The rollout stops, and nobody else is offered the build, when more than 10 % of the computers it
+  reached undo or refuse the update, fail to install it, run more failed modules than before, or are
+  not heard of for 45 minutes. With few computers one failure is enough. You get a `system_health`
+  notification with their names.
+- Pause, continue or abort it by hand. Continue after a stop offers the build to the failed
+  computers again; an agent that has undone a build does not install the same file again, so upload
+  a corrected build instead. It is offered whatever became of the earlier one.
+- An agent that cannot start an update at all, for example because its folder is not writable, does not
+  tell the server. It counts as failed when it still runs the old version 24 hours after the download.
 
 Agent side (`crates/ilios-agent/src/update.rs`):
 
@@ -650,7 +667,7 @@ Every change bumps the `config_version` of the affected non-revoked agents. Agen
 version in the heartbeat response, fetch the configuration (GetConfig) and apply it without a
 restart.
 
-`GET /agents/{id}/config` shows `{config, source_scope, policy_scopes, applied_version}`.
+`GET /agents/{id}/config` shows `{config, source_scope, profile, policy_scopes, applied_version}`.
 Compare `applied_version` with the server's version to see whether the agent picked the change
 up. The catalog of agent modules and their schemas is at `GET /module-catalog`.
 
@@ -709,6 +726,26 @@ With `privilege_mode = "separated"`:
 `single` runs everything in one process. Details: [../status/agent-core.md](../status/agent-core.md).
 
 Status: running the Windows service in either mode needs Administrator and has not been verified.
+
+### 4.5 Collection profiles
+
+A profile is a ready-made choice of what computers report, for all computers, a system or one agent
+(`/collection-profiles`; contents in `crates/ilios-server/src/agents/profiles.rs`):
+
+| Profile | Compared with the defaults |
+|---|---|
+| `workstation` | metrics every 5 minutes, connections looked at every 10 to 15 seconds, journal from priority notice, no containers |
+| `server` | also database logs and the search for secrets in files; keeps up to 1024 MB while the server is unreachable |
+| `minimal` | no processes, connections, file, registry, container and configuration changes; journal from priority warning; metrics every 5 minutes. Rules that need the missing data cannot fire |
+| `custom` | no profile, the default |
+
+- Look at `POST /collection-profiles/diff` before applying: it shows every value that changes, for how
+  many computers, and which individual settings stay.
+- Individual module settings and policies always win over a profile, also global ones over the
+  profile of a single agent.
+- Of several profiles only the most specific one counts, as a whole.
+- An applied profile stays as it was after a server upgrade. When the new version has a changed
+  one, `newer_version` says so; apply it again to get it.
 
 ---
 
@@ -1084,6 +1121,22 @@ UI: **Detection Rules → Vulnerabilities**.
 - Findings are listed with `GET /vulnerabilities/findings`. Set their status with
   `PATCH /vulnerabilities/findings/{id}` and `{status: open|accepted|fixed}`.
 - There is no automatic advisory feed. Matching limits are listed in [../status/detect.md](../status/detect.md).
+
+### 5.10 Maintenance windows
+
+A maintenance window holds back notifications during planned work, once or every week, for all
+computers, a system or one agent (`/maintenance-windows`). Weekly windows keep their local time when
+the clocks change.
+
+- Detections and incidents are stored as always. Only the notifications about incidents and about
+  computers going offline wait.
+- When it ends, each channel gets one message with the incidents and silent computers that its policies
+  would have reported. Nothing is sent when nothing was held back. A computer that is still silent is
+  then reported as offline.
+- Critical incidents are never held back, unless the window has `hold_critical`. Incidents about ILIOS
+  itself (section 12) and `system_health` always go out.
+- What counts is the time of the notification: events that an agent delivers after the window, about
+  things that happened during it, notify as usual.
 
 ---
 
@@ -1514,6 +1567,13 @@ Upgraded installations keep the policies they have.
 
 The state of both is stored in the database and survives a restart.
 
+**Summary.** `PUT /summary` turns on a daily or weekly message to the channels you choose, at an hour
+of your time zone: new and open incidents with the most important ones by name, silent computers,
+components of ILIOS that need attention, pending agent updates, and the number of new incidents in the
+previous period. When there is nothing to report it says "all quiet", so a missing summary is a
+warning sign. If the server was off at that hour, the summary is sent once after the start.
+`POST /summary/send` sends one now.
+
 ### 9.3 Deep links
 
 Set `notifications.public_base_url` (for example `https://ilios.example.org:8443`) to include links
@@ -1678,6 +1738,7 @@ repeated every hour until it succeeds:
 | Events | `retention.events_days` (whole daily partitions are dropped) |
 | Metric samples | `retention.metrics_days` |
 | Expired or revoked sessions | removed 7 days after expiry or revocation |
+| History of maintenance windows, reports about failed agent updates | 90 days |
 
 These are kept unless you set a number of days (0, the default, keeps them):
 
@@ -1713,6 +1774,7 @@ Runtime settings are stored in the database and changed without a restart (unles
 | `security.require_mfa_for_admins` | `[security]` in server.toml (false) | bool | restrict admins without MFA |
 | `agents.offline_after_secs` | 0 | 0–86400 | offline threshold; 0 = 3 × heartbeat |
 | `agents.offline_grace_secs` | 120 | 0–86400 | time for heartbeats after a start or database outage before agents are reported offline |
+| `agents.update_rollout` | `all_at_once` | `all_at_once`, `staged` | how a new agent build is offered when the upload does not say, see section 3.6 |
 | `agents.certificate_days` | 90 | 1–825 | agent certificate validity |
 | `enrollment.default_expiry_hours` | 24 | 1–8760 | default enrollment token lifetime |
 | `events.default_range_hours` | 24 | 1–8760 | default window of `/events` |

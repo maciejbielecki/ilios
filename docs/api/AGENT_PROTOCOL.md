@@ -240,7 +240,7 @@ the id of the new agent.
    |---|---|
    | `config_version` | current configuration version; differs from the applied one → agent calls `GetConfig` |
    | `renew_certificate` | < 1/3 of the certificate lifetime left |
-   | `update_available` | an enabled update newer than `agent_version` exists for the agent's OS and architecture |
+   | `update_available` | an enabled update newer than `agent_version` exists for the agent's OS and architecture and is offered to it (a staged rollout begins with a few agents) |
    | `resend_hello` | the server has not seen a `Hello` from this agent since it started |
 
    The agent logs a clock-skew warning from `server_time_unix_ms`.
