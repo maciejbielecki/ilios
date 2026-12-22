@@ -13,13 +13,13 @@
 //! The main process is not trusted: it faces the network and may be
 //! compromised. Nothing it sends or stores decides what is executed here.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, VecDeque};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use anyhow::{Context, Result, bail};
-use ilios_core::{Event, HostInfo, ModuleManifest, PrivilegeLevel, Severity};
+use ilios_core::{DeliveryTracker, Event, HostInfo, ModuleManifest, PrivilegeLevel, Severity};
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
@@ -30,6 +30,7 @@ use crate::ipc::{FromHelper, IPC_VERSION, ToHelper, write_frame};
 use crate::outbox::Outbox;
 use crate::rollback::{self, Verdict, Watch};
 use crate::runtime::{AbortOnDrop, ModuleRuntime, Registry, agent_event, needs_elevation};
+use crate::state_lock::StateLock;
 
 /// Largest event batch sent in one frame.
 const BATCH_EVENTS: usize = 500;
@@ -92,18 +93,21 @@ impl HelperEnv {
     /// Queue an event of the helper itself.
     fn emit(&self, mut ev: Event) {
         ev.host = self.host.hostname.clone();
-        self.outbox.push(vec![ev], 1024);
+        // What does not fit is counted there.
+        let _ = self.outbox.push(vec![ev], 1024);
     }
 }
 
 /// Entry point of `ilios-agent helper`.
 ///
 /// Returns the exit code: [`crate::service::EXIT_RESTART`] when the executable
-/// was replaced. `service`: started by the service manager.
-pub async fn run_helper(cfg: AgentConfig, service: bool, cancel: CancellationToken) -> Result<i32> {
+/// was replaced. `service`: started by the service manager. `lock`: the one on
+/// the helper's directory, if it was taken already.
+pub async fn run_helper(cfg: AgentConfig, service: bool, lock: Option<StateLock>, cancel: CancellationToken) -> Result<i32> {
     let (_, registry) = Registry::builtin().split(|m| runs_in_helper(m, &cfg));
     let helper_dir = cfg.helper_dir();
     crate::trust::prepare(&helper_dir)?;
+    let _lock = StateLock::or_acquire(lock, &helper_dir).await?;
     crate::trust::adopt_key_once(&helper_dir, &cfg.state_dir)?;
     crate::trust::migrate_module_state(&cfg.state_dir.join("helper-modules"), &helper_dir.join("modules"));
     let env = HelperEnv::new(registry, helper_dir, cfg.update.clone(), Duration::from_secs(cfg.shutdown_timeout_secs));
@@ -221,7 +225,17 @@ where
     }));
 
     let (ev_tx, mut ev_rx) = mpsc::channel::<Event>(4096);
-    let mut runtime = ModuleRuntime::new(env.registry.clone(), env.host.clone(), env.privilege, env.module_state.clone(), ev_tx);
+    // Of this session, like the modules. A batch of an earlier session does not
+    // concern them: they have read its records again.
+    let tracker = DeliveryTracker::default();
+    let ack = |seq: u64, stored: bool| {
+        if let Some(b) = env.outbox.ack(seq) {
+            let ids = b.events.iter().map(|e| e.id);
+            if stored { tracker.stored(ids) } else { tracker.abandoned(ids) }
+        }
+    };
+    let mut runtime = ModuleRuntime::new(env.registry.clone(), env.host.clone(), env.privilege, env.module_state.clone(), ev_tx)
+        .with_tracker(tracker.clone());
 
     out_tx
         .send(FromHelper::Hello {
@@ -245,13 +259,16 @@ where
     let outbox = env.outbox.clone();
     let ending = CancellationToken::new();
     let no_wait = ending.clone();
+    let fwd_tracker = tracker.clone();
     let mut forwarder = AbortOnDrop(tokio::spawn(async move {
         let flush = async |batch: &mut Vec<Event>, bytes: &mut usize| {
             tokio::select! {
                 _ = outbox.wait_for_room() => {}
                 _ = no_wait.cancelled() => {}
             }
-            outbox.push(std::mem::take(batch), std::mem::take(bytes));
+            if let Err(lost) = outbox.push(std::mem::take(batch), std::mem::take(bytes)) {
+                fwd_tracker.abandoned(lost.iter().map(|e| e.id));
+            }
         };
         let mut batch: Vec<Event> = Vec::new();
         let mut bytes = 0usize;
@@ -276,6 +293,7 @@ where
             let size = serde_json::to_vec(&ev).map(|v| v.len()).unwrap_or(usize::MAX);
             if size > crate::buffer::MAX_EVENT_BYTES {
                 tracing::warn!(module = %ev.module, size, "oversized event dropped in helper");
+                fwd_tracker.stored([ev.id]);
                 continue;
             }
             if bytes + size > BATCH_BYTES && !batch.is_empty() {
@@ -307,6 +325,8 @@ where
     let mut health_tick = tokio::time::interval(HEALTH_INTERVAL);
     // Whether the main process still listens when the loop ends.
     let mut main_gone = false;
+    // Messages that arrived while a configuration was applied.
+    let mut later: VecDeque<Result<Option<ToHelper>>> = VecDeque::new();
     let result: Result<()> = loop {
         tokio::select! {
             _ = session.cancelled() => break Ok(()),
@@ -317,7 +337,12 @@ where
             _ = health_tick.tick() => {
                 let _ = out_tx.try_send(FromHelper::Health { modules: runtime.health() });
             }
-            msg = rd.recv() => {
+            msg = async {
+                match later.pop_front() {
+                    Some(m) => m,
+                    None => rd.recv().await,
+                }
+            } => {
                 let msg = match msg {
                     Ok(Some(m)) => m,
                     Ok(None) => {
@@ -336,7 +361,26 @@ where
                     }
                     ToHelper::Hello { .. } => {}
                     ToHelper::Configure { modules, privacy } => {
-                        let rep = runtime.apply(&modules, &privacy).await;
+                        let rep = {
+                            let apply = runtime.apply(&modules, &privacy);
+                            tokio::pin!(apply);
+                            // A module that stops waits for the acknowledgement of its last events.
+                            loop {
+                                let open = !matches!(later.back(), Some(Ok(None) | Err(_)));
+                                tokio::select! {
+                                    rep = &mut apply => break rep,
+                                    msg = rd.recv(), if open => match msg {
+                                        Ok(Some(ToHelper::Ack { seq, stored })) => ack(seq, stored),
+                                        other => {
+                                            if !matches!(other, Ok(Some(_))) {
+                                                tracker.close();
+                                            }
+                                            later.push_back(other);
+                                        }
+                                    }
+                                }
+                            }
+                        };
                         tracing::info!(started = ?rep.started, restarted = ?rep.restarted, stopped = ?rep.stopped, "helper modules configured");
                         let _ = out_tx.send(FromHelper::Health { modules: runtime.health() }).await;
                         // Capabilities may depend on settings.
@@ -351,7 +395,7 @@ where
                         };
                         let _ = out_tx.send(FromHelper::InstallResult { ok, message }).await;
                     }
-                    ToHelper::Ack { seq } => env.outbox.ack(seq),
+                    ToHelper::Ack { seq, stored } => ack(seq, stored),
                     ToHelper::Contact { contact } => env.watch().report(contact),
                     ToHelper::Stop => {
                         env.watch().main_stopped();
@@ -365,6 +409,7 @@ where
     let gone = CancellationToken::new();
     if main_gone {
         gone.cancel();
+        tracker.close();
     }
     let finish = async {
         let rep = runtime.shutdown(env.shutdown_timeout).await;
@@ -386,9 +431,12 @@ where
         tokio::select! {
             _ = &mut finish => break,
             msg = rd.recv(), if !gone.is_cancelled() => match msg {
-                Ok(Some(ToHelper::Ack { seq })) => env.outbox.ack(seq),
+                Ok(Some(ToHelper::Ack { seq, stored })) => ack(seq, stored),
                 Ok(Some(_)) => {}
-                Ok(None) | Err(_) => gone.cancel(),
+                Ok(None) | Err(_) => {
+                    gone.cancel();
+                    tracker.close();
+                }
             }
         }
     }

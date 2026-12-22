@@ -25,6 +25,7 @@ use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 
 use crate::agent::PrivacyPolicy;
+use crate::delivery::{DeliveryTracker, Progress};
 use crate::event::{Event, NetworkInfo, OsFamily, ProcessInfo, ServiceInfo};
 use crate::module::{Capability, HealthState, ModuleHealth, ModuleManifest};
 
@@ -129,11 +130,43 @@ pub struct EventSink {
     host: Arc<str>,
     counters: Arc<SinkCounters>,
     health: HealthHandle,
+    tracker: Option<DeliveryTracker>,
+    progress: Arc<Progress>,
 }
 
 impl EventSink {
     pub fn new(tx: mpsc::Sender<Event>, module_id: &str, host: &str, health: HealthHandle) -> Self {
-        EventSink { tx, module_id: Arc::from(module_id), host: Arc::from(host), counters: Arc::new(SinkCounters::default()), health }
+        EventSink {
+            tx,
+            module_id: Arc::from(module_id),
+            host: Arc::from(host),
+            counters: Arc::new(SinkCounters::default()),
+            health,
+            tracker: None,
+            progress: Arc::default(),
+        }
+    }
+
+    /// The receiver of the channel reports to `tracker` what became of each
+    /// event. Without one an event counts as stored when it is accepted.
+    pub fn tracked(mut self, tracker: DeliveryTracker) -> Self {
+        self.tracker = Some(tracker);
+        self
+    }
+
+    pub(crate) fn progress(&self) -> &Arc<Progress> {
+        &self.progress
+    }
+
+    /// Whether waiting for confirmations is pointless.
+    pub(crate) fn is_abandoned(&self) -> bool {
+        self.is_closed() || self.tracker.as_ref().is_some_and(DeliveryTracker::is_closed)
+    }
+
+    fn accept(&self, ev: &Event) {
+        if let Some(t) = &self.tracker {
+            t.accept(&self.progress, ev.id);
+        }
     }
 
     fn stamp(&self, ev: &mut Event) {
@@ -149,7 +182,10 @@ impl EventSink {
     /// agent is shutting down.
     pub async fn emit(&self, mut ev: Event) -> Result<(), CollectorError> {
         self.stamp(&mut ev);
-        self.tx.send(ev).await.map_err(|_| CollectorError::SinkClosed)?;
+        // The room first: a call that is cancelled while it waits has not accepted anything.
+        let room = self.tx.reserve().await.map_err(|_| CollectorError::SinkClosed)?;
+        self.accept(&ev);
+        room.send(ev);
         self.counters.emitted.fetch_add(1, Ordering::Relaxed);
         self.health.note_event();
         Ok(())
@@ -160,8 +196,10 @@ impl EventSink {
     /// high-volume, low-value events only.
     pub fn try_emit(&self, mut ev: Event) -> bool {
         self.stamp(&mut ev);
-        match self.tx.try_send(ev) {
-            Ok(()) => {
+        match self.tx.try_reserve() {
+            Ok(room) => {
+                self.accept(&ev);
+                room.send(ev);
                 self.counters.emitted.fetch_add(1, Ordering::Relaxed);
                 self.health.note_event();
                 true
@@ -177,6 +215,8 @@ impl EventSink {
     /// Blocking emit for use on dedicated OS threads (not on the async runtime).
     pub fn blocking_emit(&self, mut ev: Event) -> Result<(), CollectorError> {
         self.stamp(&mut ev);
+        // Stays unfinished when the channel is closed: the event is lost, its record must be read again.
+        self.accept(&ev);
         self.tx.blocking_send(ev).map_err(|_| CollectorError::SinkClosed)?;
         self.counters.emitted.fetch_add(1, Ordering::Relaxed);
         self.health.note_event();

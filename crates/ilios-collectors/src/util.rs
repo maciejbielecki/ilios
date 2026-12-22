@@ -9,7 +9,7 @@ use std::time::Duration;
 
 use chrono::{DateTime, Utc};
 use globset::{Glob, GlobSet, GlobSetBuilder};
-use ilios_core::CollectorError;
+use ilios_core::{CollectorContext, CollectorError, CursorKeeper};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use sha2::{Digest, Sha256};
@@ -67,6 +67,15 @@ pub fn save_state<T: Serialize>(dir: &Path, name: &str, value: &T) -> std::io::R
         f.sync_all()?;
     }
     std::fs::rename(&tmp, &path)
+}
+
+/// Keeper of the read positions in the state file `name`, written once the
+/// events before them are stored.
+pub fn keep_state<T: Serialize + Clone + PartialEq + 'static>(ctx: &CollectorContext, name: &'static str) -> CursorKeeper<T> {
+    let (dir, health) = (ctx.state_dir.clone(), ctx.health.clone());
+    CursorKeeper::new(&ctx.sink, Duration::from_secs(5), move |v: &T| {
+        save_state(&dir, name, v).inspect_err(|e| health.error(format!("cannot persist offsets: {e}"))).is_ok()
+    })
 }
 
 /// Lowercase hex SHA-256 of a byte slice.

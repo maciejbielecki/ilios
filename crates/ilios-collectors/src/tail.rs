@@ -135,6 +135,8 @@ pub struct Tailer {
     /// Start new (never seen) files at the end instead of the beginning.
     start_at_end: bool,
     restored: Option<Cursor>,
+    /// Where reading of this path began.
+    began: Option<Cursor>,
 }
 
 impl Tailer {
@@ -154,6 +156,7 @@ impl Tailer {
             last_growth: Instant::now(),
             start_at_end,
             restored: cursor,
+            began: None,
         }
     }
 
@@ -195,6 +198,7 @@ impl Tailer {
             EncodingSetting::Utf16be => Encoding::Utf16be,
         };
         let mut resumed = false;
+        let known = self.restored.is_some();
         if let Some(c) = self.restored.take() {
             let same = match (&c.file_id, &id) {
                 (Some(a), Some(b)) => a == b,
@@ -210,7 +214,8 @@ impl Tailer {
             }
         }
         if !resumed {
-            if self.start_at_end {
+            // A path read before now leads to a new file: all of it is unread.
+            if self.start_at_end && !known {
                 offset = md.len();
             } else if enc == det_enc {
                 offset = bom;
@@ -229,6 +234,9 @@ impl Tailer {
         self.partial.clear();
         self.discarding = false;
         self.last_growth = Instant::now();
+        if self.began.is_none() {
+            self.began = self.cursor();
+        }
         Ok(true)
     }
 
@@ -558,6 +566,16 @@ impl Groups {
             if !done.is_empty() {
                 g.open = None;
                 out.extend(done.into_iter().map(|r| (key.clone(), r)));
+            }
+        }
+    }
+
+    /// Add where reading began for files that are not in `into` yet. Persisted
+    /// before their first event: a crash must not move the beginning.
+    pub fn began(files: &FileSet, into: &mut BTreeMap<String, Cursor>) {
+        for (p, t) in &files.tailers {
+            if let Some(c) = &t.began {
+                into.entry(util::path_key(p)).or_insert_with(|| c.clone());
             }
         }
     }

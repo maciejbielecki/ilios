@@ -173,8 +173,9 @@ const DOCS: &str = r#"# linux.journald
 
 Follows the systemd journal by running `journalctl --output=json --follow`
 (the agent does not link libsystemd). The journal cursor is persisted in the
-module state directory after every batch, so a restart resumes exactly after
-the last processed record; `journalctl` is restarted with exponential backoff
+module state directory once the events up to it are stored, so a restart
+resumes exactly after the last stored record (records read again after a crash
+give events with the same ids); `journalctl` is restarted with exponential backoff
 (1 s … 60 s) when it exits.
 
 ## Normalization

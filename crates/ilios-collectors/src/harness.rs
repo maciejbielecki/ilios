@@ -9,8 +9,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use ilios_core::{
-    Collector, CollectorContext, CollectorError, Event, EventSink, HealthHandle, HostInfo, ModuleHealth, OsFamily, PrivacyPolicy,
-    PrivilegeLevel,
+    Collector, CollectorContext, CollectorError, DeliveryTracker, Event, EventSink, HealthHandle, HostInfo, ModuleHealth, OsFamily,
+    PrivacyPolicy, PrivilegeLevel,
 };
 use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
@@ -38,12 +38,27 @@ pub fn local_host() -> HostInfo {
 }
 
 /// Start `collector` with `settings`, persisting state under `state_dir`.
+/// Received events count as stored.
 pub fn start(collector: Arc<dyn Collector>, settings: serde_json::Value, state_dir: PathBuf, privacy: PrivacyPolicy) -> Running {
+    start_with(collector, settings, state_dir, privacy, None)
+}
+
+/// [`start`], with a `tracker` the caller reports the stored events to.
+pub fn start_with(
+    collector: Arc<dyn Collector>,
+    settings: serde_json::Value,
+    state_dir: PathBuf,
+    privacy: PrivacyPolicy,
+    tracker: Option<DeliveryTracker>,
+) -> Running {
     let (tx, rx) = mpsc::channel(1024);
     let health = HealthHandle::new();
     let id = collector.manifest().id;
     let host = local_host();
-    let sink = EventSink::new(tx, &id, &host.hostname, health.clone());
+    let mut sink = EventSink::new(tx, &id, &host.hostname, health.clone());
+    if let Some(t) = tracker {
+        sink = sink.tracked(t);
+    }
     let cancel = CancellationToken::new();
     let ctx = CollectorContext {
         settings,

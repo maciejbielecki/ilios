@@ -167,6 +167,9 @@ modules that require it.
    * emit with `ctx.sink.emit(ev).await` (back-pressure) or `try_emit` /
      `blocking_emit` from OS callback threads;
    * persist cursors/baselines only under `ctx.state_dir`;
+   * save a read position through `CursorKeeper` (never directly): it writes the
+     position once the events before it are stored; give records with a permanent
+     identity a repeatable event id (`record_event_id`);
    * stop promptly when `ctx.cancel` fires and return `Ok(())`.
 5. Register the collector in the platform crate's `PlatformAdapter`
    (`collectors()` and the typed accessor) — `None` for an interface means the

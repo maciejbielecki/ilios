@@ -567,6 +567,8 @@ replaces an existing identity.
 Units: `ilios-agent-helper.service` runs `ilios-agent helper --service` as
 root; `ilios-agent.service` runs `ilios-agent run --service --privilege-mode
 separated` as `ilios-agent`. Both are `Type=notify`.
+`ilios-agent run` in a console is refused while the service runs on the same
+`state_dir`; stop the service first. `enroll`, `status` and `collect` work beside it.
 `systemd-analyze security` rated the main unit 1.4 ("OK") and the helper 7.0
 ("MEDIUM": root, needs to install packages and replace the binary).
 

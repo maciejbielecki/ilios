@@ -279,6 +279,11 @@ impl Engine {
         self.roots.iter().map(|r| r.path.clone()).collect()
     }
 
+    /// Whether a baseline of a configured root exists (stored, or taken by a scan).
+    pub fn has_baseline(&self) -> bool {
+        !self.state.baselined_roots.is_empty()
+    }
+
     /// Number of tracked files.
     pub fn tracked(&self) -> usize {
         self.state.entries.len()
@@ -908,12 +913,12 @@ impl Collector for FimCollector {
             None
         };
 
+        let stored_baseline = engine.has_baseline();
         let (mut engine, changes) = blocking(engine, |e| e.full_scan(false)).await?;
-        let first_run = changes.is_empty() && engine.tracked() > 0;
         emit_all(&ctx, &engine, &changes, Trigger::Startup).await?;
         persist(&ctx, &engine);
         report_health(&ctx, &engine, watcher.as_ref());
-        tracing::info!(module = ID, files = engine.tracked(), first_run, "baseline ready");
+        tracing::info!(module = ID, files = engine.tracked(), stored_baseline, changes = changes.len(), "baseline ready");
 
         let mut deb = Debouncer::new(debounce);
         let mut next_rescan = rescan.map(|d| tokio::time::Instant::now() + d);

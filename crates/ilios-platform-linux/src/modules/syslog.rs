@@ -164,7 +164,7 @@ Tails classic syslog files with rotation awareness (inode change → the old
 file is drained, then the new one is read from the start; copytruncate is
 detected; a rotation that happened while the agent was down is recovered from
 `<file>.1`). Offsets are persisted, so records are not lost or repeated across
-restarts. Lines in RFC 3164 (`Dec 17 14:02:52 host tag[pid]: msg`, with or
+restarts; after a crash the last lines can be reported twice. Lines in RFC 3164 (`Dec 17 14:02:52 host tag[pid]: msg`, with or
 without `<PRI>`), rsyslog's RFC 3339 format and RFC 5424 are parsed and run
 through the same normalizers as `linux.journald`.
 
