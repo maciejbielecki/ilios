@@ -8,15 +8,23 @@
 //! `incidents_live_group_idx`: `INSERT ... ON CONFLICT DO NOTHING` followed
 //! by a `SELECT ... FOR UPDATE` retry, so concurrent batches (or several
 //! server processes) never create two live incidents for one key.
-//! Bus events are published after commit.
+//!
+//! Every group is one transaction. It also holds the notification intent
+//! (`notification_outbox`), so a stored incident is notified even when the
+//! server stops right after the commit. Bus events are published as soon as
+//! their group is committed. While the database is away the stage waits for
+//! it ([`until_stored`]); an error that waiting cannot cure costs only the
+//! group concerned.
 
 use std::collections::{HashMap, HashSet};
+use std::future::Future;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
 use chrono::{DateTime, Duration, Utc};
 use ilios_core::{Event, Severity};
 use ilios_detect::Detection;
+use ilios_notify::Trigger;
 use serde_json::{Value, json};
 use sqlx::{PgConnection, Row};
 use uuid::Uuid;
@@ -25,6 +33,7 @@ use super::Pipeline;
 use super::timeline::{self, Actor};
 use crate::bus::{DomainEvent, IncidentChange};
 use crate::ingest::IngestedBatch;
+use crate::notify_service::outbox;
 use crate::state::AppState;
 
 /// Statuses of a "live" incident (the partial unique index covers them).
@@ -85,7 +94,77 @@ struct GroupResult {
     fresh: Vec<Fresh>,
     duplicates: usize,
     suppressed: usize,
-    incident: Option<(Uuid, bool, bool)>,
+    incident: Option<(Uuid, IncidentEffect)>,
+}
+
+/// What a group did to its incident.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum IncidentEffect {
+    Created,
+    Extended,
+    Escalated,
+    /// Activity after a quiet period (`pipeline.recurrence_notify_hours`).
+    Recurred,
+}
+
+/// The server is stopping before everything was stored. What is missing
+/// stays in the detection queue.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[error("the server is stopping")]
+pub struct Stopped;
+
+/// Why [`until_stored`] gave up.
+#[derive(Debug, thiserror::Error)]
+pub enum StoreError {
+    #[error("the server is stopping")]
+    Stopped,
+    /// Trying again would not help.
+    #[error(transparent)]
+    Failed(#[from] sqlx::Error),
+}
+
+/// Repeat `f` (one transaction or statement) until the database takes it.
+/// Transient errors are waited out for as long as the server runs, a
+/// statement that exceeds the time limit is tried three times.
+pub async fn until_stored<T, F, Fut>(state: &AppState, mut f: F) -> Result<T, StoreError>
+where
+    F: FnMut() -> Fut,
+    Fut: Future<Output = Result<T, sqlx::Error>>,
+{
+    let stop = state.tasks.stop_token();
+    let mut attempt = 0u32;
+    loop {
+        let e = match f().await {
+            Ok(v) => return Ok(v),
+            Err(sqlx::Error::PoolClosed) => return Err(StoreError::Stopped),
+            Err(e) => e,
+        };
+        attempt += 1;
+        let too_slow = matches!(&e, sqlx::Error::Database(d) if d.code().as_deref() == Some("57014"));
+        if !(crate::db::is_transient(&e) || (too_slow && attempt < 3)) {
+            return Err(StoreError::Failed(e));
+        }
+        // deadlocks and serialization failures are gone at once
+        let pause = std::time::Duration::from_millis(if attempt <= 3 {
+            20 * u64::from(attempt)
+        } else {
+            (100u64 << (attempt - 3).min(7)).min(10_000)
+        });
+        if attempt == 4 || attempt.is_multiple_of(20) {
+            tracing::warn!(attempt, "the database does not take the detections, trying again: {e}");
+        }
+        if stop.is_cancelled() {
+            if attempt > 5 {
+                return Err(StoreError::Stopped);
+            }
+            tokio::time::sleep(pause).await;
+        } else {
+            tokio::select! {
+                _ = stop.cancelled() => {}
+                _ = tokio::time::sleep(pause) => {}
+            }
+        }
+    }
 }
 
 /// Snapshot of an event (`incident_events.snapshot`).
@@ -94,12 +173,14 @@ pub fn snapshot(ev: &Event) -> Value {
 }
 
 /// Process detections: suppression, persistence, grouping, timeline, bus.
+/// `Err` only when the server stops first; calling it again with the same
+/// detections is harmless (they are recognized by their ids).
 pub async fn handle(
     state: &AppState,
     svc: &Arc<Pipeline>,
     batch: Option<&IngestedBatch>,
     incoming: Vec<Incoming>,
-) -> anyhow::Result<HandleOutcome> {
+) -> Result<HandleOutcome, Stopped> {
     let mut out = HandleOutcome::default();
     let events: HashMap<Uuid, &Event> = batch.map(|b| b.events.iter().map(|e| (e.id, e)).collect()).unwrap_or_default();
     let suppressions = svc.suppression_set();
@@ -136,57 +217,55 @@ pub async fn handle(
         groups.entry(key).or_default().push(Prepared { det, source, detector, system_id, suppression_id });
     }
 
-    let mut bus = Vec::new();
+    let c = &svc.counters;
+    let max_linked = state.settings.get_i64("pipeline.incident_max_linked_events").max(1);
+    let quiet_hours = state.settings.get_i64("pipeline.recurrence_notify_hours").max(0);
     let mut fresh_all = Vec::new();
+    let mut stopped = false;
     for key in order {
         let Some(items) = groups.remove(&key) else { continue };
-        let max_linked = state.settings.get_i64("pipeline.incident_max_linked_events").max(1);
-        let mut attempt = 0;
-        let r = loop {
-            match apply_group(state, &key, &items, &events, max_linked).await {
-                Err(e) if attempt < 3 && is_retryable(&e) => {
-                    attempt += 1;
-                    tokio::time::sleep(std::time::Duration::from_millis(20 * attempt)).await;
-                }
-                other => break other,
+        let r = match until_stored(state, || apply_group(state, &key, &items, &events, max_linked, quiet_hours)).await {
+            Ok(r) => r,
+            Err(StoreError::Stopped) => {
+                stopped = true;
+                break;
+            }
+            Err(StoreError::Failed(e)) => {
+                c.storage_errors.fetch_add(1, Ordering::Relaxed);
+                tracing::error!(group_key = %key, detections = items.len(), "storing detections failed: {e}");
+                continue;
             }
         };
-        let r = r?;
+        c.detections_total.fetch_add(r.fresh.len() as u64, Ordering::Relaxed);
+        c.detections_suppressed.fetch_add(r.suppressed as u64, Ordering::Relaxed);
+        c.detections_duplicate.fetch_add(r.duplicates as u64, Ordering::Relaxed);
         out.duplicates += r.duplicates;
         out.suppressed += r.suppressed;
         out.stored += r.fresh.len();
-        if let Some((id, created, escalated)) = r.incident {
-            if created {
+        if let Some((id, effect)) = r.incident {
+            if effect != IncidentEffect::Extended {
+                crate::notify_service::wake(state);
+            }
+            if effect == IncidentEffect::Created {
+                c.incidents_created.fetch_add(1, Ordering::Relaxed);
                 out.incidents_created.push(id);
-                bus.push(DomainEvent::IncidentCreated { incident_id: id });
+                state.bus.publish_stored(DomainEvent::IncidentCreated { incident_id: id });
             } else {
+                c.incidents_updated.fetch_add(1, Ordering::Relaxed);
                 out.incidents_updated.push(id);
-                bus.push(DomainEvent::IncidentUpdated { incident_id: id, change: IncidentChange::DetectionAdded });
-                if escalated {
-                    bus.push(DomainEvent::IncidentUpdated { incident_id: id, change: IncidentChange::Escalated });
+                state.bus.publish_stored(DomainEvent::IncidentUpdated { incident_id: id, change: IncidentChange::DetectionAdded });
+                if effect == IncidentEffect::Escalated {
+                    state.bus.publish_stored(DomainEvent::IncidentUpdated { incident_id: id, change: IncidentChange::Escalated });
                 }
             }
         }
         fresh_all.extend(r.fresh);
     }
 
-    let c = &svc.counters;
-    c.detections_total.fetch_add(out.stored as u64, Ordering::Relaxed);
-    c.detections_suppressed.fetch_add(out.suppressed as u64, Ordering::Relaxed);
-    c.detections_duplicate.fetch_add(out.duplicates as u64, Ordering::Relaxed);
-    c.incidents_created.fetch_add(out.incidents_created.len() as u64, Ordering::Relaxed);
-    c.incidents_updated.fetch_add(out.incidents_updated.len() as u64, Ordering::Relaxed);
     if let Err(e) = bump_counters(state, &fresh_all).await {
         tracing::warn!("updating hit counters failed: {e}");
     }
-    for ev in bus {
-        state.bus.publish(ev);
-    }
-    Ok(out)
-}
-
-fn is_retryable(e: &sqlx::Error) -> bool {
-    matches!(e, sqlx::Error::Database(d) if matches!(d.code().as_deref(), Some("40P01") | Some("40001")))
+    if stopped { Err(Stopped) } else { Ok(out) }
 }
 
 /// Hit counters of rules, suppressions and threat indicators (outside the
@@ -216,14 +295,14 @@ async fn bump_counters(state: &AppState, fresh: &[Fresh]) -> Result<(), sqlx::Er
         .bind(id)
         .bind(n)
         .bind(ts)
-        .execute(&state.db)
+        .execute(&state.db_work)
         .await?;
     }
     for (id, (n, _)) in sups {
         sqlx::query("UPDATE suppressions SET hit_count = hit_count + $2, last_hit_at = now() WHERE id = $1")
             .bind(id)
             .bind(n)
-            .execute(&state.db)
+            .execute(&state.db_work)
             .await?;
     }
     for (id, (n, ts)) in inds {
@@ -233,7 +312,7 @@ async fn bump_counters(state: &AppState, fresh: &[Fresh]) -> Result<(), sqlx::Er
         .bind(id)
         .bind(n)
         .bind(ts)
-        .execute(&state.db)
+        .execute(&state.db_work)
         .await?;
     }
     Ok(())
@@ -370,8 +449,9 @@ async fn apply_group(
     items: &[Prepared],
     events: &HashMap<Uuid, &Event>,
     max_linked: i64,
+    quiet_hours: i64,
 ) -> Result<GroupResult, sqlx::Error> {
-    let mut tx = state.db.begin().await?;
+    let mut tx = state.db_work.begin().await?;
     let mut res = GroupResult { fresh: Vec::new(), duplicates: 0, suppressed: 0, incident: None };
     let mut active: Vec<&Prepared> = Vec::new();
     for p in items {
@@ -400,15 +480,16 @@ async fn apply_group(
     // find the live incident or create it (race-safe)
     let mut created = false;
     let mut attempts = 0;
-    let (incident_id, cur_sev) = loop {
+    let (incident_id, cur_sev, quiet_since) = loop {
         let row = sqlx::query(
-            "SELECT id, severity FROM incidents WHERE group_key = $1 AND status IN ('open', 'investigating', 'contained') FOR UPDATE",
+            "SELECT id, severity, COALESCE(last_detection_at, last_event_at) AS quiet_since
+             FROM incidents WHERE group_key = $1 AND status IN ('open', 'investigating', 'contained') FOR UPDATE",
         )
         .bind(key)
         .fetch_optional(&mut *tx)
         .await?;
         if let Some(r) = row {
-            break (r.try_get::<Uuid, _>("id")?, Severity::from_i16(r.try_get("severity")?));
+            break (r.try_get::<Uuid, _>("id")?, Severity::from_i16(r.try_get("severity")?), r.try_get::<DateTime<Utc>, _>("quiet_since")?);
         }
         let id = Uuid::now_v7();
         let ins: Option<Uuid> = sqlx::query_scalar(
@@ -439,7 +520,7 @@ async fn apply_group(
         .await?;
         if let Some(id) = ins {
             created = true;
-            break (id, max_sev);
+            break (id, max_sev, Utc::now());
         }
         attempts += 1;
         if attempts > 5 {
@@ -521,6 +602,33 @@ async fn apply_group(
         .await?;
     }
 
+    let quiet_for = (Utc::now() - quiet_since).num_hours();
+    let effect = match (created, escalated) {
+        (true, _) => IncidentEffect::Created,
+        (_, true) => IncidentEffect::Escalated,
+        _ if quiet_hours > 0 && quiet_for >= quiet_hours => IncidentEffect::Recurred,
+        _ => IncidentEffect::Extended,
+    };
+    if effect == IncidentEffect::Recurred {
+        timeline::append(
+            &mut tx,
+            incident_id,
+            "detection",
+            &actor,
+            &format!("Detected again after {quiet_for} hours without activity"),
+            json!({ "recurred": true, "quiet_since": quiet_since }),
+        )
+        .await?;
+    }
+    match effect {
+        IncidentEffect::Created => outbox::enqueue(&mut tx, Trigger::IncidentCreated, incident_id, json!({})).await?,
+        IncidentEffect::Escalated => outbox::enqueue(&mut tx, Trigger::IncidentEscalated, incident_id, json!({})).await?,
+        IncidentEffect::Recurred => {
+            outbox::enqueue(&mut tx, Trigger::IncidentCreated, incident_id, json!({ "recurred_after_hours": quiet_for })).await?;
+        }
+        IncidentEffect::Extended => {}
+    }
+
     let mut mitre: Vec<String> = Vec::new();
     let mut tags: Vec<String> = Vec::new();
     for p in &active {
@@ -535,7 +643,7 @@ async fn apply_group(
             first_event_at = LEAST(first_event_at, $6), last_event_at = GREATEST(last_event_at, $7),
             mitre = ARRAY(SELECT DISTINCT x FROM unnest(mitre || $8::text[]) AS x ORDER BY 1),
             tags = ARRAY(SELECT DISTINCT x FROM unnest(tags || $9::text[]) AS x ORDER BY 1),
-            updated_at = now()
+            updated_at = now(), last_detection_at = now()
          WHERE id = $1",
     )
     .bind(incident_id)
@@ -552,7 +660,7 @@ async fn apply_group(
     let det_ids: Vec<Uuid> = active.iter().map(|p| p.det.id).collect();
     sqlx::query("UPDATE detections SET incident_id = $1 WHERE id = ANY($2)").bind(incident_id).bind(&det_ids).execute(&mut *tx).await?;
     tx.commit().await?;
-    res.incident = Some((incident_id, created, escalated));
+    res.incident = Some((incident_id, effect));
     Ok(res)
 }
 

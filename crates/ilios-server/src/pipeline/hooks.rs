@@ -129,7 +129,7 @@ mod tests {
         r.register(Arc::new(D("b", usize::MAX)));
         r.register(Arc::new(D("a", 1)));
         assert_eq!(r.names(), vec!["b".to_string(), "a".to_string()]);
-        let b = IngestedBatch { agent_id: uuid::Uuid::nil(), system_id: uuid::Uuid::nil(), events: vec![] };
+        let b = IngestedBatch::default();
         let res = run_all(&r, &b);
         assert_eq!(res.len(), 1, "panicking detector skipped");
         r.unregister("b");

@@ -19,6 +19,7 @@ use uuid::Uuid;
 
 use super::common::{bucket_starts, bucket_width, comma_list, like_escape, parse_severity, severity_str, time_window};
 use crate::auth::{Authorized, perm};
+use crate::db::limits::heavy_read;
 use crate::error::{ApiError, ApiResult, Path, Query};
 use crate::state::AppState;
 
@@ -195,7 +196,7 @@ struct ListExtra {
 }
 
 async fn list(
-    _a: Authorized<perm::EventsRead>,
+    auth: Authorized<perm::EventsRead>,
     State(st): State<AppState>,
     Query(f): Query<Filters>,
     Query(x): Query<ListExtra>,
@@ -214,6 +215,7 @@ async fn list(
         qb.push(" AND (e.ts, e.id) < (").push_bind(cts).push(", ").push_bind(cid).push(")");
     }
     qb.push(" ORDER BY e.ts DESC, e.id DESC LIMIT ").push_bind(limit + 1);
+    let _turn = heavy_read(&st, auth.user_id).await?;
     let rows = qb.build().fetch_all(&st.db).await?;
     let more = rows.len() as i64 > limit;
     let mut items = Vec::with_capacity(rows.len().min(limit as usize));
@@ -275,7 +277,7 @@ struct TopExtra {
 }
 
 async fn top(
-    _a: Authorized<perm::EventsRead>,
+    auth: Authorized<perm::EventsRead>,
     State(st): State<AppState>,
     Query(f): Query<Filters>,
     Query(x): Query<TopExtra>,
@@ -295,6 +297,7 @@ async fn top(
     let mut qb = QueryBuilder::<Postgres>::new(format!("SELECT e.{col} AS value, count(*) AS count FROM events e WHERE"));
     f.push(&mut qb, from, to)?;
     qb.push(format!(" AND e.{col} IS NOT NULL AND e.{col} <> '' GROUP BY e.{col} ORDER BY count(*) DESC, e.{col} LIMIT ")).push_bind(limit);
+    let _turn = heavy_read(&st, auth.user_id).await?;
     let rows = qb.build().fetch_all(&st.db).await?;
     let mut out = Vec::with_capacity(rows.len());
     for r in rows {
@@ -325,7 +328,7 @@ fn group_column(g: &str) -> Option<&'static str> {
 }
 
 async fn histogram(
-    _a: Authorized<perm::EventsRead>,
+    auth: Authorized<perm::EventsRead>,
     State(st): State<AppState>,
     Query(f): Query<Filters>,
     Query(x): Query<HistExtra>,
@@ -340,6 +343,7 @@ async fn histogram(
     qb.push_bind(width.num_seconds() as f64).push("), e.ts, TIMESTAMPTZ '1970-01-01 00:00:00+00') AS b, count(*) AS n FROM events e WHERE");
     f.push(&mut qb, from, to)?;
     qb.push(" GROUP BY 1, 2");
+    let _turn = heavy_read(&st, auth.user_id).await?;
     let rows = qb.build().fetch_all(&st.db).await?;
     let buckets = bucket_starts(from, to, width);
     let index: BTreeMap<DateTime<Utc>, usize> = buckets.iter().enumerate().map(|(i, b)| (*b, i)).collect();

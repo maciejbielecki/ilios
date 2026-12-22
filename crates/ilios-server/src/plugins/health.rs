@@ -78,7 +78,8 @@ pub async fn load_facts(state: &AppState) -> anyhow::Result<Facts> {
     let rows = sqlx::query(
         "SELECT c.name, c.kind, d.status, d.error, d.ts FROM notification_channels c
          LEFT JOIN LATERAL (SELECT status, error, ts FROM notification_deliveries
-                            WHERE channel_id = c.id AND status IN ('sent', 'failed') ORDER BY ts DESC LIMIT 1) d ON true
+                            WHERE channel_id = c.id AND (status IN ('sent', 'failed') OR (status = 'queued' AND attempts > 0))
+                            ORDER BY ts DESC LIMIT 1) d ON true
          WHERE c.enabled",
     )
     .fetch_all(&state.db)
@@ -89,7 +90,8 @@ pub async fn load_facts(state: &AppState) -> anyhow::Result<Facts> {
         e.enabled += 1;
         let at: Option<DateTime<Utc>> = r.try_get("ts")?;
         match r.try_get::<Option<String>, _>("status")?.as_deref() {
-            Some("failed") => {
+            // 'queued' after an attempt: it failed and is tried again
+            Some("failed" | "queued") => {
                 e.failing.push(r.try_get("name")?);
                 e.last_error = r.try_get::<Option<String>, _>("error")?.unwrap_or_default();
             }

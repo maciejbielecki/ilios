@@ -14,6 +14,7 @@
 
 use std::sync::Arc;
 
+use futures::FutureExt as _;
 use ilios_ai::{
     AiTask, AllowedAction, AnalysisInput, AnalysisOutput, AnalysisRun, AnalysisStatus, DetectionSummary, IncidentContext, LlmError,
     ModelRef, Route, Router, RouterConfig, RunMeta, SystemContext, TokenBudget, Verdict, VerificationOutput, combine,
@@ -41,15 +42,78 @@ pub fn is_verdict_task(t: AiTask) -> bool {
     matches!(t, AiTask::Classification | AiTask::Investigation)
 }
 
-/// Consume the job queue with bounded concurrency.
-pub async fn run_queue(state: AppState, svc: Arc<AiService>, mut rx: mpsc::Receiver<Job>) {
+/// Analyses older than this are not caught up after a restart.
+const REQUEUE_MAX_AGE_DAYS: i32 = 7;
+
+/// Incidents left at `pending` by the previous process: their jobs were only
+/// in memory. Must be called before new jobs can arrive.
+pub async fn unfinished(state: &AppState) -> Result<Vec<(Uuid, bool)>, sqlx::Error> {
+    let rows = sqlx::query(
+        "SELECT id, last_event_at > now() - make_interval(days => $1) AS recent FROM incidents WHERE ai_status = 'pending'
+         ORDER BY severity DESC, last_event_at DESC",
+    )
+    .bind(REQUEUE_MAX_AGE_DAYS)
+    .fetch_all(&state.db_work)
+    .await?;
+    rows.iter().map(|r| Ok((r.try_get("id")?, r.try_get("recent")?))).collect()
+}
+
+/// Queue the analyses of [`unfinished`] again. An incident for which that is
+/// not possible any more (old, or AI analysis is off) gets a final status.
+pub async fn requeue(state: &AppState, svc: &Arc<AiService>, incidents: Vec<(Uuid, bool)>) -> anyhow::Result<()> {
+    if incidents.is_empty() {
+        return Ok(());
+    }
+    let on = AiPolicy::load(&state.settings).enabled && super::analysis_module_enabled(state).await;
+    let task = super::auto_task(svc).filter(|_| on);
+    let (mut queued, mut given_up) = (0, 0);
+    for (id, recent) in incidents {
+        match task {
+            Some(task) if recent => {
+                if !svc.claim(id) {
+                    continue; // the incident changed meanwhile and is queued already
+                }
+                let job = Job { analysis_id: Uuid::now_v7(), incident_id: id, task, model_id: None, requested_by: None, automatic: true };
+                // waits for a free place: there may be more than the queue holds
+                svc.jobs.send(job).await?;
+                queued += 1;
+            }
+            _ => {
+                failed_status(state, id, "none").await?;
+                given_up += 1;
+            }
+        }
+    }
+    tracing::info!(queued, given_up, "AI analyses that the previous run of the server did not finish");
+    Ok(())
+}
+
+/// Consume the job queue with bounded concurrency until the server stops.
+pub async fn run_queue(state: AppState, svc: Arc<AiService>, rx: Arc<tokio::sync::Mutex<mpsc::Receiver<Job>>>) {
+    let stop = state.tasks.stop_token();
     let sem = Arc::new(Semaphore::new(super::MAX_CONCURRENT_JOBS));
-    while let Some(job) = rx.recv().await {
-        let Ok(permit) = sem.clone().acquire_owned().await else { break };
+    let mut rx = rx.lock().await;
+    loop {
+        let job = tokio::select! {
+            _ = stop.cancelled() => return,
+            job = rx.recv() => job,
+        };
+        let Some(job) = job else { return };
+        let Ok(permit) = sem.clone().acquire_owned().await else { return };
         let (state, svc) = (state.clone(), svc.clone());
         tokio::spawn(async move {
-            if let Err(e) = run_job(&state, &svc, &job).await {
-                tracing::error!(incident = %job.incident_id, task = %job.task, "AI analysis job failed: {e:#}");
+            let error = match std::panic::AssertUnwindSafe(run_job(&state, &svc, &job)).catch_unwind().await {
+                Ok(Ok(())) => None,
+                Ok(Err(e)) => Some(format!("{e:#}")),
+                Err(p) => Some(format!("panic: {}", crate::supervisor::panic_text(p.as_ref()))),
+            };
+            if let Some(e) = error {
+                tracing::error!(incident = %job.incident_id, task = %job.task, "AI analysis job failed: {e}");
+                if is_verdict_task(job.task)
+                    && let Err(e) = failed_status(&state, job.incident_id, "failed").await
+                {
+                    tracing::warn!(incident = %job.incident_id, "status of the failed AI analysis not stored: {e}");
+                }
             }
             drop(permit);
             if job.automatic && svc.release(job.incident_id) {
@@ -60,6 +124,21 @@ pub async fn run_queue(state: AppState, svc: Arc<AiService>, mut rx: mpsc::Recei
             }
         });
     }
+}
+
+/// Final status of an incident without a new result. A failed re-run does not
+/// hide an earlier successful analysis.
+async fn failed_status(state: &AppState, incident: Uuid, status: &str) -> Result<(), sqlx::Error> {
+    sqlx::query(
+        "UPDATE incidents SET ai_status = CASE WHEN EXISTS (SELECT 1 FROM ai_analyses WHERE incident_id = $1 AND status = 'ok'
+                AND task IN ('classification', 'investigation')) THEN 'analyzed' ELSE $2 END
+         WHERE id = $1 AND ai_status IN ('none', 'pending', 'failed', 'skipped')",
+    )
+    .bind(incident)
+    .bind(status)
+    .execute(&state.db)
+    .await?;
+    Ok(())
 }
 
 /// Incident facts used by a job.
@@ -390,17 +469,7 @@ impl JobCtx<'_> {
     }
 
     async fn set_failed_status(&self, status: &str) -> anyhow::Result<()> {
-        // a failed re-run does not hide an earlier successful analysis
-        sqlx::query(
-            "UPDATE incidents SET ai_status = CASE WHEN EXISTS (SELECT 1 FROM ai_analyses WHERE incident_id = $1 AND status = 'ok'
-                    AND task IN ('classification', 'investigation')) THEN 'analyzed' ELSE $2 END
-             WHERE id = $1 AND ai_status IN ('none', 'pending', 'failed', 'skipped')",
-        )
-        .bind(self.inc.id)
-        .bind(status)
-        .execute(&self.state.db)
-        .await?;
-        Ok(())
+        Ok(failed_status(self.state, self.inc.id, status).await?)
     }
 
     async fn timeline_for<T>(&self, run: &AnalysisRun<T>, kind: &str, summary: &str, analysis_id: Uuid) {

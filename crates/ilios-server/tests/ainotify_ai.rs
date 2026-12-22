@@ -619,3 +619,33 @@ async fn on_demand_analysis_rules() {
     assert_eq!(incident_row(&srv, inc).await["ai_summary"], "");
     srv.stop().await;
 }
+
+#[tokio::test]
+async fn analyses_interrupted_by_a_restart_are_finished() {
+    let Some(srv) = server!() else { return };
+    let admin = srv.admin().await;
+    let a = MockLlm::start(&["model-a"], standard("true_positive", true)).await;
+    let b = MockLlm::start(&["model-b"], standard("true_positive", true)).await;
+    two_model_setup(&admin, &a, &b).await;
+    let sys = create_system(&srv, "sys", 2).await;
+    let recent = seed_incident(&srv, sys, 3, "recent", "x", &["m"]).await;
+    let old = seed_incident(&srv, sys, 3, "old", "x", &["m"]).await;
+    // what a server leaves behind that ends with jobs in its queue
+    sqlx::query(
+        "UPDATE incidents SET ai_status = 'pending', last_event_at = CASE WHEN id = $1 THEN now() - interval '30 days' ELSE now() END",
+    )
+    .bind(old)
+    .execute(&srv.state.db)
+    .await
+    .unwrap();
+    let srv = srv.restart().await;
+    let status = |id: Uuid| {
+        let db = srv.state.db.clone();
+        async move { sqlx::query_scalar::<_, String>("SELECT ai_status FROM incidents WHERE id = $1").bind(id).fetch_one(&db).await.unwrap() }
+    };
+    wait(20, "the recent one is analysed", || async { ["analyzed", "verified"].contains(&status(recent).await.as_str()).then_some(()) })
+        .await;
+    wait(20, "the old one is not left pending", || async { (status(old).await == "none").then_some(()) }).await;
+    assert_eq!(analyses(&srv, old).await.len(), 0);
+    srv.stop().await;
+}

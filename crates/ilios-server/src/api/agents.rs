@@ -37,7 +37,8 @@ pub fn router() -> Router<AppState> {
 
 const COLUMNS: &str = "a.id, a.system_id, s.name AS system_name, a.name, a.hostname, a.os_family, a.os_name, a.os_version, a.kernel,
     a.arch, a.machine_id, a.ip_addresses, a.agent_version, a.status, a.privilege_level, a.privilege_separated, a.config_version,
-    a.applied_config_version, a.remote_addr, a.enrolled_at, a.last_seen_at, a.last_hello_at, a.last_event_at, a.created_at, a.updated_at";
+    a.applied_config_version, a.remote_addr, a.enrolled_at, a.last_seen_at, a.last_hello_at, a.last_event_at, a.created_at, a.updated_at,
+    a.often_off";
 
 /// Summary JSON of an agent row selected with [`COLUMNS`].
 pub fn summary_json(st: &AppState, r: &PgRow) -> Result<Value, sqlx::Error> {
@@ -71,6 +72,7 @@ pub fn summary_json(st: &AppState, r: &PgRow) -> Result<Value, sqlx::Error> {
         "last_event_at": r.try_get::<Option<DateTime<Utc>>, _>("last_event_at")?,
         "created_at": r.try_get::<DateTime<Utc>, _>("created_at")?,
         "updated_at": r.try_get::<DateTime<Utc>, _>("updated_at")?,
+        "often_off": r.try_get::<bool, _>("often_off")?,
     }))
 }
 
@@ -162,6 +164,8 @@ async fn fetch_summary(st: &AppState, id: Uuid) -> ApiResult<Value> {
 struct PatchBody {
     name: Option<String>,
     system_id: Option<Uuid>,
+    /// Often switched off (a laptop): no offline notifications.
+    often_off: Option<bool>,
 }
 
 async fn update(
@@ -184,19 +188,25 @@ async fn update(
             return Err(ApiError::validation("system_id", "system does not exist"));
         }
     }
-    sqlx::query("UPDATE agents SET name = COALESCE($2, name), system_id = COALESCE($3, system_id), updated_at = now() WHERE id = $1")
-        .bind(id)
-        .bind(&name)
-        .bind(b.system_id)
-        .execute(&mut *tx)
-        .await?;
+    sqlx::query(
+        "UPDATE agents SET name = COALESCE($2, name), system_id = COALESCE($3, system_id), often_off = COALESCE($4, often_off),
+            updated_at = now() WHERE id = $1",
+    )
+    .bind(id)
+    .bind(&name)
+    .bind(b.system_id)
+    .bind(b.often_off)
+    .execute(&mut *tx)
+    .await?;
     let moved = b.system_id.is_some_and(|s| s != cur);
     if moved {
         bump_for_scope(&mut tx, Scope::Agent, Some(id)).await?;
     }
     audit::append(
         &mut tx,
-        &auth.audit("agent.update").target("agent", id).details(json!({ "name": name, "system_id": b.system_id, "moved": moved })),
+        &auth.audit("agent.update").target("agent", id).details(json!({
+            "name": name, "system_id": b.system_id, "moved": moved, "often_off": b.often_off,
+        })),
     )
     .await?;
     tx.commit().await?;

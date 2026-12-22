@@ -22,9 +22,18 @@ use crate::config::Config;
 #[derive(Debug, Clone)]
 pub enum SettingKind {
     Bool,
-    Int { min: i64, max: i64 },
-    Str { max_len: usize },
+    Int {
+        min: i64,
+        max: i64,
+    },
+    Str {
+        max_len: usize,
+    },
     Enum(&'static [&'static str]),
+    /// An http or https address, or empty.
+    Url {
+        max_len: usize,
+    },
 }
 
 /// One registered setting.
@@ -58,6 +67,16 @@ impl SettingDef {
                 }
                 Ok(json!(s))
             }
+            SettingKind::Url { max_len } => {
+                let s = v.as_str().ok_or_else(|| "expected a string".to_string())?.trim();
+                if s.chars().count() > *max_len {
+                    return Err(format!("must be at most {max_len} characters"));
+                }
+                if !s.is_empty() {
+                    ilios_notify::http::parse_service_url("value", s).map_err(|e| e.to_string())?;
+                }
+                Ok(json!(s))
+            }
             SettingKind::Enum(allowed) => {
                 let s = v.as_str().ok_or_else(|| "expected a string".to_string())?;
                 if !allowed.contains(&s) {
@@ -73,6 +92,7 @@ impl SettingDef {
             SettingKind::Bool => json!({"type": "bool"}),
             SettingKind::Int { min, max } => json!({"type": "int", "min": min, "max": max}),
             SettingKind::Str { max_len } => json!({"type": "string", "max_len": max_len}),
+            SettingKind::Url { max_len } => json!({"type": "string", "max_len": max_len, "format": "url"}),
             SettingKind::Enum(a) => json!({"type": "enum", "values": a}),
         }
     }
@@ -104,6 +124,12 @@ pub fn builtin_definitions(cfg: &Config) -> Vec<SettingDef> {
             description: "Seconds without a heartbeat after which an agent is offline. 0 = 3 x its heartbeat interval.",
             kind: SettingKind::Int { min: 0, max: 86_400 },
             default: json!(0),
+        },
+        SettingDef {
+            key: "agents.offline_grace_secs",
+            description: "Seconds after the start of the server or an outage of its database before missing agents are reported offline.",
+            kind: SettingKind::Int { min: 0, max: 86_400 },
+            default: json!(120),
         },
         SettingDef {
             key: "agents.certificate_days",

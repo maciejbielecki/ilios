@@ -165,7 +165,7 @@ fn real_main(cli: Cli) -> anyhow::Result<()> {
             let cfg = load_config(&cli.config)?;
             ilios_server::init_logging(&cfg.logging)?;
             runtime()?.block_on(async {
-                let app = App::build(cfg).await?;
+                let app = App::build_waiting(cfg, ilios_server::service::DATABASE_WAIT).await?;
                 app.run(ilios_server::service::shutdown_signal()).await
             })
         }
