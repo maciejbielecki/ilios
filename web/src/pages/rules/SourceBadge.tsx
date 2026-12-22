@@ -1,7 +1,8 @@
 import type { DetectionRuleSummary } from '../../api/types';
 import { Badge } from '../../components/ui';
+import { t, tc } from '../../i18n';
 
-const SOURCE_LABEL: Record<string, string> = { builtin: 'Built-in', custom: 'Custom', plugin: 'Plugin' };
+const SOURCE_LABEL: Record<string, string> = { builtin: tc('rule', 'Built-in'), custom: tc('rule', 'Custom'), plugin: t('Plugin') };
 
 export function SourceBadge({ source }: { source: string }) {
   const tone = source === 'builtin' ? 'info' : source === 'plugin' ? 'accent' : 'neutral';
@@ -14,13 +15,13 @@ export function RuleStateBadges({ rule }: { rule: Pick<DetectionRuleSummary, 'ov
   return (
     <>
       {rule.overridden ? (
-        <Badge tone="warn" title="Built-in rule edited locally; it can be reset to the shipped version.">
-          Overridden
+        <Badge tone="warn" title={t('Built-in rule edited locally; it can be reset to the shipped version.')}>
+          {t('Overridden')}
         </Badge>
       ) : null}
       {errs.length ? (
         <Badge tone="bad" title={errs.map((e) => e.message).join('\n')}>
-          Load error
+          {t('Load error')}
         </Badge>
       ) : null}
     </>

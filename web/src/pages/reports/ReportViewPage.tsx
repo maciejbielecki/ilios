@@ -13,13 +13,14 @@ import { IncidentRef, SystemRef } from '../../components/refs';
 import { useToast } from '../../components/Toasts';
 import { Badge, Button, ConfirmButton, KeyValue, Page, PageHeader, Panel } from '../../components/ui';
 import { PageGuide, PageGuideTrigger } from '../../components/PageGuide';
-import { formatNumber, humanize } from '../../lib/format';
+import { humanize } from '../../lib/format';
 import { formatReportSize } from './size';
 import '../../styles/settings.css';
 import { downloadReport } from './download';
 import { REPORT_KIND_LABEL } from './kinds';
 import { reportHeadings, reportLead } from './outline';
 import { Summary } from '../../components/Summary';
+import { t, tn } from '../../i18n';
 
 const GUIDE = 'page-report-view';
 
@@ -28,8 +29,8 @@ function Outline({ content, target }: { content: string; target: React.RefObject
   const headings = useMemo(() => reportHeadings(content), [content]);
   if (headings.length === 0) return null;
   return (
-    <Panel title="In this report">
-      <nav aria-label="Sections of this report">
+    <Panel title={t('In this report')}>
+      <nav aria-label={t('Sections of this report')}>
         <ol className="report-outline" role="list">
           {headings.map((h, i) => (
             <li key={i} style={{ paddingLeft: Math.max(0, h.level - 1) * 12 }}>
@@ -66,7 +67,7 @@ function Content({ report }: { report: Report }) {
     }
   }, [report.format, content]);
 
-  if (!content) return <p className="muted">This report has no content.</p>;
+  if (!content) return <p className="muted">{t('This report has no content.')}</p>;
   if (report.format === 'html') {
     // sandbox="" : no scripts, no same-origin access, no forms, no navigation
     return <iframe title={report.title} sandbox="" srcDoc={content} style={{ width: '100%', minHeight: '70vh', border: '1px solid var(--border)', borderRadius: 6, background: '#fff' }} />;
@@ -80,28 +81,28 @@ function Content({ report }: { report: Report }) {
 function ReportFacts({ rep }: { rep: Report }) {
   const p = rep.params ?? {};
   return (
-    <Panel title="Report">
+    <Panel title={t('Report')}>
       <KeyValue
         items={[
-          ['Kind', REPORT_KIND_LABEL[rep.kind] ?? humanize(rep.kind)],
-          ['Format', <span className="mono" key="f">{rep.format}</span>],
-          ['Created', <Time value={rep.created_at} absolute key="c" />],
-          ['Created by', rep.created_by_name ?? null],
-          ['Size', rep.size != null ? `${formatReportSize(rep.size)} (${formatNumber(rep.size)} characters)` : null],
-          ['Incident', p.incident_id ? <IncidentRef id={p.incident_id} key="i" /> : null],
-          ['System', p.system_id ? <SystemRef id={p.system_id} key="s" /> : rep.kind === 'incident' ? null : 'All systems'],
-          ['Period', p.from && p.to ? <span key="p"><Time value={p.from} absolute /> – <Time value={p.to} absolute /></span> : null],
+          [t('Kind'), REPORT_KIND_LABEL[rep.kind] ?? humanize(rep.kind)],
+          [t('Format'), <span className="mono" key="f">{rep.format}</span>],
+          [t('Created'), <Time value={rep.created_at} absolute key="c" />],
+          [t('Created by'), rep.created_by_name ?? null],
+          [t('Size'), rep.size != null ? tn(rep.size, '{size} ({n} character)', '{size} ({n} characters)', { size: formatReportSize(rep.size) }) : null],
+          [t('Incident'), p.incident_id ? <IncidentRef id={p.incident_id} key="i" /> : null],
+          [t('System'), p.system_id ? <SystemRef id={p.system_id} key="s" /> : rep.kind === 'incident' ? null : t('All systems')],
+          [t('Period'), p.from && p.to ? <span key="p"><Time value={p.from} absolute /> – <Time value={p.to} absolute /></span> : null],
           [
-            'AI narrative',
+            t('AI narrative'),
             rep.ai_generated ? (
-              <Badge tone="info" key="a">{rep.ai_model || 'AI-generated'}</Badge>
+              <Badge tone="info" key="a">{rep.ai_model || t('AI-generated')}</Badge>
             ) : p.use_ai ? (
-              'Requested, not included (reason in the report)'
+              t('Requested, not included (reason in the report)')
             ) : (
-              'Not requested'
+              t('Not requested')
             ),
           ],
-          ['Audience', p.audience ?? null],
+          [t('Audience'), p.audience ?? null],
         ]}
       />
     </Panel>
@@ -117,10 +118,10 @@ export default function ReportViewPage() {
   const del = useApiMutation(() => api.del(`/reports/${id as string}`), {
     invalidate: ['/reports'],
     onSuccess: () => {
-      toast.success('Report deleted');
+      toast.success(t('Report deleted'));
       navigate('/reports');
     },
-    onError: (e) => toast.error('Delete failed', errorMessage(e)),
+    onError: (e) => toast.error(t('Delete failed'), errorMessage(e)),
   });
   const r = q.data;
   const docRef = useRef<HTMLDivElement>(null);
@@ -128,7 +129,7 @@ export default function ReportViewPage() {
   return (
     <Page
       width="reading"
-      asideLabel="About this report"
+      asideLabel={t('About this report')}
       aside={
         rep ? (
           <div className="stack">
@@ -139,23 +140,23 @@ export default function ReportViewPage() {
       }
     >
       <PageHeader
-        title={r?.title ?? 'Report'}
+        title={r?.title ?? t('Report')}
         icon={<FileText size={20} />}
         subtitle={
           <Link to="/reports">
-            <ArrowLeft size={12} /> All reports
+            <ArrowLeft size={12} />{' '}{t('All reports')}
           </Link>
         }
         actions={
           r ? (
             <>
               <PageGuideTrigger id={GUIDE} />
-              <Button icon={<Download size={14} />} onClick={() => void downloadReport(r, (m) => toast.error('Download failed', m))}>
-                Download
+              <Button icon={<Download size={14} />} onClick={() => void downloadReport(r, (m) => toast.error(t('Download failed'), m))}>
+                {t('Download')}
               </Button>
               {can('reports:write') ? (
-                <ConfirmButton variant="ghost" icon={<Trash2 size={14} />} title="Delete report" message={`Delete report "${r.title}"?`} confirmLabel="Delete" onConfirm={() => del.mutateAsync()}>
-                  Delete
+                <ConfirmButton variant="ghost" icon={<Trash2 size={14} />} title={t('Delete report')} message={t('Delete report "{title}"?', { title: r.title })} confirmLabel={t('Delete')} onConfirm={() => del.mutateAsync()}>
+                  {t('Delete')}
                 </ConfirmButton>
               ) : null}
             </>
@@ -163,10 +164,9 @@ export default function ReportViewPage() {
         }
       />
       {r ? <Summary tone="neutral">{reportLead(r)}</Summary> : null}
-      <PageGuide id={GUIDE} title="How to read a report">
+      <PageGuide id={GUIDE} title={t('How to read a report')}>
         <p>
-          A report is a snapshot made from stored data when it was generated; it does not update. The sections of the report are listed beside it, and the
-          facts about it (kind, period, who made it, whether an AI narrative was added) are under them.
+          {t('A report is a snapshot made from stored data when it was generated; it does not update. The sections of the report are listed beside it, and the facts about it (kind, period, who made it, whether an AI narrative was added) are under them.')}
         </p>
       </PageGuide>
       <QueryState query={q}>
