@@ -1,7 +1,7 @@
 // The coverage map's data: one state per data source (row) and host or OS group (column), and the sentence above it.
-// The verdict itself comes from stage 1's `catalogHealth` (ModulesPage.tsx); this file only names it and counts.
+// The verdict itself comes from stage 1's `catalogHealth` (health.ts); this file only names it and counts.
 
-import type { CatalogHealth } from './ModulesPage';
+import type { CatalogHealth } from './health';
 
 export type CellState = 'working' | 'limited' | 'attention' | 'off' | 'na' | 'unknown';
 
