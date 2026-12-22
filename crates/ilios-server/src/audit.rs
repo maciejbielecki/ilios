@@ -19,9 +19,15 @@
 //! [`seal_legacy_chain`] converts such a chain once (see its docs); after that,
 //! [`verify`] accepts keyed rows only.
 //!
+//! The chain alone does not show that its newest rows were deleted. A sealed
+//! mark of its end lives outside the database (see [`tail`]), and [`verify`]
+//! checks it too.
+//!
 //! Use [`AuditEntry`] + [`append`] (inside an existing transaction, so the
 //! audit row commits atomically with the change) or [`record`] (own
 //! transaction).
+
+pub mod tail;
 
 use std::collections::HashMap;
 use std::path::Path;
@@ -343,7 +349,8 @@ pub async fn append(conn: &mut PgConnection, e: &AuditEntry) -> Result<i64, sqlx
     let head = sqlx::query("SELECT current_database() AS db, (SELECT hash FROM audit_log ORDER BY id DESC LIMIT 1) AS prev")
         .fetch_one(&mut *conn)
         .await?;
-    let key = key_for(&head.try_get::<String, _>("db")?)?;
+    let database: String = head.try_get("db")?;
+    let key = key_for(&database)?;
     let prev: Option<Vec<u8>> = head.try_get("prev")?;
     // PostgreSQL stores microseconds; truncate so the hash input round-trips.
     let now = Utc::now();
@@ -378,6 +385,7 @@ pub async fn append(conn: &mut PgConnection, e: &AuditEntry) -> Result<i64, sqlx
     .bind(hash)
     .fetch_one(&mut *conn)
     .await?;
+    tail::chain_grew(&database);
     Ok(id)
 }
 
@@ -404,13 +412,19 @@ pub struct VerifyResult {
     pub entries: i64,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub first_broken_id: Option<i64>,
+    /// Whether the end of the chain is where the sealed mark says.
+    pub tail: tail::TailState,
 }
 
 /// Walk the whole chain and recompute every keyed hash. Unkeyed (legacy) rows
-/// count as broken.
+/// count as broken. `ok` also needs the sealed mark of the chain's end to be
+/// met: rows deleted from the end leave a chain that is valid in itself.
 pub async fn verify(db: &PgPool) -> Result<VerifyResult, sqlx::Error> {
     let database: String = sqlx::query_scalar("SELECT current_database()").fetch_one(db).await?;
     let key = key_for(&database)?;
+    // read before the rows: everything the mark covers is then in the result
+    let mark = tail::read(&database, &key);
+    let mut mark_met = false;
     let sql = format!("SELECT {ROW_COLUMNS} FROM audit_log ORDER BY id");
     let mut rows = sqlx::query(sqlx::AssertSqlSafe(sql)).fetch(db);
     let mut prev: Option<Vec<u8>> = None;
@@ -418,17 +432,19 @@ pub async fn verify(db: &PgPool) -> Result<VerifyResult, sqlx::Error> {
     let mut first_broken: Option<i64> = None;
     while let Some(r) = rows.try_next().await? {
         entries += 1;
+        let row = StoredRow::from_row(&r)?;
+        mark_met |= mark.matches(row.id, entries, &row.hash);
         if first_broken.is_some() {
             continue;
         }
-        let row = StoredRow::from_row(&r)?;
         let expected = row_hash(&key, prev.as_deref(), row.ts, &row.fields());
         if row.prev_hash != prev || !crate::crypto::constant_time_eq(&expected, &row.hash) {
             first_broken = Some(row.id);
         }
         prev = Some(row.hash);
     }
-    Ok(VerifyResult { ok: first_broken.is_none(), entries, first_broken_id: first_broken })
+    let tail = mark.state(mark_met);
+    Ok(VerifyResult { ok: first_broken.is_none() && tail.acceptable(), entries, first_broken_id: first_broken, tail })
 }
 
 /// What [`seal_legacy_chain`] did.
@@ -479,7 +495,16 @@ fn write_marker(data_dir: &Path) {
 ///   legacy_first_broken_id}`), commit, then write the marker. A crash before
 ///   the commit leaves the legacy chain untouched; a crash after it is
 ///   finished by the keyed-row rule on the next start.
+///
+/// Afterwards the sealed mark of the chain's end is opened ([`tail::open`]).
 pub async fn seal_legacy_chain(db: &PgPool, data_dir: &Path) -> Result<SealOutcome, sqlx::Error> {
+    let outcome = convert_legacy_chain(db, data_dir).await?;
+    // a re-seal gave every row a new hash, so an older mark means nothing
+    tail::open(db, data_dir, matches!(outcome, SealOutcome::Resealed { .. })).await?;
+    Ok(outcome)
+}
+
+async fn convert_legacy_chain(db: &PgPool, data_dir: &Path) -> Result<SealOutcome, sqlx::Error> {
     if data_dir.join(KEYED_MARKER_FILE).exists() {
         return Ok(SealOutcome::AlreadyKeyed);
     }

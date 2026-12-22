@@ -79,8 +79,9 @@ impl RetryPolicy {
 /// receivers usually live on the same LAN, so private addresses are allowed by
 /// default. Operators who let less-trusted users configure channels can
 /// disable them to reduce server-side request forgery (SSRF) risk: the server
-/// then refuses loopback, RFC 1918, link-local (incl. cloud metadata
-/// `169.254.169.254`), CGNAT, ULA and other non-global destinations.
+/// then refuses loopback, RFC 1918, CGNAT, ULA and other non-global
+/// destinations. Link-local addresses and cloud metadata services are refused
+/// whatever the policy says.
 ///
 /// Limitation: the check resolves the host name before connecting; the HTTP
 /// client resolves it again (DNS rebinding could in theory switch addresses
@@ -99,9 +100,6 @@ impl Default for AddressPolicy {
 impl AddressPolicy {
     /// Check a URL's destination against the policy (resolving host names).
     pub async fn check_url(&self, url: &Url) -> Result<(), NotifyError> {
-        if self.allow_private_addresses {
-            return Ok(());
-        }
         let host = url.host_str().ok_or_else(|| NotifyError::InvalidConfig("URL has no host".into()))?;
         let port = url.port_or_known_default().unwrap_or(443);
         self.check_host(host, port).await
@@ -109,23 +107,29 @@ impl AddressPolicy {
 
     /// Check a `host:port` destination against the policy (resolving host names).
     pub async fn check_host(&self, host: &str, port: u16) -> Result<(), NotifyError> {
-        if self.allow_private_addresses {
-            return Ok(());
-        }
         let bare = host.trim_start_matches('[').trim_end_matches(']');
         let addrs: Vec<IpAddr> = match bare.parse::<IpAddr>() {
             Ok(ip) => vec![ip],
-            Err(_) => tokio::net::lookup_host((bare, port))
-                .await
-                .map_err(|e| NotifyError::Unreachable(format!("cannot resolve {bare}: {e}")))?
-                .map(|a| a.ip())
-                .collect(),
+            Err(_) => match tokio::net::lookup_host((bare, port)).await {
+                Ok(a) => a.map(|a| a.ip()).collect(),
+                // Behind an HTTP proxy the server may be unable to resolve
+                // public names; the connection fails by itself without one.
+                Err(_) if self.allow_private_addresses => return Ok(()),
+                Err(e) => return Err(NotifyError::Unreachable(format!("cannot resolve {bare}: {e}"))),
+            },
         };
-        if let Some(ip) = addrs.iter().find(|ip| is_non_public_ip(ip)) {
-            return Err(NotifyError::InvalidConfig(format!(
-                "destination {bare} resolves to non-public address {ip}, which is not allowed by policy \
-                 (allow_private_addresses = false)"
-            )));
+        for ip in addrs {
+            if ilios_core::net::is_link_local_or_metadata(ip) {
+                return Err(NotifyError::InvalidConfig(format!(
+                    "destination {bare} is the link-local or cloud metadata address {ip}, which is never contacted"
+                )));
+            }
+            if !self.allow_private_addresses && is_non_public_ip(&ip) {
+                return Err(NotifyError::InvalidConfig(format!(
+                    "destination {bare} resolves to non-public address {ip}, which is not allowed by policy \
+                     (allow_private_addresses = false)"
+                )));
+            }
         }
         Ok(())
     }
@@ -150,7 +154,7 @@ pub fn is_non_public_ip(ip: &IpAddr) -> bool {
                 || o[0] >= 240
         }
         IpAddr::V6(v6) => {
-            if let Some(v4) = v6.to_ipv4_mapped() {
+            if let Some(v4) = ilios_core::net::embedded_v4(*v6) {
                 return is_non_public_ip(&IpAddr::V4(v4));
             }
             let seg0 = v6.segments()[0];

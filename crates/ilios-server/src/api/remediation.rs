@@ -116,6 +116,8 @@ async fn approve(
     Path(id): Path<Uuid>,
     body: axum::body::Bytes,
 ) -> ApiResult<impl IntoResponse> {
+    // the approval is a person's decision; a script's token must not stand in for it
+    auth.require_session()?;
     let note = note_of(&body)?;
     Ok(axum::Json(rem::approve(&st, &auth, id, &note).await?))
 }
@@ -215,6 +217,7 @@ async fn put_policy(
     Path(at): Path<String>,
     Json(b): Json<PolicyBody>,
 ) -> ApiResult<impl IntoResponse> {
+    auth.require_session()?;
     if rem::action(&at).is_none() {
         return Err(ApiError::not_found("remediation policy"));
     }

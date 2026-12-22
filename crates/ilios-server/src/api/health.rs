@@ -77,7 +77,9 @@ async fn setup(State(st): State<AppState>, ip: Option<Extension<ClientIp>>, Json
     let email = b.email.as_deref().map(validate_email).transpose()?.flatten();
     let display = crate::api::common::bounded("display_name", b.display_name.as_deref().unwrap_or(""), 128)?;
     password::check_policy(&b.password, &username).map_err(|m| ApiError::validation("password", m))?;
-    let hash = password::hash(&b.password).await?;
+    // the hash is expensive and this route is open to everybody: only while it is needed (checked again under the lock)
+    let done: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM users)").fetch_one(&st.db).await?;
+    let hash = if done { String::new() } else { password::hash(&b.password).await? };
 
     let mut tx = st.db.begin().await?;
     sqlx::query("SELECT pg_advisory_xact_lock($1)").bind(SETUP_LOCK).execute(&mut *tx).await?;

@@ -325,6 +325,47 @@ async fn locality_rules(
     Ok((trusted, reset))
 }
 
+/// Address rules for a provider about to be saved. Link-local and metadata
+/// addresses are refused for everybody. A provider that is not local at an
+/// address inside the network would let its editor probe internal services
+/// with the server's own access, so that needs the admin-only `ai:egress`.
+///
+/// Returns the new `private_allowed` marker of the row.
+async fn address_rules(auth: &AuthContext, cfg: &ProviderConfig, trusted: bool, old: Option<(&ProviderConfig, bool)>) -> ApiResult<bool> {
+    let url = cfg.effective_base_url();
+    if let Some((o, allowed)) = old
+        && o.effective_base_url() == url
+        && (o.is_local == cfg.is_local || cfg.is_local)
+    {
+        return Ok(allowed);
+    }
+    if let Some(ip) = locality::refused_address(&url, |ip| !ilios_core::net::is_link_local_or_metadata(ip)).await {
+        return Err(ApiError::validation(
+            "base_url",
+            format!("{url} points to {ip}: link-local and cloud metadata addresses are never contacted"),
+        ));
+    }
+    if auth.has(Permission::AiEgress) {
+        return Ok(true);
+    }
+    if !cfg.is_local
+        && !trusted
+        && let Some(ip) = locality::refused_address(&url, locality::is_public_ip).await
+    {
+        return Err(ApiError::new(
+            StatusCode::FORBIDDEN,
+            "forbidden",
+            format!(
+                "{url} points to {ip}, an address inside the network: mark the provider local (is_local), or ask an administrator \
+                 (permission {}) to save it",
+                Permission::AiEgress.as_str()
+            ),
+        )
+        .with_details(json!({ "required": Permission::AiEgress.as_str(), "fields": ["base_url"] })));
+    }
+    Ok(false)
+}
+
 /// A stored key or header must not follow the provider to another address:
 /// whoever may edit a provider could otherwise read what an administrator
 /// entered. Changing the address needs the secrets again (or removes them).
@@ -388,6 +429,7 @@ async fn create_provider(
     cfg.is_local = kind.info().is_local_default;
     apply_body(&mut cfg, &b)?;
     let (trusted, _) = locality_rules(&auth, &cfg, None, &b).await?;
+    let private_allowed = address_rules(&auth, &cfg, trusted, None).await?;
     let id = Uuid::now_v7();
     let sealed = seal(&st, id, &cfg)?;
     let mut tx = st.db.begin().await?;
@@ -398,8 +440,8 @@ async fn create_provider(
     }
     sqlx::query(
         "INSERT INTO llm_providers (id, name, kind, base_url, api_key_enc, extra_headers_enc, is_local, enabled, timeout_secs, max_retries,
-            settings, trusted_endpoint)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)",
+            settings, trusted_endpoint, private_allowed)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)",
     )
     .bind(id)
     .bind(&cfg.name)
@@ -413,6 +455,7 @@ async fn create_provider(
     .bind(cfg.max_retries as i32)
     .bind(&cfg.settings)
     .bind(trusted)
+    .bind(private_allowed)
     .execute(&mut *tx)
     .await?;
     audit::append(
@@ -443,6 +486,7 @@ async fn update_provider(
     apply_body(&mut cfg, &b)?;
     secrets_stay_put(&old_cfg, &cfg, &b)?;
     let (trusted, reset) = locality_rules(&auth, &cfg, Some((&old_cfg, row.trusted_endpoint)), &b).await?;
+    let private_allowed = address_rules(&auth, &cfg, trusted, Some((&old_cfg, row.private_allowed))).await?;
     let sealed = seal(&st, id, &cfg)?;
     let mut tx = st.db.begin().await?;
     let taken: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM llm_providers WHERE name = $1 AND id <> $2)")
@@ -456,7 +500,7 @@ async fn update_provider(
     sqlx::query(
         "UPDATE llm_providers SET name = $2, base_url = $3, api_key_enc = $4, extra_headers_enc = $5, is_local = $6,
             enabled = COALESCE($7, enabled), timeout_secs = $8, max_retries = $9, settings = $10, trusted_endpoint = $11,
-            updated_at = now()
+            private_allowed = $12, updated_at = now()
          WHERE id = $1",
     )
     .bind(id)
@@ -470,6 +514,7 @@ async fn update_provider(
     .bind(cfg.max_retries as i32)
     .bind(&cfg.settings)
     .bind(trusted)
+    .bind(private_allowed)
     .execute(&mut *tx)
     .await?;
     audit::append(
@@ -955,8 +1000,11 @@ async fn put_route(
 /// needs the admin-only `ai:egress`; other policy fields need `ai:write`.
 pub fn require_egress_for(auth: &AuthContext, old: &AiPolicy, new: &AiPolicy) -> ApiResult<()> {
     let changed = old.egress_changes(new);
-    if changed.is_empty() || auth.has(Permission::AiEgress) {
+    if changed.is_empty() {
         return Ok(());
+    }
+    if auth.has(Permission::AiEgress) {
+        return auth.require_session();
     }
     Err(ApiError::new(
         StatusCode::FORBIDDEN,

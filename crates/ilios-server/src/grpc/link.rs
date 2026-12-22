@@ -80,6 +80,30 @@ pub fn should_renew(not_before: DateTime<Utc>, not_after: DateTime<Utc>, now: Da
     left * 3 < total
 }
 
+/// Largest `host` object of a hello, as at enrollment.
+const MAX_HOST_INFO_BYTES: usize = 256 * 1024;
+/// Largest module list of a hello and largest health report.
+const MAX_REPORT_BYTES: usize = 512 * 1024;
+/// Certificates one agent may get in an hour. An agent renews once in months;
+/// a few more are repeated attempts after a lost answer.
+const MAX_RENEWALS_PER_HOUR: i64 = 6;
+
+/// An agent never gets a batch size this server refuses: it would send the
+/// same batch for ever.
+pub fn clamp_config(state: &AppState, c: &mut ilios_core::AgentRuntimeConfig) {
+    let max = u32::try_from(state.settings.get_i64("ingest.max_batch_events").max(1)).unwrap_or(u32::MAX);
+    c.batch_max_events = c.batch_max_events.min(max);
+}
+
+/// Serialize a part of an agent's report for storage, refusing oversized ones.
+fn bounded_json(what: &str, v: &impl serde::Serialize, max: usize) -> Result<serde_json::Value, Status> {
+    let v = serde_json::to_value(v).map_err(internal)?;
+    if v.to_string().len() > max {
+        return Err(Status::invalid_argument(format!("{what} is larger than {max} bytes")));
+    }
+    Ok(v)
+}
+
 fn clip(s: &str, max: usize) -> String {
     s.trim().chars().filter(|c| !c.is_control()).take(max).collect()
 }
@@ -136,6 +160,8 @@ impl ilios_proto::AgentLink for AgentLinkService {
             })
             .collect();
         let h = &hello.host;
+        let host_info = bounded_json("host", h, MAX_HOST_INFO_BYTES)?;
+        let modules = bounded_json("modules", &modules, MAX_REPORT_BYTES)?;
         let row = sqlx::query(
             "UPDATE agents SET hostname = $2, os_name = $3, os_version = $4, kernel = $5, arch = $6, machine_id = $7,
                     ip_addresses = $8, agent_version = $9, privilege_level = $10, privilege_separated = $11,
@@ -153,8 +179,8 @@ impl ilios_proto::AgentLink for AgentLinkService {
         .bind(clip(&hello.agent_version, 64))
         .bind(serde_json::to_value(hello.privilege).ok().and_then(|v| v.as_str().map(str::to_string)).unwrap_or_default())
         .bind(hello.privilege_separated)
-        .bind(serde_json::to_value(h).unwrap_or(json!({})))
-        .bind(serde_json::to_value(&modules).unwrap_or(json!([])))
+        .bind(host_info)
+        .bind(modules)
         .bind(peer.remote.to_string())
         .fetch_one(&st.db)
         .await
@@ -181,12 +207,13 @@ impl ilios_proto::AgentLink for AgentLinkService {
         let (agent, peer) = identify(st, &request).await?;
         let health: AgentHealth =
             serde_json::from_slice(&request.get_ref().health_json).map_err(|e| Status::invalid_argument(format!("health_json: {e}")))?;
+        let health_json = bounded_json("health", &health, MAX_REPORT_BYTES)?;
         let row = sqlx::query(
             "UPDATE agents SET health = $2, applied_config_version = $3, last_seen_at = now(), remote_addr = $4
              WHERE id = $1 RETURNING config_version, agent_version, arch",
         )
         .bind(agent.agent_id)
-        .bind(serde_json::to_value(&health).unwrap_or(json!({})))
+        .bind(health_json)
         .bind(health.applied_config_version)
         .bind(peer.remote.to_string())
         .fetch_one(&st.db)
@@ -235,10 +262,11 @@ impl ilios_proto::AgentLink for AgentLinkService {
         let st = &self.state;
         let (agent, _) = identify(st, &request).await?;
         let mut conn = st.db.acquire().await.map_err(internal)?;
-        let eff = crate::agents::config::effective(&mut conn, agent.agent_id)
+        let mut eff = crate::agents::config::effective(&mut conn, agent.agent_id)
             .await
             .map_err(internal)?
             .ok_or_else(|| Status::not_found("agent not found"))?;
+        clamp_config(st, &mut eff.config);
         st.agents.set_heartbeat_interval(agent.agent_id, eff.config.heartbeat_interval_secs);
         Ok(Response::new(ConfigResponse { version: eff.config.version, config_json: serde_json::to_vec(&eff.config).map_err(internal)? }))
     }
@@ -249,6 +277,15 @@ impl ilios_proto::AgentLink for AgentLinkService {
         let csr = &request.get_ref().csr_pem;
         if csr.is_empty() || csr.len() > 16 * 1024 {
             return Err(Status::invalid_argument("csr_pem missing or too large"));
+        }
+        let recent: i64 =
+            sqlx::query_scalar("SELECT count(*) FROM agent_certificates WHERE agent_id = $1 AND issued_at > now() - interval '1 hour'")
+                .bind(agent.agent_id)
+                .fetch_one(&st.db)
+                .await
+                .map_err(internal)?;
+        if recent >= MAX_RENEWALS_PER_HOUR {
+            return Err(Status::resource_exhausted("too many certificate renewals, retry in an hour"));
         }
         let days = st.settings.get_i64("agents.certificate_days").clamp(1, 825) as u32;
         let cert =

@@ -9,14 +9,17 @@
 //!   [`AuthContext`].
 //!
 //! Sub-modules: passwords, sessions, API tokens, TOTP MFA, rate limiting,
-//! client IP resolution.
+//! client IP resolution, failed logins of unknown names, alerts about attacks
+//! on ILIOS itself.
 
+pub mod alerts;
 pub mod clientip;
 pub mod mfa;
 pub mod password;
 pub mod ratelimit;
 pub mod session;
 pub mod tokens;
+pub mod unknown;
 
 use std::marker::PhantomData;
 use std::ops::Deref;
@@ -25,6 +28,7 @@ use std::sync::{Arc, Mutex};
 use axum::extract::{FromRequestParts, OriginalUri};
 use axum::http::request::Parts;
 use axum::http::{Method, StatusCode, header};
+use chrono::{DateTime, Utc};
 use ilios_core::{Permission, Role};
 use serde_json::json;
 use uuid::Uuid;
@@ -42,8 +46,15 @@ pub const CSRF_HEADER: &str = "x-csrf-token";
 /// How the caller authenticated.
 #[derive(Debug, Clone)]
 pub enum AuthVia {
-    Session { session_id: Uuid, csrf_token: String },
-    ApiToken { token_id: Uuid },
+    Session {
+        session_id: Uuid,
+        csrf_token: String,
+        /// The user proved who they are recently, valid until then.
+        confirmed_until: Option<DateTime<Utc>>,
+    },
+    ApiToken {
+        token_id: Uuid,
+    },
 }
 
 /// The authenticated caller.
@@ -71,21 +82,6 @@ impl AuthContext {
         if self.has(p) { Ok(()) } else { Err(forbidden(p)) }
     }
 
-    /// `Err(403)` unless the caller holds every permission of `role`: an API
-    /// token limited to `users:manage` must not create, or take over, an
-    /// account that can do more than the token itself.
-    pub fn require_covers(&self, role: Role) -> Result<(), ApiError> {
-        match role.permissions().iter().find(|p| !self.has(**p)) {
-            None => Ok(()),
-            Some(p) => Err(ApiError::new(
-                StatusCode::FORBIDDEN,
-                "forbidden",
-                format!("an account with the role {role} can do more than this API token allows; log in to manage it"),
-            )
-            .with_details(json!({ "required": p.as_str() }))),
-        }
-    }
-
     pub fn session_id(&self) -> Option<Uuid> {
         match &self.via {
             AuthVia::Session { session_id, .. } => Some(*session_id),
@@ -108,6 +104,19 @@ impl AuthContext {
                 "session_required",
                 "this operation requires an interactive session, not an API token",
             ))
+        }
+    }
+
+    /// `Err(403 session_required)` for API tokens, `Err(403 reauth_required)`
+    /// for a session whose user has not recently proven who they are (login or
+    /// `POST /auth/confirm`): neither a leaked token nor an unlocked screen may
+    /// change accounts or create credentials.
+    pub fn require_confirmed(&self) -> Result<(), ApiError> {
+        self.require_session()?;
+        match &self.via {
+            AuthVia::Session { confirmed_until: Some(_), .. } => Ok(()),
+            _ => Err(ApiError::new(StatusCode::FORBIDDEN, "reauth_required", "confirm your password first (POST /api/v1/auth/confirm)")
+                .with_details(json!({ "code_required": self.mfa_enabled }))),
         }
     }
 
@@ -276,7 +285,7 @@ impl FromRequestParts<AppState> for AuthContext {
                 username: s.username,
                 role: s.role,
                 permissions: s.role.permissions().to_vec(),
-                via: AuthVia::Session { session_id: s.session_id, csrf_token: s.csrf_token },
+                via: AuthVia::Session { session_id: s.session_id, csrf_token: s.csrf_token, confirmed_until: s.confirmed_until },
                 mfa_enabled: s.mfa_enabled,
                 ip: ip.clone(),
                 user_agent: user_agent.clone(),

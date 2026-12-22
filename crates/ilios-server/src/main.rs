@@ -102,11 +102,24 @@ enum AdminCmd {
         #[arg(long)]
         must_change_password: bool,
     },
-    /// Set a new password (read from stdin), unlock the account and revoke its sessions.
+    /// Set a new password (read from stdin), unlock the account and revoke its
+    /// sessions and API tokens.
     ResetPassword {
         #[arg(long)]
         username: String,
+        /// Leave the API tokens of the account valid.
+        #[arg(long)]
+        keep_api_tokens: bool,
     },
+    /// Switch off two-factor authentication of an account whose authenticator
+    /// and recovery codes are lost, unlock it and revoke its sessions.
+    ResetMfa {
+        #[arg(long)]
+        username: String,
+    },
+    /// After restoring a database backup: confirm that the audit log ends
+    /// where it does now. The confirmation is recorded in the audit log.
+    AcceptAuditTail,
     /// List users.
     ListUsers,
 }
@@ -381,7 +394,7 @@ async fn admin(cfg: Config, cmd: AdminCmd) -> anyhow::Result<()> {
             tx.commit().await?;
             println!("user {username} created ({})", role.as_str());
         }
-        AdminCmd::ResetPassword { username } => {
+        AdminCmd::ResetPassword { username, keep_api_tokens } => {
             let id: Option<Uuid> =
                 sqlx::query_scalar("SELECT id FROM users WHERE lower(username) = lower($1)").bind(&username).fetch_optional(&pool).await?;
             let id = id.ok_or_else(|| anyhow::anyhow!("no user {username:?}"))?;
@@ -401,11 +414,41 @@ async fn admin(cfg: Config, cmd: AdminCmd) -> anyhow::Result<()> {
                 .execute(&mut *tx)
                 .await?
                 .rows_affected();
-            audit::append(&mut tx, &cli_actor("user.reset_password").target("user", id).details(json!({ "sessions_revoked": n }))).await?;
+            let tokens = if keep_api_tokens { 0 } else { ilios_server::auth::tokens::revoke_all(&mut tx, id, &[]).await? };
+            let details = json!({ "sessions_revoked": n, "api_tokens_revoked": tokens });
+            audit::append(&mut tx, &cli_actor("user.reset_password").target("user", id).details(details)).await?;
             tx.commit().await?;
-            println!("password of {username} reset; {n} session(s) revoked; account unlocked");
+            println!("password of {username} reset; {n} session(s) and {tokens} API token(s) revoked; account unlocked");
         }
+        AdminCmd::ResetMfa { username } => {
+            let mut tx = pool.begin().await?;
+            let user: Option<(Uuid, bool)> =
+                sqlx::query_as("SELECT id, mfa_enabled FROM users WHERE lower(username) = lower($1) FOR UPDATE")
+                    .bind(&username)
+                    .fetch_optional(&mut *tx)
+                    .await?;
+            let (id, was_enabled) = user.ok_or_else(|| anyhow::anyhow!("no user {username:?}"))?;
+            sqlx::query(
+                "UPDATE users SET mfa_enabled = false, mfa_secret_enc = NULL, mfa_pending_secret_enc = NULL, mfa_recovery_hashes = '{}',
+                    failed_logins = 0, locked_until = NULL, updated_at = now() WHERE id = $1",
+            )
+            .bind(id)
+            .execute(&mut *tx)
+            .await?;
+            let n = ilios_server::auth::session::revoke_all(&mut tx, id, None).await?;
+            let details = json!({ "was_enabled": was_enabled, "sessions_revoked": n });
+            audit::append(&mut tx, &cli_actor("user.reset_mfa").target("user", id).details(details)).await?;
+            tx.commit().await?;
+            let state = if was_enabled { "switched off" } else { "was not enabled" };
+            println!("two-factor authentication of {username} {state}; {n} session(s) revoked; account unlocked");
+        }
+        AdminCmd::AcceptAuditTail => match audit::tail::accept(&pool, cli_actor("audit.tail_accepted")).await? {
+            audit::tail::TailState::Ok => println!("the audit log already ends where its sealed mark says; nothing to do"),
+            state => println!("the present end of the audit log is accepted (before: {state:?}); this is recorded in the audit log"),
+        },
     }
+    // the background writer of the mark ends with this process
+    audit::tail::advance(&pool).await.context("sealing the end of the audit chain")?;
     pool.close().await;
     Ok(())
 }

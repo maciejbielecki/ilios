@@ -107,6 +107,11 @@ pub struct HttpSection {
     pub max_upload_bytes: usize,
     /// Per-request timeout for API calls (not WebSocket / uploads).
     pub request_timeout_secs: u64,
+    /// Open connections in total, WebSockets included.
+    pub max_connections: usize,
+    /// Open connections of one client (IPv4 address or IPv6 /64); does not
+    /// apply to `trusted_proxies`.
+    pub max_connections_per_client: usize,
 }
 
 impl Default for HttpSection {
@@ -121,6 +126,8 @@ impl Default for HttpSection {
             max_body_bytes: 2 * 1024 * 1024,
             max_upload_bytes: 512 * 1024 * 1024,
             request_timeout_secs: 30,
+            max_connections: 2048,
+            max_connections_per_client: 256,
         }
     }
 }
@@ -129,11 +136,17 @@ impl Default for HttpSection {
 #[serde(default, deny_unknown_fields)]
 pub struct GrpcSection {
     pub bind: String,
+    /// Open agent connections in total (each agent keeps one).
+    pub max_connections: usize,
+    /// Open agent connections from one address (IPv4 address or IPv6 /64):
+    /// more than the agents behind one NAT. Does not apply to
+    /// `http.trusted_proxies`.
+    pub max_connections_per_client: usize,
 }
 
 impl Default for GrpcSection {
     fn default() -> Self {
-        GrpcSection { bind: "0.0.0.0:8444".into() }
+        GrpcSection { bind: "0.0.0.0:8444".into(), max_connections: 8192, max_connections_per_client: 1024 }
     }
 }
 
@@ -330,6 +343,16 @@ impl Config {
         }
         if self.http.request_timeout_secs == 0 {
             errs.push("http.request_timeout_secs must be > 0".into());
+        }
+        for (k, v) in [
+            ("http.max_connections", self.http.max_connections),
+            ("http.max_connections_per_client", self.http.max_connections_per_client),
+            ("grpc.max_connections", self.grpc.max_connections),
+            ("grpc.max_connections_per_client", self.grpc.max_connections_per_client),
+        ] {
+            if v == 0 {
+                errs.push(format!("{k} must be > 0"));
+            }
         }
         let s = &self.security;
         for (k, v) in [

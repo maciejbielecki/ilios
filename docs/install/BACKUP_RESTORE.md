@@ -5,7 +5,7 @@
 | Item | Where | Why |
 |---|---|---|
 | PostgreSQL database | `[database] url` | all events, incidents, rules, users, audit log, configuration, encrypted secrets |
-| Server data directory | `server.data_dir` (`/var/lib/ilios`, `%ProgramData%\ILIOS\server\data`, Docker volume `server-data`) | `master.key`, `tls/`, `updates/` (signed agent builds), `plugins/`, `audit-chain.keyed` (marks the audit chain as sealed with the audit key) |
+| Server data directory | `server.data_dir` (`/var/lib/ilios`, `%ProgramData%\ILIOS\server\data`, Docker volume `server-data`) | `master.key`, `tls/`, `updates/` (signed agent builds), `plugins/`, `audit-chain.keyed` (marks the audit chain as sealed with the audit key), `audit-chain.tail` (sealed mark of the newest audit entry) |
 | Configuration | `server.toml`, Linux `/etc/ilios/server.env` | database URL, hostnames, ports |
 | `ILIOS_MASTER_KEY` | wherever you keep it, if you use the variable instead of `master.key` | same as `master.key` |
 
@@ -159,6 +159,23 @@ server does not run as LocalSystem), `-RestoreConfig`, `-DatabaseOnly`,
   reconnect without re-enrollment and deliver what they buffered meanwhile.
 * Run `GET /api/v1/audit/verify`. The audit chain is sealed with a key derived from
   the master key, so it verifies only with the master key it was written under.
+* **Accept the end of the audit log.** The server cannot tell a restored older
+  database from one whose newest audit entries were deleted, so it reports
+  `"tail": "truncated"` and opens a critical incident until you confirm the
+  restore. Best do it before the first start:
+
+  ```sh
+  sudo -u ilios ilios-server -c /etc/ilios/server.toml admin accept-audit-tail
+  ```
+
+  ```powershell
+  & "$env:ProgramFiles\ILIOS\ilios-server.exe" -c "$env:ProgramData\ILIOS\server\server.toml" admin accept-audit-tail
+  ```
+
+  The command changes nothing when the mark fits. Otherwise it records the old
+  mark in the audit log (`audit.tail_accepted`). It is also needed after a full
+  restore: the mark in the archive can be some seconds newer than the dump. The
+  restore scripts do not run it yet.
 * A full restore brings back the data directory of the backup, including
   `audit-chain.keyed` (or its absence, for a backup taken before the keyed
   chain existed: the first start then re-seals the chain, see

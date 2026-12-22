@@ -1749,6 +1749,8 @@ dependencies = [
  "futures",
  "hex",
  "hmac 0.12.1",
+ "hyper",
+ "hyper-util",
  "ilios-ai",
  "ilios-core",
  "ilios-detect",

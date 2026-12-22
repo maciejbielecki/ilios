@@ -4,11 +4,12 @@ use axum::Router;
 use axum::extract::State;
 use axum::response::IntoResponse;
 use axum::routing::{get, put};
+use ilios_core::Permission;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
 use crate::audit;
-use crate::auth::{Authorized, perm};
+use crate::auth::{AuthContext, Authorized, perm};
 use crate::error::{ApiError, ApiResult, Json, Path};
 use crate::settings::SettingsError;
 use crate::state::AppState;
@@ -32,16 +33,37 @@ struct SetBody {
     value: Value,
 }
 
+/// Settings a person decides, not a script's token: who must use MFA, whether
+/// a second person has to approve, where the server sends data on its own,
+/// which addresses it may contact and how long evidence is kept.
+const SESSION_ONLY: [&str; 5] = ["security.", "remediation.", "monitoring.", "notifications.", "retention."];
+
+/// AI settings that decide what leaves the server (the ones
+/// [`crate::ai_service::policy::AiPolicy::egress_changes`] covers).
+fn is_ai_egress(key: &str) -> bool {
+    key == crate::ai_service::policy::K_LOCAL_ONLY || key.starts_with("ai.external.") || key.starts_with("ai.local.")
+}
+
+/// Requirements beyond `settings:write`. A new setting that opens the server
+/// towards the network belongs under one of these prefixes.
+fn guard(auth: &AuthContext, key: &str) -> ApiResult<()> {
+    if is_ai_egress(key) {
+        auth.require(Permission::AiEgress)?;
+        return auth.require_session();
+    }
+    if SESSION_ONLY.iter().any(|p| key.starts_with(p)) {
+        return auth.require_session();
+    }
+    Ok(())
+}
+
 async fn set(
     auth: Authorized<perm::SettingsWrite>,
     State(st): State<AppState>,
     Path(key): Path<String>,
     Json(b): Json<SetBody>,
 ) -> ApiResult<impl IntoResponse> {
-    if key.starts_with("security.") || key.starts_with("remediation.") {
-        // who must use MFA, whether a second person has to approve: decided by a person, not by a script's token
-        auth.require_session()?;
-    }
+    guard(&auth, &key)?;
     let mut tx = st.db.begin().await?;
     let (old, new) = st.settings.set(&mut tx, &key, &b.value, Some(auth.user_id)).await.map_err(|e| match e {
         SettingsError::Unknown(_) => ApiError::not_found("setting"),
@@ -49,6 +71,10 @@ async fn set(
         SettingsError::Db(e) => ApiError::from(e),
     })?;
     let done: ApiResult<()> = async {
+        if key == "ingest.max_batch_events" {
+            // part of the configuration served to agents
+            crate::agents::config::bump_for_scope(&mut tx, crate::agents::config::Scope::Global, None).await?;
+        }
         audit::append(&mut tx, &auth.audit("settings.update").target("setting", &key).details(json!({ "old": old, "new": new }))).await?;
         tx.commit().await?;
         Ok(())
@@ -63,6 +89,9 @@ async fn set(
     }
     // make the committed value visible immediately (set() validated it; reload is authoritative)
     st.settings.reload(&st.db).await?;
+    if key.starts_with("notifications.") {
+        super::notifications::reload(&st).await; // channels are built with these settings
+    }
     let all = st.settings.list();
     Ok(axum::Json(all.get(&key).cloned().unwrap_or(json!({ "value": new }))))
 }

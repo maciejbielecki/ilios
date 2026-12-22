@@ -127,14 +127,19 @@ UI: **Settings → Users**. API: `/users` (`crates/ilios-server/src/api/users.rs
 
 Rules enforced by the server:
 
+- Creating, changing, deleting and resetting users needs a browser session, not an API token, and
+  your own password (with MFA also a code) not older than 10 minutes. The login counts; later the
+  server asks again (403 `reauth_required`, `POST /auth/confirm`).
 - Usernames are 3–64 characters from `A–Z a–z 0–9 . _ @ -`. A duplicate gives 409 `username_taken`.
 - The last enabled admin cannot be demoted, disabled or deleted: 409 `last_admin`.
 - Disabling a user revokes that user's sessions.
 - A password reset by an administrator:
   - unlocks the account;
-  - revokes the user's sessions;
-  - sets `must_change_password`, unless the administrator resets their own password.
+  - revokes the user's sessions and API tokens;
+  - sets `must_change_password`.
 - `reset-mfa` clears the user's TOTP secret and recovery codes.
+- Neither works on your own account (409 `own_account`): change your password and MFA on the
+  profile page, which asks for the current ones.
 
 ### 1.3 Command-line user administration
 
@@ -144,17 +149,22 @@ with actor type `system`, actor id `cli` and actor name `cli@<host>` (`crates/il
 
 ```text
 ilios-server admin create-user --username <U> [--role admin|operator|analyst|viewer] [--email <E>] [--must-change-password]
-ilios-server admin reset-password --username <U>
+ilios-server admin reset-password --username <U> [--keep-api-tokens]
+ilios-server admin reset-mfa --username <U>
 ilios-server admin list-users
+ilios-server admin accept-audit-tail
 ```
 
 - The password is read as one line from standard input. When standard input is a terminal, the
   command prompts and warns `(input is visible; pipe it via stdin to avoid that)`.
 - The default role is `admin`.
 - `list-users` prints the columns `USERNAME ROLE DISABLED MFA LOCKED`.
-- `reset-password` prints `password of {username} reset; {n} session(s) revoked; account unlocked`.
-- Unlike the API reset, the CLI `reset-password` does **not** set `must_change_password` and does
-  not touch MFA. Use `POST /users/{id}/reset-mfa` from another admin account to clear MFA.
+- `reset-password` unlocks the account and revokes its sessions and, without `--keep-api-tokens`,
+  its API tokens. Unlike the API reset it does **not** set `must_change_password`. It does not touch
+  MFA.
+- `reset-mfa` switches MFA off, unlocks the account and revokes its sessions. The password stays.
+- `accept-audit-tail` is for the time after a database restore; see
+  [../install/BACKUP_RESTORE.md](../install/BACKUP_RESTORE.md).
 
 Linux (shell):
 
@@ -174,9 +184,21 @@ $NewPassword | & "$env:ProgramFiles\ILIOS\ilios-server.exe" -c $cfg admin reset-
 `%ProgramFiles%\ILIOS` is the install directory used by `packaging/windows/install-server.ps1`
 and the MSI; see [../install/INSTALL.md](../install/INSTALL.md).
 
-Status: the admin CLI is built and its `--help` output is confirmed. `create-user` was used in the
-pipeline and AI/notification manual test runs. `reset-password` and `list-users` have not been run
-end to end (`docs/status/server-foundation.md`).
+**The only administrator is locked out.** Whoever may run programs as administrator or root on the
+ILIOS server can always get back in:
+
+| Lost | What to do |
+|---|---|
+| Password | `admin reset-password --username <U>` |
+| Phone and recovery codes | `admin reset-mfa --username <U>`, log in with the password, set MFA up again on the profile page |
+| Both | both commands |
+| User name | `admin list-users` |
+
+The server may keep running. Each command is recorded in the audit log as `cli@<host>`. To need this
+less often, keep the recovery codes somewhere other than the phone and create a second administrator.
+
+Status: `create-user`, `reset-mfa` and `accept-audit-tail` are run by the integration tests;
+`reset-password` and `list-users` have not been run end to end.
 
 ### 1.4 Password policy
 
@@ -214,8 +236,12 @@ Behaviour:
 - A locked account gets 423 `account_locked` ("too many failed logins; the account is temporarily
   locked"), with a `Retry-After` header and `details.retry_after_secs`.
 - Ways to unlock before the lock expires:
-  - `POST /users/{id}/reset-password`;
-  - `ilios-server admin reset-password`.
+  - `POST /users/{id}/reset-password` by another administrator;
+  - `ilios-server admin reset-password` or `admin reset-mfa`.
+- A name without an account is answered in the same way, so the answer does not tell which names exist.
+- IPv6 clients are counted per /64 network.
+- A locked account, and 30 or more failed logins within 10 minutes across all accounts, open an
+  incident of the system "ILIOS server" (section 12).
 
 ---
 
@@ -266,7 +292,9 @@ The idle value must not exceed the absolute value; `ilios-server config check` r
 
 - Users see and revoke their own sessions: `GET /auth/sessions`, `DELETE /auth/sessions/{id}`.
 - `POST /auth/password` with `{current_password, new_password}` revokes all of the user's other
-  sessions. The response field `other_sessions_revoked` gives the count.
+  sessions (`other_sessions_revoked`) and all API tokens (`api_tokens_revoked`), because somebody
+  who knew the password could have created one. `keep_api_tokens` with a list of token ids exempts
+  tokens you know.
 
 ### 2.3 API tokens
 
@@ -274,7 +302,8 @@ API tokens are for scripts and integrations. Send them as `Authorization: Bearer
 
 | Property | Value |
 |---|---|
-| Create | `POST /auth/tokens` with `{name, scopes?, expires_at?}` returns `{token, record}` |
+| Create | `POST /auth/tokens` with `{name, scopes?, expires_at?, never_expires?}` returns `{token, record}`. Needs your password from the last 10 minutes (section 1.2) |
+| Lifetime | 90 days, or until `expires_at`; `never_expires: true` for a token without an end. Tokens created by earlier versions keep the lifetime they have |
 | Format | `ilios_pat_` followed by 43 characters. The token is shown once; only its SHA-256 is stored. `token_prefix` (first 8 characters after `ilios_pat_`) identifies it in lists. |
 | Scopes | Each scope must be a permission the creating user's role has (otherwise 422). Effective permissions are role ∩ scopes. Empty or missing scopes mean the full role. |
 | Revoke | `DELETE /auth/tokens/{id}` |
@@ -287,7 +316,12 @@ Some operations need an interactive session. Calls with a token return 403 `sess
 
 - `POST /auth/password`;
 - `POST /auth/mfa/setup`, `POST /auth/mfa/enable`, `POST /auth/mfa/disable`;
-- `POST /auth/tokens` (a token cannot mint tokens).
+- `/auth/sessions` and `/auth/tokens` (a token cannot mint, list or revoke tokens; it may revoke
+  itself);
+- creating, changing, deleting and resetting users;
+- approving remediations and changing remediation policies;
+- the settings `security.*`, `remediation.*`, `monitoring.*`, `notifications.*`, `retention.*`,
+  `ai.local_only`, `ai.external.*` and `ai.local.*`.
 
 Example: a read-only token for a monitoring script.
 
@@ -469,6 +503,11 @@ with the master key. Agents pin the public key at enrollment and verify before i
 controls the database and the master key can therefore sign builds; on hosts where that is not
 acceptable, set `[update] enabled = false` in `agent.toml`.
 
+The server reads the version, system and architecture from the file where the format allows it
+(Windows programs and RPM packages; for DEB, MSI and Linux programs the version in the file name) and
+refuses an upload whose labels say something else. If the version cannot be found, the answer has a
+`warning`. Every upload opens an incident of the system "ILIOS server" (section 12).
+
 Upload with a multipart `POST /agent-updates`:
 
 | Field | Values |
@@ -602,7 +641,7 @@ up. The catalog of agent modules and their schemas is at `GET /module-catalog`.
 | Key | Default | Range |
 |---|---|---|
 | `heartbeat_interval_secs` | 30 | 5–3600 |
-| `batch_max_events` | 500 | 1–10000 |
+| `batch_max_events` | 500 | 1–10000, not above the setting `ingest.max_batch_events` |
 | `batch_max_delay_ms` | 2000 | 100–600000 |
 | `buffer_max_mb` | 512 | 16–65536 |
 | `privacy` | see 4.3 | |
@@ -1243,8 +1282,8 @@ API keys and extra headers are stored encrypted. Reads return only `has_api_key`
 **Local providers** (`crates/ilios-server/src/ai_service/locality.rs`). A provider counts as local
 (the `local` data policy applies and it may be used in local-only mode) only when:
 
-- its base URL host is a loopback, RFC 1918 (10/8, 172.16/12, 192.168/16), link-local, CGNAT
-  (100.64.0.0/10) or IPv6 ULA (fc00::/7) / link-local / loopback address, or a host name that
+- its base URL host is a loopback, RFC 1918 (10/8, 172.16/12, 192.168/16), CGNAT
+  (100.64.0.0/10) or IPv6 ULA (fc00::/7) address, or a host name that
   resolves **only** to such addresses; and
 - it is not a hosted kind (`openai`, `anthropic`, `openrouter`, `gemini`) on its default endpoint
   (never local, cannot be trusted either).
@@ -1259,6 +1298,13 @@ those ranges is local, for example an internal service reached through a public 
 the address check. It is reset to `false` when a user without `ai:egress` changes the provider's
 `base_url`; every change is audited. In the UI the trusted badge and toggle are shown only to users
 with `ai:egress` (seen in a browser as an administrator; not checked as an operator).
+
+**Addresses.** Link-local addresses and the metadata services of clouds are refused for every
+provider. A provider in your own network that is not marked local can only be added by an
+administrator (`ai:egress`); one added by an operator may reach public addresses only. For Ollama or
+another server of your own, add the provider as an administrator and mark it local. Errors show the
+HTTP status and a short code, not the text the provider answered (that is in the server log at level
+`debug`).
 
 **Custom adapter settings** (`crates/ilios-ai/src/provider/custom.rs`):
 
@@ -1378,7 +1424,11 @@ mail service has been tested ([../status/notify.md](../status/notify.md)).
 - `GET /notifications/channel-kinds` returns each kind's JSON Schema.
 - Secret fields are masked as `********` on read. Sending `********` back in a PATCH keeps the
   stored value.
+- A stored SMTP password belongs to host, port and `security`; change one of them and you have to
+  enter it again.
 - `POST /notifications/channels/{id}/test` sends a test message.
+- Channels never contact link-local or cloud metadata addresses. Set
+  `notifications.allow_private_addresses` to false if no channel is in your own network.
 
 | Kind | Fields (required in bold, secret marked *s*) |
 |---|---|
@@ -1535,7 +1585,7 @@ UI: **Reports** page and report view. API: `/reports` (`crates/ilios-server/src/
   appended in a separate, clearly labelled section that names the model. The factual sections
   never depend on AI.
 - Read a report with `GET /reports/{id}`; `?download=1` returns it as a file download.
-- Delete with `DELETE /reports/{id}`.
+- Delete with `DELETE /reports/{id}`: your own reports, or any as an administrator.
 
 ---
 
@@ -1563,9 +1613,18 @@ someone who can only write to the database cannot recompute the chain after chan
 | `outcome` | `success`, `failure` or `denied` |
 | time | `range`, or `from` and `to` |
 
-`GET /audit/verify` recomputes the whole chain and returns `{ok, entries, first_broken_id}`. When
-`ok` is false, `first_broken_id` is the first entry whose hash does not match. Investigate that as
-possible tampering with the database.
+`GET /audit/verify` recomputes the whole chain and returns `{ok, entries, first_broken_id, tail}`. When
+`ok` is false, either `first_broken_id` is the first entry whose hash does not match, or `tail` is
+`truncated` (the newest entries are missing) or `invalid_mark`. Investigate that as possible tampering
+with the database. The only harmless reason is a restored backup; confirm it with
+`ilios-server admin accept-audit-tail` (see [../install/BACKUP_RESTORE.md](../install/BACKUP_RESTORE.md)).
+
+**Attacks on ILIOS itself.** Some events open an incident of the system "ILIOS server", which is
+created with the first of them, so your notification policies apply: a locked account, many failed
+logins, a reset second factor, a new administrator, a published agent update, and an audit log that
+does not verify (also checked by itself at the start and every hour for missing newest entries). A
+policy limited to certain systems does not include this one until you add it. The detection rule ids
+start with `ilios.self.`.
 
 ```bash
 curl -s -H "Authorization: Bearer $ILIOS_API_TOKEN" https://ilios.example.org:8443/api/v1/audit/verify
@@ -1612,6 +1671,8 @@ Runtime settings are stored in the database and changed without a restart (unles
 - API: `GET /settings`, `PUT /settings/{key}` with `{value}`.
 - The server refreshes its in-memory copy every 30 seconds.
 - An invalid value gives 422 on `value`.
+- Security, remediation, monitoring, notification, retention and AI egress settings cannot be changed
+  with an API token (section 2.3).
 
 | Key | Default | Range | Meaning |
 |---|---|---|---|
@@ -1634,6 +1695,7 @@ Runtime settings are stored in the database and changed without a restart (unles
 | `rules.test_max_events` | 50000 | 100–1000000 | dry-run event cap |
 | `rules.test_max_range_days` | 7 | 1–30 | dry-run window cap |
 | `remediation.proposal_expiry_hours` | 72 | 1–8760 | undecided proposals expire |
+| `notifications.allow_private_addresses` | true | bool | channels may use loopback and private addresses |
 | `notifications.public_base_url` | empty | ≤ 256 chars | base URL for deep links |
 | `ai.*` | see section 8.3 and 8.4 | | AI policy |
 
@@ -1654,8 +1716,8 @@ Static configuration is read at start.
 |---|---|
 | `[server]` | `data_dir` (`/var/lib/ilios` / `%ProgramData%\ILIOS\server\data`), `hostnames` (`["localhost"]`), `public_grpc_url` (`https://localhost:8444`, must start with `https://`) |
 | `[database]` | connection settings, `max_connections` (20), `connect_timeout_secs` (10) |
-| `[http]` | `bind` (`0.0.0.0:8443`), `tls` (`internal`, `files`, `off`), `static_dir` (`web/dist`), `trusted_proxies`, `max_body_bytes` (2 MiB), `max_upload_bytes` (512 MiB), `request_timeout_secs` (30) |
-| `[grpc]` | `bind` (`0.0.0.0:8444`) |
+| `[http]` | `bind` (`0.0.0.0:8443`), `tls` (`internal`, `files`, `off`), `static_dir` (`web/dist`), `trusted_proxies`, `max_body_bytes` (2 MiB), `max_upload_bytes` (512 MiB), `request_timeout_secs` (30), `max_connections` (2048), `max_connections_per_client` (256, does not apply to `trusted_proxies`) |
+| `[grpc]` | `bind` (`0.0.0.0:8444`), `max_connections` (8192), `max_connections_per_client` (1024; raise it when more agents than that share one address behind NAT) |
 | `[security]` | `login_max_failures` (5), `login_lockout_minutes` (15), `session_idle_minutes` (30), `session_absolute_hours` (12), `rate_limit_per_minute` (600), `auth_rate_limit_per_minute` (20), `require_mfa_for_admins` (initial value of the runtime setting) |
 | `[retention]` | `events_days` (30), `metrics_days` (14); initial values of the runtime settings |
 | `[telemetry]` | `otlp_endpoint`: must stay empty (section 14) |

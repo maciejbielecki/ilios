@@ -500,7 +500,7 @@ REST.
   file paths); pseudonymization is applied before sending, secrets are always
   redacted, and "local-only" mode refuses every non-local provider. "Local"
   is checked, not declared: `is_local` is accepted only for loopback, private,
-  link-local, CGNAT or ULA addresses (re-checked before every request; the
+  CGNAT or ULA addresses (re-checked before every request; the
   local-provider HTTP client connects only to such addresses), unless an
   administrator marks the endpoint `trusted_endpoint`
   (`ai_service/locality.rs`). Changing local-only mode or the data policies

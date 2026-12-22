@@ -16,7 +16,9 @@ use std::sync::{Arc, RwLock};
 use std::time::Duration;
 
 use ilios_core::Severity;
-use ilios_notify::{ChannelHandle, DeliveryRecord, Dispatcher, Notification, NotificationContext, Policy, Trigger};
+use ilios_notify::{
+    AddressPolicy, ChannelHandle, ChannelOptions, DeliveryRecord, Dispatcher, Notification, NotificationContext, Policy, Trigger,
+};
 use serde_json::{Value, json};
 use sqlx::Row;
 use tokio::sync::Semaphore;
@@ -32,6 +34,8 @@ pub const MAX_CONCURRENT_DISPATCHES: usize = 16;
 pub const FLUSH_INTERVAL: Duration = Duration::from_secs(2);
 /// Setting holding the UI base URL used for deep links.
 pub const K_PUBLIC_BASE_URL: &str = "notifications.public_base_url";
+/// Setting: channels may point at loopback and private addresses.
+pub const K_ALLOW_PRIVATE: &str = "notifications.allow_private_addresses";
 
 /// Handle registered in `AppState::ext`.
 pub struct NotifyService {
@@ -62,6 +66,12 @@ pub fn open_config(state: &AppState, id: Uuid, enc: &[u8]) -> anyhow::Result<Val
 /// Encrypt a channel's full configuration.
 pub fn seal_config(state: &AppState, id: Uuid, cfg: &Value) -> anyhow::Result<Vec<u8>> {
     Ok(state.secrets.seal_str("notification_channels", "config_enc", &id.to_string(), &cfg.to_string())?)
+}
+
+/// Options every channel is built with.
+pub fn channel_options(state: &AppState) -> ChannelOptions {
+    let allow_private_addresses = state.settings.get_bool(K_ALLOW_PRIVATE);
+    ChannelOptions { address_policy: AddressPolicy { allow_private_addresses }, ..Default::default() }
 }
 
 /// Map a `notification_policies` row to the library type.
@@ -105,7 +115,7 @@ impl NotifyService {
                     continue;
                 }
             };
-            match ilios_notify::build_channel(&kind, &cfg) {
+            match ilios_notify::build_channel_with(&kind, &cfg, &channel_options(state)) {
                 Ok(ch) => channels.push(ChannelHandle { id, name, kind, enabled: enabled && !module_off, channel: Arc::from(ch) }),
                 Err(e) => tracing::warn!(channel = %name, "notification channel not usable: {e}"),
             }
@@ -406,12 +416,22 @@ pub async fn context_for(state: &AppState, ev: &DomainEvent) -> anyhow::Result<O
 
 /// Settings owned by this service.
 pub fn setting_defs() -> Vec<SettingDef> {
-    vec![SettingDef {
-        key: K_PUBLIC_BASE_URL,
-        description: "Base URL of the ILIOS UI used for links in notifications (e.g. https://ilios.example.org); empty = no links.",
-        kind: SettingKind::Str { max_len: 256 },
-        default: json!(""),
-    }]
+    vec![
+        SettingDef {
+            key: K_PUBLIC_BASE_URL,
+            description: "Base URL of the ILIOS UI used for links in notifications (e.g. https://ilios.example.org); empty = no links.",
+            kind: SettingKind::Str { max_len: 256 },
+            default: json!(""),
+        },
+        SettingDef {
+            key: K_ALLOW_PRIVATE,
+            description: "Notification channels may send to loopback and private addresses (a relay, Gotify or ntfy in your own network). \
+                          Turn it off when people who edit channels must not reach internal services. Link-local and cloud metadata \
+                          addresses are always refused.",
+            kind: SettingKind::Bool,
+            default: json!(true),
+        },
+    ]
 }
 
 /// Start the notification service.

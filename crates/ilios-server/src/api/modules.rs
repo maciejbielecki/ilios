@@ -27,6 +27,7 @@ use sqlx::Row;
 use uuid::Uuid;
 
 use super::common::bounded;
+use crate::agents::config::{MASKED, mask_secrets};
 use crate::ai_service::policy::{AiPolicy, PolicyPatch};
 use crate::audit;
 use crate::auth::{AuthContext, Authorized, perm};
@@ -96,6 +97,9 @@ fn module_json(st: &AppState, facts: Option<&health::Facts>, r: &sqlx::postgres:
     };
     if id == "ai.analysis" {
         settings = policy_settings(&AiPolicy::load(&st.settings));
+    }
+    if source == "plugin" {
+        settings = mask_secrets(&settings);
     }
     let loaded = plugins::manager(st).is_some_and(|m| m.is_loaded(&id));
     let mut v = json!({
@@ -202,11 +206,44 @@ struct UpdateBody {
     settings: Option<Value>,
 }
 
+/// Put the stored values back where a client returned the masked form it was
+/// shown (or the usual `********`). `Err` names a masked value nothing is
+/// stored for.
+fn keep_masked(new: &mut Value, stored: Option<&Value>, shown: Option<&Value>, path: &str) -> Result<(), String> {
+    match new {
+        Value::String(s) => {
+            let placeholder = s == MASKED || s == ilios_notify::MASK;
+            if placeholder || (shown != stored && shown.and_then(Value::as_str) == Some(s)) {
+                match stored {
+                    Some(v) => *new = v.clone(),
+                    None => return Err(path.trim_start_matches('.').to_string()),
+                }
+            }
+            Ok(())
+        }
+        Value::Object(o) => o
+            .iter_mut()
+            .try_for_each(|(k, v)| keep_masked(v, stored.and_then(|s| s.get(k)), shown.and_then(|s| s.get(k)), &format!("{path}.{k}"))),
+        Value::Array(a) => {
+            let old = |v: Option<&Value>| v.and_then(Value::as_array).cloned().unwrap_or_default();
+            let (stored, shown) = (old(stored), old(shown));
+            let same_length = a.len() == stored.len();
+            a.iter_mut().enumerate().try_for_each(|(i, v)| {
+                // An unchanged entry is recognised wherever it moved to. A changed one is matched by position, but not in
+                // a list that grew or shrank: it could get the secret of its former neighbour.
+                let j = shown.iter().position(|s| s == v).or(same_length.then_some(i));
+                keep_masked(v, j.and_then(|j| stored.get(j)), j.and_then(|j| shown.get(j)), &format!("{path}.{i}"))
+            })
+        }
+        _ => Ok(()),
+    }
+}
+
 async fn update(
     auth: Authorized<perm::ModulesWrite>,
     State(st): State<AppState>,
     Path(id): Path<String>,
-    Json(b): Json<UpdateBody>,
+    Json(mut b): Json<UpdateBody>,
 ) -> ApiResult<impl IntoResponse> {
     let row = sqlx::query("SELECT source, enabled, manifest, settings FROM modules WHERE id = $1")
         .bind(&id)
@@ -222,7 +259,10 @@ async fn update(
     }
 
     // ---- plugin
-    if let Some(s) = &b.settings {
+    let stored: Value = row.try_get("settings")?;
+    if let Some(s) = &mut b.settings {
+        keep_masked(s, Some(&stored), Some(&mask_secrets(&stored)), "")
+            .map_err(|p| ApiError::validation("settings", format!("{p}: masked value given but nothing is stored; enter the value")))?;
         ilios_plugin::validate_settings(&manifest, s).map_err(|e| ApiError::validation("settings", e.to_string()))?;
     }
     let mgr = plugins::manager(&st).ok_or_else(|| ApiError::internal("plugin manager not running"))?;
@@ -295,7 +335,9 @@ async fn update(
     };
     audit::append(
         &mut tx,
-        &auth.audit(action).target("module", &id).details(json!({ "enabled": want, "settings": b.settings, "source": "plugin" })),
+        &auth.audit(action).target("module", &id).details(json!({
+            "enabled": want, "settings": b.settings.as_ref().map(mask_secrets), "source": "plugin",
+        })),
     )
     .await?;
     tx.commit().await?;
@@ -643,4 +685,32 @@ async fn revoke_signer(
     }
     reverify_all(&st).await;
     Ok(axum::Json(json!({ "id": id, "name": name, "revoked": true, "disabled_plugins": disabled })))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn keep(mut new: Value, stored: &Value) -> Result<Value, String> {
+        keep_masked(&mut new, Some(stored), Some(&mask_secrets(stored)), "").map(|()| new)
+    }
+
+    #[test]
+    fn masked_settings_keep_the_stored_value() {
+        let stored = json!({ "api_token": "s3cret", "url": "https://u:pw@h/x", "n": 1 });
+        let shown = mask_secrets(&stored);
+        assert!(!shown.to_string().contains("s3cret") && !shown.to_string().contains("pw@"), "{shown}");
+        assert_eq!(keep(shown, &stored).unwrap(), stored, "saving what was shown changes nothing");
+        let edited = json!({ "api_token": "********", "url": "https://other/x", "n": 2 });
+        assert_eq!(keep(edited, &stored).unwrap(), json!({ "api_token": "s3cret", "url": "https://other/x", "n": 2 }));
+        assert_eq!(keep(json!({ "api_token": "new" }), &stored).unwrap(), json!({ "api_token": "new" }));
+        assert_eq!(keep(json!({ "x": { "token": "***" } }), &stored), Err("x.token".into()));
+    }
+
+    #[test]
+    fn list_entries_never_get_a_neighbours_secret() {
+        let stored = json!([{ "url": "https://a", "token": "A" }, { "url": "https://b", "token": "B" }]);
+        assert_eq!(keep(json!([{ "url": "https://b", "token": "***" }]), &stored).unwrap(), json!([{ "url": "https://b", "token": "B" }]));
+        assert_eq!(keep(json!([{ "url": "https://c", "token": "***" }]), &stored), Err("0.token".into()));
+    }
 }

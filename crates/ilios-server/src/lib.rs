@@ -243,6 +243,7 @@ impl App {
 
         let mut tasks = tokio::task::JoinSet::new();
         tasks.spawn(agents::liveness_loop(state.clone(), cancel.clone()));
+        tasks.spawn(auth::alerts::watch(state.clone(), cancel.clone()));
         {
             let st = state.clone();
             let grpc_tls = grpc_tls.clone();
@@ -272,7 +273,9 @@ impl App {
         }
 
         let app = http::router(state.clone());
-        let listener = http::HttpListener::start(http_listener, https.clone(), cancel.clone())?;
+        let (h, proxies) = (&state.config.http, &state.trusted_proxies);
+        let limits = http::limits::ConnLimits::new(h.max_connections, h.max_connections_per_client, proxies);
+        let listener = http::HttpListener::start(http_listener, https.clone(), limits, cancel.clone());
         let scheme = if https.is_some() { "https" } else { "http" };
         tracing::info!("HTTP API and UI listening on {scheme}://{http_addr}");
         tracing::info!("agent gRPC listening on {grpc_addr} (TLS, agent CA {})", state.pki.ca_fingerprint());

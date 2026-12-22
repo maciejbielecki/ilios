@@ -14,6 +14,7 @@ pub mod common;
 
 pub mod agent_updates;
 pub mod agents;
+pub mod artifact;
 pub mod audit;
 pub mod auth;
 pub mod dashboard;

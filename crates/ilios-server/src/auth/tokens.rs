@@ -13,6 +13,9 @@ use crate::state::AppState;
 /// Prefix of every API token.
 pub const TOKEN_PREFIX: &str = "ilios_pat_";
 
+/// Lifetime of a token created without `expires_at` or `never_expires`.
+pub const DEFAULT_EXPIRY_DAYS: i64 = 90;
+
 /// Generate a token; returns `(token, display_prefix, sha256)`.
 pub fn generate() -> (String, String, Vec<u8>) {
     let secret = random_token(32);
@@ -79,10 +82,11 @@ pub async fn authenticate(state: &AppState, token: &str) -> Result<Option<TokenI
     Ok(Some(info))
 }
 
-/// Revoke every API token of a user; returns how many were active.
-pub async fn revoke_all(conn: &mut sqlx::PgConnection, user_id: Uuid) -> Result<u64, sqlx::Error> {
-    Ok(sqlx::query("UPDATE api_tokens SET revoked_at = now() WHERE user_id = $1 AND revoked_at IS NULL")
+/// Revoke every API token of a user except `keep`; returns how many were active.
+pub async fn revoke_all(conn: &mut sqlx::PgConnection, user_id: Uuid, keep: &[Uuid]) -> Result<u64, sqlx::Error> {
+    Ok(sqlx::query("UPDATE api_tokens SET revoked_at = now() WHERE user_id = $1 AND revoked_at IS NULL AND NOT (id = ANY($2))")
         .bind(user_id)
+        .bind(keep)
         .execute(conn)
         .await?
         .rows_affected())

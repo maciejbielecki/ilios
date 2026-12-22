@@ -727,6 +727,8 @@ effective values with secrets masked.
 | `http.max_body_bytes` | `2097152` | Maximum JSON request body (413 above). |
 | `http.max_upload_bytes` | `536870912` | Maximum agent-update upload. |
 | `http.request_timeout_secs` | `30` | Request timeout (uploads and the WebSocket are exempt). |
+| `http.max_connections`, `http.max_connections_per_client` | `2048`, `256` | Connections in total and per client address (IPv6: per /64). `trusted_proxies` have no per-client limit. |
+| `grpc.max_connections`, `grpc.max_connections_per_client` | `8192`, `1024` | The same for agents. Raise the second when more agents share one address behind NAT. |
 | `grpc.bind` | `0.0.0.0:8444` | Agent listener: Enrollment (TLS + token) and AgentLink (mutual TLS). |
 | `security.session_idle_minutes` | `30` | Session idle expiry. |
 | `security.session_absolute_hours` | `12` | Session absolute expiry. |

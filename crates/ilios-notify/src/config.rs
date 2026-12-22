@@ -379,7 +379,7 @@ fn destination_field(kind: &str) -> Option<&'static str> {
         "gotify" | "ntfy" => Some("server_url"),
         "matrix" => Some("homeserver_url"),
         "slack" | "telegram" => Some("api_base_url"),
-        "smtp" => Some("host"),
+        "smtp" => Some("host"), // plus port and security, see `server`
         "webhook" => Some("url"),
         // the URL is the secret itself
         _ => None,
@@ -441,10 +441,15 @@ pub fn merge_secrets(kind: &str, old_full: &Value, patch: &Value) -> Result<Valu
         let server = |c: &Map<String, Value>| {
             let v = c.get(dest).and_then(Value::as_str).filter(|s| !s.trim().is_empty()).map(str::to_string);
             let v = v.or_else(|| spec.field(dest).and_then(|f| f.default.as_ref()).and_then(Value::as_str).map(str::to_string));
-            v.map(|s| match url::Url::parse(s.trim()) {
+            let host = v.map(|s| match url::Url::parse(s.trim()) {
                 Ok(u) if u.has_host() => u.origin().ascii_serialization(),
                 _ => s.trim().to_ascii_lowercase(),
-            })
+            });
+            // Another port is another program, and a weaker security mode shows
+            // the stored password to the network.
+            let or_default = |k: &str| c.get(k).filter(|v| !v.is_null()).cloned().or_else(|| spec.field(k).and_then(|f| f.default.clone()));
+            let endpoint = (kind == "smtp").then(|| ["port", "security"].map(or_default));
+            (host, endpoint)
         };
         if !old.is_empty() && server(&old) != server(&out) {
             for f in spec.fields.iter().filter(|f| f.secret) {
@@ -458,7 +463,8 @@ pub fn merge_secrets(kind: &str, old_full: &Value, patch: &Value) -> Result<Valu
                 };
                 if old.get(f.name).is_some_and(stored) && !patch_obj.get(f.name).is_some_and(supplied) {
                     return Err(NotifyError::InvalidConfig(format!(
-                        "{dest} changes to another server: enter {} again (a stored secret is never sent to a new address)",
+                        "{} changes to another server: enter {} again (a stored secret is never sent to a new address)",
+                        if kind == "smtp" { "host, port or connection security" } else { dest },
                         f.name
                     )));
                 }

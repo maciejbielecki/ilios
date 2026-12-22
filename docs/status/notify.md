@@ -84,8 +84,9 @@ error with code), 2 = usage/config error. The sample notification contains
   in one place. System trust store via rustls-platform-verifier; with
   `tls_ca_pem` (matrix/gotify/ntfy/webhook/telegram/smtp) **only** those CAs are trusted.
 * **SSRF**: private destinations are allowed by default (self-hosted LANs).
-  With `allow_private_addresses = false` loopback, RFC 1918, link-local (incl.
-  169.254.169.254), CGNAT, ULA etc. are refused after resolving the host.
+  Link-local and cloud metadata addresses (incl. 169.254.169.254) are always
+  refused after resolving the host. With `allow_private_addresses = false`
+  (setting `notifications.allow_private_addresses`) so are loopback, RFC 1918, CGNAT, ULA etc.
   Residual risk: DNS rebinding between our lookup and reqwest's own lookup.
   Redirects are never followed (3xx → `Rejected`).
 * Webhook signature covers the body only (as specified); replay protection

@@ -1,7 +1,8 @@
 //! Authentication endpoints (`/auth/*`).
 
 use std::collections::HashMap;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 use axum::extract::State;
 use axum::http::{HeaderMap, StatusCode, header};
@@ -17,8 +18,10 @@ use uuid::Uuid;
 
 use super::users::{USER_COLUMNS, UserRow};
 use crate::audit::{self, ActorType, AuditEntry, Outcome};
+use crate::auth::alerts::{self, SelfAlert};
 use crate::auth::clientip::ClientIp;
 use crate::auth::ratelimit::Class;
+use crate::auth::unknown::UnknownNames;
 use crate::auth::{Audited, AuthContext, AuthVia, CSRF_HEADER, SESSION_COOKIE, cookie_value, mfa, password, session, tokens};
 use crate::crypto::sha256;
 use crate::error::{ApiError, ApiResult, Json, Path};
@@ -30,6 +33,7 @@ pub fn router() -> Router<AppState> {
         .route("/auth/mfa/verify", post(mfa_verify))
         .route("/auth/logout", post(logout))
         .route("/auth/me", get(me))
+        .route("/auth/confirm", post(confirm))
         .route("/auth/password", post(change_password))
         .route("/auth/mfa/setup", post(mfa_setup))
         .route("/auth/mfa/enable", post(mfa_enable))
@@ -106,27 +110,45 @@ async fn check_second_factor(st: &AppState, user_id: Uuid, code: &str) -> ApiRes
 
 /// Count a failed credential/second-factor check; lock the account when the
 /// limit is reached. Returns true when the account got locked.
-async fn register_failure(st: &AppState, user_id: Uuid) -> ApiResult<bool> {
+async fn register_failure(st: &AppState, user_id: Uuid, ip: Option<&str>) -> ApiResult<bool> {
     let sec = &st.config.security;
-    let locked: bool = sqlx::query_scalar(
+    let (locked, username, role): (bool, String, String) = sqlx::query_as(
         "UPDATE users SET
             locked_until = CASE WHEN failed_logins + 1 >= $2 THEN now() + make_interval(mins => $3) ELSE locked_until END,
             failed_logins = CASE WHEN failed_logins + 1 >= $2 THEN 0 ELSE failed_logins + 1 END
-         WHERE id = $1 RETURNING locked_until IS NOT NULL AND locked_until > now()",
+         WHERE id = $1 RETURNING locked_until IS NOT NULL AND locked_until > now(), username, role",
     )
     .bind(user_id)
     .bind(sec.login_max_failures as i32)
     .bind(sec.login_lockout_minutes as i32)
     .fetch_one(&st.db)
     .await?;
+    if locked {
+        alerts::raise(st, SelfAlert::AccountLocked { username, role, ip: ip.map(str::to_string) });
+    }
     Ok(locked)
+}
+
+fn unknown_names(st: &AppState) -> Arc<UnknownNames> {
+    st.ext.get::<UnknownNames>().unwrap_or_else(|| {
+        let n = Arc::new(UnknownNames::default());
+        st.ext.insert(n.clone());
+        n
+    })
+}
+
+fn account_locked(secs: u64) -> ApiError {
+    ApiError::new(StatusCode::LOCKED, "account_locked", "too many failed logins; the account is temporarily locked")
+        .with_retry_after(secs)
+        .with_details(json!({ "retry_after_secs": secs }))
 }
 
 /// [`register_failure`] for a wrong password or code typed inside a session
 /// (somebody may be trying to take the account over from an unlocked screen):
 /// at the limit the account is locked and all its sessions end.
-async fn register_session_failure(st: &AppState, user_id: Uuid) -> ApiResult<()> {
-    if register_failure(st, user_id).await? {
+async fn register_session_failure(st: &AppState, ctx: &AuthContext) -> ApiResult<()> {
+    let user_id = ctx.user_id;
+    if register_failure(st, user_id, ctx.ip.as_deref()).await? {
         let mut conn = st.db.acquire().await?;
         session::revoke_all(&mut conn, user_id, None).await?;
     }
@@ -172,8 +194,15 @@ async fn login(
     let invalid = || ApiError::new(StatusCode::UNAUTHORIZED, "invalid_credentials", "invalid username or password");
 
     let Some(row) = row else {
+        let (names, sec) = (unknown_names(&st), &st.config.security);
+        if let Some(left) = names.locked(&uname, Instant::now()) {
+            audit::record_best_effort(&st.db, &audit_fail(Outcome::Denied, None, "unknown user, locked")).await;
+            return Err(account_locked(left.as_secs().max(1)));
+        }
         password::verify(&b.password, None).await;
+        names.failed(&uname, sec.login_max_failures, Duration::from_secs(u64::from(sec.login_lockout_minutes) * 60), Instant::now());
         audit::record_best_effort(&st.db, &audit_fail(Outcome::Failure, None, "unknown user")).await;
+        alerts::login_failed(&st);
         return Err(invalid());
     };
     let user_id: Uuid = row.try_get("id")?;
@@ -181,18 +210,17 @@ async fn login(
     if let Some(t) = locked_until.filter(|t| *t > Utc::now()) {
         audit::record_best_effort(&st.db, &audit_fail(Outcome::Denied, Some(user_id), "account locked")).await;
         let secs = (t - Utc::now()).num_seconds().max(1) as u64;
-        return Err(ApiError::new(StatusCode::LOCKED, "account_locked", "too many failed logins; the account is temporarily locked")
-            .with_retry_after(secs)
-            .with_details(json!({ "retry_after_secs": secs })));
+        return Err(account_locked(secs));
     }
     let hash: String = row.try_get("password_hash")?;
     if !password::verify(&b.password, Some(hash)).await {
-        let locked = register_failure(&st, user_id).await?;
+        let locked = register_failure(&st, user_id, ip_s.as_deref()).await?;
         audit::record_best_effort(
             &st.db,
             &audit_fail(Outcome::Failure, Some(user_id), if locked { "bad password; account locked" } else { "bad password" }),
         )
         .await;
+        alerts::login_failed(&st);
         return Err(invalid());
     }
     if row.try_get::<bool, _>("disabled")? {
@@ -271,7 +299,7 @@ async fn mfa_verify(
     }
     let method = check_second_factor(&st, user_id, &b.code).await?;
     let Some(method) = method else {
-        let locked = register_failure(&st, user_id).await?;
+        let locked = register_failure(&st, user_id, ip_s.as_deref()).await?;
         if locked {
             sqlx::query("UPDATE sessions SET revoked_at = now() WHERE id = $1").bind(pending_id).execute(&st.db).await?;
         }
@@ -348,9 +376,9 @@ async fn logout(State(st): State<AppState>, ip: Option<Extension<ClientIp>>, hea
 
 async fn me(ctx: AuthContext, State(st): State<AppState>) -> ApiResult<impl IntoResponse> {
     let u: UserRow = sqlx::query_as(sqlf!("SELECT {USER_COLUMNS} FROM users WHERE id = $1")).bind(ctx.user_id).fetch_one(&st.db).await?;
-    let csrf = match &ctx.via {
-        AuthVia::Session { csrf_token, .. } => Some(csrf_token.clone()),
-        AuthVia::ApiToken { .. } => None,
+    let (csrf, confirmed_until) = match &ctx.via {
+        AuthVia::Session { csrf_token, confirmed_until, .. } => (Some(csrf_token.clone()), *confirmed_until),
+        AuthVia::ApiToken { .. } => (None, None),
     };
     Ok(axum::Json(json!({
         "user": u.to_json(),
@@ -358,8 +386,61 @@ async fn me(ctx: AuthContext, State(st): State<AppState>) -> ApiResult<impl Into
         "csrf_token": csrf,
         "mfa_enabled": u.mfa_enabled,
         "mfa_enrollment_required": mfa_enrollment_required(&st, &u.role, u.mfa_enabled),
+        "confirmed_until": confirmed_until,
         "auth_method": if ctx.is_session() { "session" } else { "api_token" },
     })))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ConfirmBody {
+    password: String,
+    /// TOTP or recovery code; required when the account has MFA.
+    code: Option<String>,
+}
+
+/// Prove again who is sitting there: [`AuthContext::require_confirmed`]
+/// accepts this session for [`session::CONFIRM_MINUTES`] afterwards.
+async fn confirm(
+    ctx: AuthContext,
+    State(st): State<AppState>,
+    ip: Option<Extension<ClientIp>>,
+    Json(b): Json<ConfirmBody>,
+) -> ApiResult<impl IntoResponse> {
+    ctx.require_session()?;
+    let session_id = ctx.session_id().ok_or_else(|| ApiError::unauthenticated("not logged in"))?;
+    strict_limit(&st, &ip)?;
+    let code = b.code.as_deref().map(str::trim).filter(|c| !c.is_empty());
+    if ctx.mfa_enabled && code.is_none() {
+        return Err(ApiError::validation("code", "the verification code of your authenticator app is required"));
+    }
+    if !check_identity(&st, &ctx, &b.password, code).await? {
+        audit::record(&st.db, &ctx.audit("auth.confirm").outcome(Outcome::Failure)).await?;
+        register_session_failure(&st, &ctx).await?;
+        return Err(ApiError::new(StatusCode::UNAUTHORIZED, "invalid_credentials", "password or verification code is wrong"));
+    }
+    let mut tx = st.db.begin().await?;
+    let until = session::confirm(&mut tx, session_id).await?;
+    sqlx::query("UPDATE users SET failed_logins = 0 WHERE id = $1").bind(ctx.user_id).execute(&mut *tx).await?;
+    audit::append(&mut tx, &ctx.audit("auth.confirm").target("session", session_id)).await?;
+    tx.commit().await?;
+    Ok(axum::Json(json!({ "ok": true, "confirmed_until": until })))
+}
+
+/// The caller's own password and, with MFA, a second factor. The code is
+/// looked at only when the password is right.
+async fn check_identity(st: &AppState, ctx: &AuthContext, pw: &str, code: Option<&str>) -> ApiResult<bool> {
+    let hash: String = sqlx::query_scalar("SELECT password_hash FROM users WHERE id = $1").bind(ctx.user_id).fetch_one(&st.db).await?;
+    if !password::verify(pw, Some(hash)).await {
+        return Ok(false);
+    }
+    if !ctx.mfa_enabled {
+        return Ok(true);
+    }
+    match code {
+        Some(c) => Ok(check_second_factor(st, ctx.user_id, c).await?.is_some()),
+        None => Ok(false),
+    }
 }
 
 #[derive(Deserialize)]
@@ -367,6 +448,9 @@ async fn me(ctx: AuthContext, State(st): State<AppState>) -> ApiResult<impl Into
 struct PasswordBody {
     current_password: String,
     new_password: String,
+    /// Ids of the caller's API tokens that go on working; all others are revoked.
+    #[serde(default)]
+    keep_api_tokens: Vec<Uuid>,
 }
 
 async fn change_password(
@@ -384,12 +468,20 @@ async fn change_password(
             &ctx.audit("auth.password_change").outcome(Outcome::Failure).details(json!({ "reason": "wrong current password" })),
         )
         .await?;
-        register_session_failure(&st, ctx.user_id).await?;
+        register_session_failure(&st, &ctx).await?;
         return Err(ApiError::new(StatusCode::UNAUTHORIZED, "invalid_credentials", "the current password is wrong"));
     }
     password::check_policy(&b.new_password, &ctx.username).map_err(|m| ApiError::validation("new_password", m))?;
     if b.new_password == b.current_password {
         return Err(ApiError::validation("new_password", "the new password must differ from the current one"));
+    }
+    let known: Vec<Uuid> = sqlx::query_scalar("SELECT id FROM api_tokens WHERE user_id = $1 AND revoked_at IS NULL AND id = ANY($2)")
+        .bind(ctx.user_id)
+        .bind(&b.keep_api_tokens)
+        .fetch_all(&st.db)
+        .await?;
+    if let Some(id) = b.keep_api_tokens.iter().find(|id| !known.contains(id)) {
+        return Err(ApiError::validation("keep_api_tokens", format!("{id} is not an active API token of yours")));
     }
     let new_hash = password::hash(&b.new_password).await?;
     let mut tx = st.db.begin().await?;
@@ -401,13 +493,19 @@ async fn change_password(
     .execute(&mut *tx)
     .await?;
     let revoked = session::revoke_all(&mut tx, ctx.user_id, ctx.session_id()).await?;
+    // One changes a password when somebody may know it: a token that person made must not outlive the change.
+    let tokens_revoked = tokens::revoke_all(&mut tx, ctx.user_id, &known).await?;
     audit::append(
         &mut tx,
-        &ctx.audit("auth.password_change").target("user", ctx.user_id).details(json!({ "other_sessions_revoked": revoked })),
+        &ctx.audit("auth.password_change").target("user", ctx.user_id).details(json!({
+            "other_sessions_revoked": revoked, "api_tokens_revoked": tokens_revoked, "api_tokens_kept": known,
+        })),
     )
     .await?;
     tx.commit().await?;
-    Ok(axum::Json(json!({ "ok": true, "other_sessions_revoked": revoked })))
+    Ok(axum::Json(json!({
+        "ok": true, "other_sessions_revoked": revoked, "api_tokens_revoked": tokens_revoked, "api_tokens_kept": known.len(),
+    })))
 }
 
 async fn mfa_setup(ctx: AuthContext, State(st): State<AppState>) -> ApiResult<impl IntoResponse> {
@@ -477,12 +575,10 @@ async fn mfa_disable(
 ) -> ApiResult<impl IntoResponse> {
     ctx.require_session()?;
     strict_limit(&st, &ip)?;
-    let hash: String = sqlx::query_scalar("SELECT password_hash FROM users WHERE id = $1").bind(ctx.user_id).fetch_one(&st.db).await?;
-    let pw_ok = password::verify(&b.password, Some(hash)).await;
-    let code_ok = pw_ok && check_second_factor(&st, ctx.user_id, &b.code).await?.is_some();
-    if !code_ok {
+    // with MFA off there is no code to check: nothing to disable, same answer as a wrong code
+    if !ctx.mfa_enabled || !check_identity(&st, &ctx, &b.password, Some(&b.code)).await? {
         audit::record(&st.db, &ctx.audit("auth.mfa_disable").outcome(Outcome::Failure)).await?;
-        register_session_failure(&st, ctx.user_id).await?;
+        register_session_failure(&st, &ctx).await?;
         return Err(ApiError::new(StatusCode::UNAUTHORIZED, "invalid_credentials", "password or verification code is wrong"));
     }
     let mut tx = st.db.begin().await?;
@@ -499,6 +595,7 @@ async fn mfa_disable(
 }
 
 async fn list_sessions(ctx: AuthContext, State(st): State<AppState>) -> ApiResult<impl IntoResponse> {
+    ctx.require_session()?;
     let rows = sqlx::query(
         "SELECT id, ip, user_agent, created_at, last_seen_at, expires_at FROM sessions
          WHERE user_id = $1 AND revoked_at IS NULL AND mfa_verified AND expires_at > now() AND idle_expires_at > now()
@@ -527,6 +624,7 @@ fn list_envelope(items: Vec<Value>) -> Value {
 }
 
 async fn revoke_session(ctx: AuthContext, State(st): State<AppState>, Path(id): Path<Uuid>) -> ApiResult<impl IntoResponse> {
+    ctx.require_session()?;
     let mut tx = st.db.begin().await?;
     let n = sqlx::query("UPDATE sessions SET revoked_at = now() WHERE id = $1 AND user_id = $2 AND revoked_at IS NULL")
         .bind(id)
@@ -556,6 +654,7 @@ fn token_json(r: &sqlx::postgres::PgRow) -> Result<Value, sqlx::Error> {
 }
 
 async fn list_tokens(ctx: AuthContext, State(st): State<AppState>) -> ApiResult<impl IntoResponse> {
+    ctx.require_session()?;
     let rows = sqlx::query(
         "SELECT id, name, token_prefix, scopes, created_at, expires_at, last_used_at, revoked_at FROM api_tokens
          WHERE user_id = $1 ORDER BY created_at DESC",
@@ -572,11 +671,15 @@ async fn list_tokens(ctx: AuthContext, State(st): State<AppState>) -> ApiResult<
 struct TokenBody {
     name: String,
     scopes: Option<Vec<String>>,
+    /// Default: [`tokens::DEFAULT_EXPIRY_DAYS`] from now.
     expires_at: Option<DateTime<Utc>>,
+    /// The only way to a token without an end date.
+    #[serde(default)]
+    never_expires: bool,
 }
 
 async fn create_token(ctx: AuthContext, State(st): State<AppState>, Json(b): Json<TokenBody>) -> ApiResult<impl IntoResponse> {
-    ctx.require_session()?;
+    ctx.require_confirmed()?;
     let name = crate::api::common::bounded("name", &b.name, 128)?;
     if name.is_empty() {
         return Err(ApiError::validation("name", "name is required"));
@@ -591,6 +694,13 @@ async fn create_token(ctx: AuthContext, State(st): State<AppState>, Json(b): Jso
     if b.expires_at.is_some_and(|t| t <= Utc::now()) {
         return Err(ApiError::validation("expires_at", "expires_at must be in the future"));
     }
+    if b.never_expires && b.expires_at.is_some() {
+        return Err(ApiError::validation("never_expires", "give either expires_at or never_expires, not both"));
+    }
+    let expires_at = match b.never_expires {
+        true => None,
+        false => Some(b.expires_at.unwrap_or_else(|| Utc::now() + chrono::Duration::days(tokens::DEFAULT_EXPIRY_DAYS))),
+    };
     let (token, prefix, hash) = tokens::generate();
     let id = Uuid::now_v7();
     let mut tx = st.db.begin().await?;
@@ -604,14 +714,14 @@ async fn create_token(ctx: AuthContext, State(st): State<AppState>, Json(b): Jso
     .bind(&prefix)
     .bind(hash)
     .bind(&scopes)
-    .bind(b.expires_at)
+    .bind(expires_at)
     .fetch_one(&mut *tx)
     .await?;
     audit::append(
         &mut tx,
         &ctx.audit("auth.token_create")
             .target("api_token", id)
-            .details(json!({ "name": name, "scopes": scopes, "expires_at": b.expires_at })),
+            .details(json!({ "name": name, "scopes": scopes, "expires_at": expires_at })),
     )
     .await?;
     tx.commit().await?;
@@ -619,6 +729,10 @@ async fn create_token(ctx: AuthContext, State(st): State<AppState>, Json(b): Jso
 }
 
 async fn revoke_token(ctx: AuthContext, State(st): State<AppState>, Path(id): Path<Uuid>) -> ApiResult<impl IntoResponse> {
+    // a token may end its own life (a script cleaning up after itself), nobody else's
+    if !matches!(&ctx.via, AuthVia::ApiToken { token_id } if *token_id == id) {
+        ctx.require_session()?;
+    }
     let mut tx = st.db.begin().await?;
     let n = sqlx::query("UPDATE api_tokens SET revoked_at = now() WHERE id = $1 AND user_id = $2 AND revoked_at IS NULL")
         .bind(id)

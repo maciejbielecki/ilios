@@ -100,14 +100,14 @@ pub fn envelope(ev: &Event) -> EventEnvelope {
     EventEnvelope { id: ev.id.to_string(), event_json: serde_json::to_vec(ev).unwrap() }
 }
 
-async fn heartbeat(l: &mut AgentLinkClient<Channel>) -> Result<HeartbeatResponse, tonic::Status> {
+pub async fn heartbeat(l: &mut AgentLinkClient<Channel>) -> Result<HeartbeatResponse, tonic::Status> {
     let health = serde_json::to_vec(&ilios_core::AgentHealth::default()).unwrap();
     l.heartbeat(HeartbeatRequest { health_json: health, agent_time_unix_ms: chrono::Utc::now().timestamp_millis() })
         .await
         .map(|r| r.into_inner())
 }
 
-async fn get_config(l: &mut AgentLinkClient<Channel>) -> Value {
+pub async fn get_config(l: &mut AgentLinkClient<Channel>) -> Value {
     let r = l.get_config(GetConfigRequest { current_version: 0 }).await.unwrap().into_inner();
     let mut v: Value = serde_json::from_slice(&r.config_json).unwrap();
     assert_eq!(v["version"], json!(r.version));
