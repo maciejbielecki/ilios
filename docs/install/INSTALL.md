@@ -456,7 +456,9 @@ Running in the foreground (verified on Windows during development):
    With `http.tls = "internal"` browsers must trust this CA (import `ca_pem`
    into the OS or browser trust store) or show a certificate warning. With
    Windows `curl.exe` (Schannel) use `--cacert ca.pem --ssl-no-revoke`: the
-   internal CA publishes no CRL/OCSP.
+   internal CA publishes no CRL/OCSP. The page `https://<server>:8443/trust`,
+   linked from the sign-in page, offers the certificate, compares the fingerprint
+   and lists the steps for Windows, Linux, macOS and Firefox.
 3. Create the first administrator. `GET /api/v1/setup/status` returns
    `{"needs_setup": true}` while no user exists. Open
    `https://ilios.example.org:8443/` (the UI offers setup), or:
@@ -484,7 +486,7 @@ Running in the foreground (verified on Windows during development):
    `security.require_mfa_for_admins = true`
    ([../admin/ADMIN_GUIDE.md](../admin/ADMIN_GUIDE.md#2-account-security)).
 5. Create a **system** (a group of monitored hosts) and an **enrollment
-   token** for it (UI: Agents → enrollment, or `POST /api/v1/enrollment-tokens`
+   token** for it (UI: Agents → Add computer, or `POST /api/v1/enrollment-tokens`
    with `system_id`, optional `name`, `max_uses`, `expires_in_hours`). The
    response contains the bundle (`ILIOS1.…`) and install command lines.
 
@@ -606,8 +608,9 @@ services.
 
 ### 9.2 MSI: a setup wizard (built, pages checked, installation not verified)
 
-1. In the ILIOS console open **Agents → Enroll an agent**, create a token and
-   copy the enrollment bundle (one line starting with `ILIOS1.`).
+1. In the ILIOS console open **Agents → Add computer**, create an
+   install code and copy it (one line starting with `ILIOS1.`; Setup calls it the
+   enrollment bundle).
 2. On the computer to monitor, double-click `ilios-agent-<v>-x64.msi`
    (Windows asks for administrator approval by itself) and paste the bundle
    on the page "Connect this computer to ILIOS".
