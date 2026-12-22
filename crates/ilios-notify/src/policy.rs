@@ -67,8 +67,8 @@ impl Policy {
         }
     }
 
-    /// Whether the policy applies to the context. `test` and `throttle_digest`
-    /// notifications never match. `min_severity` ranks incidents and the work
+    /// Whether the policy applies to the context. [`Trigger::OTHER_TRIGGERS`]
+    /// never match. `min_severity` ranks incidents and the work
     /// they cause; it does not apply to `agent_offline` and `system_health`,
     /// which are chosen by naming them: a computer has no severity, only the
     /// criticality of its system (medium unless changed), and a filter on that
@@ -77,7 +77,7 @@ impl Policy {
     /// context without a system / category does not match.
     pub fn matches(&self, ctx: &NotificationContext) -> bool {
         let n = &ctx.notification;
-        if !self.enabled || matches!(n.trigger, Trigger::Test | Trigger::ThrottleDigest) {
+        if !self.enabled || Trigger::OTHER_TRIGGERS.contains(&n.trigger) {
             return false;
         }
         let ranked = !matches!(n.trigger, Trigger::AgentOffline | Trigger::SystemHealth);
@@ -322,6 +322,26 @@ impl Dispatcher {
             }
         }
         out
+    }
+
+    /// Plan a message that does not depend on policies for the channels `to`.
+    /// Flood protection does not apply. Disabled and unknown channels are
+    /// skipped.
+    pub fn plan_direct(&self, channels: &[ChannelHandle], to: &[Uuid], ctx: &NotificationContext) -> Vec<PlannedDelivery> {
+        channels
+            .iter()
+            .filter(|c| c.enabled && to.contains(&c.id))
+            .map(|c| PlannedDelivery {
+                policy_id: None,
+                channel_id: c.id,
+                channel_name: c.name.clone(),
+                channel_kind: c.kind.clone(),
+                incident_id: ctx.incident_id,
+                notification: ctx.notification.clone(),
+                decision: PlanDecision::Send,
+                dedup_key: None,
+            })
+            .collect()
     }
 
     /// [`Dispatcher::plan`], then deliver all `Send` entries concurrently.

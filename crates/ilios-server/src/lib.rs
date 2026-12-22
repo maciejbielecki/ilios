@@ -40,12 +40,14 @@ pub mod healthcheck;
 pub mod http;
 pub mod ingest;
 pub mod logfile;
+pub mod maintenance_windows;
 pub mod pki;
 pub mod realtime;
 pub mod service;
 pub mod settings;
 pub mod setup;
 pub mod state;
+pub mod summary;
 pub mod supervisor;
 pub mod system_status;
 
@@ -269,6 +271,8 @@ impl App {
             let st = state.clone();
             state.tasks.spawn("agents.liveness", move || agents::liveness_loop(st.clone()));
             let st = state.clone();
+            state.tasks.spawn("maintenance.windows", move || maintenance_windows::run(st.clone()));
+            let st = state.clone();
             state.tasks.spawn("audit.watch", move || auth::alerts::watch(st.clone()));
         }
         {
@@ -309,6 +313,10 @@ impl App {
             state.tasks.spawn("search.indexes", move || db::search_index::run(st.clone()));
         }
         system_status::start(&state);
+        {
+            let st = state.clone();
+            state.tasks.spawn("summary", move || summary::run(st.clone()));
+        }
 
         let app = http::router(state.clone());
         let (h, proxies) = (&state.config.http, &state.trusted_proxies);

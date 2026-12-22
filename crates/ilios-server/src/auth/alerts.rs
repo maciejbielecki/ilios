@@ -24,6 +24,8 @@ use crate::state::AppState;
 
 /// Name of the system that carries the incidents (created with the first one).
 pub const SELF_SYSTEM: &str = "ILIOS server";
+/// Category of the incidents.
+pub const SELF_CATEGORY: &str = "ilios_security";
 /// The same alert is not raised again for this long.
 const QUIET: Duration = Duration::from_secs(600);
 /// Failed logins of all accounts together within [`FAILURE_WINDOW_MINUTES`]
@@ -172,7 +174,7 @@ pub async fn emit_incident(state: &AppState, alert: &SelfAlert) -> anyhow::Resul
         source: DetectionSource::Rule,
         severity: t.severity,
         confidence: 1.0,
-        category: "ilios_security".into(),
+        category: SELF_CATEGORY.into(),
         mitre: Vec::new(),
         tags: vec!["ilios".into()],
         system_id: Some(system_id),

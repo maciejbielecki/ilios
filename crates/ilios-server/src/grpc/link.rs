@@ -384,6 +384,13 @@ impl ilios_proto::AgentLink for AgentLinkService {
         let (agent, _) = identify(st, &request).await?;
         let r = request.get_ref();
         let package = (!r.package.is_empty()).then_some(r.package.as_str());
+        // a heartbeat does not say it, but the choice of an update depends on it
+        sqlx::query("UPDATE agents SET update_package = $2 WHERE id = $1 AND update_package IS DISTINCT FROM $2")
+            .bind(agent.agent_id)
+            .bind(package.map(|p| clip(p, 16)))
+            .execute(&st.db_work)
+            .await
+            .map_err(internal)?;
         // the OS comes from the agent record, not from the request
         let found = find_update(st, agent.os, &r.arch, package, &r.current_version).await.map_err(internal)?;
         let Some(row) = found else {

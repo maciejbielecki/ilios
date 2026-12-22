@@ -1,0 +1,345 @@
+//! Running ILIOS day by day: maintenance windows, the summary, staged agent
+//! updates and collection profiles.
+
+#[path = "ainotify_common/mod.rs"]
+mod ainotify_common;
+mod pipeline_common;
+
+use std::time::Duration;
+
+use ainotify_common::MockReceiver;
+use chrono::{DateTime, Utc};
+use ilios_server::pipeline::incidents::{Incoming, handle};
+use pipeline_common::*;
+use reqwest::StatusCode;
+use serde_json::{Value, json};
+use uuid::Uuid;
+
+use pipeline_common::common;
+
+async fn webhook(c: &Client, rx: &MockReceiver, name: &str) -> Value {
+    let (s, ch) = c
+        .post("/notifications/channels", json!({ "name": name, "kind": "webhook", "config": { "url": format!("{}/{name}", rx.url) } }))
+        .await;
+    assert_eq!(s, StatusCode::CREATED, "{ch}");
+    ch["id"].clone()
+}
+
+async fn policy(c: &Client, channel: &Value, body: Value) {
+    let mut p = json!({ "name": "p", "min_severity": "info", "channel_ids": [channel] });
+    p.as_object_mut().unwrap().extend(body.as_object().cloned().unwrap());
+    let (s, b) = c.post("/notifications/policies", p).await;
+    assert_eq!(s, StatusCode::CREATED, "{b}");
+}
+
+async fn setting(c: &Client, key: &str, value: Value) {
+    let (s, b) = c.put(&format!("/settings/{key}"), json!({ "value": value })).await;
+    assert_eq!(s, StatusCode::OK, "{b}");
+}
+
+async fn sql(srv: &TestServer, q: &str) {
+    sqlx::query(sqlx::AssertSqlSafe(q.to_string())).execute(&srv.state.db).await.unwrap();
+}
+
+async fn count(srv: &TestServer, q: &str) -> i64 {
+    sqlx::query_scalar(sqlx::AssertSqlSafe(q.to_string())).fetch_one(&srv.state.db).await.unwrap()
+}
+
+/// Titles of the messages that arrived at `path`.
+fn titles(rx: &MockReceiver, path: &str) -> Vec<String> {
+    let of = |r: &ainotify_common::Recorded| r.body["notification"]["title"].as_str().unwrap_or_default().to_string();
+    rx.requests().iter().filter(|r| r.path == path).map(of).collect()
+}
+
+async fn detect(srv: &TestServer, a: &Agent, rule: &str, severity: &str) -> Uuid {
+    let d = serde_json::from_value(json!({
+        "id": Uuid::now_v7(), "ts": Utc::now(), "rule_id": rule, "rule_name": rule, "source": "rule", "severity": severity,
+        "confidence": 0.6, "category": "test", "title": rule, "group_key": rule, "system_id": a.system_id, "agent_id": a.id
+    }))
+    .unwrap();
+    let svc = ilios_server::pipeline::service(&srv.state).expect("pipeline running");
+    let out = handle(&srv.state, &svc, None, vec![Incoming::engine(d)]).await.expect("stored");
+    out.incidents_created.first().or(out.incidents_updated.first()).copied().unwrap()
+}
+
+// ---------------------------------------------------------------- maintenance windows
+
+fn once(mins: i64) -> Value {
+    json!({ "type": "once", "starts_at": Utc::now() - chrono::Duration::minutes(1), "ends_at": Utc::now() + chrono::Duration::minutes(mins) })
+}
+
+#[tokio::test]
+async fn weekly_windows_keep_their_local_time() {
+    let Some(srv) = TestServer::start().await else { return };
+    let admin = srv.admin().await;
+    let mut ids = Vec::new();
+    for (days, from, to) in [
+        (json!(["sat"]), "22:00", "04:00"), // the clock changes in between
+        (json!(["mon", "tue"]), "08:00", "08:00"),
+        (json!(["sun"]), "02:30", "03:15"), // the start does not exist on one Sunday
+    ] {
+        let (s, b) = admin
+            .post(
+                "/maintenance-windows",
+                json!({ "name": "w", "scope_type": "all",
+                "schedule": { "type": "weekly", "weekdays": days, "start_time": from, "end_time": to, "time_zone": "europe/warsaw" } }),
+            )
+            .await;
+        assert_eq!(s, StatusCode::CREATED, "{b}");
+        assert_eq!(b["schedule"]["time_zone"], "Europe/Warsaw");
+        ids.push(b["id"].as_str().unwrap().parse::<Uuid>().unwrap());
+    }
+    let at = |id: Uuid, t: &str| {
+        let t: DateTime<Utc> = t.parse().unwrap();
+        let db = srv.state.db.clone();
+        async move {
+            let (s, e): (DateTime<Utc>, DateTime<Utc>) =
+                sqlx::query_as("SELECT o.starts_at, o.ends_at FROM maintenance_windows w, maintenance_occurrence(w, $2) o WHERE w.id = $1")
+                    .bind(id)
+                    .bind(t)
+                    .fetch_one(&db)
+                    .await
+                    .unwrap();
+            format!("{} {}", s.format("%m-%dT%H:%M"), e.format("%m-%dT%H:%M"))
+        }
+    };
+    // winter, over the change to summer time, summer, over the change back
+    assert_eq!(at(ids[0], "2026-03-18T00:00:00Z").await, "03-21T21:00 03-22T03:00");
+    assert_eq!(at(ids[0], "2026-03-29T01:59:00Z").await, "03-28T21:00 03-29T02:00");
+    assert_eq!(at(ids[0], "2026-03-29T02:00:00Z").await, "04-04T20:00 04-05T02:00");
+    assert_eq!(at(ids[0], "2026-10-25T02:30:00Z").await, "10-24T20:00 10-25T03:00");
+    // the same start and end: a whole day, and one occurrence follows the other
+    assert_eq!(at(ids[1], "2026-01-06T06:59:00Z").await, "01-05T07:00 01-06T07:00");
+    assert_eq!(at(ids[1], "2026-01-06T07:00:00Z").await, "01-06T07:00 01-07T07:00");
+    assert_eq!(at(ids[1], "2026-01-07T07:00:00Z").await, "01-12T07:00 01-13T07:00");
+    assert_eq!(at(ids[2], "2026-03-28T12:00:00Z").await, "03-29T00:30 03-29T01:15");
+    srv.stop().await;
+}
+
+#[tokio::test]
+async fn maintenance_windows_are_checked_and_audited() {
+    let Some(srv) = TestServer::start().await else { return };
+    let admin = srv.admin().await;
+    let weekly = |tz: &str, days: Value, from: &str| json!({ "type": "weekly", "weekdays": days, "start_time": from, "end_time": "04:00", "time_zone": tz });
+    let ok = weekly("Europe/Warsaw", json!(["mon"]), "22:00");
+    for (body, field) in [
+        (json!({ "scope_type": "all", "schedule": ok }), "name"),
+        (json!({ "name": "x", "schedule": ok }), "scope_type"),
+        (json!({ "name": "x", "scope_type": "all" }), "schedule"),
+        (json!({ "name": "x", "scope_type": "agent", "schedule": ok }), "scope_id"),
+        (json!({ "name": "x", "scope_type": "system", "scope_id": Uuid::now_v7(), "schedule": ok }), "scope_id"),
+        (json!({ "name": "x", "scope_type": "all", "scope_id": Uuid::now_v7(), "schedule": ok }), "scope_id"),
+        (json!({ "name": "x", "scope_type": "all", "schedule": weekly("Mars/Base", json!(["mon"]), "22:00") }), "schedule.time_zone"),
+        (json!({ "name": "x", "scope_type": "all", "schedule": weekly("UTC", json!([]), "22:00") }), "schedule.weekdays"),
+        (json!({ "name": "x", "scope_type": "all", "schedule": weekly("UTC", json!(["mon"]), "25:00") }), "schedule.start_time"),
+        (json!({ "name": "x", "scope_type": "all", "schedule": once(-1) }), "schedule.ends_at"),
+        (json!({ "name": "x", "scope_type": "all", "schedule": once(60 * 24 * 40) }), "schedule.ends_at"),
+    ] {
+        let (s, b) = admin.post("/maintenance-windows", body.clone()).await;
+        assert_eq!(s, StatusCode::UNPROCESSABLE_ENTITY, "{body} {b}");
+        assert!(b["error"]["details"]["fields"][field].is_string(), "{field}: {b}");
+    }
+    let analyst = srv.user(&admin, "ann", "analyst").await;
+    let body = json!({ "name": "Patch day", "scope_type": "all", "schedule": ok });
+    assert_eq!(analyst.post("/maintenance-windows", body.clone()).await.0, StatusCode::FORBIDDEN);
+    let (s, w) = admin.post("/maintenance-windows", body).await;
+    assert_eq!(s, StatusCode::CREATED, "{w}");
+    let path = format!("/maintenance-windows/{}", w["id"].as_str().unwrap());
+    assert_eq!(analyst.get(&path).await.0, StatusCode::OK);
+    // a change of one part keeps the others
+    let (s, w) = admin.patch(&path, json!({ "enabled": false, "reason": "moved" })).await;
+    assert_eq!((s, w["state"].clone(), w["next"].clone()), (StatusCode::OK, json!("disabled"), json!(null)), "{w}");
+    assert_eq!((w["schedule"].clone(), w["name"].clone()), (ok, json!("Patch day")));
+    let (_, l) = admin.get("/maintenance-windows?active=true").await;
+    assert_eq!(l["total"], 0);
+    assert_eq!(admin.delete(&path).await.0, StatusCode::NO_CONTENT);
+    assert_eq!(admin.get(&path).await.0, StatusCode::NOT_FOUND);
+    let log = audit_actions(&srv).await;
+    for a in ["create", "update", "delete"] {
+        assert!(log.contains(&format!("maintenance_window.{a}")), "{log:?}");
+    }
+    srv.stop().await;
+}
+
+#[tokio::test]
+async fn a_window_holds_back_its_scope_and_ends_with_one_summary() {
+    let Some(srv) = TestServer::start().await else { return };
+    let admin = srv.admin().await;
+    let rx = MockReceiver::start().await;
+    let (all, high) = (webhook(&admin, &rx, "all").await, webhook(&admin, &rx, "high").await);
+    let triggers = json!(["incident_created", "incident_escalated", "agent_offline"]);
+    policy(&admin, &all, json!({ "triggers": triggers })).await;
+    policy(&admin, &high, json!({ "triggers": ["incident_created"], "min_severity": "high" })).await;
+    setting(&admin, "agents.offline_grace_secs", json!(0)).await;
+    setting(&admin, "agents.offline_after_secs", json!(5)).await;
+    let inside = enroll(&srv, &admin, None, "patched").await;
+    let outside = enroll(&srv, &admin, None, "other").await;
+    sql(&srv, "UPDATE agents SET last_seen_at = now() + interval '10 minutes'").await;
+
+    let (s, w) = admin
+        .post(
+            "/maintenance-windows",
+            json!({ "name": "Patching", "scope_type": "system", "scope_id": inside.system_id, "schedule": once(30) }),
+        )
+        .await;
+    assert_eq!((s, w["state"].clone()), (StatusCode::CREATED, json!("active")), "{w}");
+    let path = format!("/maintenance-windows/{}", w["id"].as_str().unwrap());
+
+    detect(&srv, &inside, "held-medium", "medium").await;
+    detect(&srv, &inside, "held-high", "high").await;
+    detect(&srv, &inside, "passes-critical", "critical").await;
+    detect(&srv, &outside, "elsewhere", "medium").await;
+    sql(&srv, &format!("UPDATE agents SET last_seen_at = now() - interval '1 hour' WHERE id = '{}'", inside.id)).await;
+    wait_for(30, "everything planned", || async {
+        let noted = count(&srv, "SELECT count(*) FROM maintenance_held").await;
+        (noted == 3 && rx.count() == 3).then_some(())
+    })
+    .await;
+    let mut now = titles(&rx, "/all");
+    now.sort();
+    assert_eq!(now, ["elsewhere", "passes-critical"]);
+    assert_eq!(titles(&rx, "/high"), ["passes-critical"]);
+    assert_eq!(incidents(&admin, "").await.len(), 4, "incidents are stored as always");
+    // a restart in the window changes nothing
+    let srv = srv.restart().await;
+    let admin = srv.client();
+    admin.login(common::ADMIN_USER, common::ADMIN_PASS).await;
+    let (_, w) = admin.get(&path).await;
+    assert_eq!((w["last"]["held_incidents"].clone(), w["last"]["silent_agents"].clone()), (json!(2), json!(1)), "{w}");
+    assert_eq!(rx.count(), 3);
+
+    // ended early: one summary for each channel with what it would have got, and the computer that is still silent
+    let (s, w) = admin.patch(&path, json!({ "enabled": false })).await;
+    assert_eq!(s, StatusCode::OK, "{w}");
+    wait_for(40, "summaries and offline alert", || async { (rx.count() == 6).then_some(()) }).await;
+    let to_all = titles(&rx, "/all")[2..].to_vec();
+    assert!(to_all.contains(&"Maintenance \"Patching\" is over: 2 incidents, 1 computer did not report".to_string()), "{to_all:?}");
+    assert!(to_all.contains(&"Agent patched is offline".to_string()), "{to_all:?}");
+    assert_eq!(titles(&rx, "/high")[1], "Maintenance \"Patching\" is over: 1 incident");
+    let text = rx.requests().iter().find(|r| r.path == "/all" && r.body["notification"]["trigger"] == "maintenance_summary").unwrap().body
+        ["notification"]["body"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    assert!(text.contains("[HIGH] held-high") && text.contains("[MEDIUM] held-medium"), "{text}");
+    assert!(text.contains("patched (still silent)") && !text.contains("passes-critical"), "{text}");
+
+    // after it: as usual again, and the summary is not repeated
+    detect(&srv, &inside, "after", "medium").await;
+    wait_for(20, "usual alert", || async { titles(&rx, "/all").contains(&"after".to_string()).then_some(()) }).await;
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    assert_eq!(rx.count(), 7);
+    srv.stop().await;
+}
+
+#[tokio::test]
+async fn attacks_on_ilios_are_never_held_back() {
+    let Some(srv) = TestServer::start().await else { return };
+    let admin = srv.admin().await;
+    let rx = MockReceiver::start().await;
+    let ch = webhook(&admin, &rx, "all").await;
+    policy(&admin, &ch, json!({})).await;
+    let a = enroll(&srv, &admin, None, "web-01").await;
+    let (s, b) = admin
+        .post("/maintenance-windows", json!({ "name": "All quiet", "scope_type": "all", "schedule": once(30), "hold_critical": true }))
+        .await;
+    assert_eq!(s, StatusCode::CREATED, "{b}");
+    detect(&srv, &a, "critical", "critical").await;
+    let alert = ilios_server::auth::alerts::SelfAlert::LoginAttack { failures: 99 };
+    ilios_server::auth::alerts::emit_incident(&srv.state, &alert).await.unwrap();
+    wait_for(20, "planned", || async {
+        (rx.count() == 1 && count(&srv, "SELECT count(*) FROM maintenance_held").await == 1).then_some(())
+    })
+    .await;
+    assert_eq!(titles(&rx, "/all"), ["Many failed logins to ILIOS"]);
+
+    // a window that is deleted while it is active still gives its summary
+    assert_eq!(admin.delete(&format!("/maintenance-windows/{}", b["id"].as_str().unwrap())).await.0, StatusCode::NO_CONTENT);
+    wait_for(20, "summary", || async { (rx.count() == 2).then_some(()) }).await;
+    srv.stop().await;
+}
+
+// ---------------------------------------------------------------- summary
+
+#[tokio::test]
+async fn the_summary_is_sent_once_for_each_period() {
+    let Some(srv) = TestServer::start().await else { return };
+    let admin = srv.admin().await;
+    let rx = MockReceiver::start().await;
+    let (s, b) = admin.get("/summary").await;
+    assert_eq!((s, b["enabled"].clone(), b["next_at"].clone()), (StatusCode::OK, json!(false), json!(null)), "{b}");
+    assert_eq!(admin.post("/summary/send", json!(null)).await.0, StatusCode::CONFLICT, "no channel yet");
+    setting(&admin, "agents.offline_grace_secs", json!(0)).await;
+    let ch = webhook(&admin, &rx, "mail").await;
+    let body = |frequency: &str, hour: i64, tz: &str, ch: &Value| json!({ "enabled": true, "frequency": frequency, "weekday": "wed", "hour": hour, "time_zone": tz, "channel_ids": [ch] });
+    for (b, field) in [
+        (body("hourly", 8, "UTC", &ch), "frequency"),
+        (body("daily", 24, "UTC", &ch), "hour"),
+        (body("daily", 8, "Nowhere", &ch), "time_zone"),
+        (body("daily", 8, "UTC", &json!(Uuid::now_v7())), "channel_ids"),
+        (json!({ "enabled": true, "frequency": "daily", "hour": 8, "time_zone": "UTC", "channel_ids": [] }), "channel_ids"),
+    ] {
+        let (s, b) = admin.put("/summary", b).await;
+        assert_eq!(s, StatusCode::UNPROCESSABLE_ENTITY, "{b}");
+        assert!(b["error"]["details"]["fields"][field].is_string(), "{b}");
+    }
+    let viewer = srv.user(&admin, "guest", "viewer").await;
+    assert_eq!(viewer.put("/summary", body("daily", 8, "UTC", &ch)).await.0, StatusCode::FORBIDDEN);
+    let (s, b) = admin.put("/summary", body("weekly", 8, "europe/warsaw", &ch)).await;
+    assert_eq!((s, b["time_zone"].clone(), b["weekday"].clone()), (StatusCode::OK, json!("Europe/Warsaw"), json!("wed")), "{b}");
+    let next: DateTime<Utc> = b["next_at"].as_str().unwrap().parse().unwrap();
+    assert!(next > Utc::now() && next < Utc::now() + chrono::Duration::days(8), "{b}");
+
+    // nothing happened: said in a message as well
+    let (s, b) = admin.post("/summary/send", json!(null)).await;
+    assert_eq!((s, b["channels"].clone()), (StatusCode::ACCEPTED, json!(1)), "{b}");
+    wait_for(20, "test summary", || async { (rx.count() == 1).then_some(()) }).await;
+    let quiet = |t: &str| t.ends_with("all quiet") || t.ends_with("ILIOS needs attention"); // the disk of the test machine
+    assert!(titles(&rx, "/mail")[0].starts_with("Weekly summary: ") && quiet(&titles(&rx, "/mail")[0]), "{:?}", titles(&rx, "/mail"));
+
+    let (s, b) = admin.put("/summary", body("daily", 8, "UTC", &ch)).await;
+    assert_eq!(s, StatusCode::OK, "{b}");
+    let a = enroll(&srv, &admin, None, "web-01").await;
+    let gone = enroll(&srv, &admin, None, "gone").await;
+    let laptop = enroll(&srv, &admin, None, "laptop").await;
+    detect(&srv, &a, "break-in", "high").await;
+    let old = detect(&srv, &a, "last week", "low").await;
+    // nothing is due yet
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    assert_eq!(rx.count(), 1);
+
+    // the server is away for three days and several due times
+    let down = srv.halt().await;
+    let mut c = <sqlx::PgConnection as sqlx::Connection>::connect(&down.db.url).await.unwrap();
+    for q in [
+        "UPDATE summary_schedule SET settled_until = settled_until - interval '3 days', period_end = now() - interval '3 days'".to_string(),
+        "UPDATE incidents SET created_at = now() - interval '2 days' WHERE title = 'break-in'".to_string(),
+        format!("UPDATE incidents SET created_at = now() - interval '4 days', status = 'closed' WHERE id = '{old}'"),
+        "UPDATE agents SET last_seen_at = now() + interval '1 hour'".to_string(),
+        format!("UPDATE agents SET last_seen_at = now() - interval '1 day' WHERE id IN ('{}', '{}')", gone.id, laptop.id),
+        format!("UPDATE agents SET often_off = true WHERE id = '{}'", laptop.id),
+    ] {
+        sqlx::query(sqlx::AssertSqlSafe(q)).execute(&mut c).await.unwrap();
+    }
+    let srv = down.start().await;
+    wait_for(60, "late summary", || async { (rx.count() == 2).then_some(()) }).await;
+    let n = rx.requests()[1].body["notification"].clone();
+    let (title, text) = (n["title"].as_str().unwrap(), n["body"].as_str().unwrap());
+    assert!(title.starts_with("Daily summary: 1 new incident, 1 computer silent"), "{title}");
+    assert_eq!(n["severity"], "high");
+    for part in [
+        "New incidents: 1 (1 high), in the period before: 1",
+        "Open incidents: 1 (1 high)",
+        "[HIGH] break-in",
+        "1 reporting, 1 silent, 1 switched off",
+        "- gone,",
+    ] {
+        assert!(text.contains(part), "{part}: {text}");
+    }
+    // once, also after another start
+    let srv = srv.restart().await;
+    tokio::time::sleep(Duration::from_secs(23)).await;
+    assert_eq!(rx.count(), 2, "{:?}", titles(&rx, "/mail"));
+    assert!(audit_actions(&srv).await.contains(&"summary.update".to_string()));
+    srv.stop().await;
+}

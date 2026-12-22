@@ -182,7 +182,8 @@ fn os_of(s: Option<&str>) -> Option<ilios_core::OsFamily> {
     }
 }
 
-fn clip(s: &str, n: usize) -> String {
+/// Trimmed, at most `n` characters.
+pub fn clip(s: &str, n: usize) -> String {
     let t = s.trim();
     if t.chars().count() <= n { t.to_string() } else { format!("{}…", t.chars().take(n).collect::<String>()) }
 }
@@ -373,7 +374,7 @@ pub async fn context_for(
         }
         Trigger::AgentOffline | Trigger::AgentOnline => agent_context(state, id, trigger).await,
         Trigger::RemediationPending => remediation_context(state, id).await,
-        Trigger::SystemHealth | Trigger::Test | Trigger::ThrottleDigest => Ok(None),
+        Trigger::SystemHealth | Trigger::Test | Trigger::ThrottleDigest | Trigger::MaintenanceSummary | Trigger::Summary => Ok(None),
     }
 }
 

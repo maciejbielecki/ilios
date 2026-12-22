@@ -28,8 +28,10 @@ pub mod users;
 
 // reserved for PIPELINE
 pub mod incidents;
+pub mod maintenance_windows;
 pub mod remediation;
 pub mod rules;
+pub mod summary;
 pub mod suppressions;
 pub mod threat_intel;
 pub mod vulnerabilities;
@@ -64,12 +66,14 @@ pub fn router() -> Router<AppState> {
         .merge(incidents::router())
         .merge(rules::router())
         .merge(suppressions::router())
+        .merge(maintenance_windows::router())
         .merge(threat_intel::router())
         .merge(vulnerabilities::router())
         .merge(remediation::router())
         // AI-NOTIFY
         .merge(ai::router())
         .merge(notifications::router())
+        .merge(summary::router())
         .merge(modules::router())
         .merge(reports::router())
 }
