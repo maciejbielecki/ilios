@@ -1108,7 +1108,21 @@ UI: **Detection Rules → Vulnerabilities**.
 - Advisories are matched against the software inventory that agents report.
 - Findings are listed with `GET /vulnerabilities/findings`. Set their status with
   `PATCH /vulnerabilities/findings/{id}` and `{status: open|accepted|fixed}`.
-- There is no automatic advisory feed. Matching limits are listed in [../status/detect.md](../status/detect.md).
+- Packages of Debian, Ubuntu, AlmaLinux and Rocky Linux are compared only with advisories for the
+  release the agent runs on. Matching limits are listed in [../status/detect.md](../status/detect.md).
+
+**Automatic synchronisation** is off after installation. To let the server fetch advisories:
+
+1. Choose the distributions you run: `PUT /vulnerabilities/sync` with
+   `{"enabled": true, "ecosystems": ["Debian"]}`. `GET /vulnerabilities/sync` lists the names;
+   those with `in_inventory` can match something the agents report.
+2. The first run downloads the whole archive of each ecosystem into the data directory, up to 2 GiB,
+   and deletes it afterwards. Later runs (every 24 hours by default) fetch only what changed.
+3. The result per ecosystem is in `GET /vulnerabilities/sync`; failures also appear in
+   `/system/status` (component `downloads`).
+
+Without internet access, set `base_url` to a mirror in your own network. The server sends no
+inventory anywhere: it downloads complete lists and compares them itself.
 
 ---
 

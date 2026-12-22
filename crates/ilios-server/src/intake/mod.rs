@@ -1,8 +1,11 @@
 //! Data that ILIOS fetches or receives from elsewhere, all of it off until
-//! an administrator sets it up: threat lists ([`threat_lists`]).
+//! an administrator sets it up: threat lists ([`threat_lists`]) and OSV
+//! advisories ([`osv_sync`]).
 
 pub mod list_parse;
+pub mod osv_sync;
 pub mod threat_lists;
+mod zip;
 
 use std::time::Duration;
 
@@ -17,6 +20,7 @@ use crate::system_status::{self, Component, Level};
 /// Start the background work of this module.
 pub fn start(state: &AppState) {
     threat_lists::start(state);
+    osv_sync::start(state);
 }
 
 /// Which addresses downloads may contact: the rule for notification channels.
@@ -48,13 +52,22 @@ async fn downloads(state: &AppState) -> Result<Option<Component>, sqlx::Error> {
     let rows = sqlx::query("SELECT name, last_result, last_error, failures, valid_until FROM threat_lists WHERE enabled ORDER BY name")
         .fetch_all(&state.db_work)
         .await?;
-    if rows.is_empty() {
+    let osv = sqlx::query("SELECT ecosystem, last_result, last_error, failures, last_success_at FROM osv_ecosystems WHERE (SELECT enabled FROM osv_sync) ORDER BY ecosystem")
+        .fetch_all(&state.db_work)
+        .await?;
+    if rows.is_empty() && osv.is_empty() {
         return Ok(None);
     }
     let mut troubles = Vec::new();
     for r in &rows {
         let (name, result, error): (String, String, String) = (r.try_get("name")?, r.try_get("last_result")?, r.try_get("last_error")?);
         troubles.extend(threat_lists::trouble(&name, &result, &error, r.try_get("failures")?, r.try_get("valid_until")?));
+    }
+    for r in &osv {
+        let (name, result, error): (String, String, String) =
+            (r.try_get("ecosystem")?, r.try_get("last_result")?, r.try_get("last_error")?);
+        let good_until = r.try_get::<Option<DateTime<Utc>>, _>("last_success_at")?.map(|t| t + chrono::Duration::days(14));
+        troubles.extend(threat_lists::trouble(&format!("OSV {name}"), &result, &error, r.try_get("failures")?, good_until));
     }
     let (level, detail) = if troubles.is_empty() {
         (Level::Ok, "The scheduled downloads work.".to_string())
@@ -66,7 +79,7 @@ async fn downloads(state: &AppState) -> Result<Option<Component>, sqlx::Error> {
         }
         (Level::Warning, format!("Not up to date: {text}."))
     };
-    let data = json!({ "threat_lists": rows.len(), "not_ok": troubles.len() });
+    let data = json!({ "threat_lists": rows.len(), "osv_ecosystems": osv.len(), "not_ok": troubles.len() });
     Ok(Some(Component { id: DOWNLOADS.0, name: DOWNLOADS.1, state: level, detail, data }))
 }
 

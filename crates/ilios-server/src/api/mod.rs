@@ -28,6 +28,7 @@ pub mod users;
 
 // reserved for PIPELINE
 pub mod incidents;
+pub mod osv_sync;
 pub mod remediation;
 pub mod rules;
 pub mod suppressions;
@@ -68,6 +69,7 @@ pub fn router() -> Router<AppState> {
         .merge(threat_intel::router())
         .merge(threat_lists::router())
         .merge(vulnerabilities::router())
+        .merge(osv_sync::router())
         .merge(remediation::router())
         // AI-NOTIFY
         .merge(ai::router())

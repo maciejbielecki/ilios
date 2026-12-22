@@ -97,8 +97,10 @@ BSD-3-Clause, BlueOak-1.0.0, plus two that are not plainly permissive:
   projects), a short trademark/branding note should be added.
 * **Detection rules** (`crates/ilios-detect/rules/builtin`): written for ILIOS, AGPL-3.0-or-later.
   MITRE ATT&CK technique identifiers are referenced by ID only.
-* **Vulnerability data**: ILIOS imports OSV-format advisories that the administrator supplies.
-  No advisory database is bundled.
+* **Vulnerability data**: ILIOS imports OSV-format advisories that the administrator supplies or
+  lets the server download (off by default). No advisory database is bundled. The sources behind
+  the OSV database have licences of their own, mostly CC-BY 4.0, CC0 and MIT; Ubuntu's data is
+  CC-BY-SA. Whoever passes the data on has to observe them.
 
 * **Threat lists**: none is bundled or enabled. The server can download lists that the
   administrator sets up; `GET /threat-lists/suggestions` names five with the terms their publishers

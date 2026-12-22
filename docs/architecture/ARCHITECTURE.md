@@ -424,7 +424,7 @@ src/
   bus.rs         DomainEvent + broadcast bus
   realtime.rs    WebSocket hub
   http/          router, security headers, body limits, UI hosting
-  intake/        scheduled downloads: threat lists
+  intake/        scheduled downloads: threat lists and OSV advisories
   pipeline/      detection runner, rule store, incidents, timeline, vulnerabilities, remediation, hooks
   ai_service/    LLM routing, policy, automatic and on-demand analysis worker
   notify_service/ channels, policies, dispatcher, delivery log

@@ -711,6 +711,29 @@ Example body of `POST /threat-lists`:
 | GET | `/vulnerabilities/advisories?q=&severity_min=` | `events:read` | | paginated advisories with `open_findings` |
 | POST | `/vulnerabilities/advisories/import` | `rules:write` | OSV JSON: one advisory object or an array | `{imported, findings_created, errors}`; 422 when no advisory is valid (`details.errors`) |
 
+#### Advisory synchronisation (`api/osv_sync.rs`)
+
+Scheduled download of OSV advisories, off after installation.
+
+| Method | Path | Perm | Request | Response / errors |
+|---|---|---|---|---|
+| GET | `/vulnerabilities/sync` | `rules:read` | | `{enabled, base_url, interval_hours, ecosystems: [{ecosystem, last_result, last_error, last_counts, failures, next_run_at, last_attempt_at, last_success_at, last_changed_at}], available: [{ecosystem, in_inventory}]}` |
+| PUT | `/vulnerabilities/sync` | `rules:write`, session | `{enabled?, base_url?, interval_hours? (1..168), ecosystems? (names from `available`)}`; absent fields stay | the same as GET; 422 `base_url`, `ecosystems`, `interval_hours` |
+| POST | `/vulnerabilities/sync/run` | `rules:write` | `{}` | 202, the same as GET; the download follows in the background. 409 `sync_disabled` when it is off or no ecosystem is chosen |
+
+`base_url` (null without `rules:write`) defaults to the public OSV storage,
+`https://storage.googleapis.com/osv-vulnerabilities`. A mirror has to offer
+`<base_url>/<ecosystem>/all.zip`; with `<ecosystem>/modified_id.csv` and
+`<ecosystem>/<id>.json` as well, later runs fetch only what changed.
+`in_inventory` is true for the ecosystems whose packages the agents report.
+`last_result` is `never`, `ok`, `unchanged` or `failed`; `last_counts` is
+`{read, stored, withdrawn, skipped}`. Advisories of an ecosystem that is no
+longer chosen stay stored and are not updated.
+
+```json
+{"enabled": true, "ecosystems": ["Debian", "Ubuntu"]}
+```
+
 ### Remediation (`api/remediation.rs`)
 
 | Method | Path | Perm | Request | Response / errors |
