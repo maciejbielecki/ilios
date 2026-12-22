@@ -29,7 +29,7 @@ type Draft = string | boolean;
 
 const SECTIONS = [
   { id: 'agents', title: 'Agents', blurb: 'How agents are monitored and which certificates they get.' },
-  { id: 'enrollment', title: 'Install commands', blurb: 'The command that joins a new host to this server.' },
+  { id: 'enrollment', title: 'Install codes', blurb: 'The code that connects a new computer to this server.' },
   { id: 'retention', title: 'Retention', blurb: 'How long collected data is kept.' },
   { id: 'signin', title: 'Sign-in & sessions', blurb: 'Who may sign in and how.' },
   { id: 'notifications', title: 'Notifications', blurb: 'Links and behaviour of outgoing notifications.' },
@@ -63,7 +63,7 @@ const PREFIX_SECTION: Record<string, SectionId> = {
 const LABELS: Record<string, string> = {
   'agents.offline_after_secs': 'Mark an agent offline after',
   'agents.certificate_days': 'Agent certificate validity',
-  'enrollment.default_expiry_hours': 'Install command lifetime',
+  'enrollment.default_expiry_hours': 'Install code lifetime',
   'retention.events_days': 'Keep events for',
   'retention.metrics_days': 'Keep metrics for',
   'security.require_mfa_for_admins': 'Require two-step sign-in for administrators',
@@ -94,7 +94,7 @@ const LABELS: Record<string, string> = {
 const HELP: Record<string, string> = {
   'agents.offline_after_secs': 'How long an agent may stay silent before it is shown as offline. 0 means three times the agent’s own check-in interval.',
   'agents.certificate_days': 'How long the certificate an agent receives stays valid. Agents renew it before it expires.',
-  'enrollment.default_expiry_hours': 'How long a new install command can be used when you do not choose a lifetime yourself.',
+  'enrollment.default_expiry_hours': 'How long a new install code can be used when you do not choose a lifetime yourself.',
   'retention.events_days': 'Events older than this are deleted automatically (whole days at a time).',
   'retention.metrics_days': 'Performance measurements older than this are deleted automatically.',
   'security.require_mfa_for_admins': 'When on, administrators who have not set up two-step sign-in can only do that (and sign out) until they have.',
@@ -152,6 +152,24 @@ export const AI_PAGE_KEYS: ReadonlySet<string> = new Set([
 
 /** The four-eyes rule is edited (with a confirmation) on the Remediation tab, so it is not rendered here. */
 export const REMEDIATION_TAB_KEYS: ReadonlySet<string> = new Set(['remediation.require_distinct_approver']);
+
+/** What most installations look at. Every other key, also one this UI does not know, is an expert setting. */
+const EVERYDAY_KEYS: ReadonlySet<string> = new Set([
+  'agents.offline_after_secs',
+  'enrollment.default_expiry_hours',
+  'retention.events_days',
+  'retention.metrics_days',
+  'security.require_mfa_for_admins',
+  'notifications.public_base_url',
+  'remediation.proposal_expiry_hours',
+  'ui.instance_name',
+]);
+
+export function isExpertSetting(key: string): boolean {
+  return !EVERYDAY_KEYS.has(key);
+}
+
+const EXPERT_KEY = 'ilios.settings.expert';
 
 const UNITS: [RegExp, string][] = [
   [/_secs?$/, 'seconds'],
@@ -373,6 +391,7 @@ export function GeneralSettings({ onSection }: { onSection?: (id: SectionId) => 
   const canWrite = can('settings:write');
   const q = useApiQuery<SettingsResponse>('/settings');
   const [filter, setFilter] = useState('');
+  const [expert, setExpert] = useState(() => localStorage.getItem(EXPERT_KEY) === '1');
   const [drafts, setDrafts] = useState<Record<string, Draft>>({});
   const [errors, setErrors] = useState<Record<string, string>>({});
   const [saving, setSaving] = useState<SectionId | null>(null);
@@ -510,6 +529,8 @@ export function GeneralSettings({ onSection }: { onSection?: (id: SectionId) => 
   }
 
   const needle = filter.trim().toLowerCase();
+  // a search looks through everything, and an unsaved edit never disappears from view
+  const hidden = (i: Item) => !expert && !needle && isExpertSetting(i.key) && !(i.key in drafts);
   const matches = (i: Item) =>
     !needle || i.label.toLowerCase().includes(needle) || i.key.toLowerCase().includes(needle) || (i.entry.description ?? '').toLowerCase().includes(needle);
 
@@ -517,12 +538,22 @@ export function GeneralSettings({ onSection }: { onSection?: (id: SectionId) => 
     <div className="stack" ref={rootRef}>
       <Toolbar>
         <SearchInput value={filter} onChange={setFilter} placeholder="Filter settings…" />
+        <Switch
+          checked={expert}
+          onChange={(v) => {
+            setExpert(v);
+            localStorage.setItem(EXPERT_KEY, v ? '1' : '0');
+          }}
+          label="Show expert settings"
+        />
         {!canWrite ? <span className="small muted">Read-only: changing settings requires settings:write.</span> : null}
       </Toolbar>
       <QueryState query={q} isEmpty={(d) => Object.keys(d ?? {}).length === 0} empty={<p className="muted">The server reports no settings.</p>}>
         {() => {
           const sections = SECTIONS.map((s) => ({ ...s, all: grouped.by.get(s.id) ?? [] })).filter((s) => s.all.length > 0);
-          const visible = sections.map((s) => ({ ...s, shown: s.all.filter(matches) })).filter((s) => s.shown.length > 0);
+          const visible = sections.map((s) => ({ ...s, shown: s.all.filter((i) => matches(i) && !hidden(i)) })).filter((s) => s.shown.length > 0);
+          const away = sections.flatMap((s) => s.all.filter(hidden));
+          const changedAway = away.filter((i) => JSON.stringify(i.entry.value) !== JSON.stringify(i.entry.default)).length;
           const showCard = grouped.aiCovered && (!needle || 'ai analysis settings are on the ai page'.includes(needle));
           const showRuleCard = grouped.ruleCovered && (!needle || 'the approval rule is on the remediation tab four-eyes'.includes(needle));
           if (visible.length === 0 && !showCard && !showRuleCard) return <p className="muted">No setting matches “{filter}”.</p>;
@@ -560,6 +591,11 @@ export function GeneralSettings({ onSection }: { onSection?: (id: SectionId) => 
                   </section>
                 );
               })}
+              {away.length > 0 ? (
+                <p className="muted small" style={{ margin: 0 }}>
+                  Expert settings not shown: {away.length}. Changed from their defaults: {changedAway}. The defaults suit most installations.
+                </p>
+              ) : null}
               {showRuleCard ? <ApprovalRuleCard /> : null}
               {showCard ? <AiPageCard /> : null}
             </>

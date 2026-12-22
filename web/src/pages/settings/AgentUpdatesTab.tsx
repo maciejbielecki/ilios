@@ -10,6 +10,7 @@ import { QueryState } from '../../components/QueryState';
 import { useToast } from '../../components/Toasts';
 import { Button, ConfirmButton, CopyButton, Field, InlineError, Input, Modal, Panel, Select, Textarea } from '../../components/ui';
 import { formatBytes } from '../../lib/format';
+import { UpdateProgressPanel } from './UpdateProgressPanel';
 
 function UploadDialog({ open, onOpenChange }: { open: boolean; onOpenChange: (o: boolean) => void }) {
   const toast = useToast();
@@ -144,29 +145,36 @@ export function AgentUpdatesTab() {
     },
   ];
   return (
-    <Panel
-      flush
-      title="Agent updates"
-      actions={
-        canWrite ? (
-          <Button size="sm" variant="primary" icon={<Upload size={13} />} onClick={() => setUploading(true)}>
-            Publish build
-          </Button>
-        ) : null
-      }
-    >
-      <p className="muted small settings-prose" style={{ margin: '10px 14px 0' }}>
-        A published build is offered to every agent of the matching system type at its next check-in. A build cannot be paused: remove it to stop the offer.
-      </p>
-      {canWrite ? null : (
-        <p className="small" style={{ margin: '6px 14px 0' }} role="note">
-          Publishing and removing agent updates is reserved for administrators (permission <span className="mono">updates:manage</span>).
+    <div className="stack">
+      <UpdateProgressPanel builds={asItems(q.data)} />
+      <Panel
+        flush
+        title="Agent updates"
+        actions={
+          canWrite ? (
+            <Button size="sm" variant="primary" icon={<Upload size={13} />} onClick={() => setUploading(true)}>
+              Publish build
+            </Button>
+          ) : null
+        }
+      >
+        <p className="muted small settings-prose" style={{ margin: '10px 14px 0' }}>
+          A published build is offered to every agent of the matching system type at its next check-in. A build cannot be paused: remove it to stop the offer.
         </p>
-      )}
-      <QueryState query={q}>
-        {(d) => <DataTable columns={columns} rows={asItems(d)} rowKey={(u) => u.id} defaultSort={{ key: 'pub', dir: 'desc' }} empty="No agent builds published." />}
-      </QueryState>
-      {uploading ? <UploadDialog open onOpenChange={setUploading} /> : null}
-    </Panel>
+        <p className="small settings-prose" style={{ margin: '6px 14px 12px' }}>
+          <strong>MSI, deb and rpm packages do not install themselves by default.</strong> Each computer has to allow it with <span className="mono">allow_package_updates = true</span> in the{' '}
+          <span className="mono">[update]</span> section of its agent.toml. Without it, the agent only reports “manual installation required”, and you install the package on that computer yourself.
+        </p>
+        {canWrite ? null : (
+          <p className="small" style={{ margin: '6px 14px 0' }} role="note">
+            Publishing and removing agent updates is reserved for administrators (permission <span className="mono">updates:manage</span>).
+          </p>
+        )}
+        <QueryState query={q}>
+          {(d) => <DataTable columns={columns} rows={asItems(d)} rowKey={(u) => u.id} defaultSort={{ key: 'pub', dir: 'desc' }} empty="No agent builds published." />}
+        </QueryState>
+        {uploading ? <UploadDialog open onOpenChange={setUploading} /> : null}
+      </Panel>
+    </div>
   );
 }
