@@ -392,11 +392,54 @@ async fn auth_error_never_contains_key() {
     assert_eq!(e.kind(), "auth");
     let msg = format!("{e} {e:?}");
     assert!(!msg.contains(KEY), "{msg}");
-    assert!(msg.contains("***"));
+    // the provider's text is not repeated at all, only its error code
+    assert!(!msg.contains("Incorrect API key"), "{msg}");
+    assert!(msg.contains("HTTP 401, invalid_api_key"), "{msg}");
     assert_eq!(srv.count(), 1, "auth errors are not retried");
     let t = p.test_connection().await;
     assert!(!t.ok);
     assert!(!t.detail.contains(KEY));
+}
+
+/// A base URL can point at any internal service: what it answers must not
+/// come back through the error text, which people without the right to
+/// configure providers can read.
+#[tokio::test]
+async fn upstream_answers_are_not_repeated() {
+    for body in [json!({"error":{"message":"db password is hunter2"}}), json!({"secret":"hunter2"}), json!("hunter2")] {
+        for status in [400, 401, 404, 418, 500] {
+            let srv = MockServer::fixed(MockResponse::json(status, body.clone())).await;
+            let cfg = ProviderConfig::new(ProviderKind::OpenAiCompatible, "c").with_base_url(&srv.url).with_retries(0);
+            let p = build_provider_with(&cfg, fast_retry()).unwrap();
+            let e = p.chat(&req()).await.unwrap_err();
+            assert!(!format!("{e} {e:?}").contains("hunter2"), "HTTP {status}: {e:?}");
+            let t = p.test_connection().await;
+            assert!(!t.ok && !t.detail.contains("hunter2"), "HTTP {status}: {}", t.detail);
+        }
+    }
+}
+
+#[tokio::test]
+async fn metadata_addresses_are_never_contacted() {
+    for url in ["http://169.254.169.254/latest", "http://[::ffff:169.254.169.254]/v1", "http://[fe80::1]/v1", "http://[fd00:ec2::254]/v1"] {
+        let cfg = ProviderConfig::new(ProviderKind::OpenAiCompatible, "c").with_base_url(url).with_retries(0);
+        let p = build_provider_with(&cfg, fast_retry()).unwrap();
+        assert_eq!(p.chat(&req()).await.unwrap_err().kind(), "blocked_by_policy", "{url}");
+    }
+}
+
+#[tokio::test]
+async fn connection_and_metadata_headers_are_refused() {
+    for h in ["Host", "transfer-encoding", "Connection", "Metadata", "Metadata-Flavor", "X-aws-ec2-metadata-token"] {
+        let cfg = ProviderConfig::new(ProviderKind::OpenAiCompatible, "c").with_base_url("http://127.0.0.1:1/v1").with_header(h, "x");
+        assert_eq!(cfg.validate().unwrap_err().kind(), "config", "{h}");
+    }
+    let ok = ProviderConfig::new(ProviderKind::OpenAiCompatible, "c").with_base_url("http://127.0.0.1:1/v1").with_header("X-Org", "x");
+    assert!(ok.validate().is_ok());
+    let custom = ProviderConfig::new(ProviderKind::Custom, "cu").with_base_url("http://127.0.0.1:1/x").with_settings(
+        json!({"request_template": {"a": "{{prompt}}"}, "response_text_pointer": "/x", "api_key_header": "Metadata-Flavor"}),
+    );
+    assert_eq!(custom.validate().unwrap_err().kind(), "config");
 }
 
 #[tokio::test]

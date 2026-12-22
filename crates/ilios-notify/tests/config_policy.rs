@@ -149,6 +149,18 @@ fn merge_semantics() {
         assert!(merge_secrets(kind, &old, &json!({dest: elsewhere, secret: new})).is_ok(), "{kind}");
         assert!(merge_secrets(kind, &old, &json!({dest: elsewhere, secret: null})).is_ok(), "{kind}");
     }
+    // the SMTP password also stays with its port and connection security
+    let old = json!({"host": "mail.example", "username": "u", "password": "T"});
+    for change in [json!({"port": 2525}), json!({"security": "none", "allow_insecure_auth": true}), json!({"security": "tls", "port": 465})]
+    {
+        let e = merge_secrets("smtp", &old, &change).unwrap_err().to_string();
+        assert!(e.contains("enter password again"), "{change}: {e}");
+        let mut with_password = change.clone();
+        with_password["password"] = json!("N");
+        assert!(merge_secrets("smtp", &old, &with_password).is_ok(), "{change}");
+    }
+    let same = json!({"port": 587, "security": "starttls", "subject_prefix": "[x]"});
+    assert_eq!(merge_secrets("smtp", &old, &same).unwrap()["password"], "T", "the defaults written out are the same endpoint");
     let old = json!({"url": "https://w.example/a", "secret": "T"});
     assert_eq!(merge_secrets("webhook", &old, &json!({"url": "https://w.example/b"})).unwrap()["secret"], "T", "same server");
     // Secret maps merge per entry.

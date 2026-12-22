@@ -248,6 +248,38 @@ pub fn url_host_port(url: &str) -> Option<(String, u16)> {
     Some((host, u.port_or_known_default()?)).filter(|(h, _)| !h.is_empty())
 }
 
+/// Refuse header names an administrator never needs for an LLM API: they
+/// describe the connection itself (request smuggling, virtual host tricks) or
+/// unlock cloud metadata services.
+pub(crate) fn check_header_allowed(name: &str) -> Result<(), LlmError> {
+    const CONNECTION: [&str; 14] = [
+        "connection",
+        "content-encoding",
+        "content-length",
+        "expect",
+        "host",
+        "keep-alive",
+        "proxy-authenticate",
+        "proxy-authorization",
+        "proxy-connection",
+        "te",
+        "trailer",
+        "transfer-encoding",
+        "upgrade",
+        "via",
+    ];
+    let n = name.trim().to_ascii_lowercase();
+    let metadata = matches!(n.as_str(), "metadata" | "metadata-flavor" | "x-google-metadata-request")
+        || n.starts_with("x-aws-ec2-metadata")
+        || n.starts_with("x-metadata-token");
+    if metadata || CONNECTION.contains(&n.as_str()) {
+        return Err(LlmError::Config(format!(
+            "header {name:?} is not allowed: it is set by the HTTP client or addresses a metadata service"
+        )));
+    }
+    Ok(())
+}
+
 impl ProviderConfig {
     /// New config with the kind's defaults (base URL, locality).
     pub fn new(kind: ProviderKind, name: impl Into<String>) -> Self {
@@ -345,6 +377,7 @@ impl ProviderConfig {
         for (k, v) in &self.extra_headers {
             reqwest::header::HeaderName::from_bytes(k.as_bytes()).map_err(|_| LlmError::Config(format!("invalid header name {k:?}")))?;
             reqwest::header::HeaderValue::from_str(v).map_err(|_| LlmError::Config(format!("invalid value for header {k:?}")))?;
+            check_header_allowed(k)?;
         }
         if !self.settings.is_object() {
             return Err(LlmError::Config("settings must be a JSON object".into()));

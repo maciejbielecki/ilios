@@ -8,6 +8,7 @@
 //! * [`platform`] — the cross-platform collector interfaces implemented by the
 //!   Windows and Linux adapters (`ProcessMonitor`, `FileSystemMonitor`, ...).
 //! * [`agent`] — agent ⇄ server payloads (hello, heartbeat, runtime config).
+//! * [`net`] — address classes the outgoing clients must refuse.
 //! * [`rbac`] — roles and permissions shared by the server and the UI.
 //!
 //! This crate contains **no** operating-system specific code and performs no I/O.
@@ -15,6 +16,7 @@
 pub mod agent;
 pub mod event;
 pub mod module;
+pub mod net;
 pub mod platform;
 pub mod rbac;
 pub mod version;

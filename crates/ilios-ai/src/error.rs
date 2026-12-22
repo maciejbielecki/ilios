@@ -7,8 +7,9 @@ use serde::Serialize;
 /// Classified LLM error.
 ///
 /// Every message is safe to log and to store in `ai_analyses.error`: API keys
-/// are never part of it (provider messages are scrubbed, URLs are stripped
-/// from transport errors and keys are never put into URLs in the first place).
+/// are never part of it (the provider's own error text is not repeated, URLs are
+/// stripped from transport errors and keys are never put into URLs in the first
+/// place).
 #[derive(Debug, Clone, PartialEq, thiserror::Error)]
 pub enum LlmError {
     /// Invalid, missing or unauthorized credentials (HTTP 401/402/403).
@@ -144,25 +145,25 @@ fn looks_like_context_error(msg: &str) -> bool {
     .any(|p| m.contains(p))
 }
 
-/// Classify an HTTP error status plus the provider's (already scrubbed)
-/// message.
-pub(crate) fn classify_status(status: u16, detail: String, retry_after: Option<Duration>) -> LlmError {
-    let detail = truncate(&detail, MAX_DETAIL);
+/// Classify an HTTP error status. `message` is what the provider wrote: it only
+/// helps to tell a too long prompt from other refusals and is never part of the
+/// error; `code` is the provider's error identifier.
+pub(crate) fn classify_status(status: u16, message: &str, code: Option<&str>, retry_after: Option<Duration>) -> LlmError {
+    let code = code.map(|c| format!(", {c}")).unwrap_or_default();
+    let detail = |what: &str| format!("{what} (HTTP {status}{code})");
     match status {
-        401..=403 => LlmError::Auth(format!("HTTP {status}: {detail}")),
-        404 => LlmError::ModelNotFound(detail),
-        408 => LlmError::Timeout(format!("HTTP 408: {detail}")),
-        413 => LlmError::ContextTooLong(detail),
-        429 => LlmError::RateLimited { retry_after, detail },
-        400 | 409 | 422 => {
-            if looks_like_context_error(&detail) {
-                LlmError::ContextTooLong(detail)
-            } else {
-                LlmError::BadRequest(format!("HTTP {status}: {detail}"))
-            }
+        401 | 403 => LlmError::Auth(detail("the provider refused the credentials")),
+        402 => LlmError::Auth(detail("the provider account has no credit")),
+        404 => LlmError::ModelNotFound(detail("the provider does not know this model or address; check base_url and the model name")),
+        408 => LlmError::Timeout(detail("the provider gave up waiting")),
+        413 => LlmError::ContextTooLong(detail("the request is too large for the provider")),
+        429 => LlmError::RateLimited { retry_after, detail: detail("too many requests or the quota is used up") },
+        400 | 409 | 422 if looks_like_context_error(message) => {
+            LlmError::ContextTooLong(detail("the prompt exceeds the context window of the model"))
         }
-        500..=599 => LlmError::Server { status, detail },
-        _ => LlmError::InvalidResponse(format!("unexpected HTTP {status}: {detail}")),
+        400 | 409 | 422 => LlmError::BadRequest(detail("the provider rejected the request; the server log has its answer at debug level")),
+        500..=599 => LlmError::Server { status, detail: format!("the provider reported a failure{code}") },
+        _ => LlmError::InvalidResponse(detail("unexpected status")),
     }
 }
 
@@ -204,15 +205,15 @@ mod tests {
 
     #[test]
     fn status_classification() {
-        assert_eq!(classify_status(401, "x".into(), None).kind(), "auth");
-        assert_eq!(classify_status(403, "x".into(), None).kind(), "auth");
-        assert_eq!(classify_status(404, "x".into(), None).kind(), "model_not_found");
-        assert_eq!(classify_status(429, "x".into(), Some(Duration::from_secs(3))).kind(), "rate_limited");
-        assert_eq!(classify_status(529, "overloaded".into(), None).kind(), "server");
-        assert_eq!(classify_status(503, "x".into(), None).kind(), "server");
-        assert_eq!(classify_status(400, "bad field".into(), None).kind(), "bad_request");
-        assert_eq!(classify_status(400, "This model's maximum context length is 8192 tokens".into(), None).kind(), "context_too_long");
-        assert_eq!(classify_status(413, "too large".into(), None).kind(), "context_too_long");
+        assert_eq!(classify_status(401, "x", None, None).kind(), "auth");
+        assert_eq!(classify_status(403, "x", None, None).kind(), "auth");
+        assert_eq!(classify_status(404, "x", None, None).kind(), "model_not_found");
+        assert_eq!(classify_status(429, "x", None, Some(Duration::from_secs(3))).kind(), "rate_limited");
+        assert_eq!(classify_status(529, "overloaded", None, None).kind(), "server");
+        assert_eq!(classify_status(503, "x", None, None).kind(), "server");
+        assert_eq!(classify_status(400, "bad field", None, None).kind(), "bad_request");
+        assert_eq!(classify_status(400, "This model's maximum context length is 8192 tokens", None, None).kind(), "context_too_long");
+        assert_eq!(classify_status(413, "too large", None, None).kind(), "context_too_long");
     }
 
     #[test]

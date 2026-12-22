@@ -476,6 +476,18 @@ async fn private_address_policy_blocks_before_any_request() {
     assert!(m.requests().is_empty());
 }
 
+#[tokio::test]
+async fn metadata_and_link_local_are_refused_by_the_default_policy() {
+    for url in ["http://169.254.169.254/latest/meta-data", "http://[fe80::1]/x", "http://[::ffff:169.254.169.254]/x"] {
+        let f = build_channel_with("webhook", &webhook(url), &fast_opts()).unwrap().deliver(&sample()).await.unwrap_err();
+        assert!(matches!(f.error, NotifyError::InvalidConfig(_)), "{url}: {:?}", f.error);
+        assert_eq!(f.attempts, 0);
+    }
+    let smtp = json!({"host": "169.254.169.254", "from": "a@b.c", "to": ["d@e.f"], "security": "none"});
+    let f = build_channel_with("smtp", &smtp, &fast_opts()).unwrap().deliver(&sample()).await.unwrap_err();
+    assert!(matches!(f.error, NotifyError::InvalidConfig(_)), "{:?}", f.error);
+}
+
 /// Every HTTP provider, pointed at a server that echoes the secret back in an
 /// error body and at a closed port: no error text may contain the secret.
 #[tokio::test]

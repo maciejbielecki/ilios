@@ -205,7 +205,9 @@ pub struct BuildOptions {
     /// names are resolved by a resolver that fails unless **every** resolved
     /// address passes the filter (so the connection only ever goes to
     /// checked addresses, also if DNS changes later), and system proxies are
-    /// not used. IP-literal hosts are not resolved: the caller checks them.
+    /// not used. Address literals are checked before every request.
+    /// Link-local and cloud metadata addresses are refused with or without
+    /// a filter.
     pub address_filter: Option<fn(std::net::IpAddr) -> bool>,
 }
 
