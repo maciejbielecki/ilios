@@ -4,5 +4,6 @@
 mod agent_path;
 mod auth;
 mod common;
+mod hardening;
 mod platform;
 mod rbac;
