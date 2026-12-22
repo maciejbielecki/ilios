@@ -15,12 +15,15 @@ use pipeline_common::*;
 use reqwest::StatusCode;
 use serde_json::{Value, json};
 
+/// Path and If-None-Match.
+type Seen = (String, Option<String>);
+
 /// A list server whose answer the test changes.
 #[derive(Clone)]
 struct ListServer {
     body: Arc<Mutex<(u16, String)>>,
-    /// (path, If-None-Match) of every request.
-    seen: Arc<Mutex<Vec<(String, Option<String>)>>>,
+    /// Every request.
+    seen: Arc<Mutex<Vec<Seen>>>,
     full_answers: Arc<AtomicUsize>,
     base: String,
 }

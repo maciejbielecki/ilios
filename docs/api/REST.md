@@ -658,7 +658,7 @@ configured in `server.toml` (`[syslog]`, off by default).
 | Method | Path | Perm | Request | Response / errors |
 |---|---|---|---|---|
 | GET | `/devices` | `agents:read` | | `{items: [device], listeners}`; `listeners` has a key `udp`, `tcp`, `tls` for each one that is configured: `{configured (address), listening, error}`. `{}` = syslog intake is off |
-| GET | `/devices/unknown` | `agents:write` | | `{items: [{address, transport, messages, first_seen, last_seen, hostname, app, sample}], dropped}`: up to 200 senders that are not registered, kept in memory since the start; `hostname`, `app` and `sample` come from the sender and can be null |
+| GET | `/devices/unknown` | `agents:write` | | `{items: [{address, transport, messages, first_seen, last_seen, hostname, app, sample}], dropped}`: up to 200 senders that are not registered, kept in memory since the start; `hostname`, `app` and `sample` come from the sender and can be empty |
 | POST | `/devices` | `agents:write`, session | `{name, address, system_id, description?, enabled? (default true), silence_minutes? (5..10080, default null), max_per_minute? (1..60000, default 6000)}` | 201 device; 409 `address_in_use`, 409 `too_many_devices` (1000) |
 | GET | `/devices/{id}` | `agents:read` | | device |
 | PATCH | `/devices/{id}` | `agents:write`, session | the fields of POST, all optional; `silence_minutes: null` = do not report | device; 409 `address_in_use` |
@@ -964,7 +964,7 @@ the layering, not tested).
 
 Lists of addresses, domains or file hashes that the server downloads on a
 schedule. Their entries are ordinary threat indicators with the source
-`list: <name>`. Nothing is configured after installation. "Session" means an
+`list: <name>`, which stays when the list is renamed. Nothing is configured after installation. "Session" means an
 interactive login: an API token gets 403 `session_required`, because these
 calls choose an address the server contacts.
 
@@ -973,7 +973,7 @@ calls choose an address the server contacts.
 | GET | `/threat-lists` | `rules:read` | | `{items: [list]}`, by name |
 | GET | `/threat-lists/suggestions` | `rules:read` | | `{items: [{name, url, kind, format, csv_column, interval_hours, needs_secret, license, terms_url, note}]}`: well-known lists to prefill the form; contacts nobody |
 | POST | `/threat-lists/preview` | `rules:write`, session | `{url, secret?, kind, format?, csv_column?}` | downloads the list and stores nothing. Always 200: `{ok: true, entries, invalid, excluded, samples: [{kind, value}] (≤ 20), left_out: [{value, reason}]}` or `{ok: false, error}` with a sentence for a person. Two at a time on the server, else 429 `rate_limited`; ends after 15 s |
-| POST | `/threat-lists` | `rules:write`, session | `{name, url, kind, secret?, format?, csv_column?, severity? (default high), description?, enabled? (default false), interval_hours? (1..168, default 24), keep_days? (1..365, default 14), max_entries? (1..500000, default 200000)}` | 201 list; 409 `name_taken`, 409 `too_many_lists` (50) |
+| POST | `/threat-lists` | `rules:write`, session | `{name, url, kind, secret?, format?, csv_column?, severity? (default high), description?, enabled? (default false), interval_hours? (1..168, default 24), keep_days? (1..365, default 14), max_entries? (1..500000, default 200000)}` | 201 list; 409 `already_exists` (the name is taken), 409 `too_many_lists` (50) |
 | GET | `/threat-lists/{id}` | `rules:read` | | list |
 | PATCH | `/threat-lists/{id}` | `rules:write`, session | the fields of POST, all optional; `secret: ""` removes the secret | list; 422 `secret` when the address moves to another server and the secret is not entered again |
 | DELETE | `/threat-lists/{id}` | `rules:write` | | 204; deletes its entries as well |

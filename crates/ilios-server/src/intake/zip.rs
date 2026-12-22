@@ -105,7 +105,7 @@ impl<R: Read + Seek> Archive<R> {
             let n = usize::from(u16_at(extra, 2)).min(extra.len() - 4);
             if u16_at(extra, 0) == 1 {
                 // the 64-bit values of the fields that are full, in this order
-                let mut v = extra[4..4 + n].chunks_exact(8).map(|c| u64_at(c, 0));
+                let mut v = extra[4..4 + n].as_chunks::<8>().0.iter().map(|c| u64_at(c, 0));
                 for f in [&mut e.size, &mut e.packed, &mut e.offset] {
                     if *f == 0xffff_ffff {
                         *f = v.next().ok_or_else(|| bad("damaged directory"))?;
