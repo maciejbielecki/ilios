@@ -1,9 +1,27 @@
 // Words for the Settings pages, as pure functions: the sentence that opens each section ("Events are kept for 30
 // days ..."), the explanation that sits in the aside, and the picture of what happens to a remediation proposal.
 
+import { ApiError, errorMessage } from '../../api/client';
 import type { RemediationCatalogEntry, RemediationPolicy, RemediationSettings } from '../../api/types';
 import type { FlowEdge, FlowNode, Tone } from '../../components/FlowDiagram';
 import { durationWords } from '../integrations/notify';
+
+/** Why the server refused a value, for the person who typed it. */
+export function settingError(e: unknown): string {
+  const raw = errorMessage(e);
+  if (!(e instanceof ApiError) || e.status !== 422) {
+    return e instanceof ApiError && e.code === 'forbidden' ? 'Your account may not change this setting.' : raw;
+  }
+  const between = /^must be between (-?\d+) and (-?\d+)$/.exec(raw);
+  if (between) return `Enter a number from ${between[1]} to ${between[2]}.`;
+  const atMost = /^must be at most (\d+) characters$/.exec(raw);
+  if (atMost) return `Use at most ${atMost[1]} characters.`;
+  if (/expected an integer/.test(raw)) return 'Enter a whole number.';
+  if (/not a valid URL|only http and https|URL has no host/.test(raw)) return 'Enter a complete web address that starts with https:// or http://.';
+  if (/credentials in the URL/.test(raw)) return 'The address must not contain a user name or a password.';
+  if (/fragment/.test(raw)) return 'Remove the # and everything after it from the address.';
+  return raw;
+}
 
 type Get = (key: string) => unknown;
 
@@ -43,6 +61,8 @@ export function sectionState(id: string, get: Get): string | null {
       const m = num(get('retention.metrics_days'));
       if (e !== null && m !== null) parts.push(`Events are kept for ${days(e)} and metrics for ${days(m)}; older data is deleted automatically.`);
       else if (e !== null) parts.push(`Events are kept for ${days(e)}; older events are deleted automatically.`);
+      const closed = num(get('retention.closed_incidents_days'));
+      if (closed !== null) parts.push(closed === 0 ? 'Closed incidents are kept for good.' : `Closed incidents are deleted after ${days(closed)}.`);
       break;
     }
     case 'signin': {
@@ -52,7 +72,9 @@ export function sectionState(id: string, get: Get): string | null {
     }
     case 'notifications': {
       const url = get('notifications.public_base_url');
+      const retry = num(get('notifications.retry_hours'));
       if (typeof url === 'string') parts.push(url ? `Notifications link to incidents at ${url}.` : 'Notifications carry no links, because no web address is set.');
+      if (retry !== null && retry > 0) parts.push(`A message that a channel does not accept is tried again for ${hours(retry)}.`);
       break;
     }
     case 'remediation': {
@@ -106,7 +128,7 @@ const ASIDE: Record<string, AsideText> = {
   },
   retention: {
     title: 'Retention',
-    what: 'How long events and performance measurements are kept before they are deleted.',
+    what: 'How long events, performance measurements and, if you want, closed incidents and logs are kept before they are deleted.',
     change: 'Shortening it deletes the older data at the next clean-up and it cannot be recovered. Lengthening it uses more disk.',
     safe: 'Keep at least as long as you need to investigate an incident after it is noticed; 30 days for events is the default.',
   },
@@ -118,7 +140,7 @@ const ASIDE: Record<string, AsideText> = {
   },
   notifications: {
     title: 'Notifications',
-    what: 'The web address used to make links to incidents inside notification messages.',
+    what: 'The web address used to make links to incidents inside notification messages, how long a message is tried again, and which addresses channels may use.',
     change: 'Messages sent after the change use the new address; old messages keep the old links.',
     safe: 'Set it to the address people really open this console at; empty means messages without links.',
   },
@@ -137,7 +159,7 @@ const ASIDE: Record<string, AsideText> = {
   detection: {
     title: 'Detection pipeline',
     what: 'Tuning of the engine that checks every event against the rules.',
-    change: 'A small backlog limit stores events without checking them when the server is overloaded. Some changes apply after a restart.',
+    change: 'When more events arrive than can be checked, they wait in the database and are checked later; the limits say how many and for how long. Some changes apply after a restart.',
     safe: 'Leave the defaults unless support asks you to change them.',
   },
   interface: {
@@ -172,6 +194,12 @@ const TAB_ASIDE: Record<string, AsideText> = {
     what: 'The agent builds this server can hand out, and which agents have updated.',
     change: 'Publishing a build makes it available to agents; the table shows who is on which version.',
     safe: 'Update a few agents first, then the rest.',
+  },
+  status: {
+    title: 'System status',
+    what: 'Whether ILIOS itself works: its database, the detection of threats, notifications, disk space and certificates.',
+    change: 'The state is only shown here; what you can set is who notices when ILIOS stops, and when it warns about a full disk.',
+    safe: 'Add a notification policy for “ILIOS itself has a problem”, and an external monitor for the case that the whole server stops.',
   },
 };
 

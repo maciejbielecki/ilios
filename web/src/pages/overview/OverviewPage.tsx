@@ -21,6 +21,8 @@ import { GetStarted } from './GetStarted';
 import { buildPipeline, buildSummary, hostCounts, remainingAttention } from './model';
 import { NeedsAttentionList } from './NeedsAttention';
 import { TopHosts, TopRules } from './TopLists';
+import { hasSystemProblem, SystemStatusBanner } from '../status/SystemStatusBanner';
+import { troubled, useSystemStatus } from '../status/systemStatus';
 import { DASHBOARD_POLL_MS, useOverviewFacts } from './useOverviewFacts';
 
 function osCount(v: DashboardOverview['agents']['by_os'][OsFamily]): { total?: number; online?: number; offline?: number } {
@@ -74,8 +76,13 @@ export default function OverviewPage() {
   const evTs = useApiQuery<TimeSeries>('/dashboard/timeseries', { metric: 'events', range: f.range, bucket, group_by: 'category', system_id: f.system_id }, { refetchInterval: DASHBOARD_POLL_MS });
   const incTs = useApiQuery<TimeSeries>('/dashboard/timeseries', { metric: 'incidents', range: f.range, bucket, group_by: 'severity', system_id: f.system_id }, { refetchInterval: DASHBOARD_POLL_MS });
 
-  const summary = loading ? null : buildSummary(facts);
-  const rest = summary ? remainingAttention(facts, summary.covered) : [];
+  const status = useSystemStatus(DASHBOARD_POLL_MS);
+
+  // the banner about ILIOS itself already tells of messages that are not delivered
+  const told = troubled(status.data).some((c) => c.id === 'notifications');
+  const said = told ? { ...facts, failedDeliveries: 0 } : facts;
+  const summary = loading ? null : buildSummary(said);
+  const rest = summary ? remainingAttention(said, summary.covered) : [];
   const pipeline = buildPipeline(facts);
 
   return (
@@ -92,7 +99,9 @@ export default function OverviewPage() {
           </div>
         }
       />
-      {overview.data && !loading ? <OverviewSummary summary={summary} /> : overview.data ? <div className="skeleton" style={{ height: 44 }} aria-hidden /> : null}
+      <SystemStatusBanner query={status} />
+      {/* "nothing needs you" would contradict the banner */}
+      {overview.data && !loading ? <OverviewSummary summary={summary?.tone === 'ok' && hasSystemProblem(status) ? null : summary} /> : overview.data ? <div className="skeleton" style={{ height: 44 }} aria-hidden /> : null}
 
       <PageGuide id={GUIDE} title="How this page works">
         <p>

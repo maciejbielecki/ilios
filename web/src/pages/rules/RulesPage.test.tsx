@@ -66,7 +66,7 @@ describe('Detection rules list (live payloads)', () => {
   it('explains the pipeline jargon and the Hits column', async () => {
     mockServer(routes());
     renderPage(<RulesPage />, { url: '/rules' });
-    for (const label of ['Events evaluated', 'Pipeline lag', 'Events shed']) {
+    for (const label of ['Events evaluated', 'Pipeline lag', 'Events never checked']) {
       const term = await screen.findByText(label);
       expect(term.closest('abbr')).toHaveAttribute('title', expect.stringMatching(/.{40,}/));
     }

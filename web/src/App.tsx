@@ -119,7 +119,7 @@ export function App() {
         <Route path="rules/new" element={<P perm="rules:write"><RuleEditor /></P>} />
         <Route path="rules/:id" element={<P perm="rules:read"><RuleEditor /></P>} />
         <Route path="audit" element={<P perm="audit:read"><Audit /></P>} />
-        <Route path="settings" element={<P perm={['settings:read', 'users:manage', 'remediation:read', 'agents:read']}><Settings /></P>} />
+        <Route path="settings" element={<P perm={['settings:read', 'users:manage', 'remediation:read', 'agents:read', 'dashboard:read']}><Settings /></P>} />
         <Route path="profile" element={<Profile />} />
         <Route path="how-it-works" element={<HowItWorks />} />
         <Route path="reports" element={<P perm="reports:read"><Reports /></P>} />

@@ -8,6 +8,7 @@ import { AgentUpdatesTab } from './AgentUpdatesTab';
 import { GeneralSettings, type SectionId } from './GeneralSettings';
 import { RemediationTab } from './RemediationTab';
 import { useKnownTab } from '../agents/useKnownTab';
+import { SystemStatusTab } from '../status/SystemStatusTab';
 import { sectionAside, tabAside, type AsideText } from './settingsText';
 import { UsersTab } from './UsersTab';
 import '../../styles/settings.css';
@@ -38,6 +39,7 @@ export default function SettingsPage() {
     { value: 'users', label: 'Users', content: <UsersTab />, hidden: !can('users:manage') },
     { value: 'remediation', label: 'Remediation', content: <RemediationTab />, hidden: !can('remediation:read') },
     { value: 'updates', label: 'Agent updates', content: <AgentUpdatesTab />, hidden: !can('agents:read') },
+    { value: 'status', label: 'System status', content: <SystemStatusTab />, hidden: !can('dashboard:read') },
   ];
   const first = tabs.find((t) => !t.hidden)?.value ?? 'general';
   const [s, setS] = useUrlState({ tab: '' });
@@ -48,7 +50,7 @@ export default function SettingsPage() {
       <PageHeader
         title="Settings"
         icon={<Settings size={20} />}
-        subtitle="Server settings, users, the approval rule and remediation policies, and agent builds."
+        subtitle="Server settings, users, the approval rule and remediation policies, agent builds, and whether ILIOS itself works."
         actions={<PageGuideTrigger id={GUIDE} />}
       />
       <PageGuide id={GUIDE} title="How settings work">

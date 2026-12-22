@@ -45,7 +45,7 @@ export const NAV: NavGroup[] = [
     label: 'Administration',
     folded: true,
     items: [
-      { to: '/settings', label: 'Settings', icon: Settings, perms: ['settings:read', 'users:manage', 'remediation:read', 'agents:read'] },
+      { to: '/settings', label: 'Settings', icon: Settings, perms: ['settings:read', 'users:manage', 'remediation:read', 'agents:read', 'dashboard:read'] },
       { to: '/modules', label: 'Modules', icon: Puzzle, perms: ['modules:read'] },
       { to: '/reports', label: 'Reports', icon: FileText, perms: ['reports:read'] },
       { to: '/audit', label: 'Audit Logs', icon: BookCheck, perms: ['audit:read'] },
