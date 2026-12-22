@@ -1485,7 +1485,7 @@ dependencies = [
 
 [[package]]
 name = "ilios-agent"
-version = "0.1.2"
+version = "0.1.3"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -1530,7 +1530,7 @@ dependencies = [
 
 [[package]]
 name = "ilios-ai"
-version = "0.1.2"
+version = "0.1.3"
 dependencies = [
  "async-trait",
  "axum",
@@ -1553,7 +1553,7 @@ dependencies = [
 
 [[package]]
 name = "ilios-collectors"
-version = "0.1.2"
+version = "0.1.3"
 dependencies = [
  "async-trait",
  "chrono",
@@ -1579,7 +1579,7 @@ dependencies = [
 
 [[package]]
 name = "ilios-core"
-version = "0.1.2"
+version = "0.1.3"
 dependencies = [
  "async-trait",
  "chrono",
@@ -1593,7 +1593,7 @@ dependencies = [
 
 [[package]]
 name = "ilios-detect"
-version = "0.1.2"
+version = "0.1.3"
 dependencies = [
  "chrono",
  "hex",
@@ -1609,7 +1609,7 @@ dependencies = [
 
 [[package]]
 name = "ilios-notify"
-version = "0.1.2"
+version = "0.1.3"
 dependencies = [
  "async-trait",
  "axum",
@@ -1635,7 +1635,7 @@ dependencies = [
 
 [[package]]
 name = "ilios-pki"
-version = "0.1.2"
+version = "0.1.3"
 dependencies = [
  "base64 0.22.1",
  "chrono",
@@ -1660,7 +1660,7 @@ dependencies = [
 
 [[package]]
 name = "ilios-platform-linux"
-version = "0.1.2"
+version = "0.1.3"
 dependencies = [
  "async-trait",
  "base64 0.22.1",
@@ -1677,7 +1677,7 @@ dependencies = [
 
 [[package]]
 name = "ilios-platform-windows"
-version = "0.1.2"
+version = "0.1.3"
 dependencies = [
  "async-trait",
  "chrono",
@@ -1694,7 +1694,7 @@ dependencies = [
 
 [[package]]
 name = "ilios-plugin"
-version = "0.1.2"
+version = "0.1.3"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
@@ -1722,7 +1722,7 @@ dependencies = [
 
 [[package]]
 name = "ilios-proto"
-version = "0.1.2"
+version = "0.1.3"
 dependencies = [
  "prost",
  "protox",
@@ -1733,7 +1733,7 @@ dependencies = [
 
 [[package]]
 name = "ilios-server"
-version = "0.1.2"
+version = "0.1.3"
 dependencies = [
  "anyhow",
  "argon2",
@@ -1788,7 +1788,7 @@ dependencies = [
 
 [[package]]
 name = "ilios-winres"
-version = "0.1.2"
+version = "0.1.3"
 
 [[package]]
 name = "indexmap"

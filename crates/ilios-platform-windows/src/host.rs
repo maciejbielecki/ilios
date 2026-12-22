@@ -253,7 +253,9 @@ fn compute_privileges() -> PrivilegeInfo {
     }
     let tok = OwnedHandle::new(tok);
     let t = Token(tok.raw());
-    p.elevated = t.elevated().unwrap_or(false);
+    let admin_member = is_member(WinBuiltinAdministratorsSid);
+    // The flag alone is also set for a service account that holds a sensitive privilege.
+    p.elevated = admin_member && t.elevated().unwrap_or(false);
     // TokenElevationTypeLimited == 3
     p.admin_not_elevated = t.elevation_type() == Some(3);
     if let Some(sid) = t.user_sid() {
@@ -264,7 +266,6 @@ fn compute_privileges() -> PrivilegeInfo {
     p.integrity = t.integrity();
     p.event_log_readers = is_member(WinBuiltinEventLogReadersGroup);
     p.performance_log_users = is_member(WinBuiltinPerfLoggingUsersSid);
-    let admin_member = is_member(WinBuiltinAdministratorsSid);
     p.level = if p.elevated || p.local_system || (admin_member && p.integrity.as_deref() == Some("high")) {
         PrivilegeLevel::Full
     } else if p.event_log_readers || p.performance_log_users || is_member(WinLocalSystemSid) {

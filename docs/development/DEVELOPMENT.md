@@ -227,6 +227,7 @@ UI development: `cd web && npx vite` serves the UI with a proxy to the API
 
 | Script | Purpose |
 |---|---|
+| `windows-msi.ps1` | installs the MSIs for real: previous version, an update that fails (the old version must come back), update, uninstall. Needs Administrator and a throwaway computer; CI runs it against the latest release |
 | `bootstrap.ps1 -BaseUrl <url> -OutDir <dir> [-SystemName e2e] [-MaxUses 10]` | on a fresh server: first admin (random password stored in `<OutDir>/admin.json`), login, one system, one enrollment token; writes `ca.pem`, `cookies.txt`, `csrf.txt`, `bundle.txt` |
 | `api.ps1 -BaseUrl <url> -Dir <dir> <METHOD> <path> [json]` | authenticated REST call with the session from `bootstrap.ps1` |
 | `linux-server.sh <server-binary> <data-root> <database-url> [http-port] [grpc-port] [static-dir]` | runs a server natively on Linux in the foreground (defaults 10443 / 10444) |

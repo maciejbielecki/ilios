@@ -628,7 +628,8 @@ Setup again with the new bundle.
 
 Reinstalling or updating an agent that is connected and should stay so: tick
 "No bundle: this computer is connected to ILIOS already" instead of pasting a
-bundle; the agent keeps its identity.
+bundle; the agent keeps its identity. When Setup finds an installed agent, the
+box is ticked already.
 
 Unattended, for deployment tools:
 

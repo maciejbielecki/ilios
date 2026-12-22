@@ -88,17 +88,17 @@ be available (`-PgBin`, `-PgWslDistro` or `-PgDocker`, see
 (default `%ProgramData%\ILIOS\backups`), `-Rollback`, `-RestoreDb`,
 `-InstallDir`, `-Config`, `-PgBin`, `-PgWslDistro`, `-PgDocker`.
 
-### Windows, MSI (built, not verified)
+### Windows, MSI
 
 Back up with `ops\backup.ps1`, then run the new MSI (major upgrade). The MSI
 starts the service at the end only if `server.toml` exists.
 
-From 0.1.2 on, an upgrade that fails is meant to put the previous version back
-(not yet tried with a real failure). The MSIs
-of 0.1.0 and 0.1.1 removed the previous version first and left the computer
-with none when a later step failed; the configuration and the agent's identity
-stay in `%ProgramData%\ILIOS` in both cases. Do not use the agent MSI of 0.1.1:
-its service does not start under its own account. Install 0.1.2 instead.
+From 0.1.2 on, an upgrade that fails puts the previous version back; its
+reason is in `%ProgramData%\ILIOS\setup-error.txt`. CI tries this with
+`scripts/e2e/windows-msi.ps1`. Older MSIs removed the previous version first
+and left the computer with none when a later step failed. The configuration and
+the agent's identity stay in `%ProgramData%\ILIOS` in both cases. The agent MSI
+of 0.1.1 was withdrawn: its service did not start under its own account.
 
 ### Docker Compose (not verified)
 

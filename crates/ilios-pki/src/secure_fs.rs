@@ -82,6 +82,14 @@ pub fn admin_controlled(path: &Path, control: Control) -> io::Result<Result<(), 
     imp::admin_controlled(path, control)
 }
 
+/// Whether this process acts with the rights of the Administrators group
+/// (LocalSystem does). A service account does not, although Windows can report
+/// its token as elevated.
+#[cfg(windows)]
+pub fn runs_as_administrator() -> bool {
+    imp::is_admin()
+}
+
 /// Refuses a configuration file that ordinary users could have written, for
 /// a privileged process (Windows; does nothing elsewhere, where only root can
 /// write to `/etc/ilios`).

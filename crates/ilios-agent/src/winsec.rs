@@ -16,8 +16,7 @@ use windows_sys::Win32::Security::Authorization::{
 };
 use windows_sys::Win32::Security::{
     ACL, DACL_SECURITY_INFORMATION, GetFileSecurityW, GetSecurityDescriptorDacl, GetTokenInformation, LookupAccountNameW,
-    PROTECTED_DACL_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR, SECURITY_ATTRIBUTES, SID_NAME_USE, TOKEN_ELEVATION, TOKEN_QUERY, TOKEN_USER,
-    TokenElevation, TokenUser,
+    PROTECTED_DACL_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR, SECURITY_ATTRIBUTES, SID_NAME_USE, TOKEN_QUERY, TOKEN_USER, TokenUser,
 };
 use windows_sys::Win32::System::ProcessStatus::{K32GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS};
 use windows_sys::Win32::System::Threading::{
@@ -50,23 +49,10 @@ fn token_of(process: HANDLE) -> Option<OwnedHandle> {
     if ok == 0 { None } else { Some(OwnedHandle(token)) }
 }
 
-/// True when the current process token is elevated (or is LocalSystem).
+/// True when this process has administrator rights (or is LocalSystem). Not for
+/// the agent's own service account, whose token Windows reports as elevated.
 pub fn process_is_elevated() -> bool {
-    // SAFETY: GetCurrentProcess returns a pseudo handle that needs no closing.
-    let Some(token) = token_of(unsafe { GetCurrentProcess() }) else { return false };
-    let mut elev = TOKEN_ELEVATION { TokenIsElevated: 0 };
-    let mut len = 0u32;
-    // SAFETY: buffer is a TOKEN_ELEVATION of the size passed; `len` is a valid out pointer.
-    let ok = unsafe {
-        GetTokenInformation(
-            token.0,
-            TokenElevation,
-            &mut elev as *mut _ as *mut c_void,
-            std::mem::size_of::<TOKEN_ELEVATION>() as u32,
-            &mut len,
-        )
-    };
-    ok != 0 && elev.TokenIsElevated != 0
+    ilios_pki::secure_fs::runs_as_administrator()
 }
 
 fn sid_to_string(sid: *mut c_void) -> Option<String> {

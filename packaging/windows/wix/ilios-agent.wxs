@@ -65,10 +65,12 @@
     <!-- Wizard input. Secure: passed from the wizard to the elevated installation. Hidden: not logged. -->
     <Property Id="ENROLL_BUNDLE" Secure="yes" Hidden="yes" />
     <Property Id="ENROLL_BUNDLE_FILE" Secure="yes" />
+    <!-- Updating a connected computer: "No bundle" is ticked already. A pasted bundle still wins. -->
+    <SetProperty Id="ILIOS_KEEP" Value="1" After="FindRelatedProducts" Sequence="ui" Condition="WIX_UPGRADE_DETECTED" />
     <Property Id="ARPNOMODIFY" Value="1" />
     <UIRef Id="IliosAgentUI" />
     <UI>
-      <Error Id="1722" Message="ILIOS Agent could not be set up, so nothing was installed. The reason is in the file C:\ProgramData\ILIOS\setup-error.txt (step: [2])." />
+      <Error Id="1722" Message="This version of ILIOS Agent was not installed; one that was here before stays. The reason is in the file C:\ProgramData\ILIOS\setup-error.txt (step: [2])." />
     </UI>
 
 

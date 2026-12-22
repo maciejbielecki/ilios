@@ -104,6 +104,66 @@ jobs:
       - name: tests (PostgreSQL on the runner)
         run: cargo test --workspace --locked --no-fail-fast
 
+  # ------------------------------------------------------------------ Windows installers
+  windows-installers:
+    name: Windows installers (install, failed update, update, uninstall)
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - name: Rust stable-x86_64-pc-windows-gnu
+        run: |
+          rustup toolchain install stable-x86_64-pc-windows-gnu --profile minimal
+          rustup default stable-x86_64-pc-windows-gnu
+      - name: MinGW gcc
+        run: |
+          if (-not (Get-Command gcc -ErrorAction SilentlyContinue)) {
+            if (Test-Path C:\mingw64\bin\gcc.exe) { "C:\mingw64\bin" | Out-File -Append $env:GITHUB_PATH }
+            else {
+              C:\msys64\usr\bin\pacman.exe -S --noconfirm --needed mingw-w64-x86_64-gcc
+              "C:\msys64\mingw64\bin" | Out-File -Append $env:GITHUB_PATH
+            }
+          }
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - name: release tree
+        run: ./scripts/build/build-release.ps1 -NoArchive
+      - name: MSIs
+        run: ./packaging/windows/build-msi.ps1 -Release dist\windows-x86_64 -OutDir dist\packages
+      - name: MSIs of the latest release, to update from
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release download --repo $env:GITHUB_REPOSITORY --dir previous --pattern "*-x64.msi" --pattern SHA256SUMS
+          if ($LASTEXITCODE -ne 0) { throw "cannot download the latest release" }
+          foreach ($f in Get-ChildItem previous\*.msi) {
+            $h = (Get-FileHash $f.FullName).Hash.ToLower()
+            if (-not (Select-String -Path previous\SHA256SUMS -SimpleMatch "$h  $($f.Name)" -Quiet)) { throw "checksum of $($f.Name) differs" }
+          }
+      - name: install, failed update, update, uninstall
+        env:
+          ILIOS_E2E_PG_PASSWORD: root
+        run: |
+          $svc = (Get-Service -Name "postgresql*" | Select-Object -First 1).Name
+          Set-Service -Name $svc -StartupType Manual
+          Start-Service -Name $svc
+          ./scripts/e2e/windows-msi.ps1 -New dist\packages -Previous previous -PgService $svc
+      - name: installer logs
+        if: failure()
+        run: |
+          Get-ChildItem "$([IO.Path]::GetTempPath())ilios-msi-e2e\*.log" -ErrorAction SilentlyContinue | Sort-Object LastWriteTime | ForEach-Object {
+            "===== $($_.Name)"; Get-Content $_.FullName -Tail 60
+          }
+          Get-ChildItem "$env:ProgramData\ILIOS\agent\logs", "$env:ProgramData\ILIOS\server\logs" -File -ErrorAction SilentlyContinue | ForEach-Object {
+            "===== $($_.Name)"; Get-Content $_.FullName -Tail 40
+          }
+
   # ------------------------------------------------------------------ Windows MSVC (build only)
   rust-windows-msvc:
     name: Rust check (windows-latest, x86_64-pc-windows-msvc)
