@@ -20,7 +20,8 @@ const DELETE_BATCH: i64 = 20_000;
 /// Attempts to get the short exclusive lock needed to drop a partition.
 const DROP_ATTEMPTS: u32 = 10;
 const RETRY_AFTER_FAILURE: Duration = Duration::from_secs(3600);
-/// Days that finished maintenance windows are kept.
+/// Days that finished maintenance windows and reports about failed agent
+/// updates are kept.
 const HISTORY_DAYS: i32 = 90;
 const DAY: Duration = Duration::from_secs(24 * 3600);
 
@@ -82,6 +83,10 @@ pub async fn apply_retention(state: &AppState) -> Vec<StepResult> {
     out.push((
         "maintenance history",
         delete(db, "maintenance_occurrences", "closed_at < now() - make_interval(days => $1)", HISTORY_DAYS).await,
+    ));
+    out.push((
+        "agent update reports",
+        delete(db, "agent_update_reports", "received_at < now() - make_interval(days => $1)", HISTORY_DAYS).await,
     ));
     let closed = "(SELECT id FROM incidents WHERE status IN ('resolved', 'closed', 'false_positive'))";
     let optional = [

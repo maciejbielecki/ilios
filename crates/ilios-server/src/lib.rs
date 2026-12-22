@@ -43,6 +43,7 @@ pub mod logfile;
 pub mod maintenance_windows;
 pub mod pki;
 pub mod realtime;
+pub mod rollouts;
 pub mod service;
 pub mod settings;
 pub mod setup;
@@ -261,6 +262,7 @@ impl App {
         };
 
         state.settings.register(db::maintenance::setting_definitions());
+        state.settings.register(rollouts::setting_definitions());
         // reserved entry points of other work packages
         pipeline::start(state.clone(), ingest_rx).await.context("starting the pipeline")?;
         ai_service::start(state.clone()).await.context("starting the AI service")?;
@@ -316,6 +318,8 @@ impl App {
         {
             let st = state.clone();
             state.tasks.spawn("summary", move || summary::run(st.clone()));
+            let st = state.clone();
+            state.tasks.spawn("agents.rollouts", move || rollouts::run(st.clone()));
         }
 
         let app = http::router(state.clone());

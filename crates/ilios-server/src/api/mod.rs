@@ -22,6 +22,7 @@ pub mod enrollment;
 pub mod events;
 pub mod health;
 pub mod module_config;
+pub mod rollouts;
 pub mod settings;
 pub mod systems;
 pub mod users;
@@ -57,6 +58,7 @@ pub fn router() -> Router<AppState> {
         .merge(dashboard::router())
         .merge(systems::router())
         .merge(agents::router())
+        .merge(rollouts::router())
         .merge(enrollment::router())
         .merge(module_config::router())
         .merge(events::router())

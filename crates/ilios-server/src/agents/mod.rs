@@ -52,6 +52,8 @@ pub struct Computer {
     pub last_seen: Option<DateTime<Utc>>,
     /// Often switched off, like a laptop.
     pub often_off: bool,
+    /// Modules that do not run although they should, as of the last heartbeat.
+    pub failed_modules: i32,
 }
 
 impl Computer {
@@ -60,10 +62,13 @@ impl Computer {
     }
 }
 
-/// All computers. The one place that selects them for the summary.
+/// All computers. The one place that selects them for the summary and for
+/// the rollout of agent updates.
 pub async fn computers(db: impl sqlx::PgExecutor<'_>) -> Result<Vec<Computer>, sqlx::Error> {
     sqlx::query(
-        "SELECT id, system_id, name, os_family, arch, agent_version, update_package, last_seen_at, often_off
+        "SELECT id, system_id, name, os_family, arch, agent_version, update_package, last_seen_at, often_off,
+                (SELECT count(*) FROM jsonb_each(CASE jsonb_typeof(health->'modules') WHEN 'object' THEN health->'modules' ELSE '{}' END) m
+                 WHERE m.value->>'state' = 'failed')::int AS failed_modules
          FROM agents WHERE status = 'active' -- computers only
          ORDER BY name, id",
     )
@@ -81,15 +86,21 @@ pub async fn computers(db: impl sqlx::PgExecutor<'_>) -> Result<Vec<Computer>, s
             package: r.try_get("update_package")?,
             last_seen: r.try_get("last_seen_at")?,
             often_off: r.try_get("often_off")?,
+            failed_modules: r.try_get("failed_modules")?,
         })
     })
     .collect()
 }
 
-/// Those of `computers` for which a newer build has been published.
+/// Those of `computers` for which a newer build has been published, other than
+/// one whose rollout was stopped or given up.
 pub async fn outdated(db: impl sqlx::PgExecutor<'_>, computers: &[Computer]) -> Result<Vec<Uuid>, sqlx::Error> {
-    let builds: Vec<(String, String, String, String)> =
-        sqlx::query_as("SELECT os, arch, package, version FROM agent_updates WHERE enabled").fetch_all(db).await?;
+    let builds: Vec<(String, String, String, String)> = sqlx::query_as(
+        "SELECT os, arch, package, version FROM agent_updates u WHERE enabled AND NOT EXISTS (
+                SELECT 1 FROM agent_rollouts r WHERE r.update_id = u.id AND r.state IN ('stopped', 'aborted'))",
+    )
+    .fetch_all(db)
+    .await?;
     let newer = |c: &Computer| {
         !c.version.is_empty()
             && builds.iter().any(|(os, arch, package, version)| {

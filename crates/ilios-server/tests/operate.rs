@@ -343,3 +343,191 @@ async fn the_summary_is_sent_once_for_each_period() {
     assert!(audit_actions(&srv).await.contains(&"summary.update".to_string()));
     srv.stop().await;
 }
+
+// ---------------------------------------------------------------- staged agent updates
+
+async fn upload(c: &Client, version: &str, rollout: Option<Value>) -> (StatusCode, Value) {
+    let mut form = reqwest::multipart::Form::new()
+        .text("version", version.to_string())
+        .text("os", OS)
+        .text("arch", "x86_64")
+        .text("package", "binary")
+        .part("file", reqwest::multipart::Part::bytes(format!("build {version}").into_bytes()).file_name("ilios-agent"));
+    if let Some(r) = rollout {
+        form = form.text("rollout", r.as_str().map_or_else(|| r.to_string(), str::to_string));
+    }
+    let (s, b, _) = c.send(c.request(reqwest::Method::POST, "/agent-updates").multipart(form)).await;
+    (s, b)
+}
+
+/// The version that the agent is offered, as it finds out itself.
+async fn offered(a: &mut Agent) -> Option<(String, String)> {
+    let announced = a.heartbeat().await.unwrap().update_available;
+    let r = a
+        .link
+        .check_update(ilios_proto::v1::UpdateCheckRequest {
+            current_version: "0.1.0".into(),
+            os: OS.into(),
+            arch: "x86_64".into(),
+            package: "binary".into(),
+        })
+        .await
+        .unwrap()
+        .into_inner();
+    assert_eq!(announced, r.available);
+    r.available.then_some((r.version, r.artifact_id))
+}
+
+async fn runs(a: &mut Agent, version: &str) {
+    let mut h: Value = serde_json::from_slice(&hello_json("host")).unwrap();
+    h["agent_version"] = json!(version);
+    a.link.hello(ilios_proto::v1::HelloRequest { hello_json: serde_json::to_vec(&h).unwrap() }).await.unwrap();
+}
+
+async fn install(a: &mut Agent, artifact: &str) -> Result<(), tonic::Status> {
+    let req = ilios_proto::v1::UpdateDownloadRequest { artifact_id: artifact.into(), offset: 0 };
+    let mut s = a.link.download_update(req).await?.into_inner();
+    while s.message().await?.is_some() {}
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_rollout_goes_in_stages_and_stops_on_failures() {
+    let Some(srv) = TestServer::start().await else { return };
+    let admin = srv.admin().await;
+    let rx = MockReceiver::start().await;
+    let ch = webhook(&admin, &rx, "all").await;
+    policy(&admin, &ch, json!({ "triggers": ["system_health"] })).await;
+    let mut agents = Vec::new();
+    for i in 0..6 {
+        agents.push(enroll(&srv, &admin, None, &format!("pc-{i}")).await);
+    }
+    let first = agents[0].id;
+    let rollout = json!({ "test_agents": [first], "percents": [50], "soak_minutes": 30 });
+    for (bad, field) in [
+        (json!({ "percents": [50, 10] }), "percents"),
+        (json!({ "test_agents": [Uuid::now_v7()] }), "test_agents"),
+        (json!({ "soak_minutes": 0 }), "soak_minutes"),
+        (json!({ "max_failed_percent": 90 }), "max_failed_percent"),
+        (json!("sometimes"), "rollout"),
+    ] {
+        let (s, b) = upload(&admin, "9.0.0", Some(bad)).await;
+        assert_eq!(s, StatusCode::UNPROCESSABLE_ENTITY, "{b}");
+        assert!(b["error"]["details"]["fields"][field].is_string(), "{b}");
+    }
+    let (s, up) = upload(&admin, "9.0.0", Some(rollout.clone())).await;
+    assert_eq!((s, up["rollout"]["stage"].clone()), (StatusCode::CREATED, json!(0)), "{up}");
+    let path = format!("/agent-updates/{}/rollout", up["id"].as_str().unwrap());
+
+    // the test group only
+    let (version, artifact) = offered(&mut agents[0]).await.expect("offered to the test group");
+    assert_eq!(version, "9.0.0");
+    assert_eq!(offered(&mut agents[1]).await, None);
+    assert_eq!(install(&mut agents[1], &artifact).await.unwrap_err().code(), tonic::Code::NotFound);
+    install(&mut agents[0], &artifact).await.unwrap();
+    let (_, r) = admin.get(&path).await;
+    assert_eq!((r["counts"]["installing"].clone(), r["agents"][0]["state"].clone()), (json!(1), json!("installing")), "{r}");
+    runs(&mut agents[0], "9.0.0").await;
+    let tick = || async { ilios_server::rollouts::tick(&srv.state).await.unwrap() };
+    tick().await;
+    let (_, r) = admin.get(&path).await;
+    assert_eq!((r["counts"]["updated"].clone(), r["stage"].clone()), (json!(1), json!(0)), "it has to work for a while: {r}");
+
+    // it worked for long enough: half of the computers
+    sql(&srv, "UPDATE agent_rollout_members SET updated_at = now() - interval '31 minutes'").await;
+    tick().await;
+    let (_, r) = admin.get(&path).await;
+    assert_eq!((r["stage"].clone(), r["counts"]["healthy"].clone(), r["counts"]["total"].clone()), (json!(1), json!(1), json!(3)), "{r}");
+    let joined: Vec<Uuid> = r["agents"].as_array().unwrap().iter().map(|a| a["agent_id"].as_str().unwrap().parse().unwrap()).collect();
+    let bad = agents.iter().position(|a| a.id != first && joined.contains(&a.id)).unwrap();
+    assert!(offered(&mut agents[bad]).await.is_some());
+
+    // one of them undoes the update
+    let mut e = ilios_core::Event::new("agent.core", ilios_core::EventCategory::Agent, "update_rolled_back");
+    e.message = "update 9.0.0 was undone".into();
+    agents[bad].send(&[e.field("version", "9.0.0")]).await;
+    tick().await;
+    let (_, r) = admin.get(&path).await;
+    assert_eq!((r["state"].clone(), r["agents"][0]["state"].clone()), (json!("stopped"), json!("failed")), "{r}");
+    assert!(r["reason"].as_str().unwrap().contains("update 9.0.0 was undone"), "{r}");
+    wait_for(20, "notification", || async {
+        titles(&rx, "/all").iter().any(|t| t.contains("9.0.0") && t.contains("was stopped")).then_some(())
+    })
+    .await;
+    for a in &mut agents[1..] {
+        assert_eq!(offered(a).await, None, "a stopped rollout offers nothing");
+    }
+
+    // it does not stand in the way of a later version
+    let (s, later) = upload(&admin, "9.0.1", None).await;
+    assert_eq!((s, later["rollout"].clone()), (StatusCode::CREATED, json!(null)), "all at once is still the default: {later}");
+    for a in &mut agents[1..] {
+        assert_eq!(offered(a).await.map(|o| o.0), Some("9.0.1".to_string()));
+    }
+    assert_eq!(admin.delete(&format!("/agent-updates/{}", later["id"].as_str().unwrap())).await.0, StatusCode::NO_CONTENT);
+
+    // continued by hand: the failure does not count again, and does not hold up the others
+    let op = srv.user(&admin, "olga", "operator").await;
+    assert_eq!(op.get(&path).await.0, StatusCode::OK);
+    assert_eq!(op.post(&format!("{path}/continue"), json!(null)).await.0, StatusCode::FORBIDDEN);
+    assert_eq!(admin.post(&format!("{path}/pause"), json!(null)).await.0, StatusCode::CONFLICT);
+    let (s, r) = admin.post(&format!("{path}/continue"), json!(null)).await;
+    assert_eq!((s, r["state"].clone(), r["counts"]["failed"].clone()), (StatusCode::OK, json!("running"), json!(0)), "{r}");
+    let good = agents.iter().position(|a| a.id != first && a.id != agents[bad].id && joined.contains(&a.id)).unwrap();
+    let (s, _) = admin.post(&format!("{path}/pause"), json!(null)).await;
+    assert_eq!(s, StatusCode::OK);
+    assert_eq!(offered(&mut agents[good]).await, None, "paused");
+    assert_eq!(admin.post(&format!("{path}/continue"), json!(null)).await.0, StatusCode::OK);
+    runs(&mut agents[good], "9.0.0").await;
+    tick().await;
+    sql(&srv, "UPDATE agent_rollout_members SET updated_at = now() - interval '31 minutes' WHERE updated_at IS NOT NULL").await;
+    tick().await;
+    let (_, r) = admin.get(&path).await;
+    assert_eq!((r["stage"].clone(), r["counts"]["total"].clone()), (json!(2), json!(6)), "everybody: {r}");
+    // enrolled meanwhile
+    let mut new = enroll(&srv, &admin, None, "pc-new").await;
+    tick().await;
+    assert!(offered(&mut new).await.is_some());
+    for a in &mut agents {
+        if a.id != first {
+            runs(a, "9.0.0").await;
+        }
+    }
+    runs(&mut new, "9.0.0").await;
+    tick().await;
+    sql(&srv, "UPDATE agent_rollout_members SET updated_at = now() - interval '31 minutes'").await;
+    tick().await;
+    let (_, l) = admin.get("/agent-updates").await;
+    assert_eq!(l["items"][0]["rollout"]["state"], "done", "{l}");
+    let mut last = enroll(&srv, &admin, None, "pc-last").await;
+    assert!(offered(&mut last).await.is_some(), "finished: offered to everybody");
+    let log = audit_actions(&srv).await;
+    for a in ["stage", "stop", "pause", "continue", "finish"] {
+        assert!(log.contains(&format!("agent_rollout.{a}")), "{log:?}");
+    }
+    srv.stop().await;
+}
+
+#[tokio::test]
+async fn new_builds_are_staged_when_the_setting_says_so() {
+    let Some(srv) = TestServer::start().await else { return };
+    let admin = srv.admin().await;
+    let mut a = enroll(&srv, &admin, None, "a").await;
+    let mut b = enroll(&srv, &admin, None, "b").await;
+    setting(&admin, "agents.update_rollout", json!("staged")).await;
+    let (s, up) = upload(&admin, "9.0.0", None).await;
+    assert_eq!((s, up["rollout"]["counts"]["total"].clone()), (StatusCode::CREATED, json!(1)), "{up}");
+    assert_ne!(offered(&mut a).await.is_some(), offered(&mut b).await.is_some());
+    let path = format!("/agent-updates/{}/rollout", up["id"].as_str().unwrap());
+    assert_eq!(admin.post(&path, json!({})).await.0, StatusCode::CONFLICT, "one at a time");
+    assert_eq!(admin.post(&format!("{path}/abort"), json!(null)).await.1["state"], "aborted");
+    assert!(offered(&mut a).await.is_none() && offered(&mut b).await.is_none());
+    // everybody at once, but watched
+    let (s, r) = admin.post(&path, json!({ "percents": [] })).await;
+    assert_eq!((s, r["counts"]["total"].clone()), (StatusCode::CREATED, json!(2)), "{r}");
+    assert!(offered(&mut a).await.is_some() && offered(&mut b).await.is_some());
+    // the upload decides against the setting
+    let (_, up) = upload(&admin, "9.0.1", Some(json!("all_at_once"))).await;
+    assert_eq!(up["rollout"], json!(null));
+    srv.stop().await;
+}

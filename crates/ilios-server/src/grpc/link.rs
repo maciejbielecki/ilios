@@ -108,18 +108,23 @@ fn clip(s: &str, max: usize) -> String {
     s.trim().chars().filter(|c| !c.is_control()).take(max).collect()
 }
 
-/// Newest enabled update for the platform strictly newer than `current`.
+/// Newest update that is offered to the agent (see [`crate::rollouts`]) and
+/// strictly newer than `current`.
 async fn find_update(
     state: &AppState,
+    agent: Uuid,
     os: OsFamily,
     arch: &str,
     package: Option<&str>,
     current: &str,
 ) -> Result<Option<sqlx::postgres::PgRow>, sqlx::Error> {
-    let rows = sqlx::query(
-        "SELECT id, version, file_name, size_bytes, sha256, signature, release_notes, package FROM agent_updates
-         WHERE enabled AND os = $1 AND arch = $2 AND ($3::text IS NULL OR package = $3)",
-    )
+    let rows = sqlx::query(sqlf!(
+        "SELECT u.id, u.version, u.file_name, u.size_bytes, u.sha256, u.signature, u.release_notes, u.package
+         FROM agent_updates u LEFT JOIN agent_rollouts r ON r.update_id = u.id
+         WHERE u.enabled AND u.os = $2 AND u.arch = $3 AND ($4::text IS NULL OR u.package = $4) AND {}",
+        crate::rollouts::OFFERED
+    ))
+    .bind(agent)
     .bind(os.as_str())
     .bind(arch)
     .bind(package)
@@ -225,8 +230,8 @@ impl ilios_proto::AgentLink for AgentLinkService {
         if st.agents.mark_online(agent.agent_id) {
             st.bus.publish(DomainEvent::AgentOnline { agent_id: agent.agent_id });
         }
-        let update_available =
-            !agent_version.is_empty() && find_update(st, agent.os, &arch, None, &agent_version).await.map_err(internal)?.is_some();
+        let update_available = !agent_version.is_empty()
+            && find_update(st, agent.agent_id, agent.os, &arch, None, &agent_version).await.map_err(internal)?.is_some();
         Ok(Response::new(HeartbeatResponse {
             server_time_unix_ms: Utc::now().timestamp_millis(),
             config_version: version,
@@ -392,7 +397,7 @@ impl ilios_proto::AgentLink for AgentLinkService {
             .await
             .map_err(internal)?;
         // the OS comes from the agent record, not from the request
-        let found = find_update(st, agent.os, &r.arch, package, &r.current_version).await.map_err(internal)?;
+        let found = find_update(st, agent.agent_id, agent.os, &r.arch, package, &r.current_version).await.map_err(internal)?;
         let Some(row) = found else {
             return Ok(Response::new(UpdateCheckResponse { available: false, ..Default::default() }));
         };
@@ -424,12 +429,17 @@ impl ilios_proto::AgentLink for AgentLinkService {
         let (agent, _) = identify(st, &request).await?;
         let r = request.get_ref();
         let id: Uuid = r.artifact_id.parse().map_err(|_| Status::invalid_argument("invalid artifact_id"))?;
-        let row = sqlx::query("SELECT storage_path, size_bytes, os FROM agent_updates WHERE id = $1 AND enabled")
-            .bind(id)
-            .fetch_optional(&st.db_work)
-            .await
-            .map_err(internal)?
-            .ok_or_else(|| Status::not_found("update not found"))?;
+        let row = sqlx::query(sqlf!(
+            "SELECT u.storage_path, u.size_bytes, u.os FROM agent_updates u LEFT JOIN agent_rollouts r ON r.update_id = u.id
+             WHERE u.id = $2 AND u.enabled AND {}",
+            crate::rollouts::OFFERED
+        ))
+        .bind(agent.agent_id)
+        .bind(id)
+        .fetch_optional(&st.db_work)
+        .await
+        .map_err(internal)?
+        .ok_or_else(|| Status::not_found("update not found"))?;
         let os: String = row.try_get("os").map_err(internal)?;
         if os != agent.os.as_str() {
             return Err(Status::not_found("update not found"));
@@ -442,6 +452,15 @@ impl ilios_proto::AgentLink for AgentLinkService {
         let path = crate::api::agent_updates::storage_path(&st.config, &rel).ok_or_else(|| Status::internal("invalid storage path"))?;
         let mut file = tokio::fs::File::open(&path).await.map_err(internal)?;
         file.seek(std::io::SeekFrom::Start(r.offset)).await.map_err(internal)?;
+        sqlx::query(
+            "UPDATE agent_rollout_members m SET started_at = now(), state = 'installing' FROM agent_rollouts r
+             WHERE r.id = m.rollout_id AND r.update_id = $1 AND m.agent_id = $2 AND m.started_at IS NULL",
+        )
+        .bind(id)
+        .bind(agent.agent_id)
+        .execute(&st.db_work)
+        .await
+        .map_err(internal)?;
         let (tx, rx) = tokio::sync::mpsc::channel(4);
         let mut offset = r.offset;
         tokio::spawn(async move {
