@@ -360,7 +360,8 @@ and exits): `0001_init.sql`, `0002_metric_event_ids.sql`, `0010_pipeline.sql`,
 `0011_llm_provider_trust.sql` (`llm_providers.trusted_endpoint`),
 `0012_events_process_cmdline.sql`, and `0020` to `0025` (durable detection queue,
 notification outbox, offline state of agents, default notification policy,
-advisory lookup, event search).
+advisory lookup, event search), `0060_passkeys.sql` and `0061_oidc.sql` (login
+provider).
 Events are stored in daily partitions; a daily retention job drops old event
 partitions and prunes metrics.
 

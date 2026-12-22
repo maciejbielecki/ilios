@@ -24,6 +24,7 @@ pub mod health;
 pub mod module_config;
 pub mod passkeys;
 pub mod settings;
+pub mod sso;
 pub mod systems;
 pub mod users;
 
@@ -53,6 +54,7 @@ pub fn router() -> Router<AppState> {
         .merge(health::router())
         .merge(auth::router())
         .merge(passkeys::router())
+        .merge(sso::router())
         .merge(users::router())
         .merge(dashboard::router())
         .merge(systems::router())

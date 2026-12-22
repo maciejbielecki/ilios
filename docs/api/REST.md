@@ -57,7 +57,7 @@ A token is refused while its owner must change the password
 **Confirmation (`reauth_required`).** Routes that could hand the account or the
 server to somebody else also need the caller's own password again, not older
 than **10 minutes**: the five user routes above, `POST /auth/tokens`, adding and
-removing passkeys. A login (with its second factor) counts as such a confirmation. Later the route answers
+removing passkeys, linking with a login provider and configuring one. A login (with its second factor) counts as such a confirmation. Later the route answers
 
 ```json
 HTTP 403
@@ -85,7 +85,9 @@ HTTP 200
 account and ends all its sessions (the next request gets 401
 `unauthenticated`). A TOTP code that was already used, for example for the
 login, is refused: wait for the next one. The route counts against the auth rate
-limit. A user with a passkey can confirm with it instead, see Passkeys below. The
+limit. A user with a passkey can confirm with it instead, see Passkeys below; an
+account linked with a login provider can log in there again, see Login provider.
+An account without a password that sends none gets 409 `sso_confirm_required`. The
 confirmation belongs to this session only and is not prolonged by
 use; `GET /auth/me` returns `confirmed_until` (null without one), so a client
 can ask before it sends a form.
@@ -102,7 +104,8 @@ session gets a new token.
 * if the setting `security.require_mfa_for_admins` is on and an administrator
   has no second factor (authenticator app or passkey), every route except those
   three plus `/auth/mfa/setup`, `/auth/mfa/enable`, `/auth/passkeys`,
-  `/auth/passkeys/register/options` and `/auth/confirm` answers **403 `mfa_enrollment_required`**.
+  `/auth/passkeys/register/options`, `/auth/confirm` and
+  `/auth/oidc/confirm/start` answers **403 `mfa_enrollment_required`**.
 
 Permission checks: a route guarded by `Authorized<perm::X>` answers
 **403 `forbidden`** with `details.required = "<permission>"` when the caller
@@ -219,7 +222,8 @@ Route defaults: `/events*` → setting `events.default_range_hours` (24);
   client IP. Every `/api/v1` request counts against
   `security.rate_limit_per_minute` (default 600). Login, `/setup`,
   `/auth/mfa/verify`, `/auth/confirm`, `/auth/password`, `/auth/mfa/disable`, the
-  options for a login or second factor with a passkey, the passkey login and gRPC
+  options for a login or second factor with a passkey, the passkey login,
+  `/auth/oidc/login/start`, `/auth/oidc/callback`, `/auth/oidc/provider/test` and gRPC
   enrollment also count against `security.auth_rate_limit_per_minute`
   (default 20). Excess → **429 `rate_limited`** with a `Retry-After` header
   (seconds). The client IP comes from `X-Forwarded-For` only when the peer is
@@ -418,16 +422,16 @@ username, not a single repeated character. Usernames: 3–64 characters of
 
 | Method | Path | Perm | Request | Response / errors |
 |---|---|---|---|---|
-| POST | `/auth/login` | public (auth rate limit) | `{username, password}` | Sets the cookie. `{mfa_required:true, methods:["totp"\|"passkey"\|"recovery_code"]}` or `{mfa_required:false, user, permissions[], csrf_token, mfa_enrollment_required}`. 401 `invalid_credentials` (also for unknown users), 423 `account_locked`, 403 `account_disabled` |
+| POST | `/auth/login` | public (auth rate limit) | `{username, password}` | Sets the cookie. `{mfa_required:true, methods:["totp"\|"passkey"\|"recovery_code"]}` or `{mfa_required:false, user, permissions[], csrf_token, mfa_enrollment_required}`. 401 `invalid_credentials` (also for unknown users), 423 `account_locked`, 403 `account_disabled`, 403 `sso_required` (right password, but linked accounts must use the login provider) |
 | POST | `/auth/mfa/verify` | pending session cookie (auth rate limit) | `{code}` (TOTP or recovery code) or `{passkey}` (see Passkeys) | New cookie; `{mfa_required:false, user, permissions, csrf_token, mfa_enrollment_required}`. 401 `unauthenticated` (no/expired pending login), 401 `invalid_code`, 401 `passkey_rejected`, 422 when both are missing, 423 `account_locked` |
 | POST | `/auth/logout` | session cookie | — | 204, clears the cookie. CSRF is checked for a verified session (403 `csrf_failed`); 401 without a cookie |
-| GET | `/auth/me` | — | — | `{user, permissions[], csrf_token (null for tokens), mfa_enabled, second_factors:["totp"\|"passkey"\|"recovery_code"], mfa_enrollment_required, confirmed_until (null for tokens), auth_method:"session"\|"api_token"}` |
+| GET | `/auth/me` | — | — | `{user, permissions[], csrf_token (null for tokens), mfa_enabled, second_factors:["totp"\|"passkey"\|"recovery_code"], mfa_enrollment_required, has_password, sso:{linked, account}, confirmed_until (null for tokens), auth_method:"session"\|"api_token"}` |
 | POST | `/auth/confirm` | — (session only, auth rate limit) | `{password, code?}` or `{passkey, password?}` | `{ok, confirmed_until}`; 401 `invalid_credentials`, 401 `passkey_rejected`; 422 `code` when the account has MFA and neither code nor passkey is given, 422 `password` when it is needed. See Confirmation above and Passkeys |
-| POST | `/auth/password` | — (session only, auth rate limit) | `{current_password, new_password, keep_api_tokens?: [token id]}` | `{ok, other_sessions_revoked, api_tokens_revoked, api_tokens_kept, passkeys}` (`passkeys`: how many of the caller's still open the account; show the list when somebody else may have added one). All API tokens of the caller are revoked except those listed in `keep_api_tokens`; 401 `invalid_credentials` (wrong current password); 422 on policy or for an id that is not an active token of the caller |
+| POST | `/auth/password` | — (session only, auth rate limit) | `{current_password, new_password, keep_api_tokens?: [token id]}`; `current_password` is left out when `has_password` is false, which needs a confirmed session | `{ok, other_sessions_revoked, api_tokens_revoked, api_tokens_kept, passkeys}` (`passkeys`: how many of the caller's still open the account; show the list when somebody else may have added one). All API tokens of the caller are revoked except those listed in `keep_api_tokens`; 401 `invalid_credentials` (wrong current password); 422 on policy or for an id that is not an active token of the caller |
 | POST | `/auth/mfa/setup` | — (session only) | — | `{secret, otpauth_url}` (pending until enabled); 409 `mfa_already_enabled` (there is an authenticator app) |
 | POST | `/auth/mfa/enable` | — (session only) | `{code}` | `{recovery_codes[]}` (they replace earlier ones); 409 `mfa_already_enabled`, 409 `mfa_setup_required`, 401 `invalid_code` |
-| POST | `/auth/mfa/disable` | — (session only, auth rate limit) | `{password, code}` | Removes the authenticator app. `{ok, mfa_enabled}` (still true while there is a passkey); 401 `invalid_credentials`, 409 `no_authenticator_app` (only passkeys: remove them one by one) |
-| GET | `/auth/methods` | public | — | For the login page: `{password:true, passkey:bool}`; `passkey` is true when somebody has one for the present address |
+| POST | `/auth/mfa/disable` | — (session only, auth rate limit) | `{password, code}` (`password` only when `has_password`; otherwise a confirmed session) | Removes the authenticator app. `{ok, mfa_enabled}` (still true while there is a passkey); 401 `invalid_credentials`, 409 `no_authenticator_app` (only passkeys: remove them one by one) |
+| GET | `/auth/methods` | public | — | For the login page: `{password:true, passkey:bool, sso:{name}\|null, pending_second_factors:[...]}`. `passkey` is true when somebody has one for the present address; `pending_second_factors` lists what a login waiting for its second factor accepts (as `methods` of `/auth/login`), else empty |
 | GET | `/auth/passkeys` | — (session only) | — | own passkeys `{items:[{id, name, created_at, last_used_at, address, usable}], total, limit, offset, unavailable}` |
 | POST | `/auth/passkeys/register/options` | — (confirmed session) | — | `{publicKey}` for `navigator.credentials.create()`; 409 `passkeys_unavailable` |
 | POST | `/auth/passkeys` | — (confirmed session) | `{name, credential}` | 201 `{passkey, recovery_codes[]}`; 409 `passkey_exists`, 409 `too_many_passkeys` (20), 422 `credential` |
@@ -527,6 +531,71 @@ members of `credential` that are read: `rawId`, `type`,
   `InvalidStateError`: already registered here, `SecurityError`: the page was
   opened under another address) never reach the server.
 
+#### Login provider (`api/sso.rs`, `auth/oidc/`)
+
+Login through one OpenID Connect provider (authorization code flow with PKCE).
+Off until an administrator configures it.
+
+| Method | Path | Perm | Request | Response / errors |
+|---|---|---|---|---|
+| GET | `/auth/oidc/provider` | `users:manage` | — | `{configured:false, ...}` or the object below, always with `redirect_uri` (to enter at the provider; null with a sentence in `redirect_uri_problem`) and `linked_users` |
+| PUT | `/auth/oidc/provider` | `users:manage`, confirmed session | the object below | The stored provider. With `enabled: true` the provider is contacted first; 422 `issuer` says in words what does not fit |
+| DELETE | `/auth/oidc/provider` | `users:manage`, confirmed session | — | 204. Links of users stay stored |
+| POST | `/auth/oidc/provider/test` | `users:manage`, session | `{issuer, ca_pem?}` | `{ok:true, keys}` or `{ok:false, problem}` |
+| POST | `/auth/oidc/login/start` | public | `{return_to?}` | `{redirect_url}`; 409 `sso_off`, 503 `sso_unavailable` |
+| POST | `/auth/oidc/link/start` | confirmed session | `{return_to?}` | same |
+| POST | `/auth/oidc/confirm/start` | session | `{return_to?}` | same; 409 `sso_not_linked` |
+| DELETE | `/auth/oidc/link` | confirmed session | — | 204; 409 `password_required` (the account has no password: set one first) |
+| GET | `/auth/oidc/callback` | the provider sends the browser here | `code`, `state`, `iss`, `error` | always 303 into the web interface |
+
+```json
+{"enabled": true, "name": "Company login", "issuer": "https://id.example.org/realms/staff",
+ "client_id": "ilios", "client_secret": "...", "ca_pem": null,
+ "scopes": "openid profile email", "groups_claim": "groups",
+ "role_mapping": [{"group": "soc", "role": "analyst"}, {"group": "it-admins", "role": "admin"}],
+ "auto_create": "off", "trusted_mfa": [], "password_for_linked": true}
+```
+
+`PUT` replaces everything. Left out, `client_secret` keeps the stored one (422
+when the issuer changed) and `""` removes it; answers contain
+`has_client_secret` instead. Defaults of the other optional fields are those of
+the example, with an empty `role_mapping`. `auto_create` is `off`, `mapped` (members of a group in
+`role_mapping`) or `all` (without a matching group: viewer).
+
+**In the browser.** `POST …/start` with `{}` or `{"return_to": "/users"}` (a path
+of the web interface; default `/` for a login, `/profile` otherwise), then
+`location.assign(redirect_url)`. The answer also sets a cookie for this trip (10
+minutes), so the same browser must come back. The provider sends it to the
+callback, which redirects to
+
+| Address | Meaning |
+|---|---|
+| `<return_to>?sso=ok` | logged in: load `/auth/me` (it has the CSRF token) |
+| `/login?sso=second_factor` | the account has MFA in ILIOS: ask for it (`pending_second_factors` of `/auth/methods`), then `/auth/mfa/verify` |
+| `<return_to>?sso=linked` | the account is linked |
+| `<return_to>?sso=confirmed` | the session is confirmed: repeat the action |
+| `<return_to>?sso=second_factor` | the provider replaced the password; send `POST /auth/confirm` with only `{code}` or `{passkey}` within 10 minutes |
+| `/login?sso_error=<code>`, `<return_to>?sso_error=<code>` | failed, see below |
+
+(`&` instead of `?` when `return_to` has a query.)
+
+| `sso_error` | Text for the user |
+|---|---|
+| `sso_denied` | You cancelled, or the provider refused the login. |
+| `sso_expired` | The login took too long or was started in another browser. Try again. |
+| `sso_failed` | The answer of the provider could not be accepted. Try again; the reason is in the audit log. |
+| `sso_unavailable` | The login provider does not answer. Try again later or use your password. |
+| `sso_off` | Login through a provider is not set up. |
+| `sso_not_allowed` | There is no ILIOS account for you. Ask an administrator, or log in with the password and link the account on the profile page. |
+| `account_disabled` | This account is disabled. |
+| `sso_already_linked` | Your account or the account at the provider is already linked. |
+| `sso_wrong_account` | You logged in at the provider as somebody else. |
+| `sso_not_fresh` | The provider did not ask for your password again. Confirm with the ILIOS password or a passkey. |
+| `rate_limited` | Too many attempts. Wait a minute. |
+
+A login through the provider counts as a confirmation only if the provider says
+(`auth_time`) that the person logged in there within the last 10 minutes.
+
 ### Users (`api/users.rs`) — all `users:manage`, except `/users/assignable`
 
 The five routes that change something need a confirmed session (403
@@ -538,7 +607,7 @@ The five routes that change something need a confirmed session (403
 | GET | `/users?q=&role=` | `q` matches username/email/display name | paginated `user` objects |
 | POST | `/users` | `{username, password, role, email?, display_name?, must_change_password?}` | 201 `user`; 409 `username_taken` |
 | GET | `/users/{id}` | — | `user` |
-| PATCH | `/users/{id}` | `{role?, email?, display_name?, disabled?, must_change_password?}` | `user`; disabling revokes the user's sessions and API tokens. 409 `last_admin` (last active admin demoted or disabled) |
+| PATCH | `/users/{id}` | `{role?, email?, display_name?, disabled?, must_change_password?}` | `user`; disabling revokes the user's sessions and API tokens; a changed role no longer follows the login provider. 409 `last_admin` (last active admin demoted or disabled) |
 | DELETE | `/users/{id}` | — | 204; 409 `last_admin` |
 | POST | `/users/{id}/reset-password` | `{new_password}` | `{ok, sessions_revoked, api_tokens_revoked, passkeys}`; clears lockout; sets `must_change_password`. `passkeys` is the number of passkeys that still open the account: remove them with `reset-mfa` after a theft. 409 `own_account` for oneself: use `/auth/password` |
 | POST | `/users/{id}/reset-mfa` | — | `{ok}`; removes the authenticator app, all passkeys and the recovery codes. 409 `own_account` for oneself: use `/auth/mfa/disable` |

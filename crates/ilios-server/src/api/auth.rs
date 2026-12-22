@@ -132,6 +132,18 @@ async fn register_failure(st: &AppState, user_id: Uuid, ip: Option<&str>) -> Api
     Ok(locked)
 }
 
+/// Whether the administrator wants this linked account to use the provider.
+/// Without a working configuration the password is good enough again.
+async fn sso_only(st: &AppState, user_id: Uuid) -> Result<bool, sqlx::Error> {
+    sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM oidc_provider p JOIN oidc_identities i ON i.issuer = p.issuer
+                        WHERE i.user_id = $1 AND p.enabled AND NOT p.password_for_linked)",
+    )
+    .bind(user_id)
+    .fetch_one(&st.db)
+    .await
+}
+
 fn unknown_names(st: &AppState) -> Arc<UnknownNames> {
     st.ext.get::<UnknownNames>().unwrap_or_else(|| {
         let n = Arc::new(UnknownNames::default());
@@ -229,6 +241,11 @@ async fn login(
     if row.try_get::<bool, _>("disabled")? {
         audit::record_best_effort(&st.db, &audit_fail(Outcome::Denied, Some(user_id), "account disabled")).await;
         return Err(ApiError::new(StatusCode::FORBIDDEN, "account_disabled", "this account is disabled"));
+    }
+    let role: String = row.try_get("role")?;
+    if role != "admin" && sso_only(&st, user_id).await? {
+        audit::record_best_effort(&st.db, &audit_fail(Outcome::Denied, Some(user_id), "password login is off for linked accounts")).await;
+        return Err(ApiError::new(StatusCode::FORBIDDEN, "sso_required", "this account logs in through the login provider"));
     }
     let username: String = row.try_get("username")?;
     let mfa_enabled: bool = row.try_get("mfa_enabled")?;
@@ -329,8 +346,20 @@ pub(super) async fn complete_login(
 }
 
 /// How one can log in here, for the login page.
-async fn methods(State(st): State<AppState>) -> ApiResult<impl IntoResponse> {
-    Ok(axum::Json(json!({ "password": true, "passkey": passkeys::in_use(&st).await? })))
+async fn methods(State(st): State<AppState>, headers: HeaderMap) -> ApiResult<impl IntoResponse> {
+    let sso: Option<String> = sqlx::query_scalar("SELECT name FROM oidc_provider WHERE enabled").fetch_optional(&st.db).await?;
+    // after a login at the provider the page has nothing else to learn this from
+    let pending = match cookie_value(&headers, SESSION_COOKIE) {
+        Some(token) => match session::pending(&st, &token).await? {
+            Some((_, user_id)) => passkeys::second_factors(&st, user_id).await?,
+            None => Vec::new(),
+        },
+        None => Vec::new(),
+    };
+    Ok(axum::Json(json!({
+        "password": true, "passkey": passkeys::in_use(&st).await?, "sso": sso.map(|name| json!({ "name": name })),
+        "pending_second_factors": pending,
+    })))
 }
 
 async fn mfa_verify(
@@ -430,17 +459,21 @@ async fn logout(State(st): State<AppState>, ip: Option<Extension<ClientIp>>, hea
 
 async fn me(ctx: AuthContext, State(st): State<AppState>) -> ApiResult<impl IntoResponse> {
     let u: UserRow = sqlx::query_as(sqlf!("SELECT {USER_COLUMNS} FROM users WHERE id = $1")).bind(ctx.user_id).fetch_one(&st.db).await?;
-    let (csrf, confirmed_until) = match &ctx.via {
-        AuthVia::Session { csrf_token, confirmed_until, .. } => (Some(csrf_token.clone()), *confirmed_until),
-        AuthVia::ApiToken { .. } => (None, None),
+    let (csrf, confirmed_until, provider_mfa) = match &ctx.via {
+        AuthVia::Session { csrf_token, confirmed_until, provider_mfa, .. } => (Some(csrf_token.clone()), *confirmed_until, *provider_mfa),
+        AuthVia::ApiToken { .. } => (None, None, false),
     };
+    let link: Option<String> =
+        sqlx::query_scalar("SELECT label FROM oidc_identities WHERE user_id = $1").bind(ctx.user_id).fetch_optional(&st.db).await?;
     Ok(axum::Json(json!({
         "user": u.to_json(),
         "permissions": perms_json(&ctx.permissions),
         "csrf_token": csrf,
         "mfa_enabled": u.mfa_enabled,
         "second_factors": passkeys::second_factors(&st, ctx.user_id).await?,
-        "mfa_enrollment_required": mfa_enrollment_required(&st, &u.role, u.mfa_enabled),
+        "mfa_enrollment_required": mfa_enrollment_required(&st, &u.role, u.mfa_enabled || provider_mfa),
+        "has_password": has_password(&st, ctx.user_id).await?,
+        "sso": { "linked": link.is_some(), "account": link },
         "confirmed_until": confirmed_until,
         "auth_method": if ctx.is_session() { "session" } else { "api_token" },
     })))
@@ -481,13 +514,21 @@ async fn confirm(
     }
     let code = b.code.as_deref().map(str::trim).filter(|c| !c.is_empty());
     if !factor.as_ref().is_some_and(|p| p.user_verified) {
-        let Some(pw) = &b.password else {
-            return Err(ApiError::validation("password", "the password is required"));
-        };
+        if b.password.is_none() && !sso_fresh(&st, session_id).await? {
+            return Err(if has_password(&st, ctx.user_id).await? {
+                ApiError::validation("password", "the password is required")
+            } else {
+                ApiError::conflict("sso_confirm_required", "log in at the login provider again (POST /api/v1/auth/oidc/confirm/start)")
+            });
+        }
         if ctx.mfa_enabled && code.is_none() && factor.is_none() {
             return Err(ApiError::validation("code", "the verification code of your authenticator app or a passkey is required"));
         }
-        let ok = if factor.is_some() { own_password(&st, &ctx, pw).await? } else { check_identity(&st, &ctx, pw, code).await? };
+        let password_ok = match &b.password {
+            Some(pw) => own_password(&st, &ctx, pw).await?,
+            None => true, // a fresh login at the provider stands in for it
+        };
+        let ok = password_ok && (factor.is_some() || second_factor_ok(&st, &ctx, code).await?);
         if !ok {
             audit::record(&st.db, &ctx.audit("auth.confirm").outcome(Outcome::Failure)).await?;
             register_session_failure(&st, &ctx).await?;
@@ -511,9 +552,28 @@ async fn own_password(st: &AppState, ctx: &AuthContext, pw: &str) -> ApiResult<b
 /// The caller's own password and, with MFA, a second factor. The code is
 /// looked at only when the password is right.
 async fn check_identity(st: &AppState, ctx: &AuthContext, pw: &str, code: Option<&str>) -> ApiResult<bool> {
-    if !own_password(st, ctx, pw).await? {
-        return Ok(false);
-    }
+    Ok(own_password(st, ctx, pw).await? && second_factor_ok(st, ctx, code).await?)
+}
+
+/// False for an account that only logs in through the provider.
+async fn has_password(st: &AppState, user_id: Uuid) -> Result<bool, sqlx::Error> {
+    sqlx::query_scalar("SELECT password_hash <> $2 FROM users WHERE id = $1")
+        .bind(user_id)
+        .bind(password::NO_PASSWORD)
+        .fetch_one(&st.db)
+        .await
+}
+
+/// Whether the user of this session has just logged in at the provider again.
+async fn sso_fresh(st: &AppState, session_id: Uuid) -> Result<bool, sqlx::Error> {
+    sqlx::query_scalar("SELECT COALESCE(sso_fresh_until > now(), false) FROM sessions WHERE id = $1")
+        .bind(session_id)
+        .fetch_one(&st.db)
+        .await
+}
+
+/// True without MFA.
+async fn second_factor_ok(st: &AppState, ctx: &AuthContext, code: Option<&str>) -> ApiResult<bool> {
     if !ctx.mfa_enabled {
         return Ok(true);
     }
@@ -526,7 +586,8 @@ async fn check_identity(st: &AppState, ctx: &AuthContext, pw: &str, code: Option
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct PasswordBody {
-    current_password: String,
+    /// Not needed by an account that has no password yet.
+    current_password: Option<String>,
     new_password: String,
     /// Ids of the caller's API tokens that go on working; all others are revoked.
     #[serde(default)]
@@ -541,8 +602,12 @@ async fn change_password(
 ) -> ApiResult<impl IntoResponse> {
     ctx.require_session()?;
     strict_limit(&st, &ip)?;
-    let hash: String = sqlx::query_scalar("SELECT password_hash FROM users WHERE id = $1").bind(ctx.user_id).fetch_one(&st.db).await?;
-    if !password::verify(&b.current_password, Some(hash)).await {
+    let current = b.current_password.as_deref().unwrap_or_default();
+    if !has_password(&st, ctx.user_id).await? {
+        ctx.require_confirmed()?;
+    } else if b.current_password.is_none() {
+        return Err(ApiError::validation("current_password", "the current password is required"));
+    } else if !own_password(&st, &ctx, current).await? {
         audit::record(
             &st.db,
             &ctx.audit("auth.password_change").outcome(Outcome::Failure).details(json!({ "reason": "wrong current password" })),
@@ -552,7 +617,7 @@ async fn change_password(
         return Err(ApiError::new(StatusCode::UNAUTHORIZED, "invalid_credentials", "the current password is wrong"));
     }
     password::check_policy(&b.new_password, &ctx.username).map_err(|m| ApiError::validation("new_password", m))?;
-    if b.new_password == b.current_password {
+    if b.new_password == current {
         return Err(ApiError::validation("new_password", "the new password must differ from the current one"));
     }
     let known: Vec<Uuid> = sqlx::query_scalar("SELECT id FROM api_tokens WHERE user_id = $1 AND revoked_at IS NULL AND id = ANY($2)")
@@ -591,6 +656,10 @@ async fn change_password(
 
 async fn mfa_setup(ctx: AuthContext, State(st): State<AppState>) -> ApiResult<impl IntoResponse> {
     ctx.require_session()?;
+    if !has_password(&st, ctx.user_id).await? {
+        // there the code will be what confirms a session
+        ctx.require_confirmed()?;
+    }
     let enabled: bool =
         sqlx::query_scalar("SELECT mfa_secret_enc IS NOT NULL FROM users WHERE id = $1").bind(ctx.user_id).fetch_one(&st.db).await?;
     if enabled {
@@ -647,7 +716,8 @@ async fn mfa_enable(ctx: AuthContext, State(st): State<AppState>, Json(b): Json<
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct MfaDisableBody {
-    password: String,
+    /// Not for an account without one: that needs a confirmed session.
+    password: Option<String>,
     code: String,
 }
 
@@ -663,7 +733,16 @@ async fn mfa_disable(
         return Err(ApiError::conflict("no_authenticator_app", "no authenticator app is set up; passkeys are removed one by one"));
     }
     // with MFA off there is no code to check: nothing to disable, same answer as a wrong code
-    if !ctx.mfa_enabled || !check_identity(&st, &ctx, &b.password, Some(&b.code)).await? {
+    let ok = match &b.password {
+        _ if !ctx.mfa_enabled => false,
+        Some(pw) => check_identity(&st, &ctx, pw, Some(&b.code)).await?,
+        None if has_password(&st, ctx.user_id).await? => return Err(ApiError::validation("password", "the password is required")),
+        None => {
+            ctx.require_confirmed()?;
+            second_factor_ok(&st, &ctx, Some(&b.code)).await?
+        }
+    };
+    if !ok {
         audit::record(&st.db, &ctx.audit("auth.mfa_disable").outcome(Outcome::Failure)).await?;
         register_session_failure(&st, &ctx).await?;
         return Err(ApiError::new(StatusCode::UNAUTHORIZED, "invalid_credentials", "password or verification code is wrong"));

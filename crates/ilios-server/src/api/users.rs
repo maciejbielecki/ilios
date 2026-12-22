@@ -97,7 +97,7 @@ fn parse_role(r: &str) -> Result<Role, ApiError> {
 const ADMIN_LOCK: i64 = 0x494C_494F_5341_444D;
 
 /// Lock and count active administrators other than `except`.
-async fn other_active_admins(conn: &mut PgConnection, except: Uuid) -> Result<i64, sqlx::Error> {
+pub(super) async fn other_active_admins(conn: &mut PgConnection, except: Uuid) -> Result<i64, sqlx::Error> {
     sqlx::query("SELECT pg_advisory_xact_lock($1)").bind(ADMIN_LOCK).execute(&mut *conn).await?;
     sqlx::query_scalar("SELECT count(*) FROM users WHERE role = 'admin' AND NOT disabled AND id <> $1")
         .bind(except)
@@ -283,6 +283,10 @@ async fn update(
     .bind(b.must_change_password.unwrap_or(cur.must_change_password))
     .fetch_one(&mut *tx)
     .await?;
+    if role.is_some_and(|r| r.as_str() != cur.role) {
+        // from now on the groups at the login provider do not change it any more
+        sqlx::query("UPDATE oidc_identities SET role_from_provider = false WHERE user_id = $1").bind(id).execute(&mut *tx).await?;
+    }
     if b.disabled == Some(true) {
         session::revoke_all(&mut tx, id, None).await?;
         tokens::revoke_all(&mut tx, id, &[]).await?;

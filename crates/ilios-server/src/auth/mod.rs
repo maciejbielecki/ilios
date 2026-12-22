@@ -8,13 +8,14 @@
 //!   `async fn h(auth: Authorized<perm::UsersManage>, ...)`. It derefs to
 //!   [`AuthContext`].
 //!
-//! Sub-modules: passwords, sessions, API tokens, TOTP MFA, passkeys, rate limiting,
+//! Sub-modules: passwords, sessions, API tokens, TOTP MFA, passkeys, OpenID Connect, rate limiting,
 //! client IP resolution, failed logins of unknown names, alerts about attacks
 //! on ILIOS itself.
 
 pub mod alerts;
 pub mod clientip;
 pub mod mfa;
+pub mod oidc;
 pub mod passkeys;
 pub mod password;
 pub mod ratelimit;
@@ -53,6 +54,8 @@ pub enum AuthVia {
         csrf_token: String,
         /// The user proved who they are recently, valid until then.
         confirmed_until: Option<DateTime<Utc>>,
+        /// The login provider vouches for a second factor.
+        provider_mfa: bool,
     },
     ApiToken {
         token_id: Uuid,
@@ -204,6 +207,7 @@ fn allowed_when_restricted(path: &str, mfa_enrollment: bool) -> bool {
         "/api/v1/auth/passkeys",
         "/api/v1/auth/passkeys/register/options",
         "/api/v1/auth/confirm",
+        "/api/v1/auth/oidc/confirm/start",
     ];
     mfa_enrollment && enrollment.contains(&p)
 }
@@ -281,6 +285,7 @@ impl FromRequestParts<AppState> for AuthContext {
             }
             if s.role == Role::Admin
                 && !s.mfa_enabled
+                && !s.provider_mfa
                 && state.settings.get_bool("security.require_mfa_for_admins")
                 && !allowed_when_restricted(&full_path(parts), true)
             {
@@ -295,7 +300,12 @@ impl FromRequestParts<AppState> for AuthContext {
                 username: s.username,
                 role: s.role,
                 permissions: s.role.permissions().to_vec(),
-                via: AuthVia::Session { session_id: s.session_id, csrf_token: s.csrf_token, confirmed_until: s.confirmed_until },
+                via: AuthVia::Session {
+                    session_id: s.session_id,
+                    csrf_token: s.csrf_token,
+                    confirmed_until: s.confirmed_until,
+                    provider_mfa: s.provider_mfa,
+                },
                 mfa_enabled: s.mfa_enabled,
                 ip: ip.clone(),
                 user_agent: user_agent.clone(),
