@@ -55,7 +55,9 @@ src/
 
 * Every server call goes through `api/client.ts`; every query uses `useApiQuery(path, params)`.
   Mutations invalidate path prefixes; WebSocket frames invalidate the same way
-  (`realtime/invalidation.ts`, coalesced to at most one refetch per prefix per 2 s).
+  (`realtime/invalidation.ts`, coalesced to at most one refetch per prefix per 2 s; a running request is never
+  aborted for it). `events_ingested` does not refresh dashboards or the event list:
+  dashboards poll every 60 s while visible, the list offers "Show new events".
 * Every panel renders loading / empty / error states via `QueryState`; endpoints the
   server does not provide (yet) render "Not available on this server" instead of failing.
 * Permissions from `/auth/me` hide or disable controls (`useAuth().can`, `<Can>`); the

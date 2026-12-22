@@ -41,7 +41,7 @@ export default function SystemDetailPage() {
     order: 'desc',
     limit: 50,
   });
-  const hist = useApiQuery<TimeSeries>(can('events:read') ? '/events/histogram' : null, { system_id: id, range, bucket: BUCKET_FOR_RANGE[range] });
+  const hist = useApiQuery<TimeSeries>(can('events:read') ? '/events/histogram' : null, { system_id: id, range, bucket: BUCKET_FOR_RANGE[range] }, { refetchInterval: 60_000 });
 
   // the first agents' detail (module reports) for the tree; same keys as the agent pages, so they are shared
   const agentList = asItems(agents.data);
@@ -165,7 +165,7 @@ export default function SystemDetailPage() {
               </Panel>
             </div>
           </div>
-          <Panel title="Agents" flush actions={can('agents:enroll') ? <Link to={`/agents/enroll?system_id=${s.id}`}>Add host</Link> : null}>
+          <Panel title="Agents" flush actions={can('agents:enroll') ? <Link to={`/agents/enroll?system_id=${s.id}`}>Add computer</Link> : null}>
             <QueryState query={agents}>
               {(d) => (
                 <DataTable<Agent>

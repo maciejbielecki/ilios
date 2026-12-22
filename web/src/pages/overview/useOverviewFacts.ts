@@ -9,6 +9,9 @@ import { useAuth } from '../../auth/AuthContext';
 import { useAttentionSources } from './NeedsAttention';
 import type { Access, OverviewFacts } from './model';
 
+/** Ingested events do not refresh the dashboard; this does. Paused by React Query while the tab is hidden. */
+export const DASHBOARD_POLL_MS = 60_000;
+
 export function useAccess(): Access {
   const { can } = useAuth();
   return useMemo(
@@ -39,7 +42,7 @@ export interface OverviewFactsResult {
 export function useOverviewFacts(range: string, systemId?: string): OverviewFactsResult {
   const { can } = useAuth();
   const access = useAccess();
-  const overview = useApiQuery<DashboardOverview>(can('dashboard:read') ? '/dashboard/overview' : null, { range, system_id: systemId ?? '' }, { refetchInterval: 60_000 });
+  const overview = useApiQuery<DashboardOverview>(can('dashboard:read') ? '/dashboard/overview' : null, { range, system_id: systemId ?? '' }, { refetchInterval: DASHBOARD_POLL_MS });
   const src = useAttentionSources();
   // the same query as "Top hosts" makes: computers are counted from the identities, not taken from the server's aggregate
   const agents = useApiQuery<ListResponse<Agent>>(access.agents ? '/agents' : null, { limit: 500 }, { staleTime: 60_000 });

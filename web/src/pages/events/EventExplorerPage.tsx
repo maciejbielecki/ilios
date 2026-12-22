@@ -267,6 +267,27 @@ export default function EventExplorerPage({ view }: { view: string }) {
     live && !f.to,
   );
 
+  // without the live tail the list never changes by itself: it only says that there is something newer
+  const [newer, setNewer] = useState(false);
+  useEffect(() => setNewer(false), [paramsKey, live]);
+  useRealtimeFrames(
+    (frame: WsFrame) => {
+      if (frame.type !== 'events_ingested') return;
+      const d = frame.data ?? {};
+      if (f.system && d.system_id && d.system_id !== f.system) return;
+      if (f.agent && d.agent_id && d.agent_id !== f.agent) return;
+      setNewer(true);
+    },
+    !live && !f.to && !events.isPending,
+  );
+  const refreshAll = () => {
+    setLiveRows([]);
+    setNewIds(new Set());
+    setNewer(false);
+    if (f.from) void events.refetch();
+    refresh();
+  };
+
   // histogram & top-N: own query keys (not under '/events'), refreshed every 30 s while live
   const histRange = f.from ? undefined : f.range;
   const bucket = f.from ? bucketForSpan((toIso ? Date.parse(toIso) : anchor) - Date.parse(f.from)) : BUCKET_FOR_RANGE[f.range] ?? '1h';
@@ -468,12 +489,7 @@ export default function EventExplorerPage({ view }: { view: string }) {
             </Button>
             <Button
               icon={<RefreshCw size={14} />}
-              onClick={() => {
-                setLiveRows([]);
-                setNewIds(new Set());
-                if (f.from) void events.refetch();
-                refresh();
-              }}
+              onClick={refreshAll}
             >
               Refresh
             </Button>
@@ -594,6 +610,14 @@ export default function EventExplorerPage({ view }: { view: string }) {
               </>
             }
           >
+            {newer ? (
+              <div className="events-newer" role="status">
+                <span>New events have arrived since this list was loaded. They may not all match this view.</span>
+                <Button size="sm" icon={<RefreshCw size={13} />} onClick={refreshAll}>
+                  Show new events
+                </Button>
+              </div>
+            ) : null}
             <div className="events-tbl" ref={tblRef} style={budgetStyle(budget, tier ? DOCK_KEY_MIN : KEY_MIN)} data-tier={tier} onKeyDown={onTableKeyDown}>
               {tableBody}
             </div>
