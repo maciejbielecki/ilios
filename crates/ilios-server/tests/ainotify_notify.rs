@@ -227,11 +227,13 @@ async fn burst_is_throttled_with_one_digest_and_duplicates_are_suppressed() {
     assert_eq!(rx.count(), 3, "2 alerts + 1 digest");
     assert!(rx.requests()[2].body["notification"]["title"].as_str().unwrap().contains("3 further alerts"));
 
-    // duplicate of an already notified incident (window passed, so not throttled)
+    // duplicate of an already notified incident (window passed, so not throttled);
+    // events are handled concurrently, so any two of the five can be the delivered ones
+    let notified = all.iter().find(|r| r["status"] == "sent").unwrap()["incident_id"].as_str().unwrap().parse::<Uuid>().unwrap();
     tokio::time::sleep(Duration::from_secs(3)).await;
-    srv.state.bus.publish(DomainEvent::IncidentCreated { incident_id: ids[0] });
+    srv.state.bus.publish(DomainEvent::IncidentCreated { incident_id: notified });
     let dup = wait(10, "dedup", || async {
-        let r = deliveries(&srv, &format!("incident_id = '{}' AND status = 'deduplicated'", ids[0])).await;
+        let r = deliveries(&srv, &format!("incident_id = '{notified}' AND status = 'deduplicated'")).await;
         (!r.is_empty()).then_some(r)
     })
     .await;

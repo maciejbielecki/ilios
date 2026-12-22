@@ -322,6 +322,20 @@ async fn local_only_never_contacts_external_provider() {
     assert_eq!(an.len(), 1);
     assert_eq!(an[0]["status"], "blocked_by_policy");
     assert_eq!(an[0]["request_meta"]["local_only"], true);
+    // a blocked analysis ends almost at once: 'pending' must not overwrite its result
+    let mut burst = Vec::new();
+    for _ in 0..25 {
+        burst.push(run_auto(&srv, 4, &["Failed password for alice"]).await.1);
+    }
+    wait(20, "every incident of the burst skipped", || async {
+        let n: i64 = sqlx::query_scalar("SELECT count(*) FROM incidents WHERE id = ANY($1) AND ai_status = 'skipped'")
+            .bind(&burst)
+            .fetch_one(&srv.state.db)
+            .await
+            .unwrap();
+        (n == 25).then_some(())
+    })
+    .await;
     // on demand and admin actions are refused as well
     let (s, b) = admin.post(&format!("/incidents/{inc}/analyze"), json!({ "task": "classification", "model_id": me })).await;
     assert_eq!(s, StatusCode::ACCEPTED, "{b}");

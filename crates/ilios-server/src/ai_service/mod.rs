@@ -364,11 +364,10 @@ impl AiService {
         Ok(())
     }
 
-    /// Queue a job. `Err` when the queue is full.
-    pub fn enqueue(&self, job: Job) -> Result<(), Job> {
-        self.jobs.try_send(job).map_err(|e| match e {
-            mpsc::error::TrySendError::Full(j) | mpsc::error::TrySendError::Closed(j) => j,
-        })
+    /// Reserve a place in the job queue; `None` when it is full. Whatever the
+    /// job's result must not be overwritten by is stored before `send`.
+    pub fn reserve(&self) -> Option<mpsc::Permit<'_, Job>> {
+        self.jobs.try_reserve().ok()
     }
 
     /// Mark an automatic job for `incident` as pending; `false` when one is
@@ -486,15 +485,19 @@ async fn maybe_auto_analyze(state: &AppState, svc: &Arc<AiService>, incident: Uu
     if !svc.claim(incident) {
         return Ok(()); // already queued/running; a re-run was requested
     }
-    let job = Job { analysis_id: Uuid::now_v7(), incident_id: incident, task, model_id: None, requested_by: None, automatic: true };
-    if let Err(job) = svc.enqueue(job) {
-        svc.release(job.incident_id);
+    // Reserve, write the status, then hand the job over: a worker can finish
+    // (for example when the policy blocks the request) before a later update
+    // would run, and that update would leave the incident at 'pending' for good.
+    let Some(slot) = svc.reserve() else {
+        svc.release(incident);
         anyhow::bail!("analysis queue full");
+    };
+    let updated = sqlx::query("UPDATE incidents SET ai_status = 'pending' WHERE id = $1").bind(incident).execute(&state.db).await;
+    if let Err(e) = updated {
+        svc.release(incident);
+        return Err(e.into());
     }
-    sqlx::query("UPDATE incidents SET ai_status = 'pending' WHERE id = $1 AND ai_status IN ('none', 'failed', 'skipped', 'analyzed', 'verified', 'disputed')")
-        .bind(incident)
-        .execute(&state.db)
-        .await?;
+    slot.send(Job { analysis_id: Uuid::now_v7(), incident_id: incident, task, model_id: None, requested_by: None, automatic: true });
     Ok(())
 }
 

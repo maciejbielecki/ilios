@@ -14,7 +14,7 @@ analysis, groups detections into incidents, can ask a language model of your
 choice for an advisory analysis, and sends notifications. Administrators work
 in a web UI or through a REST API.
 
-Version 0.1.0. Licence: AGPL-3.0-or-later. Source code and issue tracker:
+Version 0.1.1. Licence: AGPL-3.0-or-later. Source code and issue tracker:
 <https://github.com/maciejbielecki/ilios>.
 
 ## Principles
@@ -134,13 +134,13 @@ docker compose logs server | grep "agent CA"
 From a release archive (verified on Ubuntu under WSL2):
 
 ```sh
-tar xzf ilios-0.1.0-linux-x86_64.tar.gz && cd ilios-0.1.0-linux-x86_64
+tar xzf ilios-0.1.1-linux-x86_64.tar.gz && cd ilios-0.1.1-linux-x86_64
 sudo ./install/install-server.sh --create-local-db --hostname ilios.example.org
 ```
 
 This needs a local PostgreSQL server for `--create-local-db`; use
 `--db-url` for an existing database. With the `.deb`:
-`sudo apt install ./ilios-server_0.1.0-1_amd64.deb && sudo ilios-server-setup-db`,
+`sudo apt install ./ilios-server_0.1.1-1_amd64.deb && sudo ilios-server-setup-db`,
 then set `hostnames` / `public_grpc_url` in `/etc/ilios/server.toml` and
 `sudo systemctl enable --now ilios-server`.
 
@@ -148,7 +148,7 @@ then set `hostnames` / `public_grpc_url` in `/etc/ilios/server.toml` and
 
 Needs PostgreSQL 14 or newer, on this computer or another one. Two ways:
 
-* **MSI wizard**: double-click `ilios-server-0.1.0-x64.msi`, enter the
+* **MSI wizard**: double-click `ilios-server-0.1.1-x64.msi`, enter the
   PostgreSQL administrator's password (Setup creates the database) and the
   server's address. Setup starts the service and opens the console. Built and
   validated, every page checked, but a complete installation has **not been
@@ -158,8 +158,8 @@ Needs PostgreSQL 14 or newer, on this computer or another one. Two ways:
   PowerShell 5.1 refuses to load the scripts) and an existing database:
 
 ```powershell
-Expand-Archive .\ilios-0.1.0-windows-x86_64.zip -DestinationPath C:\Temp
-cd C:\Temp\ilios-0.1.0-windows-x86_64
+Expand-Archive .\ilios-0.1.1-windows-x86_64.zip -DestinationPath C:\Temp
+cd C:\Temp\ilios-0.1.1-windows-x86_64
 pwsh .\install\install-server.ps1 -DbUrl "postgres://ilios:SECRET@127.0.0.1:5432/ilios" -Hostname ilios.example.org
 ```
 
@@ -184,13 +184,13 @@ pwsh .\install\install-server.ps1 -DbUrl "postgres://ilios:SECRET@127.0.0.1:5432
    Linux (`.deb`; the install script `install/install-agent.sh --bundle-file bundle.txt` does the same):
 
    ```sh
-   sudo apt install ./ilios-agent_0.1.0-1_amd64.deb
+   sudo apt install ./ilios-agent_0.1.1-1_amd64.deb
    sudo runuser -u ilios-agent -- ilios-agent enroll --bundle-stdin < bundle.txt
    sudo systemctl enable --now ilios-agent-helper ilios-agent
    sudo ilios-agent status
    ```
 
-   Windows: double-click `ilios-agent-0.1.0-x64.msi` and paste the bundle
+   Windows: double-click `ilios-agent-0.1.1-x64.msi` and paste the bundle
    (wizard not verified end to end yet), or use the script, which was run once
    (elevated PowerShell 7):
 
@@ -230,7 +230,7 @@ in a separate helper process.
 
 ## Project status
 
-ILIOS 0.1.0 is a first release; treat it as such. Every component carries a
+ILIOS 0.1.1 is an early release; treat it as such. Every component carries a
 status file under [docs/status/](docs/status/); they are merged in
 [docs/VERIFIED_FEATURES.md](docs/VERIFIED_FEATURES.md). In short:
 
