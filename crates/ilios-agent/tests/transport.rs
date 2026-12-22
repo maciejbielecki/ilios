@@ -73,6 +73,8 @@ fn options(state: &Path, update_target: Option<PathBuf>) -> AgentOptions {
             ..Default::default()
         },
         update_target,
+        // The artifacts here are no programs; tests/update.rs runs the real check.
+        binary_check: Arc::new(|_, _| Ok(())),
         status_interval: Duration::from_millis(100),
         ..AgentOptions::new(cfg(state))
     }
@@ -325,6 +327,8 @@ async fn full_lifecycle_outage_config_renewal_update() {
     let code = tokio::time::timeout(Duration::from_secs(40), run).await.expect("agent restarts after update").unwrap().unwrap();
     assert_eq!(code, ilios_agent::service::EXIT_RESTART);
     assert_eq!(std::fs::read(&target).unwrap(), artifact, "executable replaced by the verified artifact");
+    // The old executable is kept until the new version is confirmed.
+    assert_eq!(std::fs::read(st.join("rollback").join("previous")).unwrap(), b"OLD");
     cancel.cancel();
 
     // Nothing lost across the whole run: after restart the buffer drains.

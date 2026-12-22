@@ -28,6 +28,16 @@ pub const HELPER_UNIT: &str = include_str!("../../dist/ilios-agent-helper.servic
 /// after an update was applied).
 pub const EXIT_RESTART: i32 = 75;
 
+/// Restart the main process from the helper (best effort, blocking).
+pub fn restart_main() -> anyhow::Result<()> {
+    #[cfg(target_os = "linux")]
+    return linux::restart_main();
+    #[cfg(windows)]
+    return windows::restart_main();
+    #[cfg(not(any(windows, target_os = "linux")))]
+    Ok(())
+}
+
 /// Tell the service manager we are ready.
 pub fn notify_ready() {
     #[cfg(target_os = "linux")]
