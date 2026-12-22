@@ -7,16 +7,16 @@ import { normalizeSeverity, SEVERITY_LABEL } from '../../lib/severity';
 
 export type ResolveOutcome = Exclude<DecisionKind, 'escalate'>;
 
-export const OUTCOMES: { value: ResolveOutcome; label: string }[] = [
-  { value: 'true_positive', label: 'True positive' },
-  { value: 'false_positive', label: 'False positive' },
-  { value: 'benign', label: 'Benign (expected activity)' },
-  { value: 'accepted_risk', label: 'Accepted risk' },
+export const OUTCOMES: { value: ResolveOutcome; label: string; help: string }[] = [
+  { value: 'true_positive', label: 'True positive', help: 'It was a real problem, and it has been dealt with.' },
+  { value: 'false_positive', label: 'False positive', help: 'ILIOS was wrong: what it reported did not happen.' },
+  { value: 'benign', label: 'Benign (expected activity)', help: 'It did happen, but it is normal here, for example your own backup program or your own maintenance.' },
+  { value: 'accepted_risk', label: 'Accepted risk', help: 'It is a real weakness. You know about it and decided to live with it.' },
 ];
 
-/** Label of a decision value; `escalate` is the Escalate… action. */
+/** Label of a decision value; `escalate` is the "Mark for review…" action (the server only records it). */
 export function decisionLabel(d: string): string {
-  if (d === 'escalate') return 'Escalated';
+  if (d === 'escalate') return 'Marked for review';
   return OUTCOMES.find((o) => o.value === d)?.label ?? humanize(d);
 }
 
@@ -33,7 +33,7 @@ export const OUTCOME_STATUS: Record<ResolveOutcome, Incident['status']> = {
 };
 
 /** Outcomes that are compatible with ending in the given status (the Status select picked it). */
-export function outcomesForStatus(status: Incident['status']): { value: ResolveOutcome; label: string }[] {
+export function outcomesForStatus(status: Incident['status']): typeof OUTCOMES {
   return OUTCOMES.filter((o) => OUTCOME_STATUS[o.value] === status);
 }
 
@@ -47,4 +47,9 @@ export function severityLabel(s: string): string {
 /** True when the incident was closed by a merge (`resolution = "Merged into INC-…"`). */
 export function isMerged(inc: Pick<Incident, 'status' | 'resolution'>): boolean {
   return inc.status === 'closed' && (inc.resolution ?? '').startsWith('Merged into ');
+}
+
+/** Outcomes after which "Don't alert again" is offered: the same thing would come back and is not a problem. */
+export function offersQuiet(outcome: ResolveOutcome): boolean {
+  return outcome === 'false_positive' || outcome === 'benign';
 }

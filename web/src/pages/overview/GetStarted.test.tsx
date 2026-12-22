@@ -51,7 +51,7 @@ describe('GetStarted', () => {
     mockServer(routes(), { role: 'admin' });
     renderPage(<GetStarted />);
     expect(await screen.findByRole('heading', { name: 'Get started' })).toBeInTheDocument();
-    expect(screen.getByRole('link', { name: 'Add your first host' })).toHaveAttribute('href', '/agents/enroll');
+    expect(screen.getByRole('link', { name: 'Add your first computer' })).toHaveAttribute('href', '/agents/enroll');
     expect(screen.getByRole('link', { name: 'Get notified' })).toHaveAttribute('href', '/notifications');
     expect(screen.getByRole('link', { name: 'Protect your account with MFA' })).toHaveAttribute('href', '/profile');
     expect(screen.getByRole('link', { name: 'Turn on AI analysis' })).toHaveAttribute('href', '/ai');
@@ -61,7 +61,7 @@ describe('GetStarted', () => {
     mockServer(routes(), { role: 'viewer' });
     renderPage(<GetStarted />);
     await screen.findByRole('heading', { name: 'Get started' });
-    expect(screen.queryByRole('link', { name: 'Add your first host' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('link', { name: 'Add your first computer' })).not.toBeInTheDocument();
     expect(screen.getByRole('link', { name: 'Get notified' })).toBeInTheDocument();
   });
 
@@ -70,7 +70,7 @@ describe('GetStarted', () => {
     mockServer(routes({ agents: 1, ch: [ch], pol: [{ ...policies[0]!, channel_ids: [ch.id] }] }), { perms: ['agents:read', 'agents:enroll', 'integrations:read'] });
     renderPage(<GetStarted />);
     expect(await screen.findByRole('heading', { name: 'Get started' })).toBeInTheDocument();
-    expect(screen.getByRole('link', { name: 'Add your first host' }).closest('li')).toHaveClass('is-done');
+    expect(screen.getByRole('link', { name: 'Add your first computer' }).closest('li')).toHaveClass('is-done');
     expect(screen.getByRole('link', { name: 'Get notified' }).closest('li')).toHaveClass('is-done');
     expect(screen.getByRole('link', { name: 'Protect your account with MFA' }).closest('li')).not.toHaveClass('is-done');
   });

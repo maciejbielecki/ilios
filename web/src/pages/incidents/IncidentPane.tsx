@@ -4,7 +4,7 @@
 
 import { useState, type ReactNode } from 'react';
 import { Link } from 'react-router';
-import { ArrowUpRight, CheckCircle2, ExternalLink } from 'lucide-react';
+import { ArrowUpRight, BellOff, CheckCircle2, ExternalLink } from 'lucide-react';
 import { useApiQuery } from '../../api/hooks';
 import type { Incident } from '../../api/types';
 import { useAuth } from '../../auth/AuthContext';
@@ -16,12 +16,14 @@ import { AgentLink, SystemLink } from './EntityRef';
 import { IncidentLifecycle } from './IncidentLifecycle';
 import { isMerged, TERMINAL_STATUSES } from './labels';
 import { incidentSentence, incidentTone } from './listModel';
+import { offersQuiet } from './labels';
+import { QuietModal } from './QuietModal';
 import { EscalateModal, ResolveModal } from './ResolveModal';
 
 export function IncidentPane({ id }: { id: string }) {
   const q = useApiQuery<Incident>(`/incidents/${id}`, undefined, { placeholderData: undefined });
   const { can } = useAuth();
-  const [dialog, setDialog] = useState<'resolve' | 'escalate' | null>(null);
+  const [dialog, setDialog] = useState<'resolve' | 'escalate' | 'quiet' | null>(null);
   if (q.isError) return <ErrorPanel error={q.error} compact onRetry={() => void q.refetch()} />;
   if (!q.data) return <Skeleton rows={8} />;
   const inc = q.data;
@@ -63,14 +65,20 @@ export function IncidentPane({ id }: { id: string }) {
         ) : null}
         {open ? (
           <Button icon={<ArrowUpRight size={14} />} onClick={() => setDialog('escalate')}>
-            Escalate for review…
+            Mark for review…
+          </Button>
+        ) : null}
+        {can('incidents:write') ? (
+          <Button icon={<BellOff size={14} />} onClick={() => setDialog('quiet')}>
+            Don’t alert again…
           </Button>
         ) : null}
         <Link className="btn" to={`/incidents/${inc.id}`}>
           <ExternalLink size={14} aria-hidden /> Open full page
         </Link>
       </div>
-      {dialog === 'resolve' ? <ResolveModal inc={inc} onClose={() => setDialog(null)} /> : null}
+      {dialog === 'resolve' ? <ResolveModal inc={inc} onClose={() => setDialog(null)} onResolved={(o) => offersQuiet(o) && setDialog('quiet')} /> : null}
+      {dialog === 'quiet' ? <QuietModal inc={inc} onClose={() => setDialog(null)} /> : null}
       {dialog === 'escalate' ? <EscalateModal inc={inc} onClose={() => setDialog(null)} /> : null}
     </div>
   );

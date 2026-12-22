@@ -60,7 +60,7 @@ describe('Detection rules list (live payloads)', () => {
     renderPage(<RulesPage />, { url: '/rules?tab=suppressions' });
     expect(await screen.findByText('fi-b pwsh on test host')).toBeInTheDocument();
     expect(screen.getByText('fi-b-powershell-start')).toBeInTheDocument();
-    expect(screen.getByText(/detection\.host=WIN-HOST-\*/)).toBeInTheDocument();
+    expect(screen.getByText(/Computer name: WIN-HOST-\*/)).toBeInTheDocument();
   });
 
   it('explains the pipeline jargon and the Hits column', async () => {

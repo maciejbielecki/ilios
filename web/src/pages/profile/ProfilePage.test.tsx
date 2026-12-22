@@ -25,6 +25,25 @@ describe('Profile', () => {
   });
 });
 
+describe('MFA setup', () => {
+  it('shows a QR code drawn in the browser, and keeps the secret as text', async () => {
+    const empty = { items: [], total: 0, limit: 50, offset: 0 };
+    mockServer(
+      [
+        { path: '/auth/sessions', body: empty },
+        { path: '/auth/tokens', body: empty },
+        { method: 'POST', path: '/auth/mfa/setup', body: { secret: 'JBSWY3DPEHPK3PXP', otpauth_url: 'otpauth://totp/ILIOS:tester?secret=JBSWY3DPEHPK3PXP&issuer=ILIOS&algorithm=SHA1&digits=6&period=30' } },
+      ],
+      { role: 'viewer' },
+    );
+    renderPage(<ProfilePage />, { url: '/profile' });
+    await userEvent.click(await screen.findByRole('button', { name: 'Set up two-factor authentication' }));
+    const qr = await screen.findByRole('img', { name: 'QR code for your authenticator app' });
+    expect(qr.querySelector('path')?.getAttribute('d')?.length).toBeGreaterThan(1000);
+    expect(screen.getByText('JBSWY3DPEHPK3PXP')).toBeInTheDocument();
+  });
+});
+
 import { profileLead } from './ProfilePage';
 
 describe('profileLead', () => {

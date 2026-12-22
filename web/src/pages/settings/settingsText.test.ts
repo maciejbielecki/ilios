@@ -9,7 +9,7 @@ describe('sectionState', () => {
   it.each([
     ['agents', {}, 'An agent is shown as offline after missing three of its own check-ins. Agent certificates are valid for 90 days.'],
     ['agents', { 'agents.offline_after_secs': 300 }, 'An agent is shown as offline after 5 min of silence. Agent certificates are valid for 90 days.'],
-    ['enrollment', {}, 'A new install command works for 24 hours unless you choose another lifetime.'],
+    ['enrollment', {}, 'A new install code works for 24 hours unless you choose another lifetime.'],
     ['retention', {}, 'Events are kept for 30 days and metrics for 14 days; older data is deleted automatically.'],
     ['retention', { 'retention.events_days': 1 }, 'Events are kept for 1 day and metrics for 14 days; older data is deleted automatically.'],
     ['signin', {}, 'Two-step sign-in (MFA) is optional, also for administrators.'],

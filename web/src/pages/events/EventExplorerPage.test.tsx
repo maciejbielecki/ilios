@@ -1,9 +1,12 @@
 import { StrictMode } from 'react';
+import { act } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { fx } from '../../test/fixtures/events';
 import { mockServer, permsOf, renderPage, type MockRoute } from '../../test/harness';
+import type { WsFrame } from '../../api/types';
+import { RealtimeContext } from '../../realtime/RealtimeProvider';
 import EventExplorerPage from './EventExplorerPage';
 
 const empty = { items: [], total: 0, limit: 500, offset: 0 };
@@ -30,6 +33,30 @@ describe('Event explorer', () => {
     expect(within(nav).getAllByRole('link').map((a) => a.textContent)).toEqual(['Logs', 'Processes', 'Network', 'Files', 'Databases', 'Applications']);
     expect(within(nav).getByRole('link', { name: 'Processes' })).toHaveAttribute('aria-current', 'page');
     expect(screen.getByText(/Process starts and stops/)).toBeInTheDocument();
+  });
+
+  it('offers new events instead of refetching the list on every batch', async () => {
+    const { calls } = mockServer(routes());
+    const listeners = new Set<(f: WsFrame) => void>();
+    const rt = { status: 'open' as const, subscribe: (l: (f: WsFrame) => void) => (listeners.add(l), () => void listeners.delete(l)) };
+    renderPage(
+      <RealtimeContext.Provider value={rt}>
+        <EventExplorerPage view="logs" />
+      </RealtimeContext.Provider>,
+      { url: '/logs?system=s1' },
+    );
+    const lists = () => calls.filter((c) => c.path === '/events').length;
+    await waitFor(() => expect(lists()).toBe(1));
+    const send = (system_id: string) => act(() => listeners.forEach((l) => l({ type: 'events_ingested', data: { system_id, agent_id: 'a', count: 5 } })));
+    await waitFor(() => expect(listeners.size).toBeGreaterThan(0));
+    send('another system');
+    expect(screen.queryByRole('button', { name: 'Show new events' })).not.toBeInTheDocument();
+    send('s1');
+    send('s1');
+    expect(lists()).toBe(1);
+    await userEvent.click(await screen.findByRole('button', { name: 'Show new events' }));
+    await waitFor(() => expect(lists()).toBe(2));
+    expect(screen.queryByRole('button', { name: 'Show new events' })).not.toBeInTheDocument();
   });
 
   it('carries the shared filters to the other views and drops the view-specific ones', async () => {

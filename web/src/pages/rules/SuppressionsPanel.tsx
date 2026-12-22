@@ -7,11 +7,13 @@ import { Time } from '../../components/badges';
 import { useAuth } from '../../auth/AuthContext';
 import { DataTable, type Column } from '../../components/DataTable';
 import { CappedCell } from './CappedCell';
+import { ConditionsEditor } from './ConditionsEditor';
+import { PICK_FIELDS } from './conditions';
 import { AgentSelect, SystemSelect, useAgents, useSystems } from '../../components/filters';
 import { QueryState } from '../../components/QueryState';
 import { AgentRef, SystemRef } from '../../components/refs';
 import { useToast } from '../../components/Toasts';
-import { Badge, Button, ConfirmButton, Field, IconButton, InlineError, Input, Modal, Panel, Select, Switch } from '../../components/ui';
+import { Badge, Button, ConfirmButton, Field, InlineError, Input, Modal, Panel, Select, Switch } from '../../components/ui';
 import { formatNumber, isoToLocalInput, localInputToIso } from '../../lib/format';
 
 interface FormState {
@@ -41,7 +43,8 @@ function toForm(s?: Suppression): FormState {
 /** Body for POST and PATCH (`null` clears rule/system/agent/expiry on PATCH). */
 export function suppressionBody(f: FormState) {
   const conditions: Record<string, string> = {};
-  for (const c of f.conditions) if (c.key.trim()) conditions[c.key.trim()] = c.value;
+  // an empty value is an unfinished line: it would match nothing
+  for (const c of f.conditions) if (c.key.trim() && c.value !== '') conditions[c.key.trim()] = c.value;
   return {
     name: f.name.trim(),
     reason: f.reason,
@@ -70,6 +73,9 @@ function SuppressionDialog({ open, onOpenChange, initial }: { open: boolean; onO
     },
   );
   const fe = save.error?.fieldErrors() ?? {};
+  const body = suppressionBody(f);
+  const unfinished = f.conditions.some((c) => !c.key.trim() || c.value === '');
+  const limited = !!(body.rule_id || body.system_id || body.agent_id || Object.keys(body.conditions).length);
   return (
     <Modal
       open={open}
@@ -82,7 +88,7 @@ function SuppressionDialog({ open, onOpenChange, initial }: { open: boolean; onO
           <Button variant="ghost" onClick={() => onOpenChange(false)}>
             Cancel
           </Button>
-          <Button variant="primary" loading={save.isPending} disabled={!f.name.trim()} onClick={() => save.mutate(suppressionBody(f))}>
+          <Button variant="primary" loading={save.isPending} disabled={!f.name.trim() || !limited || unfinished} onClick={() => save.mutate(body)}>
             Save
           </Button>
         </>
@@ -116,46 +122,13 @@ function SuppressionDialog({ open, onOpenChange, initial }: { open: boolean; onO
         <div className="field">
           <Switch checked={f.enabled} onChange={(v) => setF({ ...f, enabled: v })} label="Enabled" />
         </div>
-        <fieldset className="schema-group full">
-          <legend>Field conditions</legend>
-          <p className="field-hint">
-            Dotted event field path (e.g. <code>process.name</code>) or a detection field with the <code>detection.</code> prefix (e.g.{' '}
-            <code>detection.host</code>). Values compare case-insensitively; <code>*</code> and <code>?</code> make a glob. All conditions must hold for the same
-            event. A suppression needs a rule, system, agent or at least one condition.
-          </p>
-          {f.conditions.map((c, i) => (
-            <div className="row" key={i} style={{ flexWrap: 'nowrap' }}>
-              <Input
-                mono
-                aria-label={`Condition ${i + 1} field`}
-                placeholder="process.name"
-                value={c.key}
-                onChange={(e) => setF({ ...f, conditions: f.conditions.map((x, j) => (j === i ? { ...x, key: e.target.value } : x)) })}
-              />
-              <Input
-                mono
-                aria-label={`Condition ${i + 1} value`}
-                placeholder="backup*.exe"
-                value={c.value}
-                onChange={(e) => setF({ ...f, conditions: f.conditions.map((x, j) => (j === i ? { ...x, value: e.target.value } : x)) })}
-              />
-              <IconButton label="Remove condition" onClick={() => setF({ ...f, conditions: f.conditions.filter((_, j) => j !== i) })}>
-                <Trash2 size={14} />
-              </IconButton>
-            </div>
-          ))}
-          <div>
-            <Button size="sm" icon={<Plus size={13} />} onClick={() => setF({ ...f, conditions: [...f.conditions, { key: '', value: '' }] })}>
-              Add condition
-            </Button>
-          </div>
-          {fe.conditions ? (
-            <div className="field-error" role="alert">
-              {fe.conditions}
-            </div>
-          ) : null}
-        </fieldset>
+        <ConditionsEditor value={f.conditions} onChange={(conditions) => setF((x) => ({ ...x, conditions }))} error={fe.conditions} />
       </div>
+      {unfinished ? (
+        <p className="field-hint">A condition has no value yet. Fill it in or remove it.</p>
+      ) : !limited ? (
+        <p className="field-hint">Choose a rule, a system or an agent, or add a condition. Otherwise every alert would be hidden.</p>
+      ) : null}
       {save.error && Object.keys(fe).length === 0 ? <InlineError error={save.error} /> : null}
     </Modal>
   );
@@ -228,8 +201,8 @@ export function SuppressionsPanel() {
       cell: (s) => {
         const e = Object.entries(s.conditions ?? {});
         return e.length ? (
-          <CappedCell mono max={160}>
-            <span className="small">{e.map(([k, v]) => `${k}=${String(v)}`).join(', ')}</span>
+          <CappedCell max={160}>
+            <span className="small">{e.map(([k, v]) => `${PICK_FIELDS.find((x) => x.path === k)?.label ?? k}: ${String(v)}`).join(', ')}</span>
           </CappedCell>
         ) : (
           <span className="muted">—</span>

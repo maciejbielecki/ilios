@@ -5,6 +5,7 @@ import { useApiMutation, useApiQuery } from '../../api/hooks';
 import { ROLES, type ListResponse, type User } from '../../api/types';
 import { useAuth } from '../../auth/AuthContext';
 import { BoolBadge, Time } from '../../components/badges';
+import { PASSWORD_RULE } from '../../lib/password';
 import { DataTable, type Column } from '../../components/DataTable';
 import { QueryState } from '../../components/QueryState';
 import { useToast } from '../../components/Toasts';
@@ -74,7 +75,7 @@ function CreateUserDialog({ open, onOpenChange }: { open: boolean; onOpenChange:
         <Field label="E-mail" htmlFor="nu-mail">
           <Input id="nu-mail" type="email" value={f.email} onChange={(e) => setF({ ...f, email: e.target.value })} />
         </Field>
-        <Field label="Initial password" htmlFor="nu-pass" required className="full">
+        <Field label="Initial password" htmlFor="nu-pass" required className="full" hint={PASSWORD_RULE}>
           <Input id="nu-pass" type="password" autoComplete="new-password" value={f.password} onChange={(e) => setF({ ...f, password: e.target.value })} />
         </Field>
         <div className="full">

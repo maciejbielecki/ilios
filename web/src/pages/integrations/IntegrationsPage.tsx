@@ -52,6 +52,7 @@ import { cleanForSubmit, isSecret, schemaKind, SECRET_MASK, validateSchema, with
 import { normalizeSeverity, SEVERITY_LABEL } from '../../lib/severity';
 import { useUrlState } from '../../lib/urlState';
 import { activePoliciesByChannel, describeThrottle, isUnusedChannel, kindAudience, policyScope, triggerLabel, useLastFailures } from './notify';
+import { BaseUrlNotice } from './BaseUrlNotice';
 import { RoutingOverview } from './RoutingOverview';
 import '../../styles/ai.css';
 
@@ -631,7 +632,7 @@ function toForm(p: NotificationPolicy | null): PolicyForm {
   return {
     name: p?.name ?? '',
     enabled: p?.enabled ?? true,
-    triggers: p?.triggers ?? ['incident_created'],
+    triggers: p?.triggers ?? ['incident_created', 'incident_escalated', 'agent_offline'],
     min_severity: normalizeSeverity(p?.min_severity ?? 'medium'),
     system_ids: p?.system_ids ?? [],
     categories: p?.categories ?? [],
@@ -732,7 +733,7 @@ function PolicyDialog({
         <Field label="Name" htmlFor="np-name" required error={fe.name}>
           <Input id="np-name" value={f.name} onChange={(e) => setF({ ...f, name: e.target.value })} />
         </Field>
-        <Field label="Minimum severity" htmlFor="np-sev" error={fe.min_severity}>
+        <Field label="Minimum severity" htmlFor="np-sev" error={fe.min_severity} hint="Messages below this are not sent.">
           <Select id="np-sev" value={f.min_severity} onChange={(e) => setF({ ...f, min_severity: e.target.value })} options={SEVERITIES.map((s) => ({ value: s, label: `≥ ${SEVERITY_LABEL[s]}` }))} />
         </Field>
         <div className="full">
@@ -746,6 +747,12 @@ function PolicyDialog({
             }} />
           </div>
         </Field>
+        {f.triggers.includes('agent_offline') ? (
+          <p className="field-hint full" style={{ margin: 0 }}>
+            An offline computer has no severity of its own: ILIOS uses the criticality of the system it belongs to. With “≥ {SEVERITY_LABEL[normalizeSeverity(f.min_severity)]}”, you are told only
+            about computers in systems of at least that criticality. You set the criticality on the page of the system.
+          </p>
+        ) : null}
         <Field label="Channels" className="full" required error={fe.channel_ids} hint={channels.length === 0 ? 'No channels configured yet.' : undefined}>
           <div className="notif-check-grid">
             <CheckboxGroup
@@ -1071,6 +1078,7 @@ export default function IntegrationsPage() {
         subtitle="Where alerts are sent (channels), which events go where (policies), and what was delivered (delivery log)."
         actions={<PageGuideTrigger id={GUIDE} />}
       />
+      <BaseUrlNotice />
       <RoutingOverview
         guide={<NotificationsGuide />}
         canWrite={canWrite}

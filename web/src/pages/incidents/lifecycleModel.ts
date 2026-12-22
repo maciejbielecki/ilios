@@ -26,7 +26,7 @@ export interface Focus {
   kind: FocusKind;
   /** A sentence: what is going on and what to do. */
   text: string;
-  /** Offer Resolve… / Escalate… (the decision buttons of the header). */
+  /** Offer Resolve… / Mark for review… (the decision buttons of the header). */
   decide: boolean;
 }
 
@@ -206,7 +206,7 @@ export function buildLifecycle(input: LifecycleInput): LifecycleModel {
   } else if (terminal) {
     decision = { id: 'decision', label: 'Decision', state: 'done', caption: `Marked ${statusLabel(inc.status).toLowerCase()}` };
   } else if (escalation) {
-    decision = { id: 'decision', label: 'Decision', state: 'upcoming', caption: `Escalated · ${actorOf(escalation)}, ${formatRelative(escalation.ts, now)}` };
+    decision = { id: 'decision', label: 'Decision', state: 'upcoming', caption: `Marked for review · ${actorOf(escalation)}, ${formatRelative(escalation.ts, now)}` };
   } else {
     decision = { id: 'decision', label: 'Decision', state: 'upcoming', caption: reopen ? 'Reopened: decide again' : 'Not decided yet' };
   }
@@ -275,7 +275,7 @@ export function buildLifecycle(input: LifecycleInput): LifecycleModel {
       decision.state = 'current';
       let text: string;
       if (reopen) text = `Reopened by ${actorOf(reopen)}, ${formatRelative(reopen.ts, now)}. The earlier decision no longer stands: decide what this is.`;
-      else if (escalation) text = `Escalated by ${actorOf(escalation)}, ${formatRelative(escalation.ts, now)}. It still needs a decision: decide what this is.`;
+      else if (escalation) text = `Marked for review by ${actorOf(escalation)}, ${formatRelative(escalation.ts, now)}. It still needs a decision: decide what this is.`;
       else if (ai === 'disputed') text = 'The AI and its verifier disagree about this incident. Read the evidence and decide what this is.';
       else if (aiOk && verdict) text = `The AI thinks this ${VERDICT_PHRASE[verdict] ?? humanize(verdict).toLowerCase()}. Decide what this is.`;
       else text = 'Nobody has decided what this is yet. Read the story and the evidence below, then decide.';

@@ -50,8 +50,8 @@ describe('buildSummary', () => {
     const s = buildSummary(f)!;
     expect(remainingAttention(f, s.covered).map((r) => r.key)).toEqual(['deliveries']);
   });
-  it('offers "Add a host" only to those who may enrol', () => {
-    expect(buildSummary(facts({ overview: quiet({ total: 0, online: 0 }) }))!.actions).toEqual([{ label: 'Add a host', to: '/agents/enroll' }]);
+  it('offers "Add computer" only to those who may enrol', () => {
+    expect(buildSummary(facts({ overview: quiet({ total: 0, online: 0 }) }))!.actions).toEqual([{ label: 'Add computer', to: '/agents/enroll' }]);
     expect(buildSummary(facts({ overview: quiet({ total: 0, online: 0 }), access: NO_ACCESS }))!.actions).toEqual([]);
   });
 });
@@ -63,7 +63,7 @@ describe('buildPipeline', () => {
   });
   it('puts the action on stages that are not set up', () => {
     const n = byId(facts({ overview: quiet({ total: 0, online: 0 }) }));
-    expect(n.hosts!.action).toEqual({ label: 'Add a host', to: '/agents/enroll' });
+    expect(n.hosts!.action).toEqual({ label: 'Add computer', to: '/agents/enroll' });
     expect(n.hosts!.tone).toBe('off');
     expect(n.ai!.action?.label).toBe('Turn on AI analysis');
     expect(n.notify!.action?.label).toBe('Set up notifications');

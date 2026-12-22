@@ -6,13 +6,15 @@ import { useApiQuery } from '../../api/hooks';
 import type { Agent, ListResponse } from '../../api/types';
 import { useAuth } from '../../auth/AuthContext';
 import { OnlineBadge, OsBadge, Time } from '../../components/badges';
-import { DataTable, type Column } from '../../components/DataTable';
+import { selectionColumn, useSelection } from '../../components/Bulk';
+import { DataTable, Pager, type Column } from '../../components/DataTable';
 import { OsSelect, SystemSelect } from '../../components/filters';
 import { QueryState } from '../../components/QueryState';
 import { FlowDiagram } from '../../components/FlowDiagram';
 import { PageGuide, PageGuideTrigger } from '../../components/PageGuide';
 import { Summary } from '../../components/Summary';
 import { SplitView, useSplitDocked } from '../../components/SplitView';
+import { BulkAgents } from './BulkAgents';
 import { fitColumns, type ColumnWidth } from './columnFit';
 import { useKnownTab } from './useKnownTab';
 import { AgentPreview } from './AgentPreview';
@@ -24,6 +26,8 @@ import { useElementWidth } from '../../lib/useElementWidth';
 import { useUrlState } from '../../lib/urlState';
 import { EnrollmentTokens } from './EnrollmentTokens';
 
+/** The most agents the server returns at once. */
+const PAGE = 500;
 const SPLIT_FROM = 1500;
 const PANE_ALWAYS_FROM = 2200;
 /** Columns after the name, in the order they are given up (last first), with their nominal widths; see `fitColumns`. */
@@ -61,12 +65,21 @@ function AgentsPane({ rows }: { rows: readonly Agent[] }) {
 
 function listColumns<T>(cols: Column<T>[], listWidth: number | null): Column<T>[] {
   const fit = fitColumns(AGENT_COLUMN_ORDER, AGENT_NAME_MIN, listWidth);
-  return fit ? cols.filter((c) => c.id === 'name' || fit.has(c.id)) : cols;
+  return fit ? cols.filter((c) => c.id === 'name' || c.id === 'select' || fit.has(c.id)) : cols;
 }
 
 function AgentsSummary() {
-  const q = useApiQuery<ListResponse<Agent>>('/agents', { limit: 500 });
+  const q = useApiQuery<ListResponse<Agent>>('/agents', { limit: PAGE });
+  // one page does not hold them all: ask the server for the two numbers instead of counting a part
+  const more = !!q.data && totalOf(q.data) > PAGE;
+  const active = useApiQuery<ListResponse<Agent>>(more ? '/agents' : null, { status: 'active', limit: 1 });
+  const online = useApiQuery<ListResponse<Agent>>(more ? '/agents' : null, { status: 'active', online: true, limit: 1 });
   if (!q.data) return null;
+  if (more) {
+    if (!active.data || !online.data) return null;
+    const [n, up] = [totalOf(active.data), totalOf(online.data)];
+    return <Summary tone={up === n ? 'ok' : up === 0 ? 'bad' : 'warn'}>{`Reporting: ${up} of ${n} agents.`}</Summary>;
+  }
   const o = agentsOverview(asItems(q.data));
   if (o.total === 0) return null;
   return <Summary tone={o.tone}>{o.sentence}</Summary>;
@@ -75,7 +88,10 @@ function AgentsSummary() {
 export default function AgentsPage() {
   const { can } = useAuth();
   const navigate = useNavigate();
-  const [f, setF] = useUrlState({ system_id: '', os: '', online: '', status: '', q: '', tab: 'agents', sel: '' });
+  const [f, setF] = useUrlState({ system_id: '', os: '', online: '', status: '', q: '', tab: 'agents', sel: '', offset: '0' });
+  const offset = Math.max(0, Number(f.offset) || 0);
+  const canWrite = can('agents:write');
+  const picked = useSelection();
   const tabNow = useKnownTab(f.tab, ['agents', 'tokens'], (v) => setF({ tab: v }));
   const docked = useSplitDocked(SPLIT_FROM) === true;
   const masterRef = useRef<HTMLDivElement>(null);
@@ -86,7 +102,8 @@ export default function AgentsPage() {
     online: f.online,
     status: f.status,
     q: f.q,
-    limit: 500,
+    limit: PAGE,
+    offset: offset || undefined,
   });
 
   // a computer enrolled again shows once (its current agent) unless a status is filtered or the user asks for every identity
@@ -94,13 +111,13 @@ export default function AgentsPage() {
   const list = (
     <>
       <Toolbar>
-        <SearchInput value={f.q} onChange={(v) => setF({ q: v })} placeholder="Search name, hostname, IP…" />
-        <SystemSelect value={f.system_id} onChange={(v) => setF({ system_id: v })} />
-        <OsSelect value={f.os} onChange={(v) => setF({ os: v })} />
+        <SearchInput value={f.q} onChange={(v) => setF({ q: v, offset: '0' })} placeholder="Search name, hostname, IP…" />
+        <SystemSelect value={f.system_id} onChange={(v) => setF({ system_id: v, offset: '0' })} />
+        <OsSelect value={f.os} onChange={(v) => setF({ os: v, offset: '0' })} />
         <Select
           aria-label="Connection"
           value={f.online}
-          onChange={(e) => setF({ online: e.target.value })}
+          onChange={(e) => setF({ online: e.target.value, offset: '0' })}
           placeholder="Online & offline"
           options={[
             { value: 'true', label: 'Online' },
@@ -110,7 +127,7 @@ export default function AgentsPage() {
         <Select
           aria-label="Status"
           value={f.status}
-          onChange={(e) => setF({ status: e.target.value })}
+          onChange={(e) => setF({ status: e.target.value, offset: '0' })}
           placeholder="Any status"
           options={[
             { value: 'active', label: 'Active' },
@@ -128,7 +145,7 @@ export default function AgentsPage() {
             <EmptyState title="No agents enrolled">
               {can('agents:enroll') ? (
                 <>
-                  <Link to="/agents/enroll">Add your first host</Link>: pick a system, copy one install command and run it on a Windows or Linux machine.
+                  <Link to="/agents/enroll">Add your first computer</Link>: choose Windows or Linux, install the agent there and paste one code.
                 </>
               ) : (
                 'No agent has enrolled with this server yet.'
@@ -154,6 +171,7 @@ export default function AgentsPage() {
                 placeholder={<AgentsPane rows={all} />}
               >
               <div ref={masterRef}>
+              {canWrite ? <BulkAgents rows={rows} sel={picked} /> : null}
               <DataTable<Agent>
                 rows={rows}
                 activeKey={docked ? f.sel || null : null}
@@ -163,6 +181,7 @@ export default function AgentsPage() {
                 empty="No agent matches the filters."
                 caption="Agents"
                 columns={listColumns([
+                  ...(canWrite ? [selectionColumn({ rows, sel: picked, id: (a: Agent) => a.id, label: (a: Agent) => `Select ${a.name || a.hostname}`, all: 'Select all agents on this page' })] : []),
                   { id: 'os', header: 'OS', width: 104, sortValue: (a) => a.os_family, cell: (a) => <OsBadge os={a.os_family} detail={[a.os_name, a.os_version].filter(Boolean).join(' ')} /> },
                   {
                     id: 'name',
@@ -208,9 +227,12 @@ export default function AgentsPage() {
               <div className="pager">
                 <span className="muted">
                   {formatCount(rows.length, 'computer')}
+                  {totalOf(d) > PAGE ? ' on this page' : ''}
                   {rows.length !== totalOf(d) ? ` · ${formatCount(totalOf(d), 'agent identity', 'agent identities')}` : ''}
                 </span>
+                {totalOf(d) > PAGE ? <span className="muted small">Search and filters look through all agents. Sorting works within this page.</span> : null}
               </div>
+              <Pager total={totalOf(d)} limit={PAGE} offset={offset} onOffset={(o) => setF({ offset: String(o) })} />
             </>
             );
           }}
@@ -231,7 +253,7 @@ export default function AgentsPage() {
           {can('agents:enroll') ? (
             <Link className="btn btn-primary" to={f.system_id ? `/agents/enroll?system_id=${f.system_id}` : '/agents/enroll'}>
               <Plus size={14} aria-hidden />
-              <span>Add host</span>
+              <span>Add computer</span>
             </Link>
           ) : null}
           </>
@@ -262,7 +284,7 @@ export default function AgentsPage() {
             { value: 'agents', label: 'Agents', content: list },
             {
               value: 'tokens',
-              label: 'Install commands',
+              label: 'Install codes',
               content: (
                 <Panel flush>
                   <EnrollmentTokens />

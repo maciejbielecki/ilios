@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { mockServer, renderPage } from '../../test/harness';
+import { apiError, mockServer, renderPage } from '../../test/harness';
 import { incidentList, incidentStats } from '../../test/fixtures/incidents';
 import IncidentsPage from './IncidentsPage';
 
@@ -58,6 +58,49 @@ describe('IncidentsPage (live payloads)', () => {
     await user.selectOptions(screen.getByRole('combobox', { name: 'Assignee' }), 'Unassigned');
     await waitFor(() => expect(calls.filter((c) => c.path === '/incidents').at(-1)!.query.get('unassigned')).toBe('true'));
     expect(calls.filter((c) => c.path === '/incidents').at(-1)!.query.get('assignee_id')).toBeNull();
+  });
+
+  it('closes the ticked incidents with one reason and says which one failed', async () => {
+    const [a, b] = incidentList.items;
+    const { calls } = mockServer(
+      [
+        ...routes,
+        { method: 'POST', path: `/incidents/${a!.id}/decisions`, body: {} },
+        { method: 'PATCH', path: `/incidents/${a!.id}`, body: {} },
+        { method: 'POST', path: `/incidents/${b!.id}/decisions`, status: 409, body: apiError('incident_merged', 'merged into another incident') },
+      ],
+      { role: 'analyst' },
+    );
+    renderPage(<IncidentsPage />, { url: '/incidents' });
+    await userEvent.click(await screen.findByRole('checkbox', { name: /^Select all/ }));
+    await userEvent.click(screen.getByRole('button', { name: 'Close with a reason…' }));
+    const dialog = await screen.findByRole('dialog');
+    const confirm = within(dialog).getByRole('button', { name: 'Close incidents' });
+    expect(confirm).toBeDisabled();
+    await userEvent.selectOptions(within(dialog).getByLabelText(/^Outcome/), 'false_positive');
+    await userEvent.type(within(dialog).getByLabelText(/^Reason/), 'our backup job');
+    await userEvent.click(confirm);
+    expect(await within(dialog).findByText('Done: 1. Failed: 1.')).toBeInTheDocument();
+    expect(within(dialog).getByText(/merged into another incident/).closest('li')).toHaveTextContent(b!.ref);
+    expect(calls.filter((c) => c.method === 'POST')[0]!.body).toEqual({ decision: 'false_positive', note: 'our backup job' });
+    // nothing was changed on the incident whose decision was refused
+    expect(calls.filter((c) => c.method === 'PATCH').map((c) => c.path)).toEqual([`/incidents/${a!.id}`]);
+  });
+
+  it('assigns the ticked incidents to one person', async () => {
+    const [a] = incidentList.items;
+    const { calls } = mockServer(
+      [...routes, { path: '/users/assignable', body: [{ id: 'u-ana', username: 'ana', display_name: 'Ana' }] }, { method: 'PATCH', path: /^\/incidents\/[^/]+$/, body: {} }],
+      { role: 'analyst' },
+    );
+    renderPage(<IncidentsPage />, { url: '/incidents' });
+    await userEvent.click(await screen.findByRole('checkbox', { name: `Select ${a!.ref}` }));
+    await userEvent.click(screen.getByRole('button', { name: 'Assign…' }));
+    const dialog = await screen.findByRole('dialog', { name: 'Assign incidents: 1' });
+    await userEvent.selectOptions(await within(dialog).findByLabelText('Assignee'), 'Ana');
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Assign' }));
+    expect(await within(dialog).findByText('All 1 are done.')).toBeInTheDocument();
+    expect(calls.filter((c) => c.method === 'PATCH').map((c) => [c.path, c.body])).toEqual([[`/incidents/${a!.id}`, { assignee_id: 'u-ana' }]]);
   });
 
   it('hides the manual-incident control from viewers (incidents:write)', async () => {
@@ -169,5 +212,22 @@ describe('IncidentsPage (live payloads)', () => {
     renderPage(<IncidentsPage />, { url: '/incidents' });
     await screen.findByText('No incidents match these filters.');
     expect(screen.queryByRole('button', { name: 'Clear filters' })).not.toBeInTheDocument();
+  });
+});
+
+describe('links inside an incident row', () => {
+  afterEach(() => vi.unstubAllGlobals());
+
+  it.each(['click', 'Enter'])('the host link opens the computer, not the incident (%s)', async (how) => {
+    mockServer(routes, { role: 'admin' });
+    const { router } = renderPage(<IncidentsPage />, { url: '/incidents', routePath: '/incidents' });
+    const table = await screen.findByRole('table', { name: 'Incidents' });
+    const link = within(table).getAllByRole('link').find((l) => l.getAttribute('href')?.startsWith('/agents/'))!;
+    if (how === 'click') await userEvent.click(link);
+    else {
+      link.focus();
+      await userEvent.keyboard('{Enter}');
+    }
+    expect(router.state.location.pathname).toBe(link.getAttribute('href'));
   });
 });

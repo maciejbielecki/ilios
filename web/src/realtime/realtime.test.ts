@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
-import { QueryClient } from '@tanstack/react-query';
-import { invalidatePaths, pathMatches } from '../api/hooks';
+import { QueryClient, QueryObserver } from '@tanstack/react-query';
+import { invalidatePaths, pathMatches, refreshPaths } from '../api/hooks';
 import { createCoalescingInvalidator, invalidationsForFrame, parseFrame, requiresFullResync, type Clock } from './invalidation';
 import { backoffDelay, WsAuthError, WsClient, wsUrl } from './ws';
 
@@ -40,7 +40,7 @@ describe('invalidationsForFrame', () => {
       expect.arrayContaining(['/agents', '/dashboard', '/systems']),
     );
     expect(invalidationsForFrame({ type: 'agent_enrolled', data: { agent_id: 'x' } })).toContain('/enrollment-tokens');
-    expect(invalidationsForFrame({ type: 'events_ingested', data: { agent_id: 'x', count: 5 } })).toEqual(['/events', '/dashboard', '/agents/x']);
+    expect(invalidationsForFrame({ type: 'events_ingested', data: { agent_id: 'x', count: 5 } })).toEqual(['/agents/x']);
   });
   it('maps AI, remediation and notification frames', () => {
     expect(invalidationsForFrame({ type: 'ai_analysis_completed', data: { incident_id: 'i', analysis_id: 'z' } })).toEqual([
@@ -88,6 +88,32 @@ describe('pathMatches / invalidatePaths', () => {
     expect(state(['/incidents/a', {}])).toBe(true);
     expect(state(['/agents', {}])).toBe(false);
     expect(state(['auth', 'me'])).toBe(false);
+  });
+});
+
+describe('refreshPaths', () => {
+  it('never aborts a running request, and asks once more after it answered', async () => {
+    const qc = new QueryClient();
+    const answers: (() => void)[] = [];
+    let aborted = 0;
+    const queryFn = vi.fn(
+      ({ signal }: { signal: AbortSignal }) =>
+        new Promise<number>((resolve) => {
+          signal.addEventListener('abort', () => aborted++);
+          answers.push(() => resolve(answers.length));
+        }),
+    );
+    const stop = new QueryObserver(qc, { queryKey: ['/dashboard/overview', {}], queryFn }).subscribe(() => undefined);
+    const match = (p: string) => pathMatches(p, '/dashboard');
+    const runs = [refreshPaths(qc, match), refreshPaths(qc, match), refreshPaths(qc, match)];
+    expect(queryFn).toHaveBeenCalledTimes(1);
+    answers[0]!();
+    await vi.waitFor(() => expect(queryFn).toHaveBeenCalledTimes(2));
+    answers[1]!();
+    await Promise.all(runs);
+    expect(queryFn).toHaveBeenCalledTimes(2);
+    expect(aborted).toBe(0);
+    stop();
   });
 });
 

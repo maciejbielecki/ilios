@@ -330,7 +330,7 @@ describe('IncidentDetailPage (live payloads)', () => {
     expect(labels).toEqual(['Benign (expected activity)', 'Accepted risk']);
   });
 
-  it('a resolved incident offers Reopen (after a confirmation) instead of Resolve… and Escalate…', async () => {
+  it('a resolved incident offers Reopen (after a confirmation) instead of Resolve… and Mark for review…', async () => {
     const { calls } = mockServer(
       routes([{ method: 'PATCH', path: `/incidents/${UUID}`, body: { ...incidentDetail, status: 'open' } }]).map((r) =>
         r.path === '/incidents/INC-000001' ? { ...r, body: { ...incidentDetail, status: 'resolved', resolution: 'Done' } } : r,
@@ -340,7 +340,7 @@ describe('IncidentDetailPage (live payloads)', () => {
     renderDetail();
     const reopen = await screen.findByRole('button', { name: 'Reopen' });
     expect(screen.queryByRole('button', { name: /Resolve…/ })).not.toBeInTheDocument();
-    expect(screen.queryByRole('button', { name: /Escalate…/ })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /ark for review…/ })).not.toBeInTheDocument();
     await userEvent.click(reopen);
     expect(calls.some((c) => c.method === 'PATCH')).toBe(false);
     const dialog = await screen.findByRole('dialog');
@@ -377,14 +377,15 @@ describe('IncidentDetailPage (live payloads)', () => {
     expect(rows[2]).toHaveTextContent('Older event');
   });
 
-  it('Escalate…: records the decision and leaves the status alone', async () => {
+  it('Mark for review…: says that nobody is notified, records the decision and leaves the status alone', async () => {
     const { calls } = mockServer(routes([{ method: 'POST', path: `/incidents/${UUID}/decisions`, status: 201, body: { id: 9 } }]), { role: 'analyst' });
     renderDetail();
-    await userEvent.click(await screen.findByRole('button', { name: /Escalate…/ }));
+    await userEvent.click(await screen.findByRole('button', { name: 'Mark for review…' }));
     const dialog = await screen.findByRole('dialog');
-    const submit = within(dialog).getByRole('button', { name: 'Escalate' });
+    const submit = within(dialog).getByRole('button', { name: 'Mark for review' });
     expect(submit).toBeDisabled();
-    await userEvent.type(within(dialog).getByLabelText(/Justification/), 'Needs the DFIR team');
+    expect(dialog).toHaveTextContent('does not send a message to anybody');
+    await userEvent.type(within(dialog).getByLabelText(/What should be checked/), 'Needs the DFIR team');
     await userEvent.click(submit);
     await waitFor(() => expect(calls.some((c) => c.method === 'POST')).toBe(true));
     expect(calls.find((c) => c.method === 'POST')!.body).toEqual({ decision: 'escalate', note: 'Needs the DFIR team' });
@@ -452,7 +453,7 @@ describe('IncidentDetailPage (live payloads)', () => {
     expect(screen.queryByRole('button', { name: /Edit details/ })).not.toBeInTheDocument();
     expect(screen.queryByLabelText('Add comment')).not.toBeInTheDocument();
     expect(screen.queryByRole('button', { name: /Resolve…/ })).not.toBeInTheDocument();
-    expect(screen.queryByRole('button', { name: /Escalate…/ })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /ark for review…/ })).not.toBeInTheDocument();
     expect(screen.queryByRole('button', { name: /Merge/ })).not.toBeInTheDocument();
     expect(screen.queryByRole('button', { name: /Analyze/ })).not.toBeInTheDocument();
     expect(screen.queryByRole('button', { name: /Propose action/ })).not.toBeInTheDocument();
@@ -470,7 +471,7 @@ describe('IncidentDetailPage (live payloads)', () => {
     renderDetail();
     expect(await screen.findByText(/Merged into INC-000003\. Its detections/)).toBeInTheDocument();
     await waitFor(() => expect(screen.getByText('fi-a comment')).toBeInTheDocument());
-    expect(screen.queryByRole('button', { name: /Resolve…|Merge…|Escalate…/ })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /Resolve…|Merge…|ark for review…/ })).not.toBeInTheDocument();
     const panels = screen.queryAllByRole('region');
     expect(panels.every((p) => !within(p).queryByText('Target incident'))).toBe(true);
     expect(screen.queryByLabelText('Target incident')).not.toBeInTheDocument();

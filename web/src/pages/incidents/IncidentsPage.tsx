@@ -18,7 +18,10 @@ import { SPLIT_MIN_WIDTH, SplitView } from '../../components/SplitView';
 import { Summary } from '../../components/Summary';
 import { useToast } from '../../components/Toasts';
 import { useElementWidth } from '../../lib/useElementWidth';
+import { selectionColumn, useSelection } from '../../components/Bulk';
+import { BulkIncidents } from './BulkIncidents';
 import { IncidentPane } from './IncidentPane';
+import { IncidentTabs } from './IncidentTabs';
 import { listSummary, overviewOf } from './listModel';
 import { Button, Field, Input, Modal, PageHeader, Panel, SearchInput, Select, Stat, Term, Textarea, Toolbar } from '../../components/ui';
 import { formatConfidence, formatCount, formatDuration, formatNumber, humanize, isoToLocalInput, localInputToIso } from '../../lib/format';
@@ -74,7 +77,9 @@ export function useAssignableUsers(): AssignableUser[] {
 
 export default function IncidentsPage() {
   const [f, setF] = useUrlState(DEFAULTS);
-  const { user } = useAuth();
+  const { user, can } = useAuth();
+  const canWrite = can('incidents:write');
+  const sel = useSelection();
   const navigate = useNavigate();
   const users = useAssignableUsers();
   const [creating, setCreating] = useState(false);
@@ -164,6 +169,7 @@ export default function IncidentsPage() {
   const fits = (min: number) => pageWidth !== null && (!paneShown || listWidth >= min);
   const openIncident = (i: IncidentListItem) => (docked ? setOpen(i.id) : navigate(`/incidents/${i.id}`));
   const all: (Column<IncidentListItem> | false)[] = [
+    canWrite && selectionColumn({ rows: asItems(q.data), sel, id: (i) => i.id, label: (i) => `Select ${i.ref}`, all: 'Select all incidents on this page' }),
     { id: 'ref', header: 'Ref', width: 104, nowrap: true, sortKey: 'number', cell: (i) => <IncidentRef id={i.id} ref={i.ref} number={i.number} /> },
     { id: 'sev', header: 'Severity', width: 104, sortKey: 'severity', cell: (i) => <SeverityBadge value={i.severity} /> },
     {
@@ -179,10 +185,10 @@ export default function IncidentsPage() {
             title={i.title}
             style={{ color: 'var(--text)', fontWeight: 500 }}
             onClick={(e) => {
-              if (!docked) return;
-              // docked: a click opens the pane; a modified click still opens the page (and stays out of the row's handler)
-              if (e.ctrlKey || e.metaKey || e.shiftKey) e.stopPropagation();
-              else e.preventDefault();
+              // docked: a click opens the pane; a modified click still opens the page
+              if (!docked || e.ctrlKey || e.metaKey || e.shiftKey) return;
+              e.preventDefault();
+              setOpen(i.id);
             }}
           >
             {i.title}
@@ -268,6 +274,8 @@ export default function IncidentsPage() {
         }
       />
 
+      <IncidentTabs />
+
       {q.data ? <ListSummary rows={asItems(q.data)} total={totalOf(q.data)} live={f.status === 'live'} openNow={stats.data?.open_now} /> : null}
 
       <PageGuide
@@ -291,7 +299,7 @@ export default function IncidentsPage() {
             { id: 'ev', label: 'Events', sublabel: 'what machines report' },
             { id: 'det', label: 'Detections', sublabel: 'rules and AI mark the suspicious ones' },
             { id: 'inc', label: 'Incident', sublabel: 'related detections, grouped' },
-            { id: 'you', label: 'You decide', sublabel: 'resolve, escalate or respond' },
+            { id: 'you', label: 'You decide', sublabel: 'close it, or act on it' },
           ]}
         />
       </PageGuide>
@@ -369,6 +377,7 @@ export default function IncidentsPage() {
         <QueryState query={q} skeletonRows={10}>
           {(d) => (
             <>
+              {canWrite ? <BulkIncidents rows={asItems(d)} sel={sel} users={users} /> : null}
               <DataTable
                 columns={columns}
                 rows={asItems(d)}

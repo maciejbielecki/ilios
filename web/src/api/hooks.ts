@@ -49,6 +49,30 @@ export function invalidatePaths(qc: QueryClient, prefixes: readonly string[]): P
   });
 }
 
+/** Queries that get one more refetch once the request they are waiting for has answered. */
+const followUps = new WeakMap<QueryClient, Set<string>>();
+
+/**
+ * Like `invalidatePaths`, but a request that is under way is left alone: aborting it frees only the browser, the
+ * server finishes the SQL anyway and gets a second one on top. Its answer may predate the change, so such a query
+ * is asked once more after it has settled; further calls in the meantime add nothing.
+ */
+export async function refreshPaths(qc: QueryClient, match: (path: string) => boolean): Promise<void> {
+  const mine = (q: { queryKey: readonly unknown[] }) => typeof q.queryKey[0] === 'string' && match(q.queryKey[0]);
+  const waiting = followUps.get(qc) ?? new Set<string>();
+  followUps.set(qc, waiting);
+  const again = qc
+    .getQueryCache()
+    .findAll({ predicate: (q) => mine(q) && q.state.fetchStatus === 'fetching' && !waiting.has(q.queryHash) })
+    .map((q) => q.queryHash);
+  again.forEach((h) => waiting.add(h));
+  const busy = new Set(again);
+  await qc.invalidateQueries({ predicate: mine }, { cancelRefetch: false });
+  if (busy.size === 0) return;
+  again.forEach((h) => waiting.delete(h));
+  await qc.invalidateQueries({ predicate: (q) => busy.has(q.queryHash) }, { cancelRefetch: false });
+}
+
 interface ApiMutationOptions<TVars, TRes> extends Omit<UseMutationOptions<TRes, ApiError, TVars>, 'mutationFn'> {
   /** Path prefixes to invalidate after success. */
   invalidate?: string[] | ((vars: TVars, res: TRes) => string[]);

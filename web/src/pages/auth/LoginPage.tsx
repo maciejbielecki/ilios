@@ -4,6 +4,7 @@ import { ApiError, errorMessage } from '../../api/client';
 import { lastSignedInUserId, useAuth } from '../../auth/AuthContext';
 import { Button, Field, Input } from '../../components/ui';
 import { AuthLayout, FullScreenLoader } from './AuthLayout';
+import { SignInHelp } from './SignInHelp';
 
 /** Only allow in-app redirect targets (no protocol-relative or absolute URLs). */
 export function safeNext(next: string | null): string {
@@ -133,6 +134,7 @@ export default function LoginPage() {
           </Button>
         </form>
       )}
+      <SignInHelp username={username} mfa={step === 'mfa'} />
     </AuthLayout>
   );
 }

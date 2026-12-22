@@ -21,7 +21,7 @@ import { GetStarted } from './GetStarted';
 import { buildPipeline, buildSummary, hostCounts, remainingAttention } from './model';
 import { NeedsAttentionList } from './NeedsAttention';
 import { TopHosts, TopRules } from './TopLists';
-import { useOverviewFacts } from './useOverviewFacts';
+import { DASHBOARD_POLL_MS, useOverviewFacts } from './useOverviewFacts';
 
 function osCount(v: DashboardOverview['agents']['by_os'][OsFamily]): { total?: number; online?: number; offline?: number } {
   if (typeof v === 'number') return { total: v };
@@ -71,8 +71,8 @@ export default function OverviewPage() {
   const navigate = useNavigate();
   const bucket = BUCKET_FOR_RANGE[f.range] ?? '1h';
   const { facts, overview, loading } = useOverviewFacts(f.range, f.system_id);
-  const evTs = useApiQuery<TimeSeries>('/dashboard/timeseries', { metric: 'events', range: f.range, bucket, group_by: 'category', system_id: f.system_id });
-  const incTs = useApiQuery<TimeSeries>('/dashboard/timeseries', { metric: 'incidents', range: f.range, bucket, group_by: 'severity', system_id: f.system_id });
+  const evTs = useApiQuery<TimeSeries>('/dashboard/timeseries', { metric: 'events', range: f.range, bucket, group_by: 'category', system_id: f.system_id }, { refetchInterval: DASHBOARD_POLL_MS });
+  const incTs = useApiQuery<TimeSeries>('/dashboard/timeseries', { metric: 'incidents', range: f.range, bucket, group_by: 'severity', system_id: f.system_id }, { refetchInterval: DASHBOARD_POLL_MS });
 
   const summary = loading ? null : buildSummary(facts);
   const rest = summary ? remainingAttention(facts, summary.covered) : [];

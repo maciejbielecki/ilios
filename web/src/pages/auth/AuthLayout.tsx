@@ -1,12 +1,12 @@
 import type { ReactNode } from 'react';
 import { Logo } from '../../components/Logo';
 import { SourceLink } from '../../components/SourceLink';
-import { Spinner } from '../../components/ui';
+import { cx, Spinner } from '../../components/ui';
 
-export function AuthLayout({ title, subtitle, children }: { title: string; subtitle?: ReactNode; children: ReactNode }) {
+export function AuthLayout({ title, subtitle, children, wide }: { title: string; subtitle?: ReactNode; children: ReactNode; wide?: boolean }) {
   return (
     <div className="auth-screen">
-      <main className="auth-card">
+      <main className={cx('auth-card', wide && 'auth-card-wide')}>
         <div className="auth-brand">
           <Logo size={56} />
           <div>

@@ -239,3 +239,13 @@ p.muted.small,
 .settings-aside p {
   max-width: var(--measure, 68ch);
 }
+
+/* ---- suppressions: field, comparison, value ------------------------------- */
+.cond-row { display: grid; grid-template-columns: minmax(150px, 1.1fr) 120px minmax(0, 1.6fr) auto; gap: 6px; align-items: center; }
+@media (max-width: 640px) { .cond-row { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) auto; } .cond-row > .input:not(.select) { grid-column: 1 / 3; } }
+
+/* Agent updates: how many computers are where */
+.update-counts { display: flex; flex-wrap: wrap; gap: 8px 28px; margin: 0; }
+.update-counts dt { font-size: var(--fs-sm); color: var(--text-2); }
+.update-counts dd { margin: 0; font-size: 1.4rem; font-variant-numeric: tabular-nums; }
+.update-names { margin: 0; padding-left: 18px; }

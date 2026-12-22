@@ -17,6 +17,7 @@ import { IncidentLifecycle } from '../incidents/IncidentLifecycle';
 import { incidentSentence } from '../incidents/listModel';
 import { useElementWidth } from '../../lib/useElementWidth';
 import { DecisionControls, isOpenManualTask, RemediationDetail, useRemediationSettings } from '../incidents/RemediationPanel';
+import { IncidentTabs } from '../incidents/IncidentTabs';
 import { actionSentence, approvalsSummary } from './approvalModel';
 import { RemediationQueue } from './RemediationQueue';
 import { useApprovalQueues } from './useApprovalQueues';
@@ -124,6 +125,7 @@ export default function ApprovalsPage() {
         subtitle="Remediation actions that need a decision, and manual tasks whose outcome you have to record once they are done."
         actions={<PageGuideTrigger id={GUIDE} />}
       />
+      <IncidentTabs />
       {loaded ? <Summary tone={summary.tone}>{summary.text}</Summary> : null}
       <PageGuide id={GUIDE} title="How approvals work">
         <p>
@@ -153,7 +155,7 @@ export default function ApprovalsPage() {
       <div className="stack" ref={listRef} style={{ maxWidth: 1700 }}>
         {nothing ? (
           <EmptyState title="Nothing is waiting for a decision." icon={<ClipboardCheck size={22} aria-hidden />}>
-            New proposals from people, rules and AI show up here, and the number appears next to Approvals in the sidebar.
+            New proposals from people, rules and AI show up here, and the number appears next to Incidents in the menu.
           </EmptyState>
         ) : (
           <>

@@ -30,7 +30,7 @@ async function openPolicy() {
   await userEvent.click(await screen.findByRole('button', { name: /Change policy|Show all policy settings/ }));
 }
 
-describe('AI Center', () => {
+describe('AI page', () => {
   afterEach(() => vi.unstubAllGlobals());
 
   it('admins (ai:egress) save the policy with local-only and data-privacy flags', async () => {

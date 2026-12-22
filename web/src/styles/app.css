@@ -338,6 +338,22 @@ kbd,
   padding: 4px 8px;
   white-space: nowrap;
 }
+.nav-group-toggle {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  width: 100%;
+  border: 0;
+  background: transparent;
+  font: inherit;
+  font-size: var(--fs-sm);
+  color: var(--text-2);
+  padding: 6px 8px;
+  border-radius: var(--radius);
+  cursor: pointer;
+}
+.nav-group-toggle:hover:enabled { background: var(--panel-3); color: var(--text); }
+.nav-group-toggle:disabled { cursor: default; }
 .nav-group ul {
   list-style: none;
   margin: 0;
@@ -1344,6 +1360,13 @@ kbd,
   border: 1px solid var(--border);
   margin-bottom: 12px;
 }
+.base-url-notice {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 12px;
+}
+.base-url-notice .grow { flex: 1 1 320px; }
 .banner-error {
   background: var(--bad-soft);
   color: var(--bad);
@@ -1962,6 +1985,12 @@ button.barlist-row:hover {
 .auth-card .btn {
   height: 34px;
 }
+.auth-card-wide { width: min(720px, 100%); }
+.auth-card h2 { font-size: var(--fs-lg, 1.05rem); margin: 6px 0 0; }
+.auth-card-wide p, .auth-help p { margin: 0 0 6px; }
+.auth-help { margin-top: 14px; color: var(--text-2); font-size: var(--fs-sm); }
+.auth-help summary { cursor: pointer; }
+.auth-help > p { margin-top: 8px; }
 .auth-loading {
   display: flex;
   flex-direction: column;
@@ -2569,3 +2598,17 @@ a.stat:focus-visible {
 :where(.field-hint, p.small.muted, p.muted.small, .lc-caption, .flow + p):not(:is(td, th, .table, .toolbar) *) {
   max-width: var(--measure);
 }
+
+/* ---- actions on several rows (components/Bulk.tsx) ------------------------ */
+.row-check { width: 16px; height: 16px; margin: 0; accent-color: var(--accent-strong); vertical-align: middle; }
+.selection-bar { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; padding: 8px 14px; background: var(--accent-soft); border-bottom: 1px solid var(--border); }
+.bulk-list { list-style: none; margin: 0; padding: 0; max-height: 260px; overflow: auto; border: 1px solid var(--border); border-radius: var(--radius); }
+.bulk-list > li { display: flex; gap: 8px; align-items: center; padding: 5px 10px; overflow-wrap: anywhere; }
+.bulk-list > li + li { border-top: 1px solid var(--border); }
+.bulk-list .is-failed > svg { color: var(--bad); }
+.bulk-list .is-done > svg { color: var(--good); }
+
+/* always on white, also in the dark theme (components/QrCode.tsx) */
+.qr-code { width: 200px; height: 200px; border: 1px solid var(--border); border-radius: var(--radius); }
+/* leaves room for the copy button */
+.auth-card pre.code { padding-right: 40px; }

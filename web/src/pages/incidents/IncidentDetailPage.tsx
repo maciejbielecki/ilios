@@ -2,10 +2,10 @@
 
 import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
 import { Link, useParams } from 'react-router';
-import { ArrowLeft, ArrowUpRight, CheckCircle2, GitMerge, Pencil, RotateCcw } from 'lucide-react';
+import { ArrowLeft, ArrowUpRight, BellOff, CheckCircle2, GitMerge, Pencil, RotateCcw } from 'lucide-react';
 import { api, asItems } from '../../api/client';
 import { useApiMutation, useApiQuery } from '../../api/hooks';
-import { INCIDENT_STATUSES, SEVERITIES, type Incident } from '../../api/types';
+import { INCIDENT_STATUSES, SEVERITIES, type DetectionRule, type Incident } from '../../api/types';
 import { useAuth } from '../../auth/AuthContext';
 import { IncidentStatusBadge, SeverityBadge, Time } from '../../components/badges';
 import { Markdown } from '../../components/Markdown';
@@ -31,8 +31,9 @@ import { MergeModal } from './IncidentMerge';
 import { useAssignableUsers } from './IncidentsPage';
 import { CommentBox, IncidentTimeline, RecentActivity, useIncidentTimeline } from './IncidentTimeline';
 import { groupTimeline } from './IncidentTimelineGroups';
-import { isMerged, OUTCOME_STATUS, TERMINAL_STATUSES } from './labels';
+import { isMerged, offersQuiet, OUTCOME_STATUS, TERMINAL_STATUSES } from './labels';
 import { PatchError } from './PatchError';
+import { QuietModal } from './QuietModal';
 import { RemediationPanel } from './RemediationPanel';
 import { EscalateModal, ReopenModal, ResolveModal } from './ResolveModal';
 
@@ -306,7 +307,7 @@ function Header({ inc, railFacts, onGoTo }: { inc: Incident; railFacts: boolean;
   const users = useAssignableUsers();
   const patch = usePatch(inc);
   const [editing, setEditing] = useState(false);
-  const [dialog, setDialog] = useState<'resolve' | 'escalate' | 'merge' | 'reopen' | null>(null);
+  const [dialog, setDialog] = useState<'resolve' | 'escalate' | 'merge' | 'reopen' | 'quiet' | null>(null);
   // set when the Resolve dialog was opened from the Status select
   const [forcedStatus, setForcedStatus] = useState<Incident['status'] | undefined>(undefined);
   const writable = can('incidents:write');
@@ -365,12 +366,17 @@ function Header({ inc, railFacts, onGoTo }: { inc: Incident; railFacts: boolean;
               ) : null}
               {!merged && !finished ? (
                 <Button icon={<ArrowUpRight size={14} />} onClick={() => setDialog('escalate')}>
-                  Escalate…
+                  Mark for review…
                 </Button>
               ) : null}
               {!merged ? (
                 <Button icon={<GitMerge size={14} />} onClick={() => setDialog('merge')}>
                   Merge…
+                </Button>
+              ) : null}
+              {!merged ? (
+                <Button icon={<BellOff size={14} />} onClick={() => setDialog('quiet')}>
+                  Don’t alert again…
                 </Button>
               ) : null}
               <Button variant="ghost" icon={<Pencil size={14} />} onClick={() => setEditing(true)}>
@@ -426,7 +432,8 @@ function Header({ inc, railFacts, onGoTo }: { inc: Incident; railFacts: boolean;
         {railFacts ? null : <IncidentFacts inc={inc} cols={3} />}
       </div>
       {editing ? <EditModal inc={inc} onClose={() => setEditing(false)} /> : null}
-      {dialog === 'resolve' ? <ResolveModal inc={inc} status={forcedStatus} onClose={() => setDialog(null)} /> : null}
+      {dialog === 'resolve' ? <ResolveModal inc={inc} status={forcedStatus} onClose={() => setDialog(null)} onResolved={(o) => offersQuiet(o) && setDialog('quiet')} /> : null}
+      {dialog === 'quiet' ? <QuietModal inc={inc} onClose={() => setDialog(null)} /> : null}
       {dialog === 'reopen' ? <ReopenModal inc={inc} onClose={() => setDialog(null)} /> : null}
       {dialog === 'escalate' ? <EscalateModal inc={inc} onClose={() => setDialog(null)} /> : null}
       {dialog === 'merge' ? <MergeModal inc={inc} onClose={() => setDialog(null)} /> : null}
@@ -451,21 +458,66 @@ function ClippedMarkdown({ source }: { source: string }) {
   );
 }
 
+/** The harmless causes its author wrote into the rule (`false_positives`). */
+export function harmlessCauses(rule: Pick<DetectionRule, 'definition'> | undefined): string[] {
+  const v = rule?.definition?.false_positives;
+  return Array.isArray(v) ? v.filter((x): x is string => typeof x === 'string' && x.trim() !== '') : [];
+}
+
+/** Three questions in the order a non-specialist asks them, answered from what the rule says. */
 function Narrative({ inc }: { inc: Incident }) {
-  const blocks: [string, string][] = [
-    ['Description', inc.description],
-    ['Potential impact', inc.potential_impact],
-    ['Recommended response', inc.recommended_response],
-  ];
+  const { can } = useAuth();
+  // a rule that no longer exists has no name; asking for it would only answer 404
+  const known = inc.rule_id && inc.rule?.name && can('rules:read');
+  const rule = useApiQuery<DetectionRule>(known ? `/rules/${encodeURIComponent(inc.rule_id as string)}` : null, undefined, { placeholderData: undefined, staleTime: 60_000 });
+  const causes = harmlessCauses(rule.data);
+  const meaning = rule.data?.description?.trim();
   return (
-    <Panel title="Assessment">
+    <Panel title="In plain words">
       <div className="grid-3">
-        {blocks.map(([t, v]) => (
-          <div key={t}>
-            <div className="section-title">{t}</div>
-            {v ? <ClippedMarkdown source={v} /> : <p className="muted small">Not provided.</p>}
-          </div>
-        ))}
+        <div>
+          <div className="section-title">What this means</div>
+          {meaning ? <ClippedMarkdown source={meaning} /> : null}
+          {inc.description ? (
+            <>
+              {meaning ? <div className="small muted">Found here:</div> : null}
+              <ClippedMarkdown source={inc.description} />
+            </>
+          ) : null}
+          {!meaning && !inc.description ? <p className="muted small">Nobody described this incident.</p> : null}
+          {inc.potential_impact ? (
+            <>
+              <div className="small muted">If it is an attack:</div>
+              <ClippedMarkdown source={inc.potential_impact} />
+            </>
+          ) : null}
+        </div>
+        <div>
+          <div className="section-title">Is it probably harmless?</div>
+          {causes.length ? (
+            <>
+              <p className="small" style={{ margin: '0 0 4px' }}>It can be harmless if one of these is the reason:</p>
+              <ul className="inc-causes">
+                {causes.map((c) => (
+                  <li key={c}>{c}</li>
+                ))}
+              </ul>
+              <p className="small" style={{ margin: '4px 0 0' }}>If you do not recognise any of them, treat it as a real problem.</p>
+            </>
+          ) : rule.isFetching ? (
+            <Skeleton rows={2} />
+          ) : (
+            <p className="muted small">ILIOS knows no typical harmless reason for this. Treat it as a real problem until you have checked.</p>
+          )}
+        </div>
+        <div>
+          <div className="section-title">Do this first</div>
+          {inc.recommended_response ? (
+            <ClippedMarkdown source={inc.recommended_response} />
+          ) : (
+            <p className="muted small">There is no advice for this one. Look at the evidence, and ask the person who uses the computer whether they did this.</p>
+          )}
+        </div>
       </div>
     </Panel>
   );

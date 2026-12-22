@@ -3,8 +3,8 @@
 // file only fetches what it needs (the timeline and the remediation actions are queries the page makes
 // anyway, shared through the query keys) and puts buttons in the "next" slot.
 //
-// The header's own buttons (Resolve…, Escalate…, Merge…) stay where they are. The buttons in the next slot
-// open the same dialogs under different names ("Record a decision…", "Escalate for review…") so that a screen
+// The header's own buttons (Resolve…, Mark for review…, Merge…) stay where they are. The buttons in the next slot
+// open the same dialogs under different names ("Record a decision…", "Not sure: mark for review…") so that a screen
 // reader hears two clearly different controls instead of two with the same name.
 
 import { useMemo, type ReactNode } from 'react';
@@ -22,7 +22,7 @@ export type LifecycleTarget = 'ai' | 'remediation';
 
 export interface IncidentLifecycleProps {
   incident: Incident;
-  /** Open the Resolve… dialog / the Escalate… dialog. Missing → the buttons are not offered. */
+  /** Open the Resolve… dialog / the Mark for review… dialog. Missing → the buttons are not offered. */
   onDecide?: () => void;
   onEscalate?: () => void;
   /** Scroll to a panel of the page (the page may have to switch its tab first). Missing → no such button. */
@@ -70,7 +70,7 @@ export function IncidentLifecycle({ incident, onDecide, onEscalate, onGoTo, hide
           ) : null}
           {f.decide && writable && onEscalate ? (
             <Button size="sm" onClick={onEscalate}>
-              Escalate for review…
+              Not sure: mark for review…
             </Button>
           ) : null}
           {f.kind === 'approvals' && !hideApprovalsLink ? (

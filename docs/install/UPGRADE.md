@@ -158,7 +158,7 @@ What an administrator should check after this upgrade:
 
 1. `GET /api/v1/ai/providers`: every provider with `is_local: true`. Fix or
    trust those whose address is outside your network; look for
-   `blocked_by_policy` in **AI Center → Recent analyses**.
+   `blocked_by_policy` in **AI → Recent analyses**.
 2. `GET /api/v1/remediation/settings`: decide on
    `require_distinct_approver` and make sure at least two people can
    approve if it stays on.

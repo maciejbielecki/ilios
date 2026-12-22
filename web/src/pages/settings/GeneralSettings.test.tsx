@@ -5,16 +5,36 @@ import { apiError, mockServer, renderPage } from '../../test/harness';
 import { settingsPayload } from '../../test/fixtures/settings';
 import { GeneralSettings } from './GeneralSettings';
 
+const showExpert = async () => userEvent.click(await screen.findByRole('switch', { name: 'Show expert settings' }));
 const GET = { path: '/settings', body: settingsPayload };
 const section = (title: string) => screen.getByRole('heading', { name: new RegExp('^' + title) }).closest('section')!;
 
 describe('Settings → General', () => {
-  afterEach(() => vi.unstubAllGlobals());
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    localStorage.clear();
+  });
+
+  it('shows the everyday settings first and the expert ones on request; a search finds both', async () => {
+    mockServer([GET], { role: 'admin' });
+    const first = renderPage(<GeneralSettings />);
+    expect(await screen.findByLabelText('Keep events for')).toBeInTheDocument();
+    expect(screen.queryByText('pipeline.tick_secs')).not.toBeInTheDocument();
+    expect(screen.queryByText('ingest.max_batch_events')).not.toBeInTheDocument();
+    expect(screen.getByText(/Expert settings not shown: \d+/)).toBeInTheDocument();
+    await userEvent.type(screen.getByPlaceholderText('Filter settings…'), 'ingest.max_batch');
+    expect(await screen.findByText('ingest.max_batch_events')).toBeInTheDocument();
+    await showExpert();
+    first.unmount();
+    // remembered
+    renderPage(<GeneralSettings />);
+    expect(await screen.findByText('ingest.max_batch_events')).toBeInTheDocument();
+  });
 
   it('groups keys into sections with labels, raw key and units; unknown keys land in Other', async () => {
     mockServer([GET], { role: 'admin' });
     renderPage(<GeneralSettings />);
-    await screen.findByRole('heading', { name: /^Agents/ });
+    await showExpert();
     const agents = section('Agents');
     expect(within(agents).getByLabelText('Mark an agent offline after')).toBeInTheDocument();
     expect(within(agents).getByText('agents.offline_after_secs')).toBeInTheDocument();
@@ -33,6 +53,7 @@ describe('Settings → General', () => {
     expect(screen.getByRole('link', { name: 'Open AI settings' })).toHaveAttribute('href', '/ai');
     expect(screen.queryByText('ai.enabled')).not.toBeInTheDocument();
     expect(screen.queryByText('ai.external.allow_cmdline')).not.toBeInTheDocument();
+    await showExpert();
     expect(within(section('AI')).getByText('ai.future_knob_hours')).toBeInTheDocument();
   });
 
@@ -138,6 +159,7 @@ describe('Settings → General', () => {
   it('shows plain-language help instead of the server description, which stays under Technical details', async () => {
     mockServer([GET], { role: 'admin' });
     renderPage(<GeneralSettings />);
+    await showExpert();
     const row = (await screen.findByText('ingest.max_batch_events')).closest('.settings-row') as HTMLElement;
     expect(within(row).getByText(/The most events the server accepts from an agent in one delivery/)).toBeInTheDocument();
     expect(within(row).getByText('Technical details')).toBeInTheDocument();

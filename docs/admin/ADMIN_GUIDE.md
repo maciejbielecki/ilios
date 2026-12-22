@@ -231,7 +231,7 @@ From `crates/ilios-server/src/auth/mfa.rs` and `crates/ilios-server/src/api/auth
 
 | Step | API | UI |
 |---|---|---|
-| Start enrolment | `POST /auth/mfa/setup` returns `{secret, otpauth_url}`. The issuer is the `ui.instance_name` setting. | Profile page |
+| Start enrolment | `POST /auth/mfa/setup` returns `{secret, otpauth_url}`. The issuer is the `ui.instance_name` setting. | Profile page; the QR code is drawn in the browser, the secret stays readable below it |
 | Confirm | `POST /auth/mfa/enable` with `{code}` returns `{recovery_codes}` | Profile page |
 | Disable | `POST /auth/mfa/disable` with `{password, code}` | Profile page |
 
@@ -325,7 +325,8 @@ A system that still has agents or incidents cannot be deleted. The response is 4
 
 ### 3.2 Enrollment tokens
 
-UI: **Agents → Enroll** (`/agents/enroll`). API: `/enrollment-tokens` (`crates/ilios-server/src/api/enrollment.rs`).
+UI: **Agents → Add computer** (`/agents/enroll`). The page calls the bundle the *install code* and
+`max_uses` the *number of computers*, and shows how many of them have connected. API: `/enrollment-tokens` (`crates/ilios-server/src/api/enrollment.rs`).
 
 `POST /enrollment-tokens` accepts:
 
@@ -453,7 +454,8 @@ Per-agent data is available on the agent detail page and through these endpoints
 
 ### 3.6 Agent updates
 
-UI: **Settings → Agent updates**. API: `/agent-updates` (`crates/ilios-server/src/api/agent_updates.rs`).
+UI: **Settings → Agent updates**, which also counts the computers that updated, wait, or need an
+installation by hand. API: `/agent-updates` (`crates/ilios-server/src/api/agent_updates.rs`).
 
 Publishing is reserved for administrators: uploading and deleting need `updates:manage`, which
 only the `admin` role holds; listing needs `agents:read`. A published build runs on every matching
@@ -1162,7 +1164,8 @@ remediation they proposed themselves:
   yet verified in a browser).
 
 Only `admin` holds `remediation:approve`. A site with a single administrator must either create a
-second administrator account for approvals or turn the setting off. The rule does not stop one
+second administrator account for approvals or turn the setting off; the first-run setup in the
+browser asks about this. The rule does not stop one
 person who holds two accounts, or an administrator who creates a second account or turns the
 setting off; each of those steps is in the audit log.
 
@@ -1189,8 +1192,8 @@ local model was run end to end (qwen2.5:1.5b on Ollama 0.40.25, 2026-12-19): the
 a model that small were poor and often rejected as `invalid_output`. No cloud LLM and no larger local model
 has been tested ([../status/ai.md](../status/ai.md), [../status/server-ai-notify.md](../status/server-ai-notify.md)).
 
-UI: **AI Center** (`/ai`, with the panels Policy, Task routing and Recent analyses) and
-**AI Center → Providers** (`/ai/providers`). The incident detail page has an AI panel.
+UI: **AI** (`/ai`, with the panels Policy, Task routing and Recent analyses) and
+**AI → Providers** (`/ai/providers`). The incident detail page has an AI panel.
 
 ### 8.1 Providers and models
 
@@ -1362,7 +1365,7 @@ Known limits (from [../status/ai.md](../status/ai.md)):
 
 ## 9. Notifications
 
-UI: **Integrations** page, with the panels Channels, Policies and Delivery log. API:
+UI: **Notifications** page (`/notifications`), with the panels Channels, Policies and Delivery log. API:
 `/notifications/*` (`crates/ilios-server/src/api/notifications.rs`, `crates/ilios-notify`).
 
 Status: delivery for all eight kinds is verified against mock services only. No real chat or
@@ -1441,7 +1444,8 @@ delivered.
 
 Set `notifications.public_base_url` (for example `https://ilios.example.org:8443`) to include links
 of the form `<public_base_url>/incidents/<id>` in messages. When the setting is empty, messages
-contain no links.
+contain no links; the Notifications page then shows a notice, and an administrator can save the
+address in use there with one click.
 
 ### 9.4 Delivery log
 
@@ -1461,7 +1465,7 @@ Each dispatch also adds a `notification` entry to the incident timeline.
 
 ## 10. Modules and plugins
 
-UI: **Modules** page. API: `/modules` (`crates/ilios-server/src/api/modules.rs`). The module
+UI: **Modules** page; server modules, plugins and trusted signers are under its **Advanced** tab. API: `/modules` (`crates/ilios-server/src/api/modules.rs`). The module
 contract and plugin authoring are documented in [../modules/MODULE_CONTRACT.md](../modules/MODULE_CONTRACT.md)
 and [../modules/PLUGIN_DEVELOPMENT.md](../modules/PLUGIN_DEVELOPMENT.md).
 
@@ -1603,7 +1607,8 @@ Plan database capacity accordingly. Backups: [../install/BACKUP_RESTORE.md](../i
 
 Runtime settings are stored in the database and changed without a restart (unless noted):
 
-- UI: **Settings → General**.
+- UI: **Settings → General**. It shows the everyday settings; **Show expert settings** or a search
+  shows the rest.
 - API: `GET /settings`, `PUT /settings/{key}` with `{value}`.
 - The server refreshes its in-memory copy every 30 seconds.
 - An invalid value gives 422 on `value`.
@@ -1751,7 +1756,7 @@ Messages below are quoted from the code.
 | 409 `system_in_use` | deleting a system | Move or revoke and delete its agents and close out its incidents first. |
 | 409 `blocked_by_policy` | approving remediation | The action is disabled in **Settings → Remediation** (server actions start disabled). |
 | 409 `ai_disabled` / `no_route` | Analyze button | Enable AI (`ai.enabled`) and route `investigation` or `classification` to a model. |
-| Notification not received | Integrations → Delivery log | Check the status: `failed` (see the error, use the channel test), `throttled` or `deduplicated` (policy windows, section 9.2). |
+| Notification not received | Notifications → Delivery log | Check the status: `failed` (see the error, use the channel test), `throttled` or `deduplicated` (policy windows, section 9.2). |
 | Event timestamps look shifted | Events | Agent clocks ahead of the server by more than `ingest.max_future_skew_secs` are clamped; fix time synchronisation on the host. |
 | `/api/v1/health/ready` returns 503 | probes | The database is unreachable or migrations are pending (`ilios-server migrate`). |
 

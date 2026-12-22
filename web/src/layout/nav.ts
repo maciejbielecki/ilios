@@ -1,20 +1,4 @@
-import {
-  Bot,
-  Boxes,
-  BookCheck,
-  ClipboardCheck,
-  FileText,
-  Gauge,
-  Puzzle,
-  ScrollText,
-  Server,
-  Settings,
-  ShieldAlert,
-  ShieldCheck,
-  Siren,
-  Webhook,
-  type LucideIcon,
-} from 'lucide-react';
+import { BookCheck, Bell, Bot, Boxes, FileText, Gauge, Puzzle, ScrollText, Server, Settings, ShieldAlert, ShieldCheck, Siren, type LucideIcon } from 'lucide-react';
 import type { Permission } from '../api/types';
 
 export interface NavItem {
@@ -29,24 +13,22 @@ export interface NavItem {
 }
 
 export interface NavGroup {
-  label: string;
+  /** Null: the everyday pages, without a heading. */
+  label: string | null;
   items: NavItem[];
+  /** Folded until the user opens it or is on one of its pages. */
+  folded?: boolean;
 }
 
 export const NAV: NavGroup[] = [
   {
-    label: 'Operations',
+    label: null,
     items: [
       { to: '/', label: 'Overview', icon: Gauge, perms: ['dashboard:read'] },
-      { to: '/incidents', label: 'Incidents', icon: Siren, perms: ['incidents:read'] },
-      { to: '/approvals', label: 'Approvals', icon: ClipboardCheck, perms: ['remediation:read'], badge: 'approvals' },
+      // Approvals is the second tab of this page (`IncidentTabs`)
+      { to: '/incidents', label: 'Incidents', icon: Siren, perms: ['incidents:read'], match: ['/incidents', '/approvals'], badge: 'approvals' },
       { to: '/systems', label: 'Systems', icon: Boxes, perms: ['systems:read'] },
       { to: '/agents', label: 'Agents', icon: Server, perms: ['agents:read'] },
-    ],
-  },
-  {
-    label: 'Investigation',
-    items: [
       {
         to: '/logs',
         label: 'Events',
@@ -54,23 +36,19 @@ export const NAV: NavGroup[] = [
         perms: ['events:read'],
         match: ['/logs', '/processes', '/network', '/files', '/databases', '/applications'],
       },
-    ],
-  },
-  {
-    label: 'Detection & AI',
-    items: [
       { to: '/rules', label: 'Detection Rules', icon: ShieldAlert, perms: ['rules:read'] },
       { to: '/ai', label: 'AI', icon: Bot, perms: ['ai:read'], match: ['/ai', '/ai/providers'] },
+      { to: '/notifications', label: 'Notifications', icon: Bell, perms: ['integrations:read'] },
     ],
   },
   {
-    label: 'Platform',
+    label: 'Administration',
+    folded: true,
     items: [
-      { to: '/notifications', label: 'Notifications', icon: Webhook, perms: ['integrations:read'] },
+      { to: '/settings', label: 'Settings', icon: Settings, perms: ['settings:read', 'users:manage', 'remediation:read', 'agents:read'] },
       { to: '/modules', label: 'Modules', icon: Puzzle, perms: ['modules:read'] },
       { to: '/reports', label: 'Reports', icon: FileText, perms: ['reports:read'] },
       { to: '/audit', label: 'Audit Logs', icon: BookCheck, perms: ['audit:read'] },
-      { to: '/settings', label: 'Settings', icon: Settings, perms: ['settings:read', 'users:manage', 'remediation:read', 'agents:read'] },
     ],
   },
 ];

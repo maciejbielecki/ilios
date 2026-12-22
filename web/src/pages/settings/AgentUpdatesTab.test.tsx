@@ -52,6 +52,24 @@ describe('Agent updates', () => {
     expect(screen.getByRole('note')).toHaveTextContent('Publishing and removing agent updates is reserved for administrators (permission updates:manage)');
   });
 
+  it('says which computers updated and which need an installation by hand', async () => {
+    const b = { ...updates.items[0]!, version: '0.2.0', os: 'windows', arch: 'x86_64', package: 'msi', enabled: true };
+    const a = (id: string, agent_version: string, online = true) => ({ id, name: id, hostname: id, os_family: 'windows', arch: 'x86_64', status: 'active', online, agent_version });
+    mockServer([
+      { path: '/agent-updates', body: { ...updates, items: [b] } },
+      { path: '/agents', body: { items: [a('pc-new', '0.2.0'), a('pc-old', '0.1.0'), a('pc-stuck', '0.1.0'), a('pc-off', '0.1.0', false)], total: 4, limit: 500, offset: 0 } },
+      { path: '/agents/pc-stuck', body: { ...a('pc-stuck', '0.1.0'), health: { last_error: 'update 0.2.0 available — manual installation required (msi package; set update.allow_package_updates = true to install automatically)' } } },
+      { path: '/agents/pc-old', body: { ...a('pc-old', '0.1.0'), health: {} } },
+    ]);
+    renderPage(<AgentUpdatesTab />);
+    await waitFor(() => expect(screen.getByTestId('updates-manual')).toHaveTextContent('Install by hand1'));
+    expect(screen.getByTestId('updates-updated')).toHaveTextContent('Updated1');
+    expect(screen.getByTestId('updates-waiting')).toHaveTextContent('Waiting1');
+    expect(screen.getByTestId('updates-offline')).toHaveTextContent('Not connected1');
+    expect(screen.getByRole('link', { name: 'pc-stuck' })).toHaveAttribute('href', '/agents/pc-stuck');
+    expect(screen.getByText('allow_package_updates = true')).toBeInTheDocument();
+  });
+
   it('hides publish and remove from a viewer', async () => {
     mockServer([{ path: '/agent-updates', body: updates }], { role: 'viewer' });
     renderPage(<AgentUpdatesTab />);

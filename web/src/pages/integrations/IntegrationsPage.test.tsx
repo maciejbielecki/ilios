@@ -249,6 +249,18 @@ describe('Notifications wording helpers', () => {
     expect(calls.some((c) => c.method === 'POST' && c.path === '/notifications/policies')).toBe(false);
   });
 
+  it('policy dialog: a new policy covers new and escalated incidents and offline computers, and explains the severity for the latter', async () => {
+    mockServer(routes(), { role: 'operator' });
+    renderPage(<IntegrationsPage />, { url: '/notifications?tab=policies' });
+    await userEvent.click(await screen.findByRole('button', { name: /New policy/ }));
+    const dialog = await screen.findByRole('dialog', { name: 'New notification policy' });
+    const ticked = within(dialog).getAllByRole('checkbox').filter((c) => (c as HTMLInputElement).checked).map((c) => c.closest('label')!.textContent);
+    expect(ticked).toEqual([triggerLabel('incident_created'), triggerLabel('incident_escalated'), triggerLabel('agent_offline')]);
+    expect(dialog).toHaveTextContent('uses the criticality of the system it belongs to');
+    await userEvent.click(within(dialog).getByRole('checkbox', { name: triggerLabel('agent_offline') }));
+    expect(dialog).not.toHaveTextContent('uses the criticality of the system');
+  });
+
   it('policy dialog: shows typed categories humanised, with the id in the title', async () => {
     mockServer(routes(), { role: 'operator' });
     renderPage(<IntegrationsPage />, { url: '/notifications' });

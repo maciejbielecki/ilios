@@ -1,7 +1,7 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
 import { api, ApiError, setCsrfToken } from '../api/client';
-import { invalidatePaths } from '../api/hooks';
+import { pathMatches, refreshPaths } from '../api/hooks';
 import type { Incident, WsFrame } from '../api/types';
 import { ME_KEY, useAuth } from '../auth/AuthContext';
 import { useToast } from '../components/Toasts';
@@ -17,7 +17,8 @@ interface RealtimeApi {
   subscribe(l: Listener): () => void;
 }
 
-const Ctx = createContext<RealtimeApi>({ status: 'idle', subscribe: () => () => undefined });
+/** Exported for tests, which stand in for the socket. */
+export const RealtimeContext = createContext<RealtimeApi>({ status: 'idle', subscribe: () => () => undefined });
 
 export function RealtimeProvider({ children }: { children: ReactNode }) {
   const { user, can } = useAuth();
@@ -36,7 +37,7 @@ export function RealtimeProvider({ children }: { children: ReactNode }) {
       setStatus('idle');
       return;
     }
-    const inv = createCoalescingInvalidator((prefixes) => void invalidatePaths(qc, prefixes), 2000);
+    const inv = createCoalescingInvalidator((prefixes) => void refreshPaths(qc, (p) => prefixes.some((x) => pathMatches(p, x))), 2000);
     const client = new WsClient({
       onStatus: setStatus,
       onAuthFailure: (status) => {
@@ -54,9 +55,9 @@ export function RealtimeProvider({ children }: { children: ReactNode }) {
           if (e instanceof ApiError && e.status === 401) signOut();
         });
       },
-      onReconnected: () => void qc.invalidateQueries({ predicate: (q) => q.queryKey[0] !== 'auth' }),
+      onReconnected: () => void refreshPaths(qc, (p) => p !== 'auth'),
       onFrame: (f) => {
-        if (requiresFullResync(f)) void qc.invalidateQueries({ predicate: (q) => q.queryKey[0] !== 'auth' });
+        if (requiresFullResync(f)) void refreshPaths(qc, (p) => p !== 'auth');
         else inv.push(invalidationsForFrame(f));
         listeners.current.forEach((l) => l(f));
         if (f.type === 'incident_created' && canReadIncidents && typeof f.data?.incident_id === 'string') {
@@ -94,11 +95,11 @@ export function RealtimeProvider({ children }: { children: ReactNode }) {
     };
   }, []);
   const value = useMemo<RealtimeApi>(() => ({ status, subscribe }), [status, subscribe]);
-  return <Ctx.Provider value={value}>{children}</Ctx.Provider>;
+  return <RealtimeContext.Provider value={value}>{children}</RealtimeContext.Provider>;
 }
 
 export function useRealtime(): RealtimeApi {
-  return useContext(Ctx);
+  return useContext(RealtimeContext);
 }
 
 /** Subscribe to frames while mounted. The handler may change between renders. */
