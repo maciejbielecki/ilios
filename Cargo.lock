@@ -1503,6 +1503,7 @@ dependencies = [
  "ilios-platform-windows",
  "ilios-proto",
  "ilios-winres",
+ "libc",
  "prost",
  "rand 0.9.5",
  "rcgen",

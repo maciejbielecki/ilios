@@ -2,19 +2,26 @@
 //! privileged helper, forwards its events into the pipeline, mirrors its
 //! module health / capabilities, and survives helper crashes (the helper's
 //! modules are reported `Failed` until it is back; reconnect with backoff).
+//!
+//! A batch of events is acknowledged once the pipeline has written it to the
+//! buffer. On shutdown the link asks the helper to stop and keeps reading
+//! until the helper has delivered everything and closed the session.
 
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use anyhow::{Result, anyhow};
+use futures::StreamExt as _;
 use futures::future::BoxFuture;
+use futures::stream::FuturesUnordered;
 use ilios_core::{Capability, Event, HealthState, ModuleHealth, ModuleSettings, PrivacyPolicy, PrivilegeLevel, Severity};
 use tokio::sync::{mpsc, oneshot, watch};
 use tokio_util::sync::CancellationToken;
 
 use crate::ipc::transport::IpcStream;
 use crate::ipc::{FromHelper, IPC_VERSION, ToHelper, write_frame};
+use crate::rollback::{Contact, REPORT_INTERVAL, ServerContact};
 use crate::runtime::{agent_event, backoff_delay};
 
 /// Snapshot of the helper as seen by the main process.
@@ -28,9 +35,31 @@ pub struct HelperState {
     pub health: BTreeMap<String, ModuleHealth>,
     pub last_error: Option<String>,
     pub sessions: u64,
+    /// `version:sha256` of updates the helper has undone.
+    pub refused_updates: Vec<String>,
 }
 
 type Connector = Arc<dyn Fn() -> BoxFuture<'static, Result<IpcStream>> + Send + Sync>;
+/// Events of the helper on their way into the buffer.
+pub struct HelperBatch {
+    pub events: Vec<Event>,
+    /// Told when the pipeline is done with the batch; dropped when the helper
+    /// has to send it again.
+    pub done: oneshot::Sender<()>,
+}
+
+/// Where the link delivers to.
+#[derive(Clone)]
+pub struct Outputs {
+    /// Events of the agent about the helper.
+    pub events: mpsc::Sender<Event>,
+    pub batches: mpsc::Sender<HelperBatch>,
+    /// Cancelled when the helper has replaced the executable.
+    pub restart: CancellationToken,
+    /// Reported to the helper, which decides about a pending update.
+    pub contact: Arc<ServerContact>,
+}
+
 type InstallReq = (ToHelper, oneshot::Sender<Result<String>>);
 
 /// Handle to the helper session task.
@@ -40,6 +69,7 @@ pub struct HelperLink {
     config: watch::Sender<(BTreeMap<String, ModuleSettings>, PrivacyPolicy)>,
     install: mpsc::Sender<InstallReq>,
     modules: Arc<Vec<String>>,
+    ended: CancellationToken,
 }
 
 fn health_of(state: HealthState, detail: impl Into<String>) -> ModuleHealth {
@@ -47,19 +77,21 @@ fn health_of(state: HealthState, detail: impl Into<String>) -> ModuleHealth {
 }
 
 impl HelperLink {
-    /// Start the link task. `modules` are the ids hosted by the helper.
-    pub fn spawn(endpoint: String, modules: Vec<String>, events: mpsc::Sender<Event>, cancel: CancellationToken) -> HelperLink {
+    /// Start the link task. `modules` are the ids hosted by the helper; after
+    /// `cancel` the helper has `drain` to deliver what is left.
+    pub fn spawn(endpoint: String, modules: Vec<String>, out: Outputs, drain: Duration, cancel: CancellationToken) -> HelperLink {
         let connector: Connector = Arc::new(move || {
             let ep = endpoint.clone();
             Box::pin(async move { crate::ipc::transport::connect(&ep).await })
         });
-        Self::spawn_with(connector, modules, events, cancel)
+        Self::spawn_with(connector, modules, out, drain, cancel)
     }
 
     pub(crate) fn spawn_with(
         connector: Connector,
         modules: Vec<String>,
-        events: mpsc::Sender<Event>,
+        out: Outputs,
+        drain: Duration,
         cancel: CancellationToken,
     ) -> HelperLink {
         let mut st = HelperState::default();
@@ -69,9 +101,19 @@ impl HelperLink {
         let state = Arc::new(Mutex::new(st));
         let (config, config_rx) = watch::channel((BTreeMap::new(), PrivacyPolicy::default()));
         let (install, install_rx) = mpsc::channel(1);
-        let link = HelperLink { state: state.clone(), config, install, modules: Arc::new(modules) };
-        tokio::spawn(link_task(connector, link.modules.clone(), state, config_rx, install_rx, events, cancel));
+        let ended = CancellationToken::new();
+        let link = HelperLink { state: state.clone(), config, install, modules: Arc::new(modules), ended: ended.clone() };
+        let modules = link.modules.clone();
+        tokio::spawn(async move {
+            let _ended = ended.drop_guard();
+            link_task(connector, modules, state, config_rx, install_rx, out, drain, cancel).await;
+        });
         link
+    }
+
+    /// Wait until the link task has ended after its `cancel`.
+    pub async fn ended(&self) {
+        self.ended.cancelled().await;
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, HelperState> {
@@ -117,13 +159,15 @@ impl HelperLink {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn link_task(
     connector: Connector,
     modules: Arc<Vec<String>>,
     state: Arc<Mutex<HelperState>>,
     mut config_rx: watch::Receiver<(BTreeMap<String, ModuleSettings>, PrivacyPolicy)>,
     mut install_rx: mpsc::Receiver<InstallReq>,
-    events: mpsc::Sender<Event>,
+    out: Outputs,
+    drain: Duration,
     cancel: CancellationToken,
 ) {
     let mut attempt = 0u32;
@@ -148,7 +192,7 @@ async fn link_task(
                 }
                 tracing::info!(peer = %stream.peer, "connected to privileged helper");
                 was_connected = true;
-                let r = session(stream, &state, &mut config_rx, &mut install_rx, &events, &cancel).await;
+                let r = session(stream, &state, &mut config_rx, &mut install_rx, &out, drain, &cancel).await;
                 state.lock().unwrap_or_else(|e| e.into_inner()).connected = false;
                 if cancel.is_cancelled() {
                     break;
@@ -182,7 +226,7 @@ async fn link_task(
                 let ev = agent_event("module_failed", Severity::High, format!("privileged modules failed: {err}"))
                     .field("modules", serde_json::json!(modules.as_slice()))
                     .field("error", err.clone());
-                let _ = events.try_send(ev);
+                let _ = out.events.try_send(ev);
             }
         }
         tokio::select! {
@@ -197,7 +241,8 @@ async fn session(
     state: &Arc<Mutex<HelperState>>,
     config_rx: &mut watch::Receiver<(BTreeMap<String, ModuleSettings>, PrivacyPolicy)>,
     install_rx: &mut mpsc::Receiver<InstallReq>,
-    events: &mpsc::Sender<Event>,
+    out: &Outputs,
+    drain: Duration,
     cancel: &CancellationToken,
 ) -> Result<()> {
     let (rd, mut wr) = tokio::io::split(stream);
@@ -206,26 +251,57 @@ async fn session(
     let (modules, privacy) = config_rx.borrow_and_update().clone();
     write_frame(&mut wr, &ToHelper::Configure { modules, privacy }).await?;
     let mut pending_install: Option<oneshot::Sender<Result<String>>> = None;
+    // Batch that waits for room in the pipeline; nothing else is read meanwhile.
+    let mut held: Option<HelperBatch> = None;
+    let mut unstored = FuturesUnordered::new();
+    // The first report after two intervals: a process that ends soon after its start has not proved anything.
+    let mut report = tokio::time::interval_at(tokio::time::Instant::now() + 2 * REPORT_INTERVAL, REPORT_INTERVAL);
+    let mut reporting = true;
+    let mut stop_by: Option<tokio::time::Instant> = None;
     let result = loop {
+        let stopping = stop_by.is_some();
         tokio::select! {
-            _ = cancel.cancelled() => {
-                let _ = write_frame(&mut wr, &ToHelper::Stop).await;
+            _ = cancel.cancelled(), if !stopping => {
+                stop_by = Some(tokio::time::Instant::now() + drain);
+                if write_frame(&mut wr, &ToHelper::Stop).await.is_err() {
+                    break Ok(());
+                }
+            }
+            _ = async { tokio::time::sleep_until(stop_by.unwrap_or_else(tokio::time::Instant::now)).await }, if stopping => {
+                tracing::warn!("the privileged helper did not deliver its last events in time");
                 break Ok(());
             }
-            changed = config_rx.changed() => {
+            Some((seq, stored)) = unstored.next(), if !unstored.is_empty() => {
+                if stored {
+                    // An error means that the helper is gone; what it sent before is still read.
+                    let _ = write_frame(&mut wr, &ToHelper::Ack { seq }).await;
+                }
+            }
+            _ = report.tick(), if reporting && !stopping => {
+                let contact = out.contact.get();
+                reporting = contact != Contact::Answered;
+                let _ = write_frame(&mut wr, &ToHelper::Contact { contact }).await;
+            }
+            permit = out.batches.reserve(), if held.is_some() => {
+                let Ok(permit) = permit else { break Ok(()) };
+                if let Some(b) = held.take() {
+                    permit.send(b);
+                }
+            }
+            changed = config_rx.changed(), if !stopping => {
                 if changed.is_err() { break Ok(()); }
                 let (modules, privacy) = config_rx.borrow_and_update().clone();
                 write_frame(&mut wr, &ToHelper::Configure { modules, privacy }).await?;
             }
-            req = install_rx.recv(), if pending_install.is_none() => {
+            req = install_rx.recv(), if pending_install.is_none() && !stopping => {
                 let Some((msg, reply)) = req else { break Ok(()) };
                 write_frame(&mut wr, &msg).await?;
                 pending_install = Some(reply);
             }
-            frame = rd.recv() => {
+            frame = rd.recv(), if held.is_none() => {
                 let Some(frame) = frame? else { break Ok(()) };
                 match frame {
-                    FromHelper::Hello { version, pid, privilege, manifests } => {
+                    FromHelper::Hello { version, pid, privilege, manifests, refused_updates } => {
                         if version != IPC_VERSION {
                             break Err(anyhow!("helper speaks IPC version {version}, main {IPC_VERSION}"));
                         }
@@ -233,6 +309,7 @@ async fn session(
                         let mut s = state.lock().unwrap_or_else(|e| e.into_inner());
                         s.helper_pid = Some(pid);
                         s.helper_privilege = Some(privilege);
+                        s.refused_updates = refused_updates;
                     }
                     FromHelper::Capabilities { modules } => {
                         state.lock().unwrap_or_else(|e| e.into_inner()).capabilities = modules;
@@ -243,18 +320,19 @@ async fn session(
                             s.health.insert(k, v);
                         }
                     }
-                    FromHelper::Events { events: evs } => {
-                        for ev in evs {
-                            // Back-pressure: waits when the pipeline is full.
-                            if events.send(ev).await.is_err() {
-                                return Ok(());
-                            }
-                        }
+                    FromHelper::Events { seq, events } => {
+                        let (done, stored) = oneshot::channel();
+                        unstored.push(async move { (seq, stored.await.is_ok()) });
+                        held = Some(HelperBatch { events, done });
                     }
                     FromHelper::InstallResult { ok, message } => {
                         if let Some(reply) = pending_install.take() {
                             let _ = reply.send(if ok { Ok(message) } else { Err(anyhow!(message)) });
                         }
+                    }
+                    FromHelper::Restart => {
+                        tracing::info!("the privileged helper has replaced the executable");
+                        out.restart.cancel();
                     }
                     FromHelper::Error { message } => {
                         tracing::warn!(error = %message, "privileged helper reported an error");
@@ -275,8 +353,8 @@ mod tests {
     use super::*;
     use crate::helper::{HelperEnv, serve_session};
     use crate::ipc::transport::IpcListener;
-    use crate::runtime::Registry;
     use crate::runtime::tests::{Fake, FakeMode};
+    use crate::runtime::{AbortOnDrop, Registry};
     use ilios_core::{Collector, HostInfo};
 
     fn endpoint(dir: &std::path::Path) -> String {
@@ -287,20 +365,40 @@ mod tests {
         }
     }
 
+    /// Outputs whose batches are confirmed at once.
+    fn outputs(events: mpsc::Sender<Event>) -> Outputs {
+        let (batches, mut rx) = mpsc::channel::<HelperBatch>(4);
+        let tx = events.clone();
+        tokio::spawn(async move {
+            while let Some(b) = rx.recv().await {
+                for ev in b.events {
+                    let _ = tx.send(ev).await;
+                }
+                let _ = b.done.send(());
+            }
+        });
+        to(events, batches)
+    }
+
+    fn to(events: mpsc::Sender<Event>, batches: mpsc::Sender<HelperBatch>) -> Outputs {
+        Outputs { events, batches, restart: CancellationToken::new(), contact: Arc::default() }
+    }
+
+    const DRAIN: Duration = Duration::from_secs(5);
+
     /// Run a helper server in-process; returns a token to "crash" it.
     fn start_helper(ep: String, dir: std::path::PathBuf) -> tokio::task::JoinHandle<()> {
         tokio::spawn(async move {
             let mut l = IpcListener::bind(&ep, "no-such-user-ilios").await.unwrap();
+            let outbox = Arc::new(crate::outbox::Outbox::default());
             loop {
                 let s = l.accept().await.unwrap();
+                let registry = Registry::build(vec![Fake::new("p.ticker", FakeMode::Ticker) as Arc<dyn Collector>]);
                 let env = HelperEnv {
-                    registry: Registry::build(vec![Fake::new("p.ticker", FakeMode::Ticker) as Arc<dyn Collector>]),
                     host: HostInfo { hostname: "hh".into(), ..Default::default() },
                     privilege: PrivilegeLevel::Full,
-                    module_state: dir.join("m"),
-                    helper_dir: dir.clone(),
-                    update: Default::default(),
-                    shutdown_timeout: Duration::from_secs(1),
+                    outbox: outbox.clone(),
+                    ..HelperEnv::new(registry, dir.clone(), Default::default(), Duration::from_secs(1))
                 };
                 let _ = serve_session(s, env, CancellationToken::new()).await;
             }
@@ -316,7 +414,7 @@ mod tests {
 
         let (tx, mut rx) = mpsc::channel(10_000);
         let cancel = CancellationToken::new();
-        let link = HelperLink::spawn(ep.clone(), vec!["p.ticker".into()], tx, cancel.clone());
+        let link = HelperLink::spawn(ep.clone(), vec!["p.ticker".into()], outputs(tx), DRAIN, cancel.clone());
         link.configure(BTreeMap::new(), PrivacyPolicy::default());
 
         // events flow from the helper
@@ -330,6 +428,9 @@ mod tests {
         })
         .await
         .expect("events from helper");
+        // The ticker never pauses for BATCH_DELAY; its events must not wait for a full batch.
+        assert_eq!(first.fields["n"], 1);
+        assert!((chrono::Utc::now() - first.ts).num_seconds() < 5, "events are passed on without delay");
         assert_eq!(first.module, "p.ticker");
         assert_eq!(first.host, "hh");
         tokio::time::sleep(Duration::from_millis(2500)).await;
@@ -372,12 +473,89 @@ mod tests {
         cancel.cancel();
     }
 
+    fn ticks(events: &[Event]) -> Vec<u64> {
+        events.iter().filter_map(|e| e.fields.get("n")?.as_u64()).collect()
+    }
+
+    /// A main process that dies with events in memory, and one that stops in
+    /// order: nothing the helper emitted is missing afterwards.
+    #[tokio::test]
+    async fn unconfirmed_events_reach_the_next_session_and_stop_drains() {
+        let dir = tempfile::tempdir().unwrap();
+        let ep = endpoint(dir.path());
+        let _server = AbortOnDrop(start_helper(ep.clone(), dir.path().to_path_buf()));
+        tokio::time::sleep(Duration::from_millis(100)).await;
+
+        // First main: receives batches but never stores one, then goes away.
+        let (events, _events_rx) = mpsc::channel(100);
+        let (batches, mut rx) = mpsc::channel::<HelperBatch>(4);
+        let cancel = CancellationToken::new();
+        let link = HelperLink::spawn(ep.clone(), vec!["p.ticker".into()], to(events, batches), Duration::ZERO, cancel.clone());
+        let first = tokio::time::timeout(Duration::from_secs(10), rx.recv()).await.unwrap().unwrap();
+        let first = ticks(&first.events);
+        assert_eq!(first[0], 1);
+        cancel.cancel();
+        link.ended().await;
+        drop(rx);
+
+        // Second main: gets the first batch again.
+        let (events, _events_rx) = mpsc::channel(100);
+        let (batches, mut rx) = mpsc::channel::<HelperBatch>(4);
+        let stored = tokio::spawn(async move {
+            let mut all = Vec::new();
+            while let Some(b) = rx.recv().await {
+                all.push(ticks(&b.events));
+                let _ = b.done.send(());
+            }
+            all
+        });
+        let cancel = CancellationToken::new();
+        let link = HelperLink::spawn(ep.clone(), vec!["p.ticker".into()], to(events, batches), DRAIN, cancel.clone());
+        tokio::time::sleep(Duration::from_millis(1500)).await;
+        let t = std::time::Instant::now();
+        cancel.cancel();
+        link.ended().await;
+        assert!(t.elapsed() < DRAIN, "ends when the helper is done, not at the deadline");
+        drop(link);
+        let all = stored.await.unwrap();
+        assert_eq!(all[0], first, "sent again");
+        // Two runs of the module, each without a gap.
+        let flat: Vec<u64> = all.concat();
+        let second_run = flat.iter().rposition(|n| *n == 1).unwrap();
+        assert!(second_run > 0 && second_run + 1 < flat.len());
+        for run in [&flat[..second_run], &flat[second_run..]] {
+            assert!(run.iter().copied().eq(1..=run.len() as u64), "{run:?}");
+        }
+    }
+
+    /// A helper that replaced the executable takes the main process with it.
+    #[tokio::test]
+    async fn replaced_executable_restarts_both_processes() {
+        let dir = tempfile::tempdir().unwrap();
+        let ep = endpoint(dir.path());
+        let mut l = IpcListener::bind(&ep, "no-such-user-ilios").await.unwrap();
+        let env = HelperEnv::new(Registry::default(), dir.path().to_path_buf(), Default::default(), Duration::from_secs(1));
+        let helper_restart = env.restart.clone();
+        let served = tokio::spawn(async move { serve_session(l.accept().await.unwrap(), env, CancellationToken::new()).await });
+        let (tx, _rx) = mpsc::channel(10);
+        let out = outputs(tx);
+        let main_restart = out.restart.clone();
+        let cancel = CancellationToken::new();
+        let link = HelperLink::spawn(ep, vec![], out, DRAIN, cancel.clone());
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        assert!(link.connected() && !main_restart.is_cancelled());
+        helper_restart.cancel();
+        tokio::time::timeout(Duration::from_secs(5), main_restart.cancelled()).await.expect("main is told");
+        tokio::time::timeout(Duration::from_secs(5), served).await.expect("the session ends").unwrap().unwrap();
+        cancel.cancel();
+    }
+
     #[tokio::test]
     async fn install_fails_cleanly_without_helper() {
         let (tx, _rx) = mpsc::channel(10);
         let cancel = CancellationToken::new();
         let connector: Connector = Arc::new(|| Box::pin(async { Err(anyhow!("down")) }));
-        let link = HelperLink::spawn_with(connector, vec!["x.y".into()], tx, cancel.clone());
+        let link = HelperLink::spawn_with(connector, vec!["x.y".into()], outputs(tx), DRAIN, cancel.clone());
         tokio::time::sleep(Duration::from_millis(100)).await;
         assert_eq!(link.health()["x.y"].state, HealthState::Failed);
         let req = link.install_package("p".into(), "9.0.0".into(), "deb".into(), "s".into(), "g".into());

@@ -82,6 +82,12 @@ pub async fn connect(url: &str, tls: ClientConfig, opts: &ChannelOptions) -> Res
     endpoint.connect_with_connector(svc).await.map_err(|e| anyhow!("cannot connect to {url}: {}", error_chain(&e)))
 }
 
+/// Whether something accepts TCP connections there.
+pub async fn reachable(t: &Target) -> bool {
+    let connect = TcpStream::connect((t.host.as_str(), t.port));
+    matches!(tokio::time::timeout(Duration::from_secs(5), connect).await, Ok(Ok(_)))
+}
+
 fn fmt_host(h: &str) -> String {
     if h.contains(':') { format!("[{h}]") } else { h.to_string() }
 }

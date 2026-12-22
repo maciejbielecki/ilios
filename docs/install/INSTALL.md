@@ -603,7 +603,8 @@ Parameters: `-From`, `-InstallDir` (default `%ProgramFiles%\ILIOS`),
 It copies `ilios-agent.exe` to `%ProgramFiles%\ILIOS`, creates
 `%ProgramData%\ILIOS\agent\agent.toml` from the example (kept if present),
 restricts the folder to SYSTEM and Administrators, registers both services
-through the binary (`ilios-agent.exe service install`):
+through the binary (`ilios-agent.exe service install`, which refuses an executable that others than
+administrators can change):
 
 * `ilios-agent-helper` — LocalSystem, privileged collectors;
 * `ilios-agent` — `NT SERVICE\ilios-agent` (virtual account), network and identity;
@@ -863,8 +864,11 @@ Get-Service ilios-agent, ilios-agent-helper
 ```
 
 Under the Windows service manager the agent logs to `<parent of state_dir>\logs\agent.log`
-and `helper.log` (default `%ProgramData%\ILIOS\agent\logs\`). The files are rotated only at
-start-up (over 10 MiB, one old file `*.log.1` kept); there is no Event Log integration. On Linux use
+(default `%ProgramData%\ILIOS\agent\logs\`) and the privileged helper to
+`<helper_state_dir>\logs\helper.log` (default `%ProgramData%\ILIOS\agent\state-helper\logs\`), a
+folder that only administrators can open. A `helper.log` in the first folder is from version 0.1.3
+or earlier. A log is rotated when it reaches 10 MiB
+(one old file `*.log.1` kept); there is no Event Log integration. On Linux use
 `journalctl -u ilios-agent -u ilios-agent-helper`.
 
 In the UI the agent appears under Agents as online once it has connected;

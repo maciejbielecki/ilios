@@ -101,7 +101,7 @@ D denial of service, E elevation of privilege.
 
 | | Threat | Implemented mitigation | Residual risk |
 |---|---|---|---|
-| S | Another local user poses as main or helper | Linux: socket 0600 + `SO_PEERCRED` uid check both ways. Windows: protected DACL, `first_pipe_instance`, remote clients rejected, client SID check (`ipc/transport.rs`) | Windows two-account setup (LocalSystem helper, `NT SERVICE\ilios-agent` main) not verified; main may log `sid=unverifiable` for the helper. |
+| S | Another local user poses as main or helper | Linux: socket 0600 + `SO_PEERCRED` uid check both ways. Windows: protected DACL, `first_pipe_instance`, remote clients rejected, client SID check, and main refuses a pipe that is not owned by SYSTEM, Administrators or itself (`ipc/transport.rs`) | Whoever takes the pipe name first keeps the helper from serving it (denial of service, reported as `module_failed`). |
 | T | Forged events from the helper | Only an authorised peer can connect | Events from the helper are trusted by main. |
 | E | Compromised main escalates through the helper | Fixed command set. Packages are copied to a folder only the helper can write and verified there, against a key only root / Administrator can change; version, OS and package type are part of the signature; `allow_package_updates` is enforced in the helper; its state files are written without following links (`helper.rs`, `trust.rs`) | The key is adopted from the main account once, at the first start of the helper (Linux, upgrades); see section 5, item 10. |
 | D | Oversized frames | 16 MiB frame cap, cancel-safe reader | Killing the helper stops privileged collectors; main reports `module_failed`. |

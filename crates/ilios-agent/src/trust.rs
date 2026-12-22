@@ -7,9 +7,12 @@
 //!
 //! ```text
 //! <helper dir>/update.pub   update public key, pinned
+//! <helper dir>/logs/        log and start-up error of the helper (Windows)
 //! <helper dir>/modules/     state of the modules running in the helper
 //! <helper dir>/staging/     the helper's own copy of a package while it is
-//!                           verified and installed
+//!                           verified
+//! <helper dir>/installing/  package being installed (see [`crate::installer`])
+//! <helper dir>/rollback/    previous executable (see [`crate::rollback`])
 //! ```
 //!
 //! The key is pinned by an enrollment that runs with administrator rights
@@ -119,6 +122,11 @@ impl Staged {
     pub fn path(&self) -> &Path {
         &self.0
     }
+
+    /// Move the file to `to` (also in the helper's directory) and keep it.
+    pub fn move_to(self, to: &Path) -> Result<()> {
+        std::fs::rename(&self.0, to).context("cannot take over the staged package")
+    }
 }
 
 impl Drop for Staged {
@@ -127,19 +135,52 @@ impl Drop for Staged {
     }
 }
 
+/// The path of a package as the helper opens it; refuses everything but an
+/// absolute path on a local drive. On Windows a UNC path would make LocalSystem
+/// log on to a host of the caller's choice, a device path (`\\.\pipe\…`) or a
+/// device name (`C:\x\CON`) would open something that is not a file.
+fn local_path(src: &Path) -> Result<PathBuf> {
+    use std::path::Component;
+    if !src.is_absolute() || src.components().any(|c| matches!(c, Component::ParentDir)) {
+        bail!("the package path must be absolute");
+    }
+    #[cfg(windows)]
+    {
+        use std::path::Prefix;
+        let Some(Component::Prefix(p)) = src.components().next() else { bail!("the package path must be absolute") };
+        let (Prefix::Disk(drive) | Prefix::VerbatimDisk(drive)) = p.kind() else {
+            bail!("the package must be on a local drive");
+        };
+        // In the verbatim form Windows does not look for device names.
+        let mut out = PathBuf::from(format!(r"\\?\{}:\", drive as char));
+        out.extend(src.components().filter(|c| matches!(c, Component::Normal(_))));
+        Ok(out)
+    }
+    #[cfg(not(windows))]
+    Ok(src.to_path_buf())
+}
+
 /// Copy the package at `src` (an untrusted path) into the helper's directory.
 pub fn stage(helper_dir: &Path, src: &Path, extension: &str) -> Result<Staged> {
     let dir = helper_dir.join("staging");
     // Leftovers of an interrupted installation.
     let _ = std::fs::remove_dir_all(&dir);
     prepare(&dir)?;
+    let src = local_path(src)?;
     let mut opts = std::fs::OpenOptions::new();
     opts.read(true);
-    #[cfg(target_os = "linux")]
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt as _;
+        // Opens a link itself, which is not a regular file.
+        const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
+        opts.custom_flags(FILE_FLAG_OPEN_REPARSE_POINT);
+    }
+    #[cfg(unix)]
     {
         use std::os::unix::fs::OpenOptionsExt as _;
-        // O_NOFOLLOW, and O_NONBLOCK so that a FIFO cannot block the helper.
-        opts.custom_flags(0o400_000 | 0o4_000);
+        // O_NONBLOCK so that a FIFO cannot block the helper.
+        opts.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
     }
     let from = opts.open(src).map_err(|_| anyhow!("cannot open the package"))?;
     if !from.metadata().is_ok_and(|m| m.is_file()) {
@@ -217,6 +258,28 @@ mod tests {
             let link = d.path().join("l.deb");
             std::os::unix::fs::symlink(&src, &link).unwrap();
             assert!(stage(d.path(), &link, "deb").is_err(), "a link");
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn only_local_drives_are_read() {
+        for bad in [
+            r"\\host\share\p.msi",
+            r"\\?\UNC\host\share\p.msi",
+            r"\\.\pipe\x",
+            r"\\.\PhysicalDrive0",
+            r"\\?\GLOBALROOT\Device\x",
+            r"//host/share/p.msi",
+            r"C:p.msi",
+            r"\p.msi",
+            r"p.msi",
+            r"C:\a\..\p.msi",
+        ] {
+            assert!(local_path(Path::new(bad)).is_err(), "{bad}");
+        }
+        for ok in [r"C:\a\p.msi", r"C:/a/p.msi", r"\\?\C:\a\p.msi"] {
+            assert_eq!(local_path(Path::new(ok)).unwrap(), Path::new(r"\\?\C:\a\p.msi"), "{ok}");
         }
     }
 

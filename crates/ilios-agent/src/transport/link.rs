@@ -13,7 +13,9 @@ use anyhow::{Result, anyhow, bail};
 use chrono::Utc;
 use ilios_core::{AgentRuntimeConfig, Severity};
 use ilios_proto::AgentLinkClient;
-use ilios_proto::v1::{EventBatch, EventEnvelope, GetConfigRequest, HeartbeatRequest, HelloRequest, RenewCertificateRequest};
+use ilios_proto::v1::{
+    EventBatch, EventEnvelope, GetConfigRequest, HeartbeatRequest, HelloRequest, RenewCertificateRequest, UpdateCheckResponse,
+};
 use tokio_util::sync::CancellationToken;
 use tonic::codec::CompressionEncoding;
 use tonic::transport::Channel;
@@ -22,7 +24,9 @@ use uuid::Uuid;
 use super::conn::{self, ChannelOptions, explain_status};
 use crate::agent::Shared;
 use crate::identity::Identity;
+use crate::rollback::Contact;
 use crate::runtime::{agent_event, backoff_delay};
+use crate::update::{Backoff, RetryLog};
 
 /// Clock difference that triggers a warning.
 pub const CLOCK_SKEW_WARN_MS: i64 = 30_000;
@@ -117,6 +121,13 @@ pub async fn run(shared: Arc<Shared>, tuning: LinkTuning, cancel: CancellationTo
             l.connected = false;
             l.last_error = Some(err.clone());
         });
+        if shared.contact.get() != Contact::Answered {
+            let there = match shared.link_state().server_url.map(|u| conn::parse_url(&u)) {
+                Some(Ok(t)) => conn::reachable(&t).await,
+                _ => false,
+            };
+            shared.contact.set(if there { Contact::Unanswered } else { Contact::Unreachable });
+        }
         let delay = backoff_delay(tuning.backoff_base, tuning.backoff_max, attempt);
         attempt = attempt.saturating_add(1);
         tracing::warn!(error = %err, retry_in_s = delay.as_secs_f32(), "server connection failed; events stay buffered");
@@ -169,6 +180,7 @@ async fn send_hello(shared: &Shared, client: &mut Client) -> Result<i64> {
     let hello = shared.hello().await;
     let resp =
         client.hello(HelloRequest { hello_json: serde_json::to_vec(&hello)? }).await.map_err(|s| status_err("Hello", s))?.into_inner();
+    shared.contact.set(Contact::Answered);
     note_clock(shared, resp.server_time_unix_ms);
     if resp.contract_version != 0 && resp.contract_version != ilios_core::CONTRACT_VERSION {
         tracing::warn!(server = resp.contract_version, agent = ilios_core::CONTRACT_VERSION, "contract version mismatch");
@@ -373,9 +385,22 @@ async fn run_update(shared: &Arc<Shared>, mut client: Client, update_key: &str) 
         shared.update_link(|l| l.update_status = None);
         return Ok(());
     }
-    let key = format!("{}:{}", info.version, info.sha256);
-    if shared.link_state().rejected_update.as_deref() == Some(key.as_str()) {
-        return Ok(()); // already rejected; do not download it again
+    let key = crate::rollback::update_key(&info.version, &info.sha256);
+    let undone_by_helper = shared.helper.as_ref().is_some_and(|h| h.state().refused_updates.contains(&key));
+    if undone_by_helper || shared.rollback.refused().contains(&key) {
+        let msg = format!("update {} was undone on this computer and is not installed again automatically", info.version);
+        shared.update_link(|l| l.update_status = Some(msg));
+        return Ok(());
+    }
+    let mut retry = RetryLog::load(&shared.state_dir);
+    if let Some(next) = retry.wait_until(&key, Utc::now()) {
+        // After a restart the reason is only in the log and in the event.
+        shared.update_link(|l| {
+            l.update_status.get_or_insert_with(|| {
+                format!("update {}: the last attempt did not succeed; next one after {}", info.version, minute(next))
+            });
+        });
+        return Ok(());
     }
     if policy.package != "binary" && !policy.allow_package_updates {
         let msg = format!(
@@ -388,11 +413,16 @@ async fn run_update(shared: &Arc<Shared>, mut client: Client, update_key: &str) 
     }
     shared.update_link(|l| l.update_status = Some(format!("downloading update {}", info.version)));
     let dir = shared.state_dir.join("updates");
-    let path = crate::update::download(&mut client, &info, &dir).await?;
+    let mut failed = |b: Backoff| minute(retry.failed(&key, b, Utc::now(), &shared.state_dir));
+    let path = match crate::update::download(&mut client, &info, &dir).await {
+        Ok(p) => p,
+        Err(e) => bail!("{e:#}; next attempt after {}", failed(Backoff::DOWNLOAD)),
+    };
     if let Err(e) =
         crate::update::verify_artifact(&path, &info.version, &policy.package, &info.sha256, &info.signature_v2, update_key).await
     {
         let _ = std::fs::remove_file(&path);
+        failed(Backoff::REJECTED);
         let msg = format!("update {} rejected and deleted: {e:#}", info.version);
         tracing::error!("{msg}");
         shared.emit(
@@ -400,51 +430,54 @@ async fn run_update(shared: &Arc<Shared>, mut client: Client, update_key: &str) 
                 .field("version", info.version.clone())
                 .field("artifact_id", info.artifact_id.clone()),
         );
-        shared.update_link(|l| {
-            l.update_status = Some(msg);
-            l.rejected_update = Some(key);
-        });
+        shared.update_link(|l| l.update_status = Some(msg));
         return Ok(());
     }
     tracing::info!(version = %info.version, "update verified (SHA-256 + Ed25519)");
-    match policy.package.as_str() {
-        "binary" => {
-            let target = shared.update_target.clone();
-            if crate::update::can_write(&target) {
-                crate::update::replace_executable(&path, &target)?;
-            } else if let Some(h) = shared.helper.as_ref().filter(|h| h.connected()) {
-                h.install_package(
-                    path.display().to_string(),
-                    info.version.clone(),
-                    "binary".into(),
-                    info.sha256.clone(),
-                    info.signature_v2.clone(),
-                )
-                .await?;
-            } else {
-                bail!("cannot replace {} (no write access and no privileged helper)", target.display());
-            }
-            let _ = std::fs::remove_file(&path);
+    let applied = apply_update(shared, &path, &info, &policy.package, &key).await;
+    let _ = std::fs::remove_file(&path);
+    match applied {
+        Err(e) => bail!("{} {e:#}; next attempt after {}", info.version, failed(Backoff::APPLY)),
+        Ok(()) if policy.package == "binary" => {
             let msg = format!("update {} applied; restarting", info.version);
             tracing::info!("{msg}");
             shared.update_link(|l| l.update_status = Some(msg));
             shared.restart.cancel();
         }
-        kind => {
-            let Some(h) = shared.helper.as_ref().filter(|h| h.connected()) else {
-                bail!("{kind} updates are installed through the privileged helper, which is not connected");
-            };
-            let r = h
-                .install_package(
-                    path.display().to_string(),
-                    info.version.clone(),
-                    kind.into(),
-                    info.sha256.clone(),
-                    info.signature_v2.clone(),
-                )
-                .await?;
-            shared.update_link(|l| l.update_status = Some(format!("update {}: {r}", info.version)));
+        Ok(()) => {
+            // The installer restarts the agent. If it fails, this one goes on running and tries again later.
+            let next = failed(Backoff::INSTALLING);
+            let msg =
+                format!("update {}: {} installer started (next attempt after {next} if it does not succeed)", info.version, policy.package);
+            shared.update_link(|l| l.update_status = Some(msg));
         }
     }
+    Ok(())
+}
+
+fn minute(t: chrono::DateTime<Utc>) -> String {
+    t.format("%Y-%m-%d %H:%M UTC").to_string()
+}
+
+/// Replace the executable, or have the helper do it or start the package installer.
+async fn apply_update(shared: &Arc<Shared>, path: &std::path::Path, info: &UpdateCheckResponse, package: &str, key: &str) -> Result<()> {
+    let target = shared.update_target.clone();
+    if package == "binary" && crate::update::can_write(&target) {
+        let (s, path, version, sha256) = (shared.clone(), path.to_path_buf(), info.version.clone(), info.sha256.clone());
+        return tokio::task::spawn_blocking(move || {
+            crate::update::apply_binary(&path, &target, &version, &sha256, &s.rollback, &s.binary_check)
+        })
+        .await?;
+    }
+    let Some(h) = shared.helper.as_ref().filter(|h| h.connected()) else {
+        if package == "binary" {
+            bail!("cannot replace {} (no write access and no privileged helper)", target.display());
+        }
+        bail!("{package} updates are installed through the privileged helper, which is not connected");
+    };
+    let done = h
+        .install_package(path.display().to_string(), info.version.clone(), package.into(), info.sha256.clone(), info.signature_v2.clone())
+        .await?;
+    tracing::info!(update = %key, "{done}");
     Ok(())
 }

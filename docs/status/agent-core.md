@@ -37,9 +37,13 @@ Linux (WSL Ubuntu, root, systemd).
 | Helper crash → main keeps running, modules Failed + `module_failed`, reconnect | verified | unit test + real runs on both OSes (kill helper, restart it) | |
 | Linux service: sd_notify READY/WATCHDOG/STOPPING, SIGTERM/SIGINT, hardened units, install/start/stop/uninstall | verified | WSL real run (below) | units in `crates/ilios-agent/dist/` (embedded) |
 | Windows service: SCM dispatcher, stop/shutdown, install (auto-start, failure actions, descriptions, accounts), uninstall/start/stop | implemented, not verified | `service install` unelevated → "cannot open the Service Control Manager (run as Administrator)" | needs Administrator |
-| Secure update: CheckUpdate → resumable DownloadUpdate → SHA-256 + Ed25519 (`AgentUpdate`) vs key pinned at enrollment | verified | lifecycle test: tampered artifact rejected (SHA-256), wrong-key signature rejected, artifacts deleted, `update_rejected` event | rejected artifact not re-downloaded |
+| Secure update: CheckUpdate → resumable DownloadUpdate → SHA-256 + Ed25519 (`AgentUpdate`) vs key pinned at enrollment | verified | lifecycle test: tampered artifact rejected (SHA-256), wrong-key signature rejected, artifacts deleted, `update_rejected` event | not downloaded again for a day; other failures wait 5 min → 24 h per version and hash, across restarts (`update::tests::failed_updates_are_retried_with_growing_delays_across_restarts`) |
 | Update apply `binary` (atomic replace + exit 75 for supervisor restart) | verified (in-process, temp target), not verified (live service restart) | lifecycle test replaces a temp "executable" and `run` returns 75 | Windows: running exe moved aside to `.exe.old` (code path only unit-tested) |
-| Update apply `deb`/`rpm`/`msi` via helper with `allow_package_updates = true` | implemented, not verified | — | without the flag health says "update available — manual installation required" (code path, not exercised) |
+| New executable must print the announced version before it is installed | verified | `tests/update.rs::version_of_the_new_executable_is_checked`, `update::tests::unusable_executable_replaces_nothing` on Windows + Linux | |
+| Undo of a binary update that does not work (three failed starts, silent main process, reachable server without a session), `update_rolled_back` | verified for failed starts (console processes; Linux also as a systemd unit that kept restarting, 2026-12-22), implemented, not verified (Windows service manager; the two time-outs only as logic) | `tests/update.rs::version_that_fails_at_every_start_undoes_itself` (real executable, `run` and `helper`), `rollback::tests::*` on Windows + Linux | an executable that the system cannot start at all is caught only by the version check |
+| Event batches of the helper confirmed after the buffer commit, repeated to the next session, drained on shutdown | verified | `helper_link::tests::unconfirmed_events_reach_the_next_session_and_stop_drains`, `outbox::tests::*` | in the helper's memory: a crash of the helper loses what is not confirmed |
+| Damaged `buffer.db` set aside, failed writes repeated, losses counted and reported | verified | `agent::tests::*`, `buffer::tests::*` | |
+| Update apply `deb`/`rpm`/`msi` via helper with `allow_package_updates = true`, installer outside the helper service | partial | `installer::tests::*`; Linux (WSL): a runner started with the same `systemd-run` command finished after its job had stopped the unit that started it (2026-12-22). No real package was installed, the detached start on Windows was not run | without the flag health says "update available — manual installation required" (code path, not exercised) |
 | Footprint (bounded channels, back-pressure, no busy loops) | verified | measured below | |
 | `--no-default-features` build | verified | `cargo check -p ilios-agent --no-default-features` on Windows and Linux | |
 | No aws-lc / OpenSSL / native-tls | verified | `cargo tree -p ilios-agent -e normal --prefix none [--target all]` | only `openssl-probe` (pure-Rust CA path finder, no OpenSSL) via `ilios-collectors → reqwest → rustls-platform-verifier` on Linux |
@@ -173,10 +177,9 @@ State directory: `agent.key` (0600 / owner-only), `agent.crt`, `ca.crt`,
 * Release builds used to abort on a collector panic (`panic = "abort"` in the workspace
   release profile). MASTER removed that setting; the runtime tests, including the panicking
   collector, pass in a release build on Windows (2026-12-18).
-* Windows: when the helper runs as LocalSystem and main as `NT SERVICE\ilios-agent`,
-  main cannot always query the helper's token; the pipe server identity is then
-  logged as `sid=unverifiable` (the pipe DACL and `first_pipe_instance` still prevent
-  squatting by unprivileged users). Two-account service setup not verified (needs Administrator).
+* Windows: main checks the owner of the helper's pipe (SYSTEM, Administrators or its own
+  account) and refuses anything else. Tested with a pipe of a system process and with both
+  processes as the same user.
 * Windows service logging: see "Where the Windows services log" below (file, no Event Log).
 * The elevated Windows paths (enroll as Administrator handing the key to the service account,
   `service install` ACL, start-up of the service account on that directory) are implemented but
@@ -201,12 +204,13 @@ State directory: `agent.key` (0600 / owner-only), `agent.crt`, `ca.crt`,
 Checked in code (`src/main.rs::log_file_for`, `src/logging.rs`), 2026-12-18:
 
 * `ilios-agent run --service` (service `ilios-agent`) logs to `<parent of state_dir>\logs\agent.log`,
-  `ilios-agent helper --service` (service `ilios-agent-helper`) to `<parent of state_dir>\logs\helper.log`.
-  With the default `state_dir` that is `%ProgramData%\ILIOS\agent\logs\agent.log` and `…\helper.log`
+  `ilios-agent helper --service` (service `ilios-agent-helper`) to `<helper_state_dir>\logs\helper.log`
+  (administrators only; up to 0.1.3 next to `agent.log`).
+  With the default `state_dir` that is `%ProgramData%\ILIOS\agent\logs\agent.log` and `…\agent\state-helper\logs\helper.log`
   (a custom `state_dir = D:\x\state` gives `D:\x\logs\…`). Plain text without colour codes (or JSON with
   `log_format = "json"`), level from `log_level` / `ILIOS_AGENT_LOG`.
-* Rotation: only at process start: a file larger than 10 MiB is renamed to `agent.log.1` / `helper.log.1`
-  (one old file kept, replaced at the next rotation). A long-running service grows its file until it restarts.
+* Rotation: at 10 MiB, also while running, the file is renamed to `agent.log.1` / `helper.log.1`
+  (one old file kept, replaced at the next rotation).
 * The directory is created by the service process if missing. `ilios-agent service install` itself does
   not create `logs\` or grant the service account write access there; the install script
   (`packaging/windows/install-agent.ps1`) and the MSI do. If the file cannot be opened, the agent falls back

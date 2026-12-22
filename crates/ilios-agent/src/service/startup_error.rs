@@ -2,7 +2,11 @@
 //!
 //! Windows passes on an exit code at most, and before the configuration is
 //! read there is no log either. Each service writes its last failure to a file
-//! in the log folder; `installer-start` shows it to the person installing.
+//! in its log folder; `installer-start` shows it to the person installing.
+//!
+//! The helper, LocalSystem, has a log folder of its own that only
+//! administrators can change: in one that the agent account can write to, that
+//! account could plant links for LocalSystem to follow.
 
 use std::io::{Read as _, Write as _};
 use std::path::{Path, PathBuf};
@@ -11,9 +15,17 @@ const MAX_BYTES: u64 = 2048;
 
 /// The default log folder: the installer always uses the default location, and
 /// the configuration may be the very thing that cannot be read.
-fn dir() -> PathBuf {
+fn dir(service: &str) -> PathBuf {
+    if service == super::HELPER_SERVICE {
+        return helper_log_dir(&crate::config::AgentConfig::default().helper_dir());
+    }
     let config = crate::config::default_config_path();
     config.parent().unwrap_or(&config).join("logs")
+}
+
+/// Where the helper logs.
+pub fn helper_log_dir(helper_dir: &Path) -> PathBuf {
+    helper_dir.join("logs")
 }
 
 fn file(dir: &Path, service: &str) -> PathBuf {
@@ -21,19 +33,25 @@ fn file(dir: &Path, service: &str) -> PathBuf {
 }
 
 pub fn clear(service: &str) {
-    let _ = std::fs::remove_file(file(&dir(), service));
+    let _ = std::fs::remove_file(file(&dir(service), service));
 }
 
 pub fn record(service: &str, reason: &str) {
-    record_in(&dir(), service, reason);
+    let dir = dir(service);
+    if service == super::HELPER_SERVICE {
+        let helper_dir = dir.parent().unwrap_or(&dir);
+        if crate::trust::prepare(helper_dir).and_then(|()| crate::trust::prepare(&dir)).is_err() {
+            return; // installer-start names the folder that cannot be trusted
+        }
+    }
+    record_in(&dir, service, reason);
 }
 
 pub fn read(service: &str) -> Option<String> {
-    read_in(&dir(), service)
+    read_in(&dir(service), service)
 }
 
-/// Best effort. Replaces the file and never writes through a link: the helper
-/// runs as LocalSystem and the main service can write to this folder.
+/// Best effort. Replaces the file and never writes through a link.
 fn record_in(dir: &Path, service: &str, reason: &str) {
     let p = file(dir, service);
     let _ = std::fs::remove_file(&p);
@@ -42,8 +60,9 @@ fn record_in(dir: &Path, service: &str, reason: &str) {
     }
 }
 
-/// `None` for a link as well: the reader is LocalSystem, and what it returns
-/// ends up in a file every user can read.
+/// `None` for a link as well: the reader is LocalSystem, the agent account can
+/// write to the folder of the main service, and what is returned ends up in a
+/// file every user can read.
 fn read_in(dir: &Path, service: &str) -> Option<String> {
     let mut o = std::fs::OpenOptions::new();
     o.read(true);
@@ -66,6 +85,14 @@ fn read_in(dir: &Path, service: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_helper_does_not_share_the_agent_accounts_folder() {
+        let (main, helper) = (dir(crate::service::MAIN_SERVICE), dir(crate::service::HELPER_SERVICE));
+        let trusted = crate::config::AgentConfig::default().helper_dir();
+        assert!(helper.starts_with(&trusted) && !main.starts_with(&trusted));
+        assert!(!helper.starts_with(&main));
+    }
 
     #[test]
     fn last_reason_is_kept_on_one_line_and_bounded() {

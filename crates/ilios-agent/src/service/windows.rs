@@ -14,16 +14,16 @@
 
 use std::ffi::OsString;
 use std::path::Path;
-use std::sync::OnceLock;
+use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, bail};
 use tokio_util::sync::CancellationToken;
 use windows_service::service::{
     ServiceAccess, ServiceAction, ServiceActionType, ServiceControl, ServiceControlAccept, ServiceErrorControl, ServiceExitCode,
     ServiceFailureActions, ServiceFailureResetPeriod, ServiceInfo, ServiceStartType, ServiceState, ServiceStatus, ServiceType,
 };
-use windows_service::service_control_handler::{self, ServiceControlHandlerResult};
+use windows_service::service_control_handler::{self, ServiceControlHandlerResult, ServiceStatusHandle};
 use windows_service::service_manager::{ServiceManager, ServiceManagerAccess};
 use windows_service::{define_windows_service, service_dispatcher};
 
@@ -50,8 +50,14 @@ fn service_main(_args: Vec<OsString>) {
     let Some((name, body)) = BODY.get().and_then(|m| m.lock().ok()?.take()) else { return };
     let cancel = CancellationToken::new();
     let c2 = cancel.clone();
+    let handle: Arc<OnceLock<ServiceStatusHandle>> = Arc::default();
+    let h2 = handle.clone();
     let handler = move |ev| match ev {
         ServiceControl::Stop | ServiceControl::Shutdown | ServiceControl::Preshutdown => {
+            // At once: until then the manager and `sc stop` see a service that ignores the request.
+            if let Some(h) = h2.get() {
+                report(h, ServiceState::StopPending, 0);
+            }
             c2.cancel();
             ServiceControlHandlerResult::NoError
         }
@@ -59,25 +65,33 @@ fn service_main(_args: Vec<OsString>) {
         _ => ServiceControlHandlerResult::NotImplemented,
     };
     let Ok(status) = service_control_handler::register(&name, handler) else { return };
-    let set = |state, code: u32, wait: Duration| {
-        let _ = status.set_service_status(ServiceStatus {
-            service_type: ServiceType::OWN_PROCESS,
-            current_state: state,
-            controls_accepted: if state == ServiceState::Running {
-                ServiceControlAccept::STOP | ServiceControlAccept::SHUTDOWN
-            } else {
-                ServiceControlAccept::empty()
-            },
-            exit_code: ServiceExitCode::Win32(code),
-            checkpoint: 0,
-            wait_hint: wait,
-            process_id: None,
-        });
-    };
-    set(ServiceState::Running, 0, Duration::ZERO);
+    let _ = handle.set(status);
+    report(&status, ServiceState::Running, 0);
     let code = body(cancel);
-    set(ServiceState::StopPending, 0, Duration::from_secs(5));
-    set(ServiceState::Stopped, code.max(0) as u32, Duration::ZERO);
+    report(&status, ServiceState::Stopped, code.max(0) as u32);
+}
+
+/// Longest orderly shutdown: modules, helper events, buffer, transport.
+const STOP_WAIT: Duration = Duration::from_secs(45);
+
+fn report(handle: &ServiceStatusHandle, state: ServiceState, code: u32) {
+    let _ = handle.set_service_status(status_of(state, code));
+}
+
+fn status_of(state: ServiceState, code: u32) -> ServiceStatus {
+    ServiceStatus {
+        service_type: ServiceType::OWN_PROCESS,
+        current_state: state,
+        controls_accepted: if state == ServiceState::Running {
+            ServiceControlAccept::STOP | ServiceControlAccept::SHUTDOWN
+        } else {
+            ServiceControlAccept::empty()
+        },
+        exit_code: ServiceExitCode::Win32(code),
+        checkpoint: 0,
+        wait_hint: if state == ServiceState::StopPending { STOP_WAIT } else { Duration::ZERO },
+        process_id: None,
+    }
 }
 
 fn failure_actions() -> ServiceFailureActions {
@@ -93,11 +107,32 @@ fn failure_actions() -> ServiceFailureActions {
     }
 }
 
+/// Refuse to register an executable that others than administrators can
+/// replace: the helper runs it as LocalSystem. The folders above count too,
+/// whoever can rename one can put another in its place.
+fn check_service_exe(exe: &Path) -> Result<()> {
+    use ilios_pki::secure_fs::{Control, admins_only};
+    let dir = exe.parent().context("the executable has no folder")?;
+    let above = dir.ancestors().skip(1).filter(|d| d.file_name().is_some()).map(|d| (d, Control::Ancestor));
+    for (p, control) in [(exe, Control::Exclusive), (dir, Control::Exclusive)].into_iter().chain(above) {
+        if let Err(why) = admins_only(p, control).with_context(|| format!("cannot check who can change {}", p.display()))? {
+            bail!(
+                "refusing to register {} as a service: {why}, and the service would run it with the rights of the system. \
+                 Copy the program to a folder that only administrators can change, for example C:\\Program Files\\ILIOS, \
+                 and run `service install` from there",
+                exe.display()
+            );
+        }
+    }
+    Ok(())
+}
+
 /// Create both services, configure failure actions, descriptions and the
 /// state-directory ACL. Requires Administrator.
 pub fn install(agent_user: &str, state_dir: &Path) -> Result<Vec<String>> {
     let mut done = Vec::new();
     let exe = std::env::current_exe().context("cannot locate own executable")?;
+    check_service_exe(&exe)?;
     let mgr = ServiceManager::local_computer(None::<&str>, ServiceManagerAccess::CONNECT | ServiceManagerAccess::CREATE_SERVICE)
         .context("cannot open the Service Control Manager (run as Administrator)")?;
     let access = ServiceAccess::CHANGE_CONFIG | ServiceAccess::START | ServiceAccess::QUERY_STATUS;
@@ -184,6 +219,26 @@ pub fn start() -> Result<()> {
     Ok(())
 }
 
+/// Restart the main service if it runs; a crashed one is restarted by its failure actions.
+pub fn restart_main() -> Result<()> {
+    let mgr =
+        ServiceManager::local_computer(None::<&str>, ServiceManagerAccess::CONNECT).context("cannot open the Service Control Manager")?;
+    let access = ServiceAccess::STOP | ServiceAccess::START | ServiceAccess::QUERY_STATUS;
+    let svc = mgr.open_service(MAIN_SERVICE, access).with_context(|| format!("cannot open service {MAIN_SERVICE}"))?;
+    if svc.query_status()?.current_state == ServiceState::Stopped {
+        return Ok(());
+    }
+    let _ = svc.stop(); // refused when it is stopping already
+    let deadline = std::time::Instant::now() + STOP_WAIT;
+    while svc.query_status()?.current_state != ServiceState::Stopped {
+        if std::time::Instant::now() >= deadline {
+            bail!("service {MAIN_SERVICE} does not stop");
+        }
+        std::thread::sleep(Duration::from_millis(250));
+    }
+    svc.start::<&str>(&[]).with_context(|| format!("cannot start service {MAIN_SERVICE}"))
+}
+
 /// Start both services and wait until each reports Running. A service that
 /// stops again while starting is an error that names its exit code: an
 /// installer must not report success for an agent that is not running.
@@ -230,4 +285,31 @@ pub fn stop() -> Result<()> {
         svc.stop().with_context(|| format!("cannot stop service {name}"))?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_a_protected_executable_becomes_a_service() {
+        let system32 = Path::new(&std::env::var_os("SystemRoot").unwrap()).join("System32");
+        check_service_exe(&system32.join("svchost.exe")).unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let d = dir.path().join("Agent");
+        std::fs::create_dir(&d).unwrap();
+        let exe = d.join("ilios-agent.exe");
+        std::fs::write(&exe, b"x").unwrap();
+        // As in a folder on a data drive: every user may change files.
+        crate::winsec::set_dacl(&d, "D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;0x1301bf;;;BU)").unwrap();
+        let e = check_service_exe(&exe).unwrap_err().to_string();
+        assert!(e.contains("refusing to register"), "{e}");
+    }
+
+    #[test]
+    fn stopping_is_reported_with_a_wait_hint() {
+        let s = status_of(ServiceState::StopPending, 0);
+        assert_eq!((s.wait_hint, s.controls_accepted), (STOP_WAIT, ServiceControlAccept::empty()));
+        assert!(status_of(ServiceState::Running, 0).controls_accepted.contains(ServiceControlAccept::STOP));
+    }
 }

@@ -8,9 +8,15 @@
 //!   `process.parent_cmdline` and `auth.command`;
 //! * `collect_raw = false` removes `raw`;
 //! * redaction patterns (case-insensitive) replace matches with `[REDACTED]`
-//!   in the message, command lines, raw record and every string value inside
-//!   `fields` (recursively);
-//! * `max_field_len` truncates those strings;
+//!   in free text: the message, command lines (also a service's), failure
+//!   reasons, registry data, metric labels, the raw record and every string
+//!   inside `fields` (recursively). A value whose *name* says that it is a
+//!   secret (`fields.password`, a registry value `DefaultPassword`) is
+//!   replaced as a whole;
+//! * paths and names (files, processes, services, registry keys, hosts, …) get
+//!   the same patterns, except that a built-in pattern needs `=` or `:` between
+//!   the word and the secret there: `…\1Password 7\1Password.exe` is a path;
+//! * `max_field_len` truncates free text;
 //! * `collect_usernames = false` replaces user names (`actor.user`,
 //!   `process.user`, `auth.user`, `auth.target_user`, `file.owner`,
 //!   `service.account`) by `anon:<16 hex>` — a SHA-256 over a random
@@ -22,7 +28,9 @@ use std::path::Path;
 
 use anyhow::{Context, Result};
 use ilios_core::agent::truncate_chars;
-use ilios_core::{Event, PrivacyPolicy};
+use ilios_core::{
+    Actor, AuthInfo, Event, EventSource, FileInfo, MetricSample, NetworkInfo, PrivacyPolicy, ProcessInfo, RegistryInfo, ServiceInfo,
+};
 use regex::Regex;
 use sha2::{Digest, Sha256};
 
@@ -34,6 +42,8 @@ pub const REDACTED: &str = "[REDACTED]";
 pub struct PrivacyFilter {
     policy: PrivacyPolicy,
     patterns: Vec<Regex>,
+    /// The patterns for paths and names.
+    name_patterns: Vec<Regex>,
     salt: [u8; 32],
     /// Patterns that failed to compile (reported in health).
     pub invalid_patterns: Vec<String>,
@@ -44,42 +54,71 @@ impl PrivacyFilter {
     /// `invalid_patterns` (the rest of the policy still applies).
     pub fn new(policy: PrivacyPolicy, salt: [u8; 32]) -> PrivacyFilter {
         let mut patterns = Vec::new();
+        let mut name_patterns = Vec::new();
         let mut invalid = Vec::new();
+        let compile = |p: &str| {
+            let src = if p.starts_with("(?i)") { p.to_string() } else { format!("(?i){p}") };
+            regex::RegexBuilder::new(&src).size_limit(1 << 20).build()
+        };
         // The built-in patterns always apply: the policy comes from the server and may add
         // patterns, but must not be able to make this host send credentials.
         let builtin = ilios_core::agent::default_redactions();
         for p in policy.redact_patterns.iter().chain(builtin.iter().filter(|b| !policy.redact_patterns.contains(b))) {
-            let src = if p.starts_with("(?i)") { p.clone() } else { format!("(?i){p}") };
-            match regex::RegexBuilder::new(&src).size_limit(1 << 20).build() {
-                Ok(r) => patterns.push(r),
+            match compile(p) {
+                Ok(r) => {
+                    let for_names = if builtin.contains(p) { p.replace(r"(\s*[=:]\s*|\s+)", r"(\s*[=:]\s*)") } else { p.clone() };
+                    name_patterns.push(compile(&for_names).unwrap_or_else(|_| r.clone()));
+                    patterns.push(r);
+                }
                 Err(e) => {
                     tracing::warn!(pattern = %p, error = %e, "invalid redaction pattern ignored");
                     invalid.push(p.clone());
                 }
             }
         }
-        PrivacyFilter { policy, patterns, salt, invalid_patterns: invalid }
+        PrivacyFilter { policy, patterns, name_patterns, salt, invalid_patterns: invalid }
     }
 
     pub fn policy(&self) -> &PrivacyPolicy {
         &self.policy
     }
 
-    /// Redact and truncate one string.
+    /// Redact and truncate one string of free text.
     pub fn scrub(&self, s: &str) -> String {
-        let mut out = std::borrow::Cow::Borrowed(s);
-        for r in &self.patterns {
-            if r.is_match(&out) {
-                out = std::borrow::Cow::Owned(r.replace_all(&out, REDACTED).into_owned());
-            }
-        }
-        truncate_chars(out.into_owned(), self.policy.max_field_len)
+        truncate_chars(redact(&self.patterns, s).into_owned(), self.policy.max_field_len)
     }
 
     fn scrub_opt(&self, s: &mut Option<String>) {
         if let Some(v) = s.as_mut() {
             *v = self.scrub(v);
         }
+    }
+
+    /// Redact a path or name (never truncated: it identifies something).
+    fn scrub_name(&self, s: &mut String) {
+        if let std::borrow::Cow::Owned(new) = redact(&self.name_patterns, s) {
+            *s = new;
+        }
+    }
+
+    fn scrub_name_opt(&self, s: &mut Option<String>) {
+        if let Some(v) = s.as_mut() {
+            self.scrub_name(v);
+        }
+    }
+
+    /// Free text stored under `name`: a secret when the two read as
+    /// `password=…` together.
+    fn scrub_named(&self, name: &str, value: &mut String) {
+        let secret = !value.is_empty() && {
+            let joined = format!("{name}={value}");
+            self.name_patterns.iter().any(|r| r.find_iter(&joined).any(|m| m.start() < name.len() && m.end() > name.len() + 1))
+        };
+        *value = if secret { REDACTED.to_string() } else { self.scrub(value) };
+    }
+
+    fn user(&self, s: &mut Option<String>) {
+        if self.policy.collect_usernames { self.scrub_name_opt(s) } else { self.anon(s) }
     }
 
     /// Stable salted pseudonym for a user name.
@@ -100,62 +139,181 @@ impl PrivacyFilter {
         }
     }
 
-    fn scrub_json(&self, v: &mut serde_json::Value) {
+    fn scrub_json(&self, name: &str, v: &mut serde_json::Value) {
         match v {
-            serde_json::Value::String(s) => *s = self.scrub(s),
-            serde_json::Value::Array(a) => a.iter_mut().for_each(|x| self.scrub_json(x)),
-            serde_json::Value::Object(o) => o.values_mut().for_each(|x| self.scrub_json(x)),
+            serde_json::Value::String(s) => self.scrub_named(name, s),
+            serde_json::Value::Array(a) => a.iter_mut().for_each(|x| self.scrub_json(name, x)),
+            serde_json::Value::Object(o) => {
+                if o.keys().any(|k| self.name_patterns.iter().any(|r| r.is_match(k))) {
+                    *o = std::mem::take(o).into_iter().map(|(k, v)| (redact(&self.name_patterns, &k).into_owned(), v)).collect();
+                }
+                o.iter_mut().for_each(|(k, x)| self.scrub_json(k, x));
+            }
             _ => {}
         }
     }
 
     /// Apply the policy to one event in place.
+    ///
+    /// Every structure is taken apart without `..`: a new field does not
+    /// compile until somebody decides here what it can contain. Fields bound to
+    /// `_` are numbers, times, or identifiers with a fixed form (hashes, SIDs,
+    /// addresses, states) that the agent's own code fills in.
     pub fn apply(&self, ev: &mut Event) {
         let p = &self.policy;
-        ev.message = self.scrub(&ev.message);
-        if let Some(proc_) = ev.process.as_mut() {
+        let Event {
+            id: _,
+            ts: _,
+            observed_at: _,
+            agent_id: _,
+            system_id: _,
+            os: _,
+            host: _,
+            module: _,
+            category: _,
+            action: _,
+            outcome: _,
+            severity: _,
+            message,
+            actor,
+            process,
+            file,
+            network,
+            auth,
+            service,
+            registry,
+            metrics,
+            source,
+            fields,
+            tags,
+            raw,
+        } = ev;
+        *message = self.scrub(message);
+        if let Some(Actor { user, domain, id: _, effective_id: _, session: _ }) = actor {
+            self.user(user);
+            self.scrub_name_opt(domain);
+        }
+        if let Some(ProcessInfo {
+            pid: _,
+            ppid: _,
+            name,
+            exe,
+            cmdline,
+            cwd,
+            user,
+            parent_name,
+            parent_exe,
+            parent_cmdline,
+            sha256: _,
+            integrity: _,
+            elevated: _,
+            start_time: _,
+            exit_code: _,
+            container_id: _,
+        }) = process
+        {
+            for line in [cmdline, parent_cmdline] {
+                if p.collect_cmdline { self.scrub_opt(line) } else { *line = None }
+            }
+            for n in [name, exe, cwd, parent_name, parent_exe] {
+                self.scrub_name_opt(n);
+            }
+            self.user(user);
+        }
+        if let Some(FileInfo { path, old_path, size: _, sha256: _, old_sha256: _, owner, mode: _, old_mode: _, executable: _, mtime: _ }) =
+            file
+        {
+            self.scrub_name(path);
+            self.scrub_name_opt(old_path);
+            self.user(owner);
+        }
+        if let Some(NetworkInfo {
+            direction: _,
+            protocol: _,
+            src_ip: _,
+            src_port: _,
+            dst_ip: _,
+            dst_port: _,
+            dst_host,
+            bytes_sent: _,
+            bytes_received: _,
+            dns_query,
+            dns_answers,
+            state: _,
+            interface,
+        }) = network
+        {
+            for n in [dst_host, dns_query, interface] {
+                self.scrub_name_opt(n);
+            }
+            dns_answers.iter_mut().flatten().for_each(|a| self.scrub_name(a));
+        }
+        if let Some(AuthInfo {
+            user,
+            domain,
+            method,
+            service,
+            logon_type: _,
+            src_ip: _,
+            src_port: _,
+            src_host,
+            reason,
+            target_user,
+            command,
+        }) = auth
+        {
             if p.collect_cmdline {
-                self.scrub_opt(&mut proc_.cmdline);
-                self.scrub_opt(&mut proc_.parent_cmdline);
+                self.scrub_opt(command)
             } else {
-                proc_.cmdline = None;
-                proc_.parent_cmdline = None;
+                *command = None
             }
-            if !p.collect_usernames {
-                self.anon(&mut proc_.user);
-            }
-        }
-        if let Some(auth) = ev.auth.as_mut() {
-            if p.collect_cmdline {
-                self.scrub_opt(&mut auth.command);
-            } else {
-                auth.command = None;
-            }
-            if !p.collect_usernames {
-                self.anon(&mut auth.user);
-                self.anon(&mut auth.target_user);
+            self.user(user);
+            self.user(target_user);
+            self.scrub_opt(reason);
+            for n in [domain, method, service, src_host] {
+                self.scrub_name_opt(n);
             }
         }
-        if p.collect_raw {
-            self.scrub_opt(&mut ev.raw);
-        } else {
-            ev.raw = None;
+        if let Some(ServiceInfo { name, display_name, state: _, previous_state: _, start_type: _, exe, account, pid: _ }) = service {
+            self.scrub_name(name);
+            self.scrub_name_opt(display_name);
+            // Binary path or ExecStart, with its arguments.
+            self.scrub_opt(exe);
+            self.user(account);
         }
-        for v in ev.fields.values_mut() {
-            self.scrub_json(v);
+        if let Some(RegistryInfo { key, value_name, value_type: _, value_data, old_value_data }) = registry {
+            let name = value_name.clone().unwrap_or_default();
+            for data in [value_data, old_value_data].into_iter().flatten() {
+                self.scrub_named(&name, data);
+            }
+            self.scrub_name(key);
+            self.scrub_name_opt(value_name);
         }
-        if !p.collect_usernames {
-            if let Some(a) = ev.actor.as_mut() {
-                self.anon(&mut a.user);
-            }
-            if let Some(f) = ev.file.as_mut() {
-                self.anon(&mut f.owner);
-            }
-            if let Some(s) = ev.service.as_mut() {
-                self.anon(&mut s.account);
-            }
+        for MetricSample { name: _, value: _, unit: _, labels } in metrics {
+            labels.iter_mut().for_each(|(k, v)| self.scrub_named(k, v));
+        }
+        if let Some(EventSource { kind: _, name, provider, code: _, record_id: _ }) = source {
+            self.scrub_name_opt(name);
+            self.scrub_name_opt(provider);
+        }
+        if fields.keys().any(|k| self.name_patterns.iter().any(|r| r.is_match(k))) {
+            *fields = std::mem::take(fields).into_iter().map(|(k, v)| (redact(&self.name_patterns, &k).into_owned(), v)).collect();
+        }
+        fields.iter_mut().for_each(|(k, v)| self.scrub_json(k, v));
+        tags.iter_mut().for_each(|t| self.scrub_name(t));
+        if p.collect_raw { self.scrub_opt(raw) } else { *raw = None }
+    }
+}
+
+/// Borrowed when nothing matched.
+fn redact<'a>(patterns: &[Regex], s: &'a str) -> std::borrow::Cow<'a, str> {
+    let mut out = std::borrow::Cow::Borrowed(s);
+    for r in patterns {
+        if r.is_match(&out) {
+            out = std::borrow::Cow::Owned(r.replace_all(&out, REDACTED).into_owned());
         }
     }
+    out
 }
 
 /// Load the per-agent salt from `path`, creating it (32 random bytes,
@@ -179,7 +337,7 @@ pub fn load_or_create_salt(path: &Path) -> Result<[u8; 32]> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ilios_core::{Actor, AuthInfo, EventCategory, FileInfo, ProcessInfo};
+    use ilios_core::EventCategory;
 
     fn event() -> Event {
         Event::new("t.m", EventCategory::Process, "process_start")
@@ -261,6 +419,207 @@ mod tests {
     fn builtin_patterns_cannot_be_switched_off() {
         let f = PrivacyFilter::new(PrivacyPolicy { redact_patterns: Vec::new(), ..Default::default() }, [0; 32]);
         assert_eq!(f.scrub("password=hunter2"), "[REDACTED]");
+    }
+
+    /// An event with `marker` in every string there is. Written out without
+    /// `..Default::default()`, so a new field has to be added here as well.
+    fn filled(marker: &str) -> Event {
+        let s = || marker.to_string();
+        let o = || Some(marker.to_string());
+        let now = chrono::Utc::now();
+        Event {
+            id: uuid::Uuid::nil(),
+            ts: now,
+            observed_at: now,
+            agent_id: None,
+            system_id: None,
+            os: ilios_core::OsFamily::Linux,
+            host: s(),
+            module: s(),
+            category: EventCategory::Log,
+            action: s(),
+            outcome: Default::default(),
+            severity: Default::default(),
+            message: s(),
+            actor: Some(Actor { user: o(), domain: o(), id: o(), effective_id: o(), session: o() }),
+            process: Some(ProcessInfo {
+                pid: None,
+                ppid: None,
+                name: o(),
+                exe: o(),
+                cmdline: o(),
+                cwd: o(),
+                user: o(),
+                parent_name: o(),
+                parent_exe: o(),
+                parent_cmdline: o(),
+                sha256: o(),
+                integrity: o(),
+                elevated: None,
+                start_time: None,
+                exit_code: None,
+                container_id: o(),
+            }),
+            file: Some(FileInfo {
+                path: s(),
+                old_path: o(),
+                size: None,
+                sha256: o(),
+                old_sha256: o(),
+                owner: o(),
+                mode: o(),
+                old_mode: o(),
+                executable: None,
+                mtime: None,
+            }),
+            network: Some(NetworkInfo {
+                direction: o(),
+                protocol: o(),
+                src_ip: o(),
+                src_port: None,
+                dst_ip: o(),
+                dst_port: None,
+                dst_host: o(),
+                bytes_sent: None,
+                bytes_received: None,
+                dns_query: o(),
+                dns_answers: Some(vec![s()]),
+                state: o(),
+                interface: o(),
+            }),
+            auth: Some(AuthInfo {
+                user: o(),
+                domain: o(),
+                method: o(),
+                service: o(),
+                logon_type: o(),
+                src_ip: o(),
+                src_port: None,
+                src_host: o(),
+                reason: o(),
+                target_user: o(),
+                command: o(),
+            }),
+            service: Some(ServiceInfo {
+                name: s(),
+                display_name: o(),
+                state: o(),
+                previous_state: o(),
+                start_type: o(),
+                exe: o(),
+                account: o(),
+                pid: None,
+            }),
+            registry: Some(RegistryInfo { key: s(), value_name: o(), value_type: o(), value_data: o(), old_value_data: o() }),
+            metrics: vec![MetricSample { name: s(), value: 1.0, unit: s(), labels: [("l".to_string(), s())].into() }],
+            source: Some(EventSource { kind: s(), name: o(), provider: o(), code: o(), record_id: o() }),
+            fields: [("a".to_string(), serde_json::json!({ "b": [marker], marker: 1 })), (s(), serde_json::json!(marker))].into(),
+            tags: vec![s()],
+            raw: o(),
+        }
+    }
+
+    fn strings_with(v: &serde_json::Value, needle: &str, path: &str, out: &mut Vec<String>) {
+        match v {
+            serde_json::Value::String(s) if s.contains(needle) => out.push(path.to_string()),
+            serde_json::Value::Array(a) => a.iter().for_each(|x| strings_with(x, needle, path, out)),
+            serde_json::Value::Object(o) => {
+                for (k, x) in o {
+                    let path = if path.is_empty() { k.clone() } else { format!("{path}.{k}") };
+                    if k.contains(needle) {
+                        out.push(format!("key {path}"));
+                    }
+                    strings_with(x, needle, &path, out);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// Fields that are deliberately not redacted: fixed forms the agent's own
+    /// code fills in. Anything else that can carry text must not be here.
+    const KEPT: [&str; 29] = [
+        "action",
+        "actor.effective_id",
+        "actor.id",
+        "actor.session",
+        "auth.logon_type",
+        "auth.src_ip",
+        "file.mode",
+        "file.old_mode",
+        "file.old_sha256",
+        "file.sha256",
+        "host",
+        "metrics.name",
+        "metrics.unit",
+        "module",
+        "network.direction",
+        "network.dst_ip",
+        "network.protocol",
+        "network.src_ip",
+        "network.state",
+        "process.container_id",
+        "process.integrity",
+        "process.sha256",
+        "registry.value_type",
+        "service.previous_state",
+        "service.start_type",
+        "service.state",
+        "source.code",
+        "source.kind",
+        "source.record_id",
+    ];
+
+    #[test]
+    fn a_secret_survives_only_in_fields_decided_on() {
+        for collect_usernames in [true, false] {
+            let f = PrivacyFilter::new(PrivacyPolicy { collect_raw: true, collect_usernames, ..Default::default() }, [1; 32]);
+            let mut e = filled("password=HUNTER2");
+            f.apply(&mut e);
+            let mut left = Vec::new();
+            strings_with(&serde_json::to_value(&e).unwrap(), "HUNTER2", "", &mut left);
+            left.sort();
+            assert_eq!(left, KEPT);
+        }
+    }
+
+    #[test]
+    fn values_named_as_secrets_are_replaced() {
+        let f = PrivacyFilter::new(PrivacyPolicy::default(), [1; 32]);
+        let mut e = event().field("password", "hunter2").field("db", serde_json::json!({"api_key": ["k1", "k2"], "name": "x"}));
+        e.fields.insert("secret.type".into(), "private key".into());
+        e.registry = Some(RegistryInfo {
+            key: r"HKLM\Software\Microsoft\Windows NT\CurrentVersion\Winlogon".into(),
+            value_name: Some("DefaultPassword".into()),
+            value_data: Some("hunter2".into()),
+            old_value_data: Some("hunter1".into()),
+            ..Default::default()
+        });
+        f.apply(&mut e);
+        assert_eq!(e.fields["password"], REDACTED);
+        assert_eq!(e.fields["db"], serde_json::json!({"api_key": [REDACTED, REDACTED], "name": "x"}));
+        assert_eq!(e.fields["secret.type"], "private key");
+        let r = e.registry.unwrap();
+        assert_eq!((r.value_data.as_deref(), r.old_value_data.as_deref()), (Some(REDACTED), Some(REDACTED)));
+        assert_eq!(r.value_name.as_deref(), Some("DefaultPassword"));
+    }
+
+    #[test]
+    fn paths_with_telling_words_stay_readable() {
+        let f = PrivacyFilter::new(PrivacyPolicy::default(), [1; 32]);
+        let mut e = event();
+        let path = r"C:\Program Files\1Password 7\1Password.exe";
+        e.process.as_mut().unwrap().exe = Some(path.into());
+        e.file.as_mut().unwrap().path = path.into();
+        f.apply(&mut e);
+        assert_eq!(e.process.unwrap().exe.as_deref(), Some(path));
+        assert_eq!(e.file.unwrap().path, path);
+        // An added pattern counts for paths too.
+        let f = PrivacyFilter::new(PrivacyPolicy { redact_patterns: vec!["project-x".into()], ..Default::default() }, [1; 32]);
+        let mut e = event();
+        e.file.as_mut().unwrap().path = "/srv/project-x/a".into();
+        f.apply(&mut e);
+        assert_eq!(e.file.unwrap().path, "/srv/[REDACTED]/a");
     }
 
     #[test]

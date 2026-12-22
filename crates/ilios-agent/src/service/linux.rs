@@ -135,6 +135,12 @@ pub fn start() -> Result<()> {
     Ok(())
 }
 
+/// Restart the main unit if it runs.
+pub fn restart_main() -> Result<()> {
+    run("systemctl", &["try-restart", "--no-block", &format!("{MAIN_SERVICE}.service")])?;
+    Ok(())
+}
+
 pub fn stop() -> Result<()> {
     run("systemctl", &["stop", &format!("{MAIN_SERVICE}.service"), &format!("{HELPER_SERVICE}.service")])?;
     Ok(())

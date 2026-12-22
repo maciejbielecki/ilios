@@ -10,7 +10,7 @@ use ilios_agent::buffer::Buffer;
 use ilios_agent::config::{AgentConfig, PrivilegeMode};
 use ilios_agent::enroll::{self, EnrollParams, EnrollSource};
 use ilios_agent::identity::Identity;
-use ilios_agent::runtime::Registry;
+use ilios_agent::runtime::{PROBE_TIMEOUT, Registry, probe};
 use ilios_agent::status::StatusSnapshot;
 use ilios_core::{CollectorContext, EventSink, HealthHandle, ProbeEnv};
 use tokio_util::sync::CancellationToken;
@@ -74,6 +74,10 @@ enum Cmd {
     },
     /// Print version information.
     Version,
+    /// Started by the privileged helper outside its service: run the prepared
+    /// package installer.
+    #[command(hide = true)]
+    InstallStaged { dir: PathBuf },
     /// Used by the Windows installer after it copied the files: start the
     /// services when this agent is enrolled and wait until they run.
     #[command(hide = true)]
@@ -163,7 +167,9 @@ fn bundle_from_args(a: &EnrollArgs) -> Result<Option<String>> {
 fn runtime() -> Result<tokio::runtime::Runtime> {
     tokio::runtime::Builder::new_multi_thread()
         .worker_threads(2)
-        .max_blocking_threads(8)
+        // Threads start on demand. Several collectors keep one for good (file
+        // and process watchers), and a hanging probe cannot be taken back.
+        .max_blocking_threads(16)
         .enable_all()
         .thread_name("ilios-agent")
         .build()
@@ -247,7 +253,11 @@ fn installer_start(cfg: &AgentConfig) -> Result<i32> {
             startup_error::clear(name);
         }
         if let Err(e) = ilios_agent::service::windows::start_and_wait(std::time::Duration::from_secs(30)) {
-            let causes: Vec<String> = [HELPER_SERVICE, MAIN_SERVICE].into_iter().filter_map(startup_error::read).collect();
+            let mut causes: Vec<String> = [HELPER_SERVICE, MAIN_SERVICE].into_iter().filter_map(startup_error::read).collect();
+            // The helper cannot leave its reason in a folder that it does not trust.
+            if let Err(e) = ilios_agent::trust::prepare(&cfg.helper_dir()) {
+                causes.push(format!("{HELPER_SERVICE}: {e:#}"));
+            }
             return Err(if causes.is_empty() { e } else { anyhow!("{} ({e:#})", causes.join("; ")) });
         }
         println!("services started");
@@ -270,7 +280,25 @@ fn real_main(cli: Cli) -> Result<i32> {
         );
         return Ok(0);
     }
-    let (mut cfg, cfg_path) = match AgentConfig::load(cli.config.as_deref()) {
+    if let Cmd::InstallStaged { dir } = &cli.cmd {
+        ilios_agent::installer::run(dir)?;
+        return Ok(0);
+    }
+    // Everything else happens inside the service: only a service that has
+    // started and then fails is started again by its failure actions.
+    #[cfg(windows)]
+    if let Cmd::Run { service: true, .. } | Cmd::Helper { service: true } = &cli.cmd {
+        return run_windows_service(cli);
+    }
+    if let Cmd::Run { .. } | Cmd::Helper { .. } = &cli.cmd {
+        let cancel = CancellationToken::new();
+        let c = cancel.clone();
+        return run_process(cli, cancel, async move {
+            ilios_agent::service::shutdown_signal().await;
+            c.cancel();
+        });
+    }
+    let (cfg, cfg_path) = match AgentConfig::load(cli.config.as_deref()) {
         Ok(c) => c,
         Err(e) => {
             // An installer cannot show this command's output.
@@ -278,29 +306,11 @@ fn real_main(cli: Cli) -> Result<i32> {
                 let advice = "Correct the cause and run the installer again.";
                 record_outcome(f, "ILIOS agent setup cannot use the existing configuration.", advice, &Err(anyhow!("{e:#}")));
             }
-            // Nor can a service: without this its reason is lost, the log starts only after the configuration.
-            #[cfg(windows)]
-            match &cli.cmd {
-                Cmd::Run { service: true, .. } => {
-                    ilios_agent::service::startup_error::record(ilios_agent::service::MAIN_SERVICE, &format!("{e:#}"));
-                }
-                Cmd::Helper { service: true } => {
-                    ilios_agent::service::startup_error::record(ilios_agent::service::HELPER_SERVICE, &format!("{e:#}"));
-                }
-                _ => {}
-            }
             return Err(e);
         }
     };
     match cli.cmd {
-        Cmd::Version => unreachable!("handled above"),
-        Cmd::Run { service, privilege_mode } => {
-            if let Some(m) = privilege_mode {
-                cfg.privilege_mode = m.parse()?;
-            }
-            run_agent(cfg, service)
-        }
-        Cmd::Helper { service } => run_helper(cfg, service),
+        Cmd::Version | Cmd::InstallStaged { .. } | Cmd::Run { .. } | Cmd::Helper { .. } => unreachable!("handled above"),
         Cmd::Enroll(a) => {
             init_logging(&cfg, None);
             let error_file = a.error_file.clone();
@@ -323,7 +333,7 @@ fn real_main(cli: Cli) -> Result<i32> {
                 record_outcome(
                     f,
                     "ILIOS agent setup could not start the agent services.",
-                    "The agent's own log is in C:\\ProgramData\\ILIOS\\agent\\logs. Run the installer again after correcting the cause.",
+                    "The logs are in C:\\ProgramData\\ILIOS\\agent: logs\\agent.log and state-helper\\logs\\helper.log. Run the installer again after correcting the cause.",
                     &result,
                 );
             }
@@ -351,75 +361,88 @@ fn real_main(cli: Cli) -> Result<i32> {
     }
 }
 
+/// Windows services have no console and log to a file; the others to stderr.
 fn log_file_for(cfg: &AgentConfig, name: &str, service: bool) -> Option<PathBuf> {
-    // Windows services have no console; log next to the state directory.
-    (cfg!(windows) && service).then(|| cfg.state_dir.parent().unwrap_or(&cfg.state_dir).join("logs").join(format!("{name}.log")))
+    if !cfg!(windows) || !service {
+        return None;
+    }
+    let dir = if name == "helper" {
+        let helper_dir = cfg.helper_dir();
+        let dir = ilios_agent::service::startup_error::helper_log_dir(&helper_dir);
+        // When this fails the helper does not start either and records why.
+        ilios_agent::trust::prepare(&helper_dir).and_then(|()| ilios_agent::trust::prepare(&dir)).ok()?;
+        dir
+    } else {
+        cfg.state_dir.parent().unwrap_or(&cfg.state_dir).join("logs")
+    };
+    Some(dir.join(format!("{name}.log")))
 }
 
-fn run_agent(cfg: AgentConfig, service: bool) -> Result<i32> {
-    init_logging(&cfg, log_file_for(&cfg, "agent", service));
-    #[cfg(windows)]
-    if service {
-        let code = std::sync::Arc::new(std::sync::atomic::AtomicI32::new(0));
-        let c2 = code.clone();
-        ilios_agent::service::windows::run_as_service(
-            ilios_agent::service::MAIN_SERVICE,
-            Box::new(move |cancel| {
-                let r = runtime().and_then(|rt| rt.block_on(agent::run(AgentOptions { service: true, ..AgentOptions::new(cfg) }, cancel)));
-                let c = match r {
-                    Ok(c) => c,
-                    Err(e) => {
-                        tracing::error!(error = %format!("{e:#}"), "agent failed");
-                        ilios_agent::service::startup_error::record(ilios_agent::service::MAIN_SERVICE, &format!("{e:#}"));
-                        1
-                    }
-                };
-                c2.store(c, std::sync::atomic::Ordering::SeqCst);
-                c
-            }),
-        )?;
-        return Ok(code.load(std::sync::atomic::Ordering::SeqCst));
+/// `run` and `helper`. Undoes an update whose earlier starts failed before
+/// doing anything that this version could fail at.
+fn run_process(cli: Cli, cancel: CancellationToken, on_start: impl Future<Output = ()> + Send + 'static) -> Result<i32> {
+    use ilios_agent::rollback::{Start, Store};
+    let helper = matches!(cli.cmd, Cmd::Helper { .. });
+    let helper_service = matches!(cli.cmd, Cmd::Helper { service: true });
+    let dirs = AgentConfig::load_for_rollback(cli.config.as_deref());
+    let store = Store::new(&if helper { dirs.helper_dir() } else { dirs.state_dir });
+    match std::env::current_exe().map_err(Into::into).and_then(|exe| store.at_start(&exe)) {
+        Ok(Start::Normal) => {}
+        Ok(Start::RolledBack) => {
+            eprintln!("this version failed to start repeatedly; the previous one is back in place");
+            // Not from a helper started by hand: it has nothing to do with the installed agent.
+            if helper_service && let Err(e) = ilios_agent::service::restart_main() {
+                eprintln!("cannot restart the main process: {e:#}");
+            }
+            return Ok(ilios_agent::service::EXIT_RESTART);
+        }
+        // Not a reason to stop monitoring.
+        Err(e) => eprintln!("warning: cannot check for a failed update: {e:#}"),
     }
-    let rt = runtime()?;
-    rt.block_on(async move {
-        let cancel = CancellationToken::new();
-        let c = cancel.clone();
-        tokio::spawn(async move {
-            ilios_agent::service::shutdown_signal().await;
-            c.cancel();
-        });
-        agent::run(AgentOptions { service, ..AgentOptions::new(cfg) }, cancel).await
-    })
+    let (mut cfg, _) = AgentConfig::load(cli.config.as_deref())?;
+    match cli.cmd {
+        Cmd::Run { service, privilege_mode } => {
+            if let Some(m) = privilege_mode {
+                cfg.privilege_mode = m.parse()?;
+            }
+            init_logging(&cfg, log_file_for(&cfg, "agent", service));
+            runtime()?.block_on(async move {
+                tokio::spawn(on_start);
+                agent::run(AgentOptions { service, ..AgentOptions::new(cfg) }, cancel).await
+            })
+        }
+        Cmd::Helper { service } => {
+            init_logging(&cfg, log_file_for(&cfg, "helper", service));
+            runtime()?.block_on(async move {
+                tokio::spawn(on_start);
+                ilios_agent::helper::run_helper(cfg, service, cancel).await
+            })
+        }
+        _ => bail!("not a service command"),
+    }
 }
 
-fn run_helper(cfg: AgentConfig, service: bool) -> Result<i32> {
-    init_logging(&cfg, log_file_for(&cfg, "helper", service));
-    #[cfg(windows)]
-    if service {
-        ilios_agent::service::windows::run_as_service(
-            ilios_agent::service::HELPER_SERVICE,
-            Box::new(move |cancel| match runtime().and_then(|rt| rt.block_on(ilios_agent::helper::run_helper(cfg, cancel))) {
-                Ok(()) => 0,
-                Err(e) => {
-                    tracing::error!(error = %format!("{e:#}"), "helper failed");
-                    ilios_agent::service::startup_error::record(ilios_agent::service::HELPER_SERVICE, &format!("{e:#}"));
-                    1
-                }
-            }),
-        )?;
-        return Ok(0);
-    }
-    let rt = runtime()?;
-    rt.block_on(async move {
-        let cancel = CancellationToken::new();
-        let c = cancel.clone();
-        tokio::spawn(async move {
-            ilios_agent::service::shutdown_signal().await;
-            c.cancel();
-        });
-        ilios_agent::helper::run_helper(cfg, cancel).await
-    })?;
-    Ok(0)
+#[cfg(windows)]
+fn run_windows_service(cli: Cli) -> Result<i32> {
+    use ilios_agent::service::{HELPER_SERVICE, MAIN_SERVICE, startup_error, windows::run_as_service};
+    use std::sync::atomic::{AtomicI32, Ordering};
+    let name = if matches!(cli.cmd, Cmd::Helper { .. }) { HELPER_SERVICE } else { MAIN_SERVICE };
+    let code = std::sync::Arc::new(AtomicI32::new(0));
+    let c2 = code.clone();
+    run_as_service(
+        name,
+        Box::new(move |cancel| {
+            let c = run_process(cli, cancel, async {}).unwrap_or_else(|e| {
+                tracing::error!(error = %format!("{e:#}"), "{name} failed");
+                // The log starts only after the configuration, and an installer cannot show it.
+                startup_error::record(name, &format!("{e:#}"));
+                1
+            });
+            c2.store(c, Ordering::SeqCst);
+            c
+        }),
+    )?;
+    Ok(code.load(Ordering::SeqCst))
 }
 
 fn status(cfg: &AgentConfig, cfg_path: &std::path::Path, json: bool) -> Result<i32> {
@@ -516,10 +539,7 @@ async fn modules(cfg: &AgentConfig, json: bool) -> Result<i32> {
     for m in reg.manifests() {
         let c = reg.get(&m.id).cloned().ok_or_else(|| anyhow!("module vanished"))?;
         let env = ProbeEnv { host: host.clone(), privilege, settings: m.default_settings.clone() };
-        let caps = match tokio::spawn(async move { c.probe(&env).await }).await {
-            Ok(c) => c,
-            Err(e) => vec![ilios_core::Capability::unavailable("probe", format!("probe failed: {e}"))],
-        };
+        let caps = probe(&m.id, c, env, PROBE_TIMEOUT).await;
         let in_helper = cfg.privilege_mode == PrivilegeMode::Separated && ilios_agent::helper::runs_in_helper(&m, cfg);
         out.push((m, caps, in_helper));
     }
@@ -584,7 +604,7 @@ async fn collect(cfg: &AgentConfig, module: &str, seconds: u64, settings: Option
     };
     let host = ilios_agent::platform::host_info();
     let privilege = ilios_agent::platform::privilege();
-    let caps = c.probe(&ProbeEnv { host: host.clone(), privilege, settings: settings.clone() }).await;
+    let caps = probe(module, c.clone(), ProbeEnv { host: host.clone(), privilege, settings: settings.clone() }, PROBE_TIMEOUT).await;
     for cap in &caps {
         eprintln!("capability {:<30} {:?} {} {}", cap.id, cap.status, cap.mechanism, cap.detail);
     }

@@ -267,7 +267,9 @@ Three ways, in order of convenience:
    `%ProgramData%\ILIOS\agent\state-helper`). Later changes need
    `ilios-agent pin-update-key` as root / Administrator.
    On Windows the running executable is moved aside to `.exe.old` (code path
-   unit-tested only).
+   unit-tested only). A binary update that does not work is undone by the agent
+   ([../admin/ADMIN_GUIDE.md](../admin/ADMIN_GUIDE.md), section 3.6); this needs
+   a version after 0.1.3 on both sides of the update.
 
 2. **Package manager**: `sudo apt install ./ilios-agent_<new>-1_amd64.deb` /
    `sudo dnf upgrade ./ilios-agent-<new>-1.x86_64.rpm` (restarts running

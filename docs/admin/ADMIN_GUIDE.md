@@ -542,9 +542,21 @@ Agent side (`crates/ilios-agent/src/update.rs`):
   privileged helper keeps its own copy of the key in `<state_dir>-helper`; after moving an agent to
   another server run `ilios-agent pin-update-key` as root / Administrator.
 - A version older than the installed one is refused.
-- A rejected artifact is deleted, reported as an `update_rejected` event, and not downloaded again.
-- `binary` updates replace the executable atomically. The agent then exits with code 75 so the
+- A rejected artifact is deleted, reported as an `update_rejected` event, and not downloaded again
+  for a day. After any other failure (the helper refuses it, the installer fails) the agent waits 5
+  minutes, then twice as long each time, up to a day. The times are kept in `update-retry.json` in
+  the state directory; delete the file and restart the agent to try again at once.
+- `binary` updates replace the executable atomically, after the new file has been started once to
+  print its version, which must be the announced one. The agent then exits with code 75 so the
   service manager restarts it.
+- The previous executable is kept until the new version is confirmed: both processes have run for a
+  minute and the server has answered. It is put back automatically when the new version fails at
+  three starts in a row, when the main process does not report to the helper for 10 minutes, or when
+  the server accepts connections for 30 minutes but no session comes about. A server that cannot be
+  reached at all changes nothing. The agent reports `update_rolled_back` (severity high) and does
+  not install the same file again; upload a corrected build. This covers `binary` updates only.
+- Installers of `msi`, `deb` and `rpm` updates run outside the helper service (Linux: transient unit
+  `ilios-agent-update`). The result is reported as `update_installed` or `update_failed`.
 - `msi`, `deb` and `rpm` updates are installed only with `allow_package_updates = true` in
   `[update]` of `agent.toml`. Otherwise the agent reports `update {v} available — manual
   installation required ({pkg} package; set update.allow_package_updates = true to install
@@ -1828,8 +1840,9 @@ Where the logs are:
   (see [../install/INSTALL.md](../install/INSTALL.md#6-server-native-windows)); otherwise there
   are no server logs.
 - Agent on Linux: `journalctl -u ilios-agent -u ilios-agent-helper`.
-- Agent as a Windows service: `%ProgramData%\ILIOS\agent\logs\agent.log` and `helper.log`
-  (rotated at start-up only; no Event Log).
+- Agent as a Windows service: `%ProgramData%\ILIOS\agent\logs\agent.log`; the privileged helper:
+  `%ProgramData%\ILIOS\agent\state-helper\logs\helper.log`, readable by administrators only
+  (rotated at 10 MiB, one old file kept; no Event Log).
 
 Messages below are quoted from the code.
 
