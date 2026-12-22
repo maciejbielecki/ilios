@@ -140,10 +140,10 @@ fn database_unreachable(e: &sqlx::Error) -> bool {
     match e {
         sqlx::Error::PoolTimedOut | sqlx::Error::PoolClosed | sqlx::Error::Io(_) => true,
         // class 08: connection exceptions; 53300: too many connections;
-        // 57P0x: the server stops, crashed or starts
-        sqlx::Error::Database(db) => {
-            db.code().is_some_and(|c| c.starts_with("08") || matches!(c.as_ref(), "53300" | "57P01" | "57P02" | "57P03"))
-        }
+        // 57P0x: the server stops, crashed or starts; 28xxx, 3D000: the login or the database is refused
+        sqlx::Error::Database(db) => db.code().is_some_and(|c| {
+            c.starts_with("08") || matches!(c.as_ref(), "28000" | "28P01" | "3D000" | "53300" | "57P01" | "57P02" | "57P03")
+        }),
         _ => false,
     }
 }
