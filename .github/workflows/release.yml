@@ -5,6 +5,8 @@ name: Release
 # with checksums, to a DRAFT GitHub release (a maintainer reviews and publishes it).
 # Anyone can check a downloaded file with:
 #   gh attestation verify <file> --repo <owner>/<repository>
+# GitHub does not store attestations for a private repository of a personal
+# account, so a private repository gets the release without them.
 on:
   push:
     tags: ["v*"]
@@ -143,13 +145,21 @@ jobs:
           cat release/SHA256SUMS
           (cd release && sha256sum -c --strict SHA256SUMS)
       - name: build provenance attestation for every file listed in SHA256SUMS
+        if: ${{ !github.event.repository.private }}
         uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4
         with:
           subject-checksums: release/SHA256SUMS
       - name: create draft release
         env:
           GH_TOKEN: ${{ github.token }}
+          PRIVATE: ${{ github.event.repository.private }}
         run: |
+          notes="Artifacts built by the release workflow. Verify with SHA256SUMS"
+          if [ "$PRIVATE" = true ]; then
+            notes="$notes. There is no build attestation (private repository)."
+          else
+            notes="$notes and with gh attestation verify <file> --repo $GITHUB_REPOSITORY."
+          fi
           gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --draft --verify-tag \
-            --title "ILIOS ${GITHUB_REF_NAME#v}" --notes "Artifacts built by the release workflow. Verify with SHA256SUMS and with gh attestation verify <file> --repo $GITHUB_REPOSITORY." \
+            --title "ILIOS ${GITHUB_REF_NAME#v}" --notes "$notes" \
             release/*

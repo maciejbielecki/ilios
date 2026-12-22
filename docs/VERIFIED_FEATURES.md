@@ -48,8 +48,7 @@ Not verified anywhere:
   model (qwen2.5:1.5b on Ollama 0.40.25) was run end to end on 2026-12-19; see MASTER verification.
 * Linux agent → Windows server (WSL2 cannot reach the Windows loopback without a firewall rule).
 * The Linux netlink process connector in an initial PID namespace (WSL2 and containers are not one).
-* The corrected checksum step of the release workflow on GitHub: the workflow ran once, for 0.1.0, with a faulty
-  checksum list (see Packaging). The CI workflow passed on GitHub on 2026-12-19.
+* The release workflow in a private repository on GitHub since it skips the build attestation there (see Packaging).
 
 ## Agent core (`ilios-agent`)
 
@@ -515,7 +514,7 @@ Source: [devops](status/devops.md). Linux runs: WSL2 Ubuntu 26.04 with systemd; 
 | `backup.ps1` / `restore.ps1` | Windows | verified (2026-12-18, unelevated, server as a plain process, pg tools via WSL) | same checks as Linux; not tested with the Windows service |
 | `upgrade-server.sh` / `.ps1` | both | built, not verified | syntax / `-WhatIf` only; only one version exists. A package-over-package upgrade with the audit re-seal was run on 2026-12-19 (see MASTER verification) |
 | `publish-agent-update.sh` / `.ps1` | both | verified | server SHA-256 equals local on both OSes |
-| CI `.github/workflows/ci.yml`, `release.yml` | GitHub-hosted runners | `ci.yml` verified (2026-12-19); `release.yml` ran once, for 0.1.0, and needed one correction | all six CI jobs passed on GitHub: Rust on Ubuntu (fmt, clippy, tests, dependency policy, licence texts), Rust on Windows GNU (fmt, clippy, every test), `cargo check` on Windows MSVC, web UI, Docker image with the Compose smoke test, packaging script syntax. The Windows runner is elevated and runs as the built-in Administrator, which found one wrong ACL check in the agent and three tests that assumed otherwise. `release.yml` built all ten 0.1.0 files and attested them: `gh attestation verify` succeeded for each. Its `SHA256SUMS` listed the packages under a folder name and contained an entry for itself, so `sha256sum -c` failed; the published list was rewritten by hand from the same hashes and matches the digests GitHub reports. The step is fixed and was dry-run on the 0.1.0 files, not yet run on GitHub |
+| CI `.github/workflows/ci.yml`, `release.yml` | GitHub-hosted runners | `ci.yml` verified (2026-12-19); `release.yml` ran for 0.1.0 and 0.1.1, each needed one correction | all six CI jobs passed on GitHub: Rust on Ubuntu (fmt, clippy, tests, dependency policy, licence texts), Rust on Windows GNU (fmt, clippy, every test), `cargo check` on Windows MSVC, web UI, Docker image with the Compose smoke test, packaging script syntax. The Windows runner is elevated and runs as the built-in Administrator, which found one wrong ACL check in the agent and three tests that assumed otherwise. `release.yml` built all ten 0.1.0 files and attested them: `gh attestation verify` succeeded for each. Its `SHA256SUMS` listed the packages under a folder name and contained an entry for itself, so `sha256sum -c` failed; the published list was rewritten by hand from the same hashes and matches the digests GitHub reports. The fixed step passed on GitHub for 0.1.1 (2026-12-22). That run built all files, but stopped before the draft release: GitHub refuses attestations for a private repository of a personal account. The draft was made by hand from the files of that run, without attestations. The workflow now skips the attestation in a private repository; the release step was run locally with a stub of `gh` for both cases, not yet on GitHub |
 
 ## Code changes not yet covered by a status file
 
