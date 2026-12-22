@@ -663,6 +663,44 @@ merged into, and the message names it too.
 | POST | `/rules/test` | `rules:read` | `{yaml \| rule_id, range\|from\|to, system_id?, agent_id?, limit?}` | dry run over stored events, writes nothing: `{events_scanned, events_unreadable, truncated, limit, from, to, duration_ms, detection_count, detections[≤1000]}`. Window ≤ setting `rules.test_max_range_days`, events ≤ `rules.test_max_events`; 408 `timeout` after 60 s. One dry run per user and two on the server at a time, else 429 `dry_run_busy` with `Retry-After` |
 | GET | `/pipeline/stats` | `rules:read` | | pipeline counters (queue, events deferred to the database, events given up, lag, engine timings); 503 `unavailable` when the pipeline is not running |
 
+#### Sigma import (`api/sigma.rs`)
+
+Converts [Sigma](https://sigmahq.io) rules and stores them as custom rules that
+are switched off. A rule is converted only when all of it can be translated.
+
+| Method | Path | Perm | Request | Response / errors |
+|---|---|---|---|---|
+| POST | `/rules/sigma/preview` | `rules:read` | `{files: [{name?, content}]}` | `{items, counts}`; stores nothing |
+| POST | `/rules/sigma/import` | `rules:write` | the same, and `rule_ids?` (import only these; all when absent) | `{items, counts}`; audited as `rule.import` |
+
+`content` is the text of a YAML file with one or more documents (`---`). At most
+500 files and 1000 rules at once (422), and `http.max_body_bytes` for the whole
+request (413); send more in several requests. Broken files do not fail the call;
+they are items with the status `refused`.
+
+Item: `{file, line, title, sigma_id, status, rule_id, severity, problems:
+[{line, column, message}], notes: [text], yaml}`. `line` is where the document
+starts, lines in `problems` count from the start of the file. `yaml` (the
+converted rule, preview only), `rule_id` and `severity` are null for refused
+rules. `notes` tell what a rule needs, for example Sysmon. `rule_id` is
+`sigma-<id of the Sigma rule>`. `counts` has the number of items per status:
+
+| Status | Preview | Import |
+|---|---|---|
+| `ready` | can be imported | |
+| `imported` | | stored, disabled |
+| `refused` | cannot be translated, see `problems` | the same |
+| `exists` | a rule with this id is stored already | left as it is |
+| `duplicate` | the same id occurs earlier in the request | not imported again |
+| `skipped` | | not in `rule_ids` |
+
+```json
+{"items": [{"file": "a.yml", "line": 1, "title": "Too many failures", "sigma_id": null, "status": "refused",
+  "rule_id": null, "severity": null, "yaml": null, "notes": [],
+  "problems": [{"line": 9, "column": 16, "message": "condition: counting and other aggregations over several events ('|') cannot be translated"}]}],
+ "counts": {"refused": 1}}
+```
+
 Note: with the default `http.request_timeout_secs = 30`, a dry run longer than
 30 s is cut by the generic 408 before the 60 s handler timeout (inferred from
 the layering, not tested).

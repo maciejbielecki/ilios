@@ -1021,6 +1021,23 @@ unchanged rules is kept.
 | Validate | `POST /rules/validate` | syntax, semantics and embedded tests |
 | Engine statistics | `GET /pipeline/stats` | loaded and rejected rules, indicators, suppressions, module switches |
 
+**Sigma rules** can be imported (`crates/ilios-detect/src/sigma.rs`):
+
+1. Send the files to `POST /rules/sigma/preview`. It shows each converted rule and, for a rule that
+   cannot be converted, every part that has no counterpart here.
+2. `POST /rules/sigma/import` stores the converted rules as drafts, which means switched off.
+3. Test a draft against stored events (section 5.5) and enable it.
+
+- Translated are the categories `process_creation`, `network_connection`, `file_event`,
+  `file_delete`, `dns_query`, `registry_*`, on Windows also `ps_script` and the categories only
+  Sysmon supplies (such as `image_load`), the Windows logs the agents read (such as `security`), and
+  the messages of `sshd`, `su` and `login` on Linux.
+- Not translated are counting and time windows, correlation rules, encodings (`base64`, `wide`),
+  comparisons of two fields, placeholders and regular expressions with look-around. Such a rule is
+  refused as a whole.
+- Many Windows rules look at fields that only Sysmon records. They are converted, and a note says so.
+- Mind the licence of the rules. Author, references and the Sigma id are kept in the converted rule.
+
 ### 5.5 Testing a rule against stored events (dry run)
 
 `POST /rules/test` with either `yaml` or `rule_id`. Optional fields:

@@ -71,7 +71,7 @@ fn row_json(r: &PgRow, load_error: Option<&Vec<Diagnostic>>) -> Result<Value, sq
     }))
 }
 
-fn diag_json(d: &Diagnostic) -> Value {
+pub(super) fn diag_json(d: &Diagnostic) -> Value {
     json!({ "line": (d.line > 0).then_some(d.line), "column": (d.column > 0).then_some(d.column), "message": d.message })
 }
 
@@ -123,7 +123,7 @@ async fn check_rule_with(
     .map_err(ApiError::internal)
 }
 
-async fn reload(st: &AppState) {
+pub(super) async fn reload(st: &AppState) {
     if let Err(e) = rule_store::reload_rules(st).await {
         tracing::error!("reloading rules failed: {e:#}");
     }
@@ -207,10 +207,9 @@ struct YamlBody {
     yaml: String,
 }
 
-async fn create(auth: Authorized<perm::RulesWrite>, State(st): State<AppState>, Json(b): Json<YamlBody>) -> ApiResult<impl IntoResponse> {
-    let rule = check_rule(b.yaml.clone()).await?.map_err(|d| diagnostics_error(&d))?;
-    let c = RuleColumns::of(&rule);
-    let mut tx = st.db.begin().await?;
+/// Store a new custom rule; `false` when its id is taken.
+pub(super) async fn insert_custom(tx: &mut sqlx::PgConnection, rule: &Rule, yaml: &str, user: Uuid) -> Result<bool, sqlx::Error> {
+    let c = RuleColumns::of(rule);
     let inserted: Option<String> = sqlx::query_scalar(
         "INSERT INTO detection_rules (id, name, description, severity, category, enabled, source, os, mitre, tags, definition, yaml, created_by)
          VALUES ($1, $2, $3, $4, $5, $6, 'custom', $7, $8, $9, $10, $11, $12) ON CONFLICT (id) DO NOTHING RETURNING id",
@@ -225,11 +224,17 @@ async fn create(auth: Authorized<perm::RulesWrite>, State(st): State<AppState>, 
     .bind(&c.mitre)
     .bind(&c.tags)
     .bind(&c.definition)
-    .bind(&b.yaml)
-    .bind(auth.user_id)
-    .fetch_optional(&mut *tx)
+    .bind(yaml)
+    .bind(user)
+    .fetch_optional(tx)
     .await?;
-    if inserted.is_none() {
+    Ok(inserted.is_some())
+}
+
+async fn create(auth: Authorized<perm::RulesWrite>, State(st): State<AppState>, Json(b): Json<YamlBody>) -> ApiResult<impl IntoResponse> {
+    let rule = check_rule(b.yaml.clone()).await?.map_err(|d| diagnostics_error(&d))?;
+    let mut tx = st.db.begin().await?;
+    if !insert_custom(&mut tx, &rule, &b.yaml, auth.user_id).await? {
         return Err(ApiError::conflict("already_exists", format!("a rule with id {:?} already exists", rule.id)));
     }
     audit::append(

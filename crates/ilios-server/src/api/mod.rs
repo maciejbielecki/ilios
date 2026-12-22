@@ -32,6 +32,7 @@ pub mod incidents;
 pub mod osv_sync;
 pub mod remediation;
 pub mod rules;
+pub mod sigma;
 pub mod suppressions;
 pub mod threat_intel;
 pub mod threat_lists;
@@ -67,6 +68,7 @@ pub fn router() -> Router<AppState> {
         // PIPELINE
         .merge(incidents::router())
         .merge(rules::router())
+        .merge(sigma::router())
         .merge(suppressions::router())
         .merge(threat_intel::router())
         .merge(threat_lists::router())
