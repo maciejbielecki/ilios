@@ -16,7 +16,9 @@ export interface MockRoute {
   method?: string;
   /** Path below `/api/v1` without query string, or a RegExp tested against it. */
   path: string | RegExp;
-  status?: number;
+  /** A function lets the answer change between requests (refused first, answered later). */
+  status?: number | (() => number);
+  headers?: Record<string, string>;
   /** Response body (JSON) or a function of the request. */
   body?: unknown | ((req: RecordedRequest) => unknown);
 }
@@ -66,9 +68,9 @@ function meFor(perms: Permission[], role: Role, mfa = false): MeResponse {
   };
 }
 
-function json(status: number, body: unknown): Response {
+function json(status: number, body: unknown, headers: Record<string, string> = {}): Response {
   if (status === 204 || body === undefined) return new Response(null, { status: status === 200 ? 204 : status });
-  return new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } });
+  return new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json', ...headers } });
 }
 
 /**
@@ -103,8 +105,9 @@ export function mockServer(routes: MockRoute[], opts: { perms?: Permission[]; ro
       (x) => (x.method ?? 'GET').toUpperCase() === method && (typeof x.path === 'string' ? x.path === path : x.path.test(path)),
     );
     if (!r) return new Response('', { status: 404 });
+    const status = typeof r.status === 'function' ? r.status() : (r.status ?? 200);
     const b = typeof r.body === 'function' ? (r.body as (q: RecordedRequest) => unknown)(req) : r.body;
-    return json(r.status ?? 200, b);
+    return json(status, b, r.headers);
   });
   vi.stubGlobal('fetch', fetchMock);
   return { calls, fetchMock };

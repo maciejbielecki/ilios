@@ -3,7 +3,7 @@
 
 import type { ReactNode } from 'react';
 import type { UseQueryResult } from '@tanstack/react-query';
-import { AlertTriangle, CloudOff, PlugZap, ShieldOff } from 'lucide-react';
+import { AlertTriangle, CloudOff, Hourglass, PlugZap, ShieldOff } from 'lucide-react';
 import { ApiError } from '../api/client';
 import { Button, Skeleton } from './ui';
 
@@ -27,6 +27,20 @@ export function ErrorPanel({ error, onRetry, compact }: { error: unknown; onRetr
         <ShieldOff size={compact ? 16 : 24} aria-hidden />
         <h3>Not permitted</h3>
         <p className="state-text">{e.message}</p>
+      </div>
+    );
+  }
+  if (e?.isBusy) {
+    return (
+      <div className={`state-panel state-busy${compact ? ' compact' : ''}`} role="status">
+        <Hourglass size={compact ? 16 : 24} aria-hidden />
+        <h3>Busy, not loaded yet</h3>
+        <p className="state-text">{e.message}</p>
+        {onRetry ? (
+          <Button size="sm" onClick={onRetry}>
+            Try again
+          </Button>
+        ) : null}
       </div>
     );
   }

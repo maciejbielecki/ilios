@@ -4,7 +4,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { fx } from '../../test/fixtures/events';
-import { mockServer, permsOf, renderPage, type MockRoute } from '../../test/harness';
+import { apiError, mockServer, permsOf, renderPage, type MockRoute } from '../../test/harness';
 import type { WsFrame } from '../../api/types';
 import { RealtimeContext } from '../../realtime/RealtimeProvider';
 import EventExplorerPage from './EventExplorerPage';
@@ -33,6 +33,26 @@ describe('Event explorer', () => {
     expect(within(nav).getAllByRole('link').map((a) => a.textContent)).toEqual(['Logs', 'Processes', 'Network', 'Files', 'Databases', 'Applications']);
     expect(within(nav).getByRole('link', { name: 'Processes' })).toHaveAttribute('aria-current', 'page');
     expect(screen.getByText(/Process starts and stops/)).toBeInTheDocument();
+  });
+
+  it('says the server is busy, not that nothing was found, and tries again on request', async () => {
+    let busy = true;
+    const refused = { status: () => (busy ? 429 : 200), headers: { 'Retry-After': '2' } };
+    const body = (ok: unknown) => () => (busy ? apiError('rate_limited', 'too many requests, slow down') : ok);
+    mockServer([
+      { path: '/events', ...refused, body: body(fx.emptyEvents) },
+      { path: '/events/histogram', ...refused, body: body(fx.emptyHistogram) },
+      ...routes().slice(2),
+    ]);
+    const { container } = renderPage(<EventExplorerPage view="logs" />, { url: '/logs' });
+    await waitFor(() => expect(container.querySelector('.events-tbl .state-busy')).not.toBeNull());
+    const table = container.querySelector<HTMLElement>('.events-tbl .state-busy')!;
+    expect(table).toHaveTextContent('The server is busy right now. Try again in a moment.');
+    expect(container.querySelector('.events-compact-hist')).toHaveTextContent('The server is busy right now.');
+    expect(screen.queryByText(/^No events/)).not.toBeInTheDocument();
+    busy = false;
+    await userEvent.click(within(table).getByRole('button', { name: 'Try again' }));
+    await waitFor(() => expect(container.querySelector('.events-tbl .state-busy')).toBeNull());
   });
 
   it('offers new events instead of refetching the list on every batch', async () => {

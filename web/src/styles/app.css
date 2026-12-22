@@ -1335,6 +1335,7 @@ kbd,
   max-width: 560px;
   margin: 0;
 }
+.state-busy svg,
 .state-unavailable svg {
   color: var(--text-3);
 }

@@ -16,14 +16,22 @@ export class ApiError extends Error {
   readonly details: Record<string, unknown> | undefined;
   /** True when the body carried the documented error envelope. */
   readonly envelope: boolean;
+  /** `Retry-After` of the answer, in seconds. */
+  readonly retryAfter: number | null;
 
-  constructor(status: number, code: string, message: string, details?: Record<string, unknown>, envelope = false) {
+  constructor(status: number, code: string, message: string, details?: Record<string, unknown>, envelope = false, retryAfter: number | null = null) {
     super(message);
     this.name = 'ApiError';
     this.status = status;
     this.code = code;
     this.details = details;
     this.envelope = envelope;
+    this.retryAfter = retryAfter;
+  }
+
+  /** The server refused the request only because it has too much to do: the same request works a moment later. */
+  get isBusy(): boolean {
+    return this.status === 429;
   }
 
   /** Network error / server unreachable (status 0). */
@@ -96,18 +104,19 @@ export function setUnauthorizedHandler(fn: ((path: string) => void) | null): voi
   unauthorizedHandler = fn;
 }
 
-let reauthHandler: (() => Promise<boolean>) | null = null;
+type ReauthHandler = (refusal: ApiError) => Promise<boolean>;
+let reauthHandler: ReauthHandler | null = null;
 let reauthPending: Promise<boolean> | null = null;
 
 /** Asks the user to confirm the password after an error `reauth_required`; resolves to whether they did. */
-export function setReauthHandler(fn: (() => Promise<boolean>) | null): void {
+export function setReauthHandler(fn: ReauthHandler | null): void {
   reauthHandler = fn;
 }
 
 /** Requests refused at the same time share one question. */
-function confirmPassword(): Promise<boolean> {
+function confirmPassword(refusal: ApiError): Promise<boolean> {
   if (!reauthHandler) return Promise.resolve(false);
-  reauthPending ??= reauthHandler().finally(() => {
+  reauthPending ??= reauthHandler(refusal).finally(() => {
     reauthPending = null;
   });
   return reauthPending;
@@ -148,7 +157,14 @@ export interface RequestOptions {
 
 const MUTATING = new Set(['POST', 'PUT', 'PATCH', 'DELETE']);
 
-async function parseError(res: Response): Promise<ApiError> {
+/** What the server says in the words of an API, in the words of this console. */
+const PLAIN_MESSAGE: Record<string, string> = {
+  rate_limited: 'The server is busy right now. Try again in a moment.',
+  dry_run_busy: 'Another rule test is still running. Try again in a moment.',
+  session_required: 'Only a person who is signed in can do this, not an API token.',
+};
+
+async function parseError(res: Response, path: string): Promise<ApiError> {
   let code = `http_${res.status}`;
   let message = res.statusText || `HTTP ${res.status}`;
   let details: Record<string, unknown> | undefined;
@@ -168,7 +184,11 @@ async function parseError(res: Response): Promise<ApiError> {
       if (text.length < 300) message = `${message}: ${text.trim()}`;
     }
   }
-  return new ApiError(res.status, code, message, details, envelope);
+  // signing in is limited per address against guessing: that is not a busy server
+  const guessing = code === 'rate_limited' && /^\/(auth|setup)\b/.test(path);
+  message = guessing ? 'Too many attempts. Wait a moment and try again.' : (PLAIN_MESSAGE[code] ?? message);
+  const after = Number.parseInt(res.headers.get('retry-after') ?? '', 10);
+  return new ApiError(res.status, code, message, details, envelope, Number.isNaN(after) ? null : after);
 }
 
 export async function request<T>(method: string, path: string, opts: RequestOptions = {}): Promise<T> {
@@ -197,10 +217,10 @@ export async function request<T>(method: string, path: string, opts: RequestOpti
   }
 
   if (!res.ok) {
-    const err = await parseError(res);
+    const err = await parseError(res, path);
     if (err.code === 'reauth_required') {
       // the session is valid, whatever the status says
-      if (!opts.skipReauth && (await confirmPassword())) return request<T>(method, path, { ...opts, skipReauth: true });
+      if (!opts.skipReauth && (await confirmPassword(err))) return request<T>(method, path, { ...opts, skipReauth: true });
       throw err;
     }
     if (res.status === 401 && !opts.skipAuthRedirect) unauthorizedHandler?.(path);
@@ -251,7 +271,7 @@ export async function downloadFile(path: string, query?: QueryParams, fallbackNa
     throw new ApiError(0, 'network_error', 'The ILIOS server could not be reached.');
   }
   if (!res.ok) {
-    const err = await parseError(res);
+    const err = await parseError(res, path);
     if (res.status === 401) unauthorizedHandler?.(path);
     throw err;
   }

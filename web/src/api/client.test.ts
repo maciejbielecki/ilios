@@ -134,6 +134,17 @@ describe('request wrapper', () => {
     expect(e.message).toContain('Bad Gateway');
   });
 
+  it('says that a busy server is busy, and keeps how long to wait', async () => {
+    const refuse = (code: string) => new Response(JSON.stringify({ error: { code, message: 'too many requests, slow down' } }), { status: 429, headers: { 'Retry-After': '5' } });
+    fetchMock.mockImplementation(async () => refuse('rate_limited'));
+    const e = (await api.get('/events').catch((x: unknown) => x)) as ApiError;
+    expect(e).toMatchObject({ isBusy: true, retryAfter: 5, message: 'The server is busy right now. Try again in a moment.' });
+    // guessing passwords is refused with the same code: there the server is not busy
+    await expect(api.post('/auth/confirm', {})).rejects.toMatchObject({ message: 'Too many attempts. Wait a moment and try again.' });
+    fetchMock.mockImplementation(async () => refuse('dry_run_busy'));
+    await expect(api.post('/rules/test', {})).rejects.toMatchObject({ isBusy: true, message: 'Another rule test is still running. Try again in a moment.' });
+  });
+
   it('returns undefined for 204', async () => {
     fetchMock.mockResolvedValue(new Response(null, { status: 204 }));
     await expect(api.del('/systems/1')).resolves.toBeUndefined();
