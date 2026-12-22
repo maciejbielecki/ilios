@@ -45,10 +45,10 @@ describe('audit summary', () => {
     expect(auditStats(es)).toEqual({ changes: 3, people: 2, failedSignIns: 2 });
   });
   it('reads like the example', () => {
-    const h = auditHeadline({ changes: 38, people: 2, failedSignIns: 3 }, 'the last 7 days');
+    const h = auditHeadline({ changes: 38, people: 2, failedSignIns: 3 });
     expect(h.lead + h.rest).toBe('38 changes in the last 7 days by 2 people; 3 failed sign-ins.');
-    const q = auditHeadline({ changes: 1, people: 1, failedSignIns: 0 }, 'the last 7 days', true);
+    const q = auditHeadline({ changes: 1, people: 1, failedSignIns: 0 }, true);
     expect(q.lead + q.rest).toBe('At least 1 change in the last 7 days by 1 person; no failed sign-ins.');
-    expect(auditHeadline({ changes: 0, people: 0, failedSignIns: 1 }, 'the last 7 days').rest).toBe(' in the last 7 days; 1 failed sign-in.');
+    expect(auditHeadline({ changes: 0, people: 0, failedSignIns: 1 }).rest).toBe(' in the last 7 days; 1 failed sign-in.');
   });
 });

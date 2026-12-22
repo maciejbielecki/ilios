@@ -8,6 +8,10 @@
 
 import type { Agent, ModuleCatalogEntry, ModuleHealthCounts, OsFamily } from '../../api/types';
 import { hostAgents } from '../agents/agentGroups';
+import { t, tid, tn } from '../../i18n';
+
+/** The name of a built-in module in the language of the console; a plugin keeps the name it brings along. */
+export const moduleName = (id: string, name: string | null | undefined): string => tid(`module.${id}`, name || id);
 
 /** Event category → the modules whose events can carry it (an event of that kind needs any one of them). */
 export const CATEGORY_MODULES: Readonly<Record<string, readonly string[]>> = {
@@ -32,25 +36,25 @@ export const CATEGORY_MODULES: Readonly<Record<string, readonly string[]>> = {
 
 /** Plain words for a kind of event: "process events". */
 export const CATEGORY_LABEL: Readonly<Record<string, string>> = {
-  process: 'process events',
-  file: 'file events',
-  network: 'network events',
-  authentication: 'sign-in events',
-  account: 'account events',
-  service: 'service events',
-  scheduled_task: 'scheduled-task events',
-  registry: 'registry events',
-  database: 'database events',
-  application: 'application events',
-  log: 'log events',
-  metric: 'metric events',
-  container: 'container events',
-  kernel: 'kernel events',
-  configuration: 'configuration events',
-  inventory: 'software inventory events',
-  malware: 'malware events',
-  vulnerability: 'vulnerability findings',
-  agent: 'agent events',
+  process: t('process events'),
+  file: t('file events'),
+  network: t('network events'),
+  authentication: t('sign-in events'),
+  account: t('account events'),
+  service: t('service events'),
+  scheduled_task: t('scheduled-task events'),
+  registry: t('registry events'),
+  database: t('database events'),
+  application: t('application events'),
+  log: t('log events'),
+  metric: t('metric events'),
+  container: t('container events'),
+  kernel: t('kernel events'),
+  configuration: t('configuration events'),
+  inventory: t('software inventory events'),
+  malware: t('malware events'),
+  vulnerability: t('vulnerability findings'),
+  agent: t('agent events'),
 };
 
 /** The page of the event explorer that shows events of a kind, when it has one. */
@@ -63,7 +67,7 @@ export const CATEGORY_PAGE: Readonly<Record<string, string>> = {
   log: '/logs',
 };
 
-export const categoryLabel = (c: string): string => CATEGORY_LABEL[c] ?? `${c.replace(/_/g, ' ')} events`;
+export const categoryLabel = (c: string): string => CATEGORY_LABEL[c] ?? t('{kind} events', { kind: c.replace(/_/g, ' ') });
 
 /** Kinds of events a module produces (the inverse of `CATEGORY_MODULES`), in the order of the table above. */
 export function categoriesOfModule(moduleId: string): string[] {
@@ -85,7 +89,7 @@ function entryId(e: ModuleCatalogEntry): string {
 }
 
 function entryName(e: ModuleCatalogEntry): string {
-  return e.manifest?.name ?? e.name ?? entryId(e);
+  return moduleName(entryId(e), e.manifest?.name ?? e.name);
 }
 
 /** One agent per host that counts: a computer enrolled twice is one host (see `computersOf`). */
@@ -169,15 +173,8 @@ export function categoryCoverage(category: string, os: OsFamily | null, catalog:
 
 /** "working on 2 of 2 hosts" for one module's reach: the state that most of its hosts are in. */
 export function reachWords(r: ModuleReach): string {
-  const n = r.hosts === 1 ? 'host' : 'hosts';
-  if (r.working > 0) return `working on ${r.working} of ${r.hosts} ${n}`;
-  if (r.failing > 0) return `failing on ${r.failing} of ${r.hosts} ${n}`;
-  if (r.off > 0) return `off on ${r.off} of ${r.hosts} ${n}`;
-  return `not reporting on ${r.hosts} ${n}`;
-}
-
-/** "on 2 of 2 hosts" (hosts with a working source). Empty when nothing is provable. */
-export function coverageWords(c: CategoryCoverage): string {
-  if (c.verdict === 'unknown' || c.verdict === 'no-host') return '';
-  return `${c.covered} of ${c.hosts} ${c.hosts === 1 ? 'host' : 'hosts'}`;
+  if (r.working > 0) return tn(r.hosts, 'working on {working} of {n} host', 'working on {working} of {n} hosts', { working: r.working });
+  if (r.failing > 0) return tn(r.hosts, 'failing on {failing} of {n} host', 'failing on {failing} of {n} hosts', { failing: r.failing });
+  if (r.off > 0) return tn(r.hosts, 'off on {off} of {n} host', 'off on {off} of {n} hosts', { off: r.off });
+  return tn(r.hosts, 'not reporting on {n} host', 'not reporting on {n} hosts');
 }

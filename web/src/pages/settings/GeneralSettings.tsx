@@ -16,6 +16,8 @@ import { useToast } from '../../components/Toasts';
 import { Badge, Button, Input, Panel, SearchInput, Select, Switch, Textarea, Toolbar } from '../../components/ui';
 import { sectionState, settingError } from './settingsText';
 import '../../styles/settings.css';
+import { t, tid, tn, tServer } from '../../i18n';
+import { T } from '../../i18n/T';
 
 /** `GET /settings` entry; the server also sends the value schema. */
 type Entry = SettingEntry & { schema?: { type?: string; values?: string[]; min?: number; max?: number } };
@@ -28,17 +30,17 @@ type Draft = string | boolean;
 // ---------------------------------------------------------------------------
 
 const SECTIONS = [
-  { id: 'agents', title: 'Agents', blurb: 'How agents are monitored and which certificates they get.' },
-  { id: 'enrollment', title: 'Install codes', blurb: 'The code that connects a new computer to this server.' },
-  { id: 'retention', title: 'Retention', blurb: 'How long collected data is kept.' },
-  { id: 'signin', title: 'Sign-in & sessions', blurb: 'Who may sign in and how.' },
-  { id: 'notifications', title: 'Notifications', blurb: 'Links and behaviour of outgoing notifications.' },
-  { id: 'remediation', title: 'Remediation', blurb: 'Timing of remediation proposals. Policies are under Settings → Remediation.' },
-  { id: 'ingest', title: 'Events & ingestion', blurb: 'Limits for incoming events and for searching them.' },
-  { id: 'detection', title: 'Detection pipeline', blurb: 'Tuning of the detection engine and rule tests.' },
-  { id: 'interface', title: 'Interface', blurb: 'How this installation presents itself.' },
-  { id: 'ai', title: 'AI', blurb: 'Additional AI settings.' },
-  { id: 'other', title: 'Other', blurb: 'Settings that have no dedicated group yet.' },
+  { id: 'agents', title: t('Agents'), blurb: t('How agents are monitored and which certificates they get.') },
+  { id: 'enrollment', title: t('Install codes'), blurb: t('The code that connects a new computer to this server.') },
+  { id: 'retention', title: t('Retention'), blurb: t('How long collected data is kept.') },
+  { id: 'signin', title: t('Sign-in & sessions'), blurb: t('Who may sign in and how.') },
+  { id: 'notifications', title: t('Notifications'), blurb: t('Links and behaviour of outgoing notifications.') },
+  { id: 'remediation', title: t('Remediation'), blurb: t('Timing of remediation proposals. Policies are under Settings → Remediation.') },
+  { id: 'ingest', title: t('Events & ingestion'), blurb: t('Limits for incoming events and for searching them.') },
+  { id: 'detection', title: t('Detection pipeline'), blurb: t('Tuning of the detection engine and rule tests.') },
+  { id: 'interface', title: t('Interface'), blurb: t('How this installation presents itself.') },
+  { id: 'ai', title: t('AI'), blurb: t('Additional AI settings.') },
+  { id: 'other', title: t('Other'), blurb: t('Settings that have no dedicated group yet.') },
 ] as const;
 export type SectionId = (typeof SECTIONS)[number]['id'];
 
@@ -61,41 +63,41 @@ const PREFIX_SECTION: Record<string, SectionId> = {
 };
 
 const LABELS: Record<string, string> = {
-  'agents.offline_after_secs': 'Mark an agent offline after',
-  'agents.offline_grace_secs': 'Wait after a server start before reporting offline agents',
-  'agents.certificate_days': 'Agent certificate validity',
-  'enrollment.default_expiry_hours': 'Install code lifetime',
-  'retention.events_days': 'Keep events for',
-  'retention.metrics_days': 'Keep metrics for',
-  'retention.closed_incidents_days': 'Keep closed incidents for',
-  'retention.detections_days': 'Keep detections without an incident for',
-  'retention.deliveries_days': 'Keep the notification delivery log for',
-  'retention.ai_analyses_days': 'Keep AI analyses of closed incidents for',
-  'retention.incident_timeline_days': 'Keep the history of closed incidents for',
-  'retention.software_versions_days': 'Keep software that is no longer installed for',
-  'security.require_mfa_for_admins': 'Require two-step sign-in for administrators',
-  'notifications.public_base_url': 'Web address used in notification links',
-  'notifications.retry_hours': 'Try to send a message again for',
-  'notifications.allow_private_addresses': 'Allow channels in your own network',
-  'remediation.proposal_expiry_hours': 'Proposals expire after',
-  'remediation.require_distinct_approver': 'Require a different approver (four-eyes rule)',
-  'events.default_range_hours': 'Default event search window',
-  'events.search_indexes': 'Faster search in events of past days',
-  'ingest.max_event_bytes': 'Largest accepted event',
-  'ingest.max_future_skew_secs': 'Tolerated clock skew into the future',
-  'ingest.max_batch_events': 'Largest accepted event batch',
-  'pipeline.max_queue_events': 'Events waiting in memory: most at a time',
-  'pipeline.max_queue_mb': 'Events waiting in memory: largest size',
-  'pipeline.backlog_max_hours': 'Events waiting in the database: give up after',
-  'pipeline.backlog_max_events': 'Events waiting in the database: most at a time',
-  'pipeline.recurrence_notify_hours': 'Notify again about an open incident after a quiet time of',
-  'pipeline.tick_secs': 'Detection clock interval',
-  'pipeline.incident_max_linked_events': 'Events kept per incident',
-  'pipeline.behavior_enabled': 'Behavioural analysis',
-  'pipeline.behavior_persist_secs': 'Save behaviour baselines every',
-  'rules.test_max_events': 'Rule test: most events scanned',
-  'rules.test_max_range_days': 'Rule test: longest time window',
-  'ui.instance_name': 'Installation name',
+  'agents.offline_after_secs': t('Mark an agent offline after'),
+  'agents.offline_grace_secs': t('Wait after a server start before reporting offline agents'),
+  'agents.certificate_days': t('Agent certificate validity'),
+  'enrollment.default_expiry_hours': t('Install code lifetime'),
+  'retention.events_days': t('Keep events for'),
+  'retention.metrics_days': t('Keep metrics for'),
+  'retention.closed_incidents_days': t('Keep closed incidents for'),
+  'retention.detections_days': t('Keep detections without an incident for'),
+  'retention.deliveries_days': t('Keep the notification delivery log for'),
+  'retention.ai_analyses_days': t('Keep AI analyses of closed incidents for'),
+  'retention.incident_timeline_days': t('Keep the history of closed incidents for'),
+  'retention.software_versions_days': t('Keep software that is no longer installed for'),
+  'security.require_mfa_for_admins': t('Require two-step sign-in for administrators'),
+  'notifications.public_base_url': t('Web address used in notification links'),
+  'notifications.retry_hours': t('Try to send a message again for'),
+  'notifications.allow_private_addresses': t('Allow channels in your own network'),
+  'remediation.proposal_expiry_hours': t('Proposals expire after'),
+  'remediation.require_distinct_approver': t('Require a different approver (four-eyes rule)'),
+  'events.default_range_hours': t('Default event search window'),
+  'events.search_indexes': t('Faster search in events of past days'),
+  'ingest.max_event_bytes': t('Largest accepted event'),
+  'ingest.max_future_skew_secs': t('Tolerated clock skew into the future'),
+  'ingest.max_batch_events': t('Largest accepted event batch'),
+  'pipeline.max_queue_events': t('Events waiting in memory: most at a time'),
+  'pipeline.max_queue_mb': t('Events waiting in memory: largest size'),
+  'pipeline.backlog_max_hours': t('Events waiting in the database: give up after'),
+  'pipeline.backlog_max_events': t('Events waiting in the database: most at a time'),
+  'pipeline.recurrence_notify_hours': t('Notify again about an open incident after a quiet time of'),
+  'pipeline.tick_secs': t('Detection clock interval'),
+  'pipeline.incident_max_linked_events': t('Events kept per incident'),
+  'pipeline.behavior_enabled': t('Behavioural analysis'),
+  'pipeline.behavior_persist_secs': t('Save behaviour baselines every'),
+  'rules.test_max_events': t('Rule test: most events scanned'),
+  'rules.test_max_range_days': t('Rule test: longest time window'),
+  'ui.instance_name': t('Installation name'),
 };
 
 /**
@@ -106,48 +108,48 @@ const LABELS: Record<string, string> = {
  * ai_service/policy.rs).
  */
 const HELP: Record<string, string> = {
-  'agents.offline_after_secs': 'How long an agent may stay silent before it is shown as offline. 0 means three times the agent’s own check-in interval.',
-  'agents.offline_grace_secs': 'After the server starts, or after its database was away, agents get this much time to report before anybody is told that they are offline.',
-  'agents.certificate_days': 'How long the certificate an agent receives stays valid. Agents renew it before it expires.',
-  'enrollment.default_expiry_hours': 'How long a new install code can be used when you do not choose a lifetime yourself.',
-  'retention.events_days': 'Events older than this are deleted automatically (whole days at a time).',
-  'retention.metrics_days': 'Performance measurements older than this are deleted automatically.',
-  'retention.closed_incidents_days': 'Resolved, closed and false-positive incidents older than this are deleted with everything that belongs to them. 0 keeps them for good.',
-  'retention.detections_days': 'Detections that belong to no incident, for example hidden ones, are deleted after this time. 0 keeps them for good.',
-  'retention.deliveries_days': 'Entries of the delivery log on the Notifications page are deleted after this time. 0 keeps them for good.',
-  'retention.ai_analyses_days': 'AI analyses of incidents that are no longer open are deleted after this time; the incidents stay. 0 keeps them for good.',
-  'retention.incident_timeline_days': 'History entries of incidents that are no longer open are deleted after this time; the incidents stay. 0 keeps them for good.',
-  'retention.software_versions_days': 'A program or version that a computer no longer reports disappears from its software list after this time. 0 keeps it for good.',
-  'security.require_mfa_for_admins': 'When on, administrators who have not set up two-step sign-in can only do that (and sign out) until they have.',
-  'notifications.public_base_url': 'The address of this console as people reach it, for example https://ilios.example.org. Notifications use it to link to incidents. Leave empty to send messages without links.',
-  'notifications.retry_hours': 'When a channel does not accept a message, ILIOS tries again for this long, at growing intervals. With 0 it tries only a few times at once.',
-  'notifications.allow_private_addresses': 'On: channels may use a mail server, Gotify or ntfy in your own network. Turn it off when the people who edit channels must not reach internal services through this server.',
-  'remediation.proposal_expiry_hours': 'A remediation proposal that nobody approves or rejects within this time expires.',
-  'remediation.require_distinct_approver': 'When on, nobody can approve a remediation they proposed themselves.',
-  'events.default_range_hours': 'How far back the event list looks when you have not chosen a start or end time.',
-  'events.search_indexes': 'Builds an index for the events of each day that has ended. Searches over several days become much faster and the database needs more disk space.',
-  'ingest.max_event_bytes': 'Events bigger than this are rejected instead of stored.',
-  'ingest.max_future_skew_secs': 'Events dated further ahead than this (for example from an agent with a wrong clock) get the time they arrived instead, and are marked as corrected.',
-  'ingest.max_batch_events': 'The most events the server accepts from an agent in one delivery.',
-  'pipeline.max_queue_events': 'How many events may wait in memory for the rule checks. Any more wait in the database and are checked later, so nothing is missed.',
-  'pipeline.max_queue_mb': 'How much memory the events that wait for the rule checks may use. Any more wait in the database and are checked later.',
-  'pipeline.backlog_max_hours': 'Events that have waited in the database longer than this are no longer checked by the rules. They stay stored and searchable.',
-  'pipeline.backlog_max_events': 'When more events than this wait in the database, the oldest are no longer checked by the rules. They stay stored and searchable.',
-  'pipeline.recurrence_notify_hours': 'When an open incident has been quiet for this long and then happens again, a new notification is sent. 0 means never.',
-  'pipeline.tick_secs': 'How often the detection engine runs its time-based checks, such as rules that fire when something stops happening.',
-  'pipeline.incident_max_linked_events': 'The most events kept as evidence on a single incident.',
-  'pipeline.behavior_enabled': 'Learns what is normal for each system and flags unusual activity. A change applies after the server restarts.',
-  'pipeline.behavior_persist_secs': 'How often what the behavioural analysis has learned is saved, so it survives a restart.',
-  'rules.test_max_events': 'When you test a rule against stored events, it looks at no more than this many.',
-  'rules.test_max_range_days': 'When you test a rule against stored events, it covers no more than this many days.',
-  'ui.instance_name': 'The name of this installation, shown in the console.',
-  'ai.enabled': 'Turns AI analysis on or off for the whole installation.',
-  'ai.local_only': 'When on, data is only ever sent to AI providers that run inside your own infrastructure.',
-  'ai.auto_analyze_min_severity': 'Incidents at or above this severity are analysed by AI automatically.',
-  'ai.verify_min_severity': 'Incidents at or above this severity get a second opinion from another AI model.',
-  'ai.verify_with_different_model': 'The second opinion must come from a different model than the first analysis.',
-  'ai.max_events_per_prompt': 'The most events included in a single request to an AI model.',
-  'ai.daily_token_budget': 'The most text (in tokens) sent to and received from AI models per day (UTC). 0 means no limit.',
+  'agents.offline_after_secs': t('How long an agent may stay silent before it is shown as offline. 0 means three times the agent’s own check-in interval.'),
+  'agents.offline_grace_secs': t('After the server starts, or after its database was away, agents get this much time to report before anybody is told that they are offline.'),
+  'agents.certificate_days': t('How long the certificate an agent receives stays valid. Agents renew it before it expires.'),
+  'enrollment.default_expiry_hours': t('How long a new install code can be used when you do not choose a lifetime yourself.'),
+  'retention.events_days': t('Events older than this are deleted automatically (whole days at a time).'),
+  'retention.metrics_days': t('Performance measurements older than this are deleted automatically.'),
+  'retention.closed_incidents_days': t('Resolved, closed and false-positive incidents older than this are deleted with everything that belongs to them. 0 keeps them for good.'),
+  'retention.detections_days': t('Detections that belong to no incident, for example hidden ones, are deleted after this time. 0 keeps them for good.'),
+  'retention.deliveries_days': t('Entries of the delivery log on the Notifications page are deleted after this time. 0 keeps them for good.'),
+  'retention.ai_analyses_days': t('AI analyses of incidents that are no longer open are deleted after this time; the incidents stay. 0 keeps them for good.'),
+  'retention.incident_timeline_days': t('History entries of incidents that are no longer open are deleted after this time; the incidents stay. 0 keeps them for good.'),
+  'retention.software_versions_days': t('A program or version that a computer no longer reports disappears from its software list after this time. 0 keeps it for good.'),
+  'security.require_mfa_for_admins': t('When on, administrators who have not set up two-step sign-in can only do that (and sign out) until they have.'),
+  'notifications.public_base_url': t('The address of this console as people reach it, for example https://ilios.example.org. Notifications use it to link to incidents. Leave empty to send messages without links.'),
+  'notifications.retry_hours': t('When a channel does not accept a message, ILIOS tries again for this long, at growing intervals. With 0 it tries only a few times at once.'),
+  'notifications.allow_private_addresses': t('On: channels may use a mail server, Gotify or ntfy in your own network. Turn it off when the people who edit channels must not reach internal services through this server.'),
+  'remediation.proposal_expiry_hours': t('A remediation proposal that nobody approves or rejects within this time expires.'),
+  'remediation.require_distinct_approver': t('When on, nobody can approve a remediation they proposed themselves.'),
+  'events.default_range_hours': t('How far back the event list looks when you have not chosen a start or end time.'),
+  'events.search_indexes': t('Builds an index for the events of each day that has ended. Searches over several days become much faster and the database needs more disk space.'),
+  'ingest.max_event_bytes': t('Events bigger than this are rejected instead of stored.'),
+  'ingest.max_future_skew_secs': t('Events dated further ahead than this (for example from an agent with a wrong clock) get the time they arrived instead, and are marked as corrected.'),
+  'ingest.max_batch_events': t('The most events the server accepts from an agent in one delivery.'),
+  'pipeline.max_queue_events': t('How many events may wait in memory for the rule checks. Any more wait in the database and are checked later, so nothing is missed.'),
+  'pipeline.max_queue_mb': t('How much memory the events that wait for the rule checks may use. Any more wait in the database and are checked later.'),
+  'pipeline.backlog_max_hours': t('Events that have waited in the database longer than this are no longer checked by the rules. They stay stored and searchable.'),
+  'pipeline.backlog_max_events': t('When more events than this wait in the database, the oldest are no longer checked by the rules. They stay stored and searchable.'),
+  'pipeline.recurrence_notify_hours': t('When an open incident has been quiet for this long and then happens again, a new notification is sent. 0 means never.'),
+  'pipeline.tick_secs': t('How often the detection engine runs its time-based checks, such as rules that fire when something stops happening.'),
+  'pipeline.incident_max_linked_events': t('The most events kept as evidence on a single incident.'),
+  'pipeline.behavior_enabled': t('Learns what is normal for each system and flags unusual activity. A change applies after the server restarts.'),
+  'pipeline.behavior_persist_secs': t('How often what the behavioural analysis has learned is saved, so it survives a restart.'),
+  'rules.test_max_events': t('When you test a rule against stored events, it looks at no more than this many.'),
+  'rules.test_max_range_days': t('When you test a rule against stored events, it covers no more than this many days.'),
+  'ui.instance_name': t('The name of this installation, shown in the console.'),
+  'ai.enabled': t('Turns AI analysis on or off for the whole installation.'),
+  'ai.local_only': t('When on, data is only ever sent to AI providers that run inside your own infrastructure.'),
+  'ai.auto_analyze_min_severity': t('Incidents at or above this severity are analysed by AI automatically.'),
+  'ai.verify_min_severity': t('Incidents at or above this severity get a second opinion from another AI model.'),
+  'ai.verify_with_different_model': t('The second opinion must come from a different model than the first analysis.'),
+  'ai.max_events_per_prompt': t('The most events included in a single request to an AI model.'),
+  'ai.daily_token_budget': t('The most text (in tokens) sent to and received from AI models per day (UTC). 0 means no limit.'),
 };
 
 /** The plain-language help for a key, if the client knows it. */
@@ -157,7 +159,7 @@ export function helpOf(key: string): string | undefined {
 
 /** A default as shown to people: Off / On for switches. */
 export function showDefault(v: unknown): string {
-  if (typeof v === 'boolean') return v ? 'On' : 'Off';
+  if (typeof v === 'boolean') return v ? t('On') : t('Off');
   return showValue(v);
 }
 
@@ -203,10 +205,10 @@ export function isExpertSetting(key: string): boolean {
 const EXPERT_KEY = 'ilios.settings.expert';
 
 const UNITS: [RegExp, string][] = [
-  [/_secs?$/, 'seconds'],
-  [/_days?$/, 'days'],
-  [/_hours?$/, 'hours'],
-  [/_bytes$/, 'bytes'],
+  [/_secs?$/, t('seconds')],
+  [/_days?$/, t('days')],
+  [/_hours?$/, t('hours')],
+  [/_bytes$/, t('bytes')],
   [/_mb$/, 'MB'],
 ];
 
@@ -219,6 +221,8 @@ export function labelOf(key: string): string {
   const known = LABELS[key];
   if (known) return known;
   const rest = key.includes('.') ? key.slice(key.indexOf('.') + 1) : key;
+  const name = tid(`field.${rest}`, '');
+  if (name) return name;
   let words = rest;
   for (const [re] of UNITS) words = words.replace(re, '');
   words = words.replace(/[._-]+/g, ' ').trim() || rest;
@@ -260,14 +264,14 @@ function parseDraft(kind: ValueKind, d: Draft): { ok: true; value: unknown } | {
   const text = String(d);
   if (kind === 'number') {
     const n = Number(text);
-    if (text.trim() === '' || Number.isNaN(n)) return { ok: false, error: 'Enter a number.' };
+    if (text.trim() === '' || Number.isNaN(n)) return { ok: false, error: t('Enter a number.') };
     return { ok: true, value: n };
   }
   if (kind === 'json') {
     try {
       return { ok: true, value: JSON.parse(text) as unknown };
     } catch {
-      return { ok: false, error: 'Not valid JSON.' };
+      return { ok: false, error: t('Not valid JSON.') };
     }
   }
   return { ok: true, value: text };
@@ -316,7 +320,7 @@ function SettingRow({
         label={
           <>
             <span className="sr-only">{label}: </span>
-            {shown === true ? 'On' : 'Off'}
+            {shown === true ? t('On') : t('Off')}
           </>
         }
       />
@@ -348,17 +352,17 @@ function SettingRow({
       <div>
         <div className="settings-row-label">
           {label} <span className="settings-row-key">{key}</span>{' '}
-          {JSON.stringify(entry.value) !== JSON.stringify(entry.default) ? <Badge tone="accent">Changed from default</Badge> : null}
+          {JSON.stringify(entry.value) !== JSON.stringify(entry.default) ? <Badge tone="accent">{t('Changed from default')}</Badge> : null}
         </div>
         {help || entry.description ? (
-          <div className="field-hint" title={help && entry.description ? entry.description : undefined}>
-            {help ?? entry.description}
+          <div className="field-hint" title={help && entry.description ? tServer(entry.description) : undefined}>
+            {help ?? tServer(entry.description ?? '')}
           </div>
         ) : null}
         {help && entry.description ? (
           <details className="settings-tech">
-            <summary>Technical details</summary>
-            <span className="small muted">{entry.description}</span>
+            <summary>{t('Technical details')}</summary>
+            <span className="small muted">{tServer(entry.description)}</span>
           </details>
         ) : null}
       </div>
@@ -366,13 +370,12 @@ function SettingRow({
         {control}
         {error ? <div className="field-error" role="alert">{error}</div> : null}
         <div className="field-hint">
-          Default: <span className={kind === 'boolean' ? undefined : 'mono'}>{showDefault(entry.default)}</span>
-          {unit && entry.default !== '' ? ` ${unit}` : ''}
+          <T text="Default: {value}" values={{ value: <><span className={kind === 'boolean' ? undefined : 'mono'}>{showDefault(entry.default)}</span>{unit && entry.default !== '' ? ` ${unit}` : ''}</> }} />
         </div>
         {canWrite && !atDefault ? (
           <div className="row">
             <Button size="sm" variant="ghost" icon={<RotateCcw size={13} />} onClick={() => set(defaultDraft)}>
-              Reset to default
+              {t('Reset to default')}
             </Button>
           </div>
         ) : null}
@@ -391,10 +394,10 @@ function AiPageCard() {
       <div className="row" style={{ gap: 12, alignItems: 'center' }}>
         <Sparkles size={18} aria-hidden />
         <div style={{ flex: 1 }}>
-          <strong>AI analysis settings are on the AI page</strong>
-          <div className="small muted settings-prose">Switching analysis on, local-only mode, thresholds, budget and data policy are edited together there.</div>
+          <strong>{t('AI analysis settings are on the AI page')}</strong>
+          <div className="small muted settings-prose">{t('Switching analysis on, local-only mode, thresholds, budget and data policy are edited together there.')}</div>
         </div>
-        <Link to="/ai" className="btn btn-secondary btn-sm">Open AI settings</Link>
+        <Link to="/ai" className="btn btn-secondary btn-sm">{t('Open AI settings')}</Link>
       </div>
     </Panel>
   );
@@ -406,10 +409,10 @@ function StatusCard() {
       <div className="row" style={{ gap: 12, alignItems: 'center' }}>
         <Activity size={18} aria-hidden />
         <div style={{ flex: 1 }}>
-          <strong>The external monitor and the free disk space are on the System status tab</strong>
-          <div className="small muted settings-prose">Who notices when ILIOS itself stops, and when to warn about a full disk, is set there.</div>
+          <strong>{t('The external monitor and the free disk space are on the System status tab')}</strong>
+          <div className="small muted settings-prose">{t('Who notices when ILIOS itself stops, and when to warn about a full disk, is set there.')}</div>
         </div>
-        <Link to="/settings?tab=status" className="btn btn-secondary btn-sm">Open System status</Link>
+        <Link to="/settings?tab=status" className="btn btn-secondary btn-sm">{t('Open System status')}</Link>
       </div>
     </Panel>
   );
@@ -421,10 +424,10 @@ function ApprovalRuleCard() {
       <div className="row" style={{ gap: 12, alignItems: 'center' }}>
         <ShieldCheck size={18} aria-hidden />
         <div style={{ flex: 1 }}>
-          <strong>The approval rule is on the Remediation tab</strong>
-          <div className="small muted settings-prose">Whether a different person must approve a remediation (the four-eyes rule) is changed there.</div>
+          <strong>{t('The approval rule is on the Remediation tab')}</strong>
+          <div className="small muted settings-prose">{t('Whether a different person must approve a remediation (the four-eyes rule) is changed there.')}</div>
         </div>
-        <Link to="/settings?tab=remediation" className="btn btn-secondary btn-sm">Open Remediation settings</Link>
+        <Link to="/settings?tab=remediation" className="btn btn-secondary btn-sm">{t('Open Remediation settings')}</Link>
       </div>
     </Panel>
   );
@@ -558,10 +561,10 @@ export function GeneralSettings({ onSection }: { onSection?: (id: SectionId) => 
       const failed = results.filter((r) => !r.ok);
       const done = new Set(results.filter((r) => r.ok).map((r) => r.key));
       setDrafts((d) => Object.fromEntries(Object.entries(d).filter(([k]) => !done.has(k))));
-      setErrors((e) => ({ ...e, ...Object.fromEntries(failed.map((r) => [r.key, r.message ?? 'Could not be saved.'])) }));
-      const title = SECTIONS.find((s) => s.id === sec)?.title ?? 'Settings';
-      if (failed.length === 0) toast.success(`${title}: ${done.size === 1 ? '1 setting' : `${done.size} settings`} saved`);
-      else toast.error(`${title}: ${failed.length === 1 ? '1 setting was' : `${failed.length} settings were`} not saved`, failed.map((r) => `${labelOf(r.key)}: ${r.message}`).join('; '));
+      setErrors((e) => ({ ...e, ...Object.fromEntries(failed.map((r) => [r.key, r.message ?? t('Could not be saved.')])) }));
+      const title = SECTIONS.find((s) => s.id === sec)?.title ?? t('Settings');
+      if (failed.length === 0) toast.success(tn(done.size, '{section}: {n} setting saved', '{section}: {n} settings saved', { section: title }));
+      else toast.error(tn(failed.length, '{section}: {n} setting was not saved', '{section}: {n} settings were not saved', { section: title }), failed.map((r) => `${labelOf(r.key)}: ${r.message}`).join('; '));
     } finally {
       setSaving(null);
     }
@@ -590,27 +593,27 @@ export function GeneralSettings({ onSection }: { onSection?: (id: SectionId) => 
   return (
     <div className="stack" ref={rootRef}>
       <Toolbar>
-        <SearchInput value={filter} onChange={setFilter} placeholder="Filter settings…" />
+        <SearchInput value={filter} onChange={setFilter} placeholder={t('Filter settings…')} />
         <Switch
           checked={expert}
           onChange={(v) => {
             setExpert(v);
             localStorage.setItem(EXPERT_KEY, v ? '1' : '0');
           }}
-          label="Show expert settings"
+          label={t('Show expert settings')}
         />
-        {!canWrite ? <span className="small muted">Read-only: changing settings requires settings:write.</span> : null}
+        {!canWrite ? <span className="small muted">{t('Read-only: changing settings requires settings:write.')}</span> : null}
       </Toolbar>
-      <QueryState query={q} isEmpty={(d) => Object.keys(d ?? {}).length === 0} empty={<p className="muted">The server reports no settings.</p>}>
+      <QueryState query={q} isEmpty={(d) => Object.keys(d ?? {}).length === 0} empty={<p className="muted">{t('The server reports no settings.')}</p>}>
         {() => {
           const sections = SECTIONS.map((s) => ({ ...s, all: grouped.by.get(s.id) ?? [] })).filter((s) => s.all.length > 0);
           const visible = sections.map((s) => ({ ...s, shown: s.all.filter((i) => matches(i) && !hidden(i)) })).filter((s) => s.shown.length > 0);
           const away = sections.flatMap((s) => s.all.filter(hidden));
           const changedAway = away.filter((i) => JSON.stringify(i.entry.value) !== JSON.stringify(i.entry.default)).length;
-          const showCard = grouped.aiCovered && (!needle || 'ai analysis settings are on the ai page'.includes(needle));
-          const showRuleCard = grouped.ruleCovered && (!needle || 'the approval rule is on the remediation tab four-eyes'.includes(needle));
-          const showStatusCard = grouped.statusCovered && (!needle || 'monitoring external monitor heartbeat free disk space system status'.includes(needle));
-          if (visible.length === 0 && !showCard && !showRuleCard && !showStatusCard) return <p className="muted">No setting matches “{filter}”.</p>;
+          const showCard = grouped.aiCovered && (!needle || t('AI analysis settings are on the AI page').toLowerCase().includes(needle));
+          const showRuleCard = grouped.ruleCovered && (!needle || `${t('The approval rule is on the Remediation tab')} four-eyes`.toLowerCase().includes(needle));
+          const showStatusCard = grouped.statusCovered && (!needle || ['monitoring', 'heartbeat', t('The external monitor and the free disk space are on the System status tab').toLowerCase()].some((x) => x.includes(needle)));
+          if (visible.length === 0 && !showCard && !showRuleCard && !showStatusCard) return <p className="muted">{t('No setting matches “{filter}”.', { filter })}</p>;
           return (
             <>
               {visible.map((s) => {
@@ -621,26 +624,26 @@ export function GeneralSettings({ onSection }: { onSection?: (id: SectionId) => 
                     <div className="panel-head">
                       <h2 className="panel-title settings-section-head" id={`settings-${s.id}`}>
                         {s.title}
-                        {isDirty ? <span className="settings-unsaved">Unsaved changes</span> : null}
+                        {isDirty ? <span className="settings-unsaved">{t('Unsaved changes')}</span> : null}
                       </h2>
                     </div>
                     <div className="panel-body">
                       <p className="settings-state">{sectionState(s.id, (k) => q.data?.[k]?.value) ?? s.blurb}</p>
-                      {isDirty && editedState(s.id, s.all) ? <p className="settings-after">After saving: {editedState(s.id, s.all)}</p> : null}
+                      {isDirty && editedState(s.id, s.all) ? <p className="settings-after">{t('After saving:')}{' '}{editedState(s.id, s.all)}</p> : null}
                       {sectionState(s.id, (k) => q.data?.[k]?.value) ? <p className="small muted" style={{ marginTop: 0 }}>{s.blurb}</p> : null}
                       {s.shown.map((i, n) => (
                         <Fragment key={i.key}>
-                          {n > 0 && isExpertSetting(i.key) && !isExpertSetting(s.shown[n - 1]!.key) ? <h3 className="settings-expert-head">Expert settings</h3> : null}
+                          {n > 0 && isExpertSetting(i.key) && !isExpertSetting(s.shown[n - 1]!.key) ? <h3 className="settings-expert-head">{t('Expert settings')}</h3> : null}
                           <SettingRow item={i} draft={drafts[i.key]} error={errors[i.key]} canWrite={canWrite} onChange={onChange} />
                         </Fragment>
                       ))}
                       {canWrite ? (
                         <div className="settings-actions">
                           <Button variant="ghost" disabled={!isDirty || saving === s.id} onClick={() => discard(s.all)}>
-                            Discard
+                            {t('Discard')}
                           </Button>
                           <Button variant={isDirty ? 'primary' : 'secondary'} disabled={!isDirty} loading={saving === s.id} onClick={() => void saveSection(s.id, s.all)}>
-                            Save changes
+                            {t('Save changes')}
                           </Button>
                         </div>
                       ) : null}
@@ -650,7 +653,7 @@ export function GeneralSettings({ onSection }: { onSection?: (id: SectionId) => 
               })}
               {away.length > 0 ? (
                 <p className="muted small" style={{ margin: 0 }}>
-                  Expert settings not shown: {away.length}. Changed from their defaults: {changedAway}. The defaults suit most installations.
+                  {t('Expert settings not shown: {hidden}. Changed from their defaults: {changed}. The defaults suit most installations.', { hidden: away.length, changed: changedAway })}
                 </p>
               ) : null}
               {showStatusCard ? <StatusCard /> : null}

@@ -1,4 +1,15 @@
 import type { LlmModel, LlmProvider, LlmRoute, RouteWriteBody } from '../../api/types';
+import { humanize } from '../../lib/format';
+import { t, tid } from '../../i18n';
+
+/** "Risk assessment": the name of an analysis task at the start of a line. */
+export function taskName(task: string): string {
+  const name = tid(`task.${task}`, humanize(task));
+  return name.charAt(0).toUpperCase() + name.slice(1);
+}
+
+/** The same inside a sentence; in English this is the id that the API uses. */
+export const taskWord = (task: string): string => tid(`task.${task}`, task);
 
 /** Writable part of a route (`PUT /ai/routes/{task}` denies unknown fields). */
 export function routeBody(r: LlmRoute): RouteWriteBody {
@@ -20,8 +31,8 @@ export function routeChanged(draft: LlmRoute, stored: LlmRoute): boolean {
 }
 
 /** Temperature as written in the input: always two decimals with a dot, whatever the browser locale. */
-export function formatTemperature(t: number): string {
-  return displayTemperature(t).toFixed(2);
+export function formatTemperature(ms: number): string {
+  return displayTemperature(ms).toFixed(2);
 }
 
 /**
@@ -30,18 +41,18 @@ export function formatTemperature(t: number): string {
  * in steps of 0.05.
  */
 export function parseTemperature(text: string): { value: number } | { error: string } {
-  const t = text.trim().replace(',', '.');
-  const bad = { error: 'Enter a value between 0 and 2 in steps of 0.05, for example 0.20.' };
-  if (!/^\d*\.?\d+$|^\d+\.$/.test(t)) return bad;
-  const v = Number(t);
+  const txt = text.trim().replace(',', '.');
+  const bad = { error: t('Enter a value between 0 and 2 in steps of 0.05, for example 0.20.') };
+  if (!/^\d*\.?\d+$|^\d+\.$/.test(txt)) return bad;
+  const v = Number(txt);
   if (!Number.isFinite(v) || v < 0 || v > 2) return bad;
   if (Math.abs(v * 20 - Math.round(v * 20)) > 1e-6) return bad;
   return { value: Math.round(v * 100) / 100 };
 }
 
 /** Temperature as shown in the input: two decimals, no float noise. */
-export function displayTemperature(t: number): number {
-  return Number.isFinite(t) ? Math.round(t * 100) / 100 : 0;
+export function displayTemperature(ms: number): number {
+  return Number.isFinite(ms) ? Math.round(ms * 100) / 100 : 0;
 }
 
 /**
@@ -90,7 +101,7 @@ export function applyOneModel(current: LlmRoute[], modelId: string, keep: string
 
 export function modelLabel(m: LlmModel, providers: Map<string, LlmProvider>): string {
   const prov = m.provider_name || providers.get(m.provider_id)?.name || m.provider_id.slice(0, 8);
-  const flags = [m.is_local ? 'local' : 'external', !m.enabled ? 'disabled' : null, m.available === false ? 'unavailable' : null].filter(Boolean);
+  const flags = [m.is_local ? t('local') : t('external'), !m.enabled ? t('disabled') : null, m.available === false ? t('unavailable') : null].filter(Boolean);
   return `${prov} / ${m.display_name || m.model}${flags.length ? ` (${flags.join(', ')})` : ''}`;
 }
 
@@ -115,26 +126,26 @@ export function setupSteps(input: { providers: number; models: LlmModel[]; route
   return [
     {
       id: 'provider',
-      title: 'Add a provider',
-      hint: 'A provider is the service that runs the model: a local runtime such as Ollama, or an external API.',
+      title: t('Add a provider'),
+      hint: t('A provider is the service that runs the model: a local runtime such as Ollama, or an external API.'),
       done: input.providers > 0,
     },
     {
       id: 'model',
-      title: 'Have at least one available model',
-      hint: 'Use “Refresh models” on the provider to discover its models, or add one by hand.',
+      title: t('Have at least one available model'),
+      hint: t('Use “Refresh models” on the provider to discover its models, or add one by hand.'),
       done: input.models.some((m) => m.enabled && m.available !== false),
     },
     {
       id: 'routing',
-      title: 'Choose the model for analysis tasks',
-      hint: 'Pick which model answers each kind of task. One model for all tasks is fine to start with.',
+      title: t('Choose the model for analysis tasks'),
+      hint: t('Pick which model answers each kind of task. One model for all tasks is fine to start with.'),
       done: input.routes.some((r) => r.enabled && r.model_id !== null),
     },
     {
       id: 'enable',
-      title: 'Turn AI analysis on',
-      hint: 'Until it is on, no incident data is sent to any model.',
+      title: t('Turn AI analysis on'),
+      hint: t('Until it is on, no incident data is sent to any model.'),
       done: input.enabled,
     },
   ];

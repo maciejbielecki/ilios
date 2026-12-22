@@ -37,7 +37,10 @@ import { Badge, Button, Disclosure, Field, KeyValue, Modal, Mono, Panel, Select,
 import { humanize, proposerLabel } from '../../lib/format';
 import { isOpenManualTask, isWithdrawn } from '../../lib/remediation';
 import { AgentLink } from './EntityRef';
+import { actionLabel, lowerWord, riskLabel } from './labels';
 import { cleanForSubmit, validateSchema, withDefaults } from '../../lib/schema';
+import { t, tServer } from '../../i18n';
+import { T } from '../../i18n/T';
 
 export function remediationStatusTone(s: string): 'good' | 'bad' | 'warn' | 'info' | 'neutral' | 'muted' {
   if (s === 'succeeded') return 'good';
@@ -85,16 +88,15 @@ export function DecisionControls({ r, onDecide }: { r: RemediationAction; onDeci
           aria-describedby={blocked ? `own-${r.id}` : undefined}
           onClick={() => onDecide('approve')}
         >
-          Approve
+          {t('Approve')}
         </Button>
         <Button size="sm" variant="danger" icon={<X size={13} />} onClick={() => onDecide('reject')}>
-          {blocked ? 'Withdraw' : 'Reject'}
+          {blocked ? t('Withdraw') : t('Reject')}
         </Button>
       </span>
       {blocked ? (
         <span id={`own-${r.id}`} className="small muted" style={{ maxWidth: 260, textAlign: 'right', whiteSpace: 'normal' }}>
-          You proposed this. Another approver is needed (four-eyes rule); an administrator can turn the rule off in{' '}
-          <Link to="/settings?tab=remediation">Settings → Remediation</Link>.
+          <T text="You proposed this. Another approver is needed (four-eyes rule); an administrator can turn the rule off in <a>Settings → Remediation</a>." tags={{ a: (c) => <Link to="/settings?tab=remediation">{c}</Link> }} />
         </span>
       ) : null}
     </span>
@@ -105,9 +107,9 @@ export { isOpenManualTask };
 
 /** One-line status text including the policy reason / manual task state. */
 export function remediationStatusText(r: RemediationAction): string {
-  if (r.status === 'blocked_by_policy') return r.policy_decision.reason ?? 'blocked by policy';
-  if (isOpenManualTask(r)) return 'approved — manual task pending';
-  if (isWithdrawn(r)) return 'Withdrawn';
+  if (r.status === 'blocked_by_policy') return r.policy_decision.reason ? tServer(r.policy_decision.reason) : t('blocked by policy');
+  if (isOpenManualTask(r)) return t('approved — manual task pending');
+  if (isWithdrawn(r)) return t('Withdrawn');
   return humanize(r.status);
 }
 
@@ -115,9 +117,9 @@ export function RemediationStatus({ r }: { r: RemediationAction }) {
   return (
     <Badge
       tone={isWithdrawn(r) ? 'muted' : remediationStatusTone(r.status)}
-      title={r.status === 'blocked_by_policy' ? r.policy_decision.reason : isWithdrawn(r) ? 'Taken back by the person who proposed it' : undefined}
+      title={r.status === 'blocked_by_policy' && r.policy_decision.reason ? tServer(r.policy_decision.reason) : isWithdrawn(r) ? t('Taken back by the person who proposed it') : undefined}
     >
-      {isOpenManualTask(r) ? 'Task pending' : isWithdrawn(r) ? 'Withdrawn' : humanize(r.status)}
+      {isOpenManualTask(r) ? t('Task pending') : isWithdrawn(r) ? t('Withdrawn') : humanize(r.status)}
     </Badge>
   );
 }
@@ -142,21 +144,21 @@ export function RemediationPanel({ incident }: { incident: Incident }) {
   const allCols: Column<RemediationAction>[] = [
     {
       id: 'type',
-      header: 'Action',
+      header: t('Action'),
       cell: (r) => (
         <div style={{ minWidth: 0 }}>
-          <div className="truncate">{r.label ?? r.action_type}</div>
+          <div className="truncate">{actionLabel(r)}</div>
           <span className="row" style={{ gap: 4 }}>
             <span className="mono small faint">{r.action_type}</span>
-            {r.executor ? <Badge tone="muted">{r.executor === 'manual' ? 'manual task' : 'server'}</Badge> : null}
+            {r.executor ? <Badge tone="muted">{r.executor === 'manual' ? t('manual task') : t('server')}</Badge> : null}
           </span>
         </div>
       ),
     },
-    { id: 'agent', header: 'Target agent', width: 150, hideBelow: 'md', cell: (r) => <AgentLink id={r.agent_id} name={r.agent_name} os={r.os_family} /> },
-    { id: 'status', header: 'Status', width: 130, nowrap: true, cell: (r) => <RemediationStatus r={r} /> },
-    { id: 'by', header: 'Proposed by', width: 110, hideBelow: 'lg', cell: (r) => <span className="small truncate" title={proposerLabel(r)}>{proposerLabel(r)}</span> },
-    { id: 'when', header: 'Proposed', width: 150, nowrap: true, cell: (r) => <Time value={r.created_at} absolute /> },
+    { id: 'agent', header: t('Target agent'), width: 150, hideBelow: 'md', cell: (r) => <AgentLink id={r.agent_id} name={r.agent_name} os={r.os_family} /> },
+    { id: 'status', header: t('Status'), width: 130, nowrap: true, cell: (r) => <RemediationStatus r={r} /> },
+    { id: 'by', header: t('Proposed by'), width: 110, hideBelow: 'lg', cell: (r) => <span className="small truncate" title={proposerLabel(r)}>{proposerLabel(r)}</span> },
+    { id: 'when', header: t('Proposed'), width: 150, nowrap: true, cell: (r) => <Time value={r.created_at} absolute /> },
     {
       id: 'act',
       header: '',
@@ -170,11 +172,11 @@ export function RemediationPanel({ incident }: { incident: Incident }) {
         ) : isOpenManualTask(r) && canPropose ? (
           <span onClick={(e) => e.stopPropagation()}>
             <Button size="sm" icon={<ClipboardCheck size={13} />} onClick={() => setRecording(r)}>
-              Record outcome
+              {t('Record outcome')}
             </Button>
           </span>
         ) : r.status === 'proposed' ? (
-          <span className="faint small">Awaiting approval</span>
+          <span className="faint small">{t('Awaiting approval')}</span>
         ) : null,
     },
   ];
@@ -182,12 +184,12 @@ export function RemediationPanel({ incident }: { incident: Incident }) {
 
   const title = (
     <span className="row" style={{ gap: 6 }}>
-      <Wrench size={14} aria-hidden /> Remediation
+      <Wrench size={14} aria-hidden />{' '}{t('Remediation')}
     </span>
   );
   const propose = canPropose ? (
     <Button size="sm" icon={<Plus size={13} />} onClick={() => setProposing(true)}>
-      Propose action
+      {t('Propose action')}
     </Button>
   ) : null;
   const table = (
@@ -198,7 +200,7 @@ export function RemediationPanel({ incident }: { incident: Incident }) {
       onRowClick={(r) => setDetailId(r.id)}
       dense
       pageSize={10}
-      empty="No remediation proposed. Every action goes through the remediation policy and needs approval."
+      empty={t('No remediation proposed. Every action goes through the remediation policy and needs approval.')}
     />
   );
   // something waits for a decision or an outcome → the table is the operator's work list
@@ -208,7 +210,7 @@ export function RemediationPanel({ incident }: { incident: Incident }) {
       {proposing ? <ProposeModal incident={incident} onClose={() => setProposing(false)} /> : null}
       {deciding ? <DecideModal action={deciding.action} kind={deciding.kind} onClose={() => setDeciding(null)} /> : null}
       {recording ? <RecordOutcomeModal action={recording} onClose={() => setRecording(null)} incidentOs={incident.os_family ?? null} incidentHost={incident.host ?? null} /> : null}
-      <Modal open={detail !== null} onOpenChange={(o) => !o && setDetailId(null)} title={detail ? detail.label ?? detail.action_type : 'Remediation'} wide>
+      <Modal open={detail !== null} onOpenChange={(o) => !o && setDetailId(null)} title={detail ? actionLabel(detail) : t('Remediation')} wide>
         {detail ? <RemediationDetail r={detail} incidentOs={incident.os_family ?? null} incidentHost={incident.host ?? null} /> : null}
       </Modal>
     </>
@@ -223,13 +225,13 @@ export function RemediationPanel({ incident }: { incident: Incident }) {
           {() =>
             rows.length === 0 ? (
               <p className="muted small" style={{ margin: 0 }}>
-                No remediation proposed. Every action goes through the remediation policy and needs approval.
+                {t('No remediation proposed. Every action goes through the remediation policy and needs approval.')}
               </p>
             ) : pending || showHistory ? (
               table
             ) : (
               <button type="button" className="link-button small" aria-expanded={false} onClick={() => setShowHistory(true)}>
-                Show remediation history ({rows.length})
+                {t('Show remediation history ({rows})', { rows: rows.length })}
               </button>
             )
           }
@@ -254,7 +256,7 @@ const OS_WORD: Record<string, string> = { windows: 'Windows', linux: 'Linux' };
  */
 function withHostName(step: string, host: string | null | undefined): string {
   if (!host) return step;
-  return step.replace(/^Target host: the affected host \((\w+)\)/, (_, os: string) => `Target host: ${host} (${OS_WORD[os] ?? os})`);
+  return step.replace(/^(Target host:) the affected host \((\w+)\)/, (_, head: string, os: string) => `${head} ${host} (${OS_WORD[os] ?? os})`);
 }
 
 /**
@@ -286,28 +288,28 @@ export function ManualInstructions({
   const alternatives = keys.length > 1;
   return (
     <div className="stack-sm">
-      <div className="section-title">Operator instructions (ILIOS does not execute these)</div>
+      <div className="section-title">{t('Operator instructions (ILIOS does not execute these)')}</div>
       {lookingUp ? (
         <p className="small muted row" role="status" style={{ margin: 0, gap: 6 }}>
-          <Loader2 className="spin" size={13} aria-hidden /> Looking up the operating system of the affected host…
+          <Loader2 className="spin" size={13} aria-hidden />{' '}{t('Looking up the operating system of the affected host…')}
         </p>
       ) : (
         <>
           {alternatives ? (
             <p className="small muted" style={{ margin: 0 }}>
-              The target system is not known. These are alternatives: follow only the variant for the host's operating system.
+              {t("The target system is not known. These are alternatives: follow only the variant for the host's operating system.")}
             </p>
           ) : null}
           {keys.map((os) => (
             <div key={os} className="stack-sm">
               <span className="row" style={{ gap: 6 }}>
-                {alternatives ? <span className="small">Alternative:</span> : null}
+                {alternatives ? <span className="small">{t('Alternative:')}</span> : null}
                 {os === 'windows' || os === 'linux' ? <OsBadge os={os} /> : <span className="small">{os}</span>}
               </span>
               <ol style={{ margin: 0, paddingLeft: 20 }}>
                 {userSteps(instr[os] ?? []).map((st, i) => (
                   <li key={i} className="small" style={{ overflowWrap: 'anywhere' }}>
-                    {withHostName(st, host)}
+                    {tServer(withHostName(st, host))}
                   </li>
                 ))}
               </ol>
@@ -315,10 +317,15 @@ export function ManualInstructions({
           ))}
         </>
       )}
-      <Disclosure id={`auto-${r.id}`} title="For automation">
+      <Disclosure id={`auto-${r.id}`} title={t('For automation')}>
         <p className="small" style={{ margin: 0 }}>
-          Scripts can report the outcome with <span className="mono">POST /api/v1/remediations/{r.id}/result</span> and a body{' '}
-          <span className="mono">{'{"status": "succeeded" | "failed", "note": "…"}'}</span>.
+          <T
+            text="Scripts can report the outcome with {request} and a body {body}."
+            values={{
+              request: <span className="mono">{['POST', `/api/v1/remediations/${r.id}/result`].join(' ')}</span>,
+              body: <span className="mono">{'{"status": "succeeded" | "failed", "note": "…"}'}</span>,
+            }}
+          />
         </p>
       </Disclosure>
     </div>
@@ -334,40 +341,44 @@ export function RemediationDetail({ r, incidentOs, incidentHost }: { r: Remediat
       <KeyValue
         cols={2}
         items={[
-          ['Action', <Mono>{r.action_type}</Mono>],
-          ['Executor', r.executor === 'manual' ? 'Manual task (performed by an operator)' : r.executor === 'server' ? 'ILIOS server' : null],
-          ['Risk', r.risk ? <Badge tone={riskTone(r.risk)}>{r.risk}</Badge> : null],
-          ['Status', <RemediationStatus r={r} />],
-          ['Target agent', r.agent_id ? <AgentLink id={r.agent_id} name={r.agent_name} os={r.os_family} /> : null],
-          ['Proposed', <>{proposerLabel(r)} · <Time value={r.created_at} absolute /></>],
-          ['Expires', r.expires_at ? <Time value={r.expires_at} absolute /> : null],
-          ['Decided', r.decided_at ? <>{r.decided_by_name ?? '—'} · <Time value={r.decided_at} absolute /></> : null],
-          ['Decision note', r.decision_note || null],
+          [t('Action'), <Mono>{r.action_type}</Mono>],
+          [t('Executor'), r.executor === 'manual' ? t('Manual task (performed by an operator)') : r.executor === 'server' ? t('ILIOS server') : null],
+          [t('Risk'), r.risk ? <Badge tone={riskTone(r.risk)}>{lowerWord(riskLabel(r.risk))}</Badge> : null],
+          [t('Status'), <RemediationStatus r={r} />],
+          [t('Target agent'), r.agent_id ? <AgentLink id={r.agent_id} name={r.agent_name} os={r.os_family} /> : null],
+          [t('Proposed'), <>{proposerLabel(r)} · <Time value={r.created_at} absolute /></>],
+          [t('Expires'), r.expires_at ? <Time value={r.expires_at} absolute /> : null],
+          [t('Decided'), r.decided_at ? <>{r.decided_by_name ?? '—'} · <Time value={r.decided_at} absolute /></> : null],
+          [t('Decision note'), r.decision_note || null],
         ]}
       />
       {r.policy_decision.reason ? (
         <div className={`banner ${r.policy_decision.allowed === false ? 'banner-error' : 'banner-info'}`}>
-          <strong>Policy:</strong> {r.policy_decision.reason}
+          <strong>{t('Policy:')}</strong> {tServer(r.policy_decision.reason)}
         </div>
       ) : null}
       {r.executor === 'manual' && r.status === 'approved' ? (
         <div className="banner banner-warn">
-          This is an operator task. Perform the steps below on the host, then record the outcome. ILIOS has no remote command channel to agents.
+          {t('This is an operator task. Perform the steps below on the host, then record the outcome. ILIOS has no remote command channel to agents.')}
         </div>
       ) : null}
       <ManualInstructions r={r} incidentOs={incidentOs} incidentHost={incidentHost} />
       {outcome ? (
         <div className={`banner ${outcome.status === 'succeeded' ? 'banner-info' : 'banner-error'}`}>
-          <strong>Outcome {outcome.status}</strong> — recorded by {outcome.recorded_by} <Time value={outcome.recorded_at} />
+          {outcome.status === 'succeeded' ? (
+            <T text="<b>Outcome succeeded</b> — recorded by {who} {when}" values={{ who: outcome.recorded_by, when: <Time value={outcome.recorded_at} /> }} tags={{ b: (c) => <strong>{c}</strong> }} />
+          ) : (
+            <T text="<b>Outcome failed</b> — recorded by {who} {when}" values={{ who: outcome.recorded_by, when: <Time value={outcome.recorded_at} /> }} tags={{ b: (c) => <strong>{c}</strong> }} />
+          )}
           {outcome.note ? <div style={{ whiteSpace: 'pre-wrap' }}>{outcome.note}</div> : null}
         </div>
       ) : null}
-      {res.executed_by_system && res.error ? <div className="inline-error">Execution failed: {res.error}</div> : null}
-      <div className="section-title">Parameters</div>
+      {res.executed_by_system && res.error ? <div className="inline-error">{t('Execution failed: {error}', { error: res.error })}</div> : null}
+      <div className="section-title">{t('Parameters')}</div>
       <JsonView value={r.params} />
       {res.executed_by_system && res.output !== undefined ? (
         <>
-          <div className="section-title">Execution output</div>
+          <div className="section-title">{t('Execution output')}</div>
           <JsonView value={res.output} />
         </>
       ) : null}
@@ -389,11 +400,11 @@ function ProposeModal({ incident, onClose }: { incident: Incident; onClose: () =
   const entry = useMemo(() => entries.find((e) => e.action_type === actionType), [entries, actionType]);
 
   const blockedReason = (e: RemediationCatalogEntry): string | null => {
-    if (incident.os_family && e.os.length && !e.os.includes(incident.os_family)) return `not available on ${incident.os_family}`;
+    if (incident.os_family && e.os.length && !e.os.includes(incident.os_family)) return t('not available on {os}', { os: incident.os_family });
     if (!policies.data) return null;
     const p = policyBy.get(e.action_type);
-    if (!p) return 'no policy';
-    if (!p.enabled) return 'disabled by policy';
+    if (!p) return t('no policy');
+    if (!p.enabled) return t('disabled by policy');
     return null;
   };
 
@@ -408,8 +419,8 @@ function ProposeModal({ incident, onClose }: { incident: Incident; onClose: () =
     {
       invalidate: ['/incidents', '/remediations'],
       onSuccess: (r) => {
-        if (r.status === 'blocked_by_policy') toast.error('Proposal blocked by policy', r.policy_decision.reason);
-        else toast.success('Remediation proposed', 'It now needs approval by a user with remediation:approve.');
+        if (r.status === 'blocked_by_policy') toast.error(t('Proposal blocked by policy'), r.policy_decision.reason && tServer(r.policy_decision.reason));
+        else toast.success(t('Remediation proposed'), t('It now needs approval by a user with remediation:approve.'));
         onClose();
       },
       onError: (e) => {
@@ -433,16 +444,16 @@ function ProposeModal({ incident, onClose }: { incident: Incident; onClose: () =
     <Modal
       open
       onOpenChange={(o) => !o && onClose()}
-      title="Propose remediation"
-      description="Only actions from the fixed catalog can be proposed. Every proposal is checked against the remediation policy and needs approval."
+      title={t('Propose remediation')}
+      description={t('Only actions from the fixed catalog can be proposed. Every proposal is checked against the remediation policy and needs approval.')}
       wide
       footer={
         <>
           <Button variant="ghost" onClick={onClose}>
-            Cancel
+            {t('Cancel')}
           </Button>
           <Button variant="primary" loading={m.isPending} disabled={!entry || !rationale.trim() || needsAgent} onClick={submit}>
-            Propose
+            {t('Propose')}
           </Button>
         </>
       }
@@ -451,7 +462,7 @@ function ProposeModal({ incident, onClose }: { incident: Incident; onClose: () =
         {() => (
           <div className="stack">
             <div className="form-grid">
-              <Field label="Action" htmlFor="rm-action" required>
+              <Field label={t('Action')} htmlFor="rm-action" required>
                 <Select
                   id="rm-action"
                   value={actionType}
@@ -461,36 +472,36 @@ function ProposeModal({ incident, onClose }: { incident: Incident; onClose: () =
                     setParams(next ? ((withDefaults(next.params_schema, {}) as Record<string, unknown>) ?? {}) : {});
                     setErrors({});
                   }}
-                  placeholder="Select an action"
+                  placeholder={t('Select an action')}
                   options={entries.map((e) => {
                     const why = blockedReason(e);
                     return {
                       value: e.action_type,
-                      label: `${e.label} · ${e.executor === 'manual' ? 'manual task' : 'server'} · risk ${e.risk}${why ? ` (${why})` : ''}`,
+                      label: `${[actionLabel(e), e.executor === 'manual' ? t('manual task') : t('server'), t('risk {risk}', { risk: lowerWord(riskLabel(e.risk)) })].join(' · ')}${why ? ` (${why})` : ''}`,
                       disabled: why !== null,
                     };
                   })}
                 />
               </Field>
               {entry?.requires_agent ? (
-                <Field label="Target agent" htmlFor="rm-agent" required error={errors.agent_id}>
-                  <AgentSelect id="rm-agent" allLabel="(select)" systemId={incident.system_id} value={agentId} onChange={setAgentId} />
+                <Field label={t('Target agent')} htmlFor="rm-agent" required error={errors.agent_id}>
+                  <AgentSelect id="rm-agent" allLabel={t('(select)')} systemId={incident.system_id} value={agentId} onChange={setAgentId} />
                 </Field>
               ) : null}
             </div>
-            {policies.isError ? <div className="banner banner-warn">Policies could not be loaded: {policies.error.message}</div> : null}
+            {policies.isError ? <div className="banner banner-warn">{t('Policies could not be loaded: {message}', { message: policies.error.message })}</div> : null}
             {entry ? (
               <>
-                {entry.description ? <p className="muted" style={{ margin: 0 }}>{entry.description}</p> : null}
+                {entry.description ? <p className="muted" style={{ margin: 0 }}>{tServer(entry.description)}</p> : null}
                 {entry.executor === 'manual' ? (
                   <div className="banner banner-info">
-                    Manual task: after approval ILIOS shows step-by-step instructions; an operator performs them on the host and records the outcome.
+                    {t('Manual task: after approval ILIOS shows step-by-step instructions; an operator performs them on the host and records the outcome.')}
                   </div>
                 ) : null}
                 <SchemaForm schema={entry.params_schema} value={params} onChange={setParams} errors={errors} idPrefix="rm-params" />
               </>
             ) : null}
-            <Field label="Rationale" htmlFor="rm-rationale" required>
+            <Field label={t('Rationale')} htmlFor="rm-rationale" required>
               <Textarea id="rm-rationale" rows={3} value={rationale} onChange={(e) => setRationale(e.target.value)} />
             </Field>
             {m.error ? <div className="inline-error">{m.error.message}</div> : null}
@@ -506,7 +517,7 @@ export function DecideModal({ action, kind, onClose }: { action: RemediationActi
   const { user } = useAuth();
   const qc = useQueryClient();
   const own = isOwnProposal(action, user?.id);
-  const verb = kind === 'approve' ? 'Approve' : own ? 'Withdraw' : 'Reject';
+  const verb = kind === 'approve' ? t('Approve') : own ? t('Withdraw') : t('Reject');
   const [note, setNote] = useState('');
   const m = useApiMutation(() => api.post<RemediationAction>(`/remediations/${action.id}/${kind}`, note ? { note } : {}), {
     invalidate: ['/incidents', '/remediations'],
@@ -515,11 +526,11 @@ export function DecideModal({ action, kind, onClose }: { action: RemediationActi
       if (e.code === 'self_approval_forbidden') void invalidatePaths(qc, ['/remediation/settings']);
     },
     onSuccess: (r) => {
-      if (kind === 'reject') toast.success(own ? 'Proposal withdrawn' : 'Remediation rejected');
-      else if (r.status === 'approved' && r.executor === 'manual') toast.success('Approved — manual task created', 'Follow the instructions and record the outcome.');
-      else if (r.status === 'succeeded') toast.success('Remediation approved and executed');
-      else if (r.status === 'failed') toast.error('Approved, but execution failed', r.result.error);
-      else toast.success(`Remediation ${humanize(r.status)}`);
+      if (kind === 'reject') toast.success(own ? t('Proposal withdrawn') : t('Remediation rejected'));
+      else if (r.status === 'approved' && r.executor === 'manual') toast.success(t('Approved — manual task created'), t('Follow the instructions and record the outcome.'));
+      else if (r.status === 'succeeded') toast.success(t('Remediation approved and executed'));
+      else if (r.status === 'failed') toast.error(t('Approved, but execution failed'), r.result.error);
+      else toast.success(t('Remediation {status}', { status: humanize(r.status) }));
       onClose();
     },
   });
@@ -527,11 +538,11 @@ export function DecideModal({ action, kind, onClose }: { action: RemediationActi
     <Modal
       open
       onOpenChange={(o) => !o && onClose()}
-      title={`${verb}: ${action.label ?? action.action_type}`}
+      title={`${verb}: ${actionLabel(action)}`}
       footer={
         <>
           <Button variant="ghost" onClick={onClose}>
-            Cancel
+            {t('Cancel')}
           </Button>
           <Button
             variant={kind === 'approve' ? 'primary' : 'danger'}
@@ -547,29 +558,27 @@ export function DecideModal({ action, kind, onClose }: { action: RemediationActi
       <div className="stack">
         {kind === 'reject' && own ? (
           <p className="small muted" style={{ margin: 0 }}>
-            You proposed this action. Withdrawing takes it back; nothing is executed.
+            {t('You proposed this action. Withdrawing takes it back; nothing is executed.')}
           </p>
         ) : null}
         {action.rationale ? <p style={{ margin: 0 }}>{action.rationale}</p> : null}
         {kind === 'approve' ? (
           <p className="small muted" style={{ margin: 0 }}>
             {action.executor === 'server'
-              ? 'ILIOS executes this action immediately after approval.'
-              : 'This creates an operator task with instructions; ILIOS does not execute it.'}
+              ? t('ILIOS executes this action immediately after approval.')
+              : t('This creates an operator task with instructions; ILIOS does not execute it.')}
           </p>
         ) : null}
         <JsonView value={action.params} maxHeight={200} />
-        <Field label="Note" htmlFor="rm-note">
+        <Field label={t('Note')} htmlFor="rm-note">
           <Textarea id="rm-note" rows={3} value={note} onChange={(e) => setNote(e.target.value)} />
         </Field>
         {m.error?.code === 'self_approval_forbidden' ? (
           <div className="banner banner-warn" role="alert">
             <div>
-              <strong>Another approver is needed.</strong> {m.error.message}
+              <strong>{t('Another approver is needed.')}</strong> {m.error.message}
               <div className="small">
-                The four-eyes rule (<span className="mono">{String(m.error.details?.setting ?? REMEDIATION_DISTINCT_APPROVER_KEY)}</span>) is on: a
-                different user with remediation:approve must approve it, or an administrator can turn the rule off in Settings → Remediation. You can
-                still withdraw your proposal.
+                <T text="The four-eyes rule ({setting}) is on: a different user with remediation:approve must approve it, or an administrator can turn the rule off in Settings → Remediation. You can still withdraw your proposal." values={{ setting: <span className="mono">{String(m.error.details?.setting ?? REMEDIATION_DISTINCT_APPROVER_KEY)}</span> }} />
               </div>
             </div>
           </div>
@@ -600,7 +609,7 @@ export function RecordOutcomeModal({
   const m = useApiMutation(() => api.post<RemediationAction>(`/remediations/${action.id}/result`, { status, note }), {
     invalidate: ['/incidents', '/remediations'],
     onSuccess: () => {
-      toast.success('Outcome recorded');
+      toast.success(t('Outcome recorded'));
       onClose();
     },
   });
@@ -608,15 +617,15 @@ export function RecordOutcomeModal({
     <Modal
       open
       onOpenChange={(o) => !o && onClose()}
-      title={`Record outcome: ${action.label ?? action.action_type}`}
+      title={t('Record outcome: {action}', { action: actionLabel(action) })}
       wide
       footer={
         <>
           <Button variant="ghost" onClick={onClose}>
-            Cancel
+            {t('Cancel')}
           </Button>
           <Button variant="primary" loading={m.isPending} disabled={!note.trim()} onClick={() => m.mutate()}>
-            Record outcome
+            {t('Record outcome')}
           </Button>
         </>
       }
@@ -624,19 +633,19 @@ export function RecordOutcomeModal({
       <div className="stack">
         <ManualInstructions r={action} incidentOs={incidentOs} incidentHost={incidentHost} />
         <div className="form-grid">
-          <Field label="Outcome" htmlFor="rm-outcome" required>
+          <Field label={t('Outcome')} htmlFor="rm-outcome" required>
             <Select
               id="rm-outcome"
               value={status}
               onChange={(e) => setStatus(e.target.value === 'failed' ? 'failed' : 'succeeded')}
               options={[
-                { value: 'succeeded', label: 'Succeeded — the steps were performed' },
-                { value: 'failed', label: 'Failed — could not be performed' },
+                { value: 'succeeded', label: t('Succeeded — the steps were performed') },
+                { value: 'failed', label: t('Failed — could not be performed') },
               ]}
             />
           </Field>
         </div>
-        <Field label="Note" htmlFor="rm-outcome-note" required hint="What was done, where, and any evidence">
+        <Field label={t('Note')} htmlFor="rm-outcome-note" required hint={t('What was done, where, and any evidence')}>
           <Textarea id="rm-outcome-note" rows={3} value={note} onChange={(e) => setNote(e.target.value)} />
         </Field>
         {m.error ? (

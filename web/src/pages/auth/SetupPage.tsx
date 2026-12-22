@@ -7,6 +7,9 @@ import { Button, Field, Input } from '../../components/ui';
 import { REMEDIATION_DISTINCT_APPROVER_KEY } from '../../api/types';
 import { PASSWORD_RULE, passwordProblem } from '../../lib/password';
 import { AuthLayout, FullScreenLoader } from './AuthLayout';
+import { OutagePage } from './OutagePage';
+import { t } from '../../i18n';
+import { T } from '../../i18n/T';
 
 /** ILIOS starts with the four-eyes rule on. Somebody who works alone could then never approve their own proposal. */
 function OnlyAdministrator({ onDone }: { onDone: () => void }) {
@@ -26,10 +29,10 @@ function OnlyAdministrator({ onDone }: { onDone: () => void }) {
   }
 
   return (
-    <AuthLayout title="Are you the only administrator?" subtitle="Your account is ready. One question is left.">
+    <AuthLayout keepLanguage title={t('Are you the only administrator?')} subtitle={t('Your account is ready. One question is left.')}>
       <div className="form-stack">
         <p style={{ margin: 0 }}>
-          ILIOS can propose a repair for an incident, for example stopping a program. Normally a second person must approve what somebody proposed. If you work alone, nobody could approve your own proposals.
+          {t('ILIOS can propose a repair for an incident, for example stopping a program. Normally a second person must approve what somebody proposed. If you work alone, nobody could approve your own proposals.')}
         </p>
         {error ? (
           <div className="inline-error" role="alert">
@@ -37,13 +40,13 @@ function OnlyAdministrator({ onDone }: { onDone: () => void }) {
           </div>
         ) : null}
         <Button variant="primary" loading={busy} onClick={() => void alone()}>
-          Yes, let me approve my own proposals
+          {t('Yes, let me approve my own proposals')}
         </Button>
         <Button disabled={busy} onClick={onDone}>
-          No, a second person must approve
+          {t('No, a second person must approve')}
         </Button>
         <p className="muted small" style={{ margin: 0 }}>
-          You can change this at any time under Settings, Remediation.
+          {t('You can change this at any time under Settings, Remediation.')}
         </p>
       </div>
     </AuthLayout>
@@ -60,6 +63,7 @@ export default function SetupPage() {
   const [left, setLeft] = useState(false);
   const [created, setCreated] = useState(false);
 
+  if (auth.outage && auth.needsSetup === undefined) return <OutagePage />;
   if (auth.needsSetup === undefined && !auth.setupError) return <FullScreenLoader />;
   if (created) return <OnlyAdministrator onDone={() => navigate('/', { replace: true })} />;
   // while signing in below, the server already has its first user
@@ -96,26 +100,26 @@ export default function SetupPage() {
   }
 
   return (
-    <AuthLayout title="First-run setup" subtitle="No user exists on this server yet. Create the first administrator account.">
+    <AuthLayout title={t('First-run setup')} subtitle={t('No user exists on this server yet. Create the first administrator account.')}>
       {auth.setupError ? (
         <div className="banner banner-error" role="alert">
-          <strong>Server not reachable.</strong> {auth.setupError.message}
+          <strong>{t('Server not reachable.')}</strong> {auth.setupError.message}
         </div>
       ) : null}
       <form onSubmit={submit} className="form-stack">
-        <Field label="Username" htmlFor="setup-user" required>
+        <Field label={t('Username')} htmlFor="setup-user" required>
           <Input id="setup-user" autoComplete="username" value={form.username} onChange={(e) => setForm({ ...form, username: e.target.value })} required />
         </Field>
-        <Field label="Display name" htmlFor="setup-name">
+        <Field label={t('Display name')} htmlFor="setup-name">
           <Input id="setup-name" value={form.display_name} onChange={(e) => setForm({ ...form, display_name: e.target.value })} />
         </Field>
-        <Field label="E-mail" htmlFor="setup-mail">
+        <Field label={t('E-mail')} htmlFor="setup-mail">
           <Input id="setup-mail" type="email" autoComplete="email" value={form.email} onChange={(e) => setForm({ ...form, email: e.target.value })} />
         </Field>
-        <Field label="Password" htmlFor="setup-pass" required hint={PASSWORD_RULE} error={left ? problem : null}>
+        <Field label={t('Password')} htmlFor="setup-pass" required hint={PASSWORD_RULE} error={left ? problem : null}>
           <Input id="setup-pass" onBlur={() => setLeft(true)} type="password" autoComplete="new-password" value={form.password} onChange={(e) => setForm({ ...form, password: e.target.value })} required />
         </Field>
-        <Field label="Confirm password" htmlFor="setup-confirm" required error={mismatch ? 'Passwords do not match.' : null}>
+        <Field label={t('Confirm password')} htmlFor="setup-confirm" required error={mismatch ? t('Passwords do not match.') : null}>
           <Input id="setup-confirm" type="password" autoComplete="new-password" value={form.confirm} onChange={(e) => setForm({ ...form, confirm: e.target.value })} required />
         </Field>
         {error ? (
@@ -124,11 +128,11 @@ export default function SetupPage() {
           </div>
         ) : null}
         <Button type="submit" variant="primary" loading={busy} disabled={!form.username || !form.password || !!problem || form.confirm !== form.password}>
-          Create administrator
+          {t('Create administrator')}
         </Button>
       </form>
       <p className="small">
-        Does the browser warn about this page? <Link to="/trust">See how to make this computer trust the server.</Link>
+        <T text="Does the browser warn about this page? <a>See how to make this computer trust the server.</a>" tags={{ a: (c) => <Link to="/trust">{c}</Link> }} />
       </p>
     </AuthLayout>
   );

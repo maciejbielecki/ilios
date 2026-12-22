@@ -15,7 +15,9 @@ import { Badge, Button, Drawer, KeyValue, Mono, Skeleton, Tabs, Tags } from '../
 import { AgentRef, SystemRef } from '../../components/refs';
 import { formatBytes, humanize } from '../../lib/format';
 import { fullEvent } from './eventFields';
+import { actionTitle, serviceState } from './eventReadable';
 import '../../styles/events.css';
+import { t, tid } from '../../i18n';
 
 export type EventResponse = IliosEvent | (EventRow & { data?: IliosEvent });
 
@@ -28,7 +30,7 @@ export function unwrap(r: EventResponse | undefined): { ev: IliosEvent; row?: Ev
 
 function m(v: unknown): ReactNode {
   if (v === undefined || v === null || v === '') return null;
-  if (typeof v === 'boolean') return v ? 'yes' : 'no';
+  if (typeof v === 'boolean') return v ? t('yes') : t('no');
   if (typeof v === 'object') return <Mono>{JSON.stringify(v)}</Mono>;
   return <Mono className="ev-wrap">{softBreaks(String(v))}</Mono>;
 }
@@ -57,7 +59,7 @@ export function CommandBlock({ children }: { children: string }) {
       </CodeBlock>
       {long ? (
         <button type="button" className="btn btn-ghost btn-sm" aria-expanded={all} onClick={() => setAll(!all)}>
-          {all ? 'Show less' : 'Show all'}
+          {all ? t('Show less') : t('Show all')}
         </button>
       ) : null}
     </div>
@@ -99,155 +101,155 @@ export function EventDetails({ ev, row, hideHeadline }: { ev: IliosEvent; row?: 
           </Badge>
         )}
         {ev.outcome && ev.outcome !== 'unknown' ? (
-          <span title={`Outcome of the action: ${ev.outcome}`}>
-            <Badge tone={ev.outcome === 'failure' ? 'bad' : ev.outcome === 'success' ? 'good' : 'muted'}>Outcome: {ev.outcome}</Badge>
+          <span title={t('Outcome of the action: {outcome}', { outcome: tid(`outcome.${ev.outcome}`, ev.outcome) })}>
+            <Badge tone={ev.outcome === 'failure' ? 'bad' : ev.outcome === 'success' ? 'good' : 'muted'}>{t('Outcome: {outcome}', { outcome: tid(`outcome.${ev.outcome}`, ev.outcome) })}</Badge>
           </span>
         ) : null}
       </div>
       {ev.message && !hideHeadline ? <p style={{ margin: 0 }}>{ev.message}</p> : null}
       <Section
-        title="Summary"
+        title={t('Summary')}
         items={[
-          ['Time', <Time value={ev.ts} absolute />],
-          ['Observed', ev.observed_at && ev.observed_at !== ev.ts ? <Time value={ev.observed_at} absolute /> : null],
-          ['Host', m(ev.host)],
-          ['System', ev.system_id ? <SystemRef id={ev.system_id} name={row?.system_name} /> : null],
-          ['Agent', ev.agent_id ? <AgentRef id={ev.agent_id} name={row?.agent_name} /> : null],
-          ['Module', m(ev.module)],
-          ['Event id', m(ev.id)],
+          [t('Time'), <Time value={ev.ts} absolute />],
+          [t('Observed'), ev.observed_at && ev.observed_at !== ev.ts ? <Time value={ev.observed_at} absolute /> : null],
+          [t('Host'), m(ev.host)],
+          [t('System'), ev.system_id ? <SystemRef id={ev.system_id} name={row?.system_name} /> : null],
+          [t('Agent'), ev.agent_id ? <AgentRef id={ev.agent_id} name={row?.agent_name} /> : null],
+          [t('Module'), m(ev.module)],
+          [t('Event id'), m(ev.id)],
         ]}
       />
       <Section
-        title="Actor"
+        title={t('Actor')}
         items={[
-          ['User', m(ev.actor?.user)],
-          ['Domain', m(ev.actor?.domain)],
-          ['Id / SID', m(ev.actor?.id)],
-          ['Effective id', m(ev.actor?.effective_id)],
-          ['Session', m(ev.actor?.session)],
+          [t('User'), m(ev.actor?.user)],
+          [t('Domain'), m(ev.actor?.domain)],
+          [t('Id / SID'), m(ev.actor?.id)],
+          [t('Effective id'), m(ev.actor?.effective_id)],
+          [t('Session'), m(ev.actor?.session)],
         ]}
       />
       {p ? (
         <Section
-          title="Process"
+          title={t('Process')}
           items={[
-            ['Name', m(p.name)],
+            [t('Name'), m(p.name)],
             ['PID', m(p.pid)],
-            ['Executable', m(p.exe)],
-            ['Command line', p.cmdline ? <CommandBlock>{p.cmdline}</CommandBlock> : null],
-            ['User', m(p.user)],
-            ['Working dir', m(p.cwd)],
-            ['Parent', m(p.parent_name)],
-            ['Parent PID', m(p.ppid)],
-            ['Parent exe', m(p.parent_exe)],
-            ['Parent cmdline', p.parent_cmdline ? <CommandBlock>{p.parent_cmdline}</CommandBlock> : null],
+            [t('Executable'), m(p.exe)],
+            [t('Command line'), p.cmdline ? <CommandBlock>{p.cmdline}</CommandBlock> : null],
+            [t('User'), m(p.user)],
+            [t('Working dir'), m(p.cwd)],
+            [t('Parent'), m(p.parent_name)],
+            [t('Parent PID'), m(p.ppid)],
+            [t('Parent exe'), m(p.parent_exe)],
+            [t('Parent cmdline'), p.parent_cmdline ? <CommandBlock>{p.parent_cmdline}</CommandBlock> : null],
             ['SHA-256', m(p.sha256)],
-            ['Integrity', m(p.integrity)],
-            ['Elevated', m(p.elevated)],
-            ['Started', p.start_time ? <Time value={p.start_time} absolute /> : null],
-            ['Exit code', m(p.exit_code)],
-            ['Container', m(p.container_id)],
+            [t('Integrity'), m(p.integrity && tid(`integrity.${p.integrity.toLowerCase()}`, p.integrity))],
+            [t('Elevated'), m(p.elevated)],
+            [t('Started'), p.start_time ? <Time value={p.start_time} absolute /> : null],
+            [t('Exit code'), m(p.exit_code)],
+            [t('Container'), m(p.container_id)],
           ]}
         />
       ) : null}
       {f ? (
         <Section
-          title="File"
+          title={t('File')}
           items={[
-            ['Path', m(f.path)],
-            ['Previous path', m(f.old_path)],
-            ['Size', f.size != null ? <Mono>{formatBytes(f.size)}</Mono> : null],
+            [t('Path'), m(f.path)],
+            [t('Previous path'), m(f.old_path)],
+            [t('Size'), f.size != null ? <Mono>{formatBytes(f.size)}</Mono> : null],
             ['SHA-256', m(f.sha256)],
-            ['Previous SHA-256', m(f.old_sha256)],
-            ['Owner', m(f.owner)],
-            ['Mode', f.mode ? <Mono>{f.old_mode ? `${f.old_mode} → ${f.mode}` : f.mode}</Mono> : null],
-            ['Executable', m(f.executable)],
-            ['Modified', f.mtime ? <Time value={f.mtime} absolute /> : null],
+            [t('Previous SHA-256'), m(f.old_sha256)],
+            [t('Owner'), m(f.owner)],
+            [t('Mode'), f.mode ? <Mono>{f.old_mode ? `${f.old_mode} → ${f.mode}` : f.mode}</Mono> : null],
+            [t('Executable'), m(f.executable)],
+            [t('Modified'), f.mtime ? <Time value={f.mtime} absolute /> : null],
           ]}
         />
       ) : null}
       {n ? (
         <Section
-          title="Network"
+          title={t('Network')}
           items={[
-            ['Direction', m(n.direction)],
-            ['Protocol', m(n.protocol)],
-            ['Source', n.src_ip ? <Mono>{`${n.src_ip}${n.src_port != null ? `:${n.src_port}` : ''}`}</Mono> : null],
-            ['Destination', n.dst_ip ? <Mono>{`${n.dst_ip}${n.dst_port != null ? `:${n.dst_port}` : ''}`}</Mono> : null],
-            ['Destination host', m(n.dst_host)],
-            ['DNS query', m(n.dns_query)],
-            ['DNS answers', n.dns_answers?.length ? <Mono>{n.dns_answers.join(', ')}</Mono> : null],
-            ['Bytes sent', n.bytes_sent != null ? <Mono>{formatBytes(n.bytes_sent)}</Mono> : null],
-            ['Bytes received', n.bytes_received != null ? <Mono>{formatBytes(n.bytes_received)}</Mono> : null],
-            ['State', m(n.state)],
-            ['Interface', m(n.interface)],
+            [t('Direction'), m(n.direction && tid(`direction.${n.direction}`, n.direction))],
+            [t('Protocol'), m(n.protocol)],
+            [t('Source'), n.src_ip ? <Mono>{`${n.src_ip}${n.src_port != null ? `:${n.src_port}` : ''}`}</Mono> : null],
+            [t('Destination'), n.dst_ip ? <Mono>{`${n.dst_ip}${n.dst_port != null ? `:${n.dst_port}` : ''}`}</Mono> : null],
+            [t('Destination host'), m(n.dst_host)],
+            [t('DNS query'), m(n.dns_query)],
+            [t('DNS answers'), n.dns_answers?.length ? <Mono>{n.dns_answers.join(', ')}</Mono> : null],
+            [t('Bytes sent'), n.bytes_sent != null ? <Mono>{formatBytes(n.bytes_sent)}</Mono> : null],
+            [t('Bytes received'), n.bytes_received != null ? <Mono>{formatBytes(n.bytes_received)}</Mono> : null],
+            [t('State'), m(n.state)],
+            [t('Interface'), m(n.interface)],
           ]}
         />
       ) : null}
       {a ? (
         <Section
-          title="Authentication"
+          title={t('Authentication')}
           items={[
-            ['User', m(a.user)],
-            ['Domain', m(a.domain)],
-            ['Method', m(a.method)],
-            ['Service', m(a.service)],
-            ['Logon type', m(a.logon_type)],
-            ['Source', a.src_ip ? <Mono>{`${a.src_ip}${a.src_port != null ? `:${a.src_port}` : ''}`}</Mono> : null],
-            ['Source host', m(a.src_host)],
-            ['Reason', m(a.reason)],
-            ['Target user', m(a.target_user)],
-            ['Command', a.command ? <CommandBlock>{a.command}</CommandBlock> : null],
+            [t('User'), m(a.user)],
+            [t('Domain'), m(a.domain)],
+            [t('Method'), m(a.method)],
+            [t('Service'), m(a.service)],
+            [t('Logon type'), m(a.logon_type)],
+            [t('Source'), a.src_ip ? <Mono>{`${a.src_ip}${a.src_port != null ? `:${a.src_port}` : ''}`}</Mono> : null],
+            [t('Source host'), m(a.src_host)],
+            [t('Reason'), m(a.reason)],
+            [t('Target user'), m(a.target_user)],
+            [t('Command'), a.command ? <CommandBlock>{a.command}</CommandBlock> : null],
           ]}
         />
       ) : null}
       {s ? (
         <Section
-          title="Service"
+          title={t('Service')}
           items={[
-            ['Name', m(s.name)],
-            ['Display name', s.display_name ?? null],
-            ['State', s.state ? <Mono>{s.previous_state ? `${s.previous_state} → ${s.state}` : s.state}</Mono> : null],
-            ['Start type', m(s.start_type)],
-            ['Executable', m(s.exe)],
-            ['Account', m(s.account)],
+            [t('Name'), m(s.name)],
+            [t('Display name'), s.display_name ?? null],
+            [t('State'), m(serviceState(s))],
+            [t('Start type'), m(s.start_type && tid(`start.${s.start_type}`, s.start_type))],
+            [t('Executable'), m(s.exe)],
+            [t('Account'), m(s.account)],
             ['PID', m(s.pid)],
           ]}
         />
       ) : null}
       {r ? (
         <Section
-          title="Registry"
+          title={t('Registry')}
           items={[
-            ['Key', m(r.key)],
-            ['Value name', m(r.value_name)],
-            ['Type', m(r.value_type)],
-            ['Data', m(r.value_data)],
-            ['Previous data', m(r.old_value_data)],
+            [t('Key'), m(r.key)],
+            [t('Value name'), m(r.value_name)],
+            [t('Type'), m(r.value_type)],
+            [t('Data'), m(r.value_data)],
+            [t('Previous data'), m(r.old_value_data)],
           ]}
         />
       ) : null}
       {ev.metrics?.length ? (
-        <Section title="Metrics" items={ev.metrics.map((x) => [x.name, <Mono>{`${x.value}${x.unit ? ` ${x.unit}` : ''}`}</Mono>])} />
+        <Section title={t('Metrics')} items={ev.metrics.map((x) => [x.name, <Mono>{`${x.value}${x.unit ? ` ${x.unit}` : ''}`}</Mono>])} />
       ) : null}
       {src ? (
         <Section
-          title="Source"
+          title={t('Source')}
           items={[
-            ['Mechanism', m(src.kind)],
-            ['Channel / unit', m(src.name)],
-            ['Provider', m(src.provider)],
-            ['Native code', m(src.code)],
-            ['Record id', m(src.record_id)],
+            [t('Mechanism'), m(src.kind)],
+            [t('Channel / unit'), m(src.name)],
+            [t('Provider'), m(src.provider)],
+            [t('Native code'), m(src.code)],
+            [t('Record id'), m(src.record_id)],
           ]}
         />
       ) : null}
       {ev.fields && Object.keys(ev.fields).length > 0 ? (
-        <Section title="Fields" items={Object.entries(ev.fields).map(([k, v]) => [k, m(v)])} />
+        <Section title={t('Fields')} items={Object.entries(ev.fields).map(([k, v]) => [k, m(v)])} />
       ) : null}
       {ev.tags?.length ? (
         <div>
-          <div className="section-title">Tags</div>
+          <div className="section-title">{t('Tags')}</div>
           <Tags tags={ev.tags} />
         </div>
       ) : null}
@@ -292,13 +294,13 @@ export function EventDrawer({
       title={
         shown ? (
           <span className="event-drawer-title">
-            <span>{shown.ev.message || humanize(shown.ev.action)}</span>
+            <span>{shown.ev.message || actionTitle(shown.ev.action)}</span>
             <Badge tone="info">
               <span className="mono">{shown.ev.action}</span>
             </Badge>
           </span>
         ) : (
-          'Event'
+          t('Event')
         )
       }
       actions={
@@ -312,12 +314,12 @@ export function EventDrawer({
                 else navigate(`/rules/new?event=${encodeURIComponent(shown.ev.id)}`, { state: { event: shown.ev } });
               }}
             >
-              Create rule from this event
+              {t('Create rule from this event')}
             </Button>
           ) : null}
           {shown?.ev.agent_id ? (
-            <Link className="btn btn-ghost btn-sm" to={`/agents/${shown.ev.agent_id}`} title="Open the agent that reported this event">
-              Open agent
+            <Link className="btn btn-ghost btn-sm" to={`/agents/${shown.ev.agent_id}`} title={t('Open the agent that reported this event')}>
+              {t('Open agent')}
             </Link>
           ) : null}
         </>
@@ -329,16 +331,15 @@ export function EventDrawer({
         <>
           {!fetched && q.isError ? (
             <div className="banner banner-warn" role="note">
-              The stored event could not be loaded ({q.error?.status ? `HTTP ${q.error.status}` : q.error?.message}); showing the copy captured
-              with this record.
+              {t('The stored event could not be loaded ({reason}); showing the copy captured with this record.', { reason: q.error.status ? t('HTTP {status}', { status: q.error.status }) : q.error.message })}
             </div>
           ) : null}
           <Tabs
             tabs={[
-              { value: 'fields', label: 'Structured', content: <EventDetails ev={shown.ev} row={shown.row} hideHeadline /> },
+              { value: 'fields', label: t('Structured'), content: <EventDetails ev={shown.ev} row={shown.row} hideHeadline /> },
               { value: 'json', label: 'JSON', content: <JsonView value={shown.ev} maxHeight="70vh" /> },
               ...(shown.ev.raw
-                ? [{ value: 'raw', label: 'Raw record', content: <CodeBlock copy maxHeight="70vh">{shown.ev.raw}</CodeBlock> }]
+                ? [{ value: 'raw', label: t('Raw record'), content: <CodeBlock copy maxHeight="70vh">{shown.ev.raw}</CodeBlock> }]
                 : []),
             ]}
           />

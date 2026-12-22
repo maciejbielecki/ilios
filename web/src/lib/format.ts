@@ -1,15 +1,17 @@
 // Formatting helpers. Timestamps from the API are RFC 3339 UTC; the UI shows
 // local time with the full ISO value available as a tooltip.
 
-const dtf = new Intl.DateTimeFormat(undefined, {
+import { language, locale, t, tid, tn } from '../i18n';
+
+const dtf = new Intl.DateTimeFormat(locale(), {
   year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false,
 });
-const tf = new Intl.DateTimeFormat(undefined, { hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false });
-const shortDf = new Intl.DateTimeFormat(undefined, { month: 'short', day: '2-digit', hour: '2-digit', minute: '2-digit', hour12: false });
-const nf = new Intl.NumberFormat();
-// Compact numbers are axis labels in an English UI: always "2.4M" / "600K". Locale-specific
-// compact forms ("2,4 mln", "600 tys.") are longer and get clipped by the chart axis.
-const cf = new Intl.NumberFormat('en', { notation: 'compact', maximumFractionDigits: 1 });
+const tf = new Intl.DateTimeFormat(locale(), { hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false });
+const shortDf = new Intl.DateTimeFormat(locale(), { month: 'short', day: '2-digit', hour: '2-digit', minute: '2-digit', hour12: false });
+const nf = new Intl.NumberFormat(locale());
+const nf1 = new Intl.NumberFormat(locale(), { minimumFractionDigits: 1, maximumFractionDigits: 1, useGrouping: false });
+// Compact numbers are axis labels: "2.4M" / "600K", in Polish "2,4 mln" / "600 tys." (`charts.tsx` makes room for them).
+const cf = new Intl.NumberFormat(language() === 'pl' ? 'pl' : 'en', { notation: 'compact', maximumFractionDigits: 1 });
 
 function toDate(v: string | number | Date | null | undefined): Date | null {
   if (v === null || v === undefined || v === '') return null;
@@ -40,26 +42,29 @@ export function isoString(v: string | number | Date | null | undefined): string 
 /** "12s ago", "5m ago", "3h ago", "4d ago", or "in 5m" for future values. */
 export function formatRelative(v: string | number | Date | null | undefined, now: number = Date.now()): string {
   const d = toDate(v);
-  if (!d) return 'never';
+  if (!d) return t('never');
   const diff = Math.round((now - d.getTime()) / 1000);
   const abs = Math.abs(diff);
-  let s: string;
-  if (abs < 5) return 'just now';
-  if (abs < 60) s = `${abs}s`;
-  else if (abs < 3600) s = `${Math.floor(abs / 60)}m`;
-  else if (abs < 86400) s = `${Math.floor(abs / 3600)}h`;
-  else if (abs < 86400 * 60) s = `${Math.floor(abs / 86400)}d`;
-  else return formatDateTime(d);
-  return diff >= 0 ? `${s} ago` : `in ${s}`;
+  const past = diff >= 0;
+  if (abs < 5) return t('just now');
+  if (abs < 60) return past ? t('{n}s ago', { n: abs }) : t('in {n}s', { n: abs });
+  if (abs < 3600) {
+    const n = Math.floor(abs / 60);
+    return past ? t('{n}m ago', { n }) : t('in {n}m', { n });
+  }
+  if (abs < 86400) {
+    const n = Math.floor(abs / 3600);
+    return past ? t('{n}h ago', { n }) : t('in {n}h', { n });
+  }
+  if (abs < 86400 * 60) {
+    const n = Math.floor(abs / 86400);
+    return past ? tn(n, '{n}d ago', '{n}d ago') : tn(n, 'in {n}d', 'in {n}d');
+  }
+  return formatDateTime(d);
 }
 
 export function formatNumber(v: number | null | undefined): string {
   return typeof v === 'number' && Number.isFinite(v) ? nf.format(v) : '—';
-}
-
-/** `1 system`, `2 systems`, `— systems`: a formatted count with the noun in the right number. */
-export function formatCount(v: number | null | undefined, singular: string, plural = `${singular}s`): string {
-  return `${formatNumber(v)} ${v === 1 ? singular : plural}`;
 }
 
 export function formatCompact(v: number | null | undefined): string {
@@ -75,16 +80,16 @@ export function formatBytes(v: number | null | undefined): string {
     n /= 1024;
     i++;
   }
-  return `${i === 0 ? n : n.toFixed(1)} ${units[i]}`;
+  return `${i === 0 ? n : nf1.format(n)} ${units[i]}`;
 }
 
 export function formatDuration(secs: number | null | undefined): string {
   if (typeof secs !== 'number' || !Number.isFinite(secs)) return '—';
   const s = Math.round(secs);
-  if (s < 60) return `${s}s`;
-  if (s < 3600) return `${Math.floor(s / 60)}m ${s % 60}s`;
-  if (s < 86400) return `${Math.floor(s / 3600)}h ${Math.floor((s % 3600) / 60)}m`;
-  return `${Math.floor(s / 86400)}d ${Math.floor((s % 86400) / 3600)}h`;
+  if (s < 60) return t('{s}s', { s });
+  if (s < 3600) return t('{m}m {s}s', { m: Math.floor(s / 60), s: s % 60 });
+  if (s < 86400) return t('{h}h {m}m', { h: Math.floor(s / 3600), m: Math.floor((s % 3600) / 60) });
+  return t('{d}d {h}h', { d: Math.floor(s / 86400), h: Math.floor((s % 86400) / 3600) });
 }
 
 export function formatPercent(v: number | null | undefined, digits = 0): string {
@@ -102,11 +107,11 @@ export function shortId(id: string | null | undefined): string {
   return id ? id.slice(0, 8) : '—';
 }
 
-/** `scheduled_task` → `Scheduled task`. */
+/** `scheduled_task` → `Scheduled task`; in Polish the entry `word.scheduled_task` of `i18n/pl/codes.ts`, when there is one. */
 export function humanize(s: string | null | undefined): string {
   if (!s) return '—';
-  const t = s.replace(/[_.-]+/g, ' ').trim();
-  return t.charAt(0).toUpperCase() + t.slice(1);
+  const txt = s.replace(/[_.-]+/g, ' ').trim();
+  return tid(`word.${s.toLowerCase()}`, txt.charAt(0).toUpperCase() + txt.slice(1));
 }
 
 export function incidentRef(i: { ref?: string; number?: number; id?: string }): string {

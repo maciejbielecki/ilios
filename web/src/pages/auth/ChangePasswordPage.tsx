@@ -4,6 +4,7 @@ import { useAuth } from '../../auth/AuthContext';
 import { Button, Field, Input } from '../../components/ui';
 import { PASSWORD_RULE, passwordProblem } from '../../lib/password';
 import { AuthLayout } from './AuthLayout';
+import { t } from '../../i18n';
 
 /** Shown instead of the app while `user.must_change_password` is set. */
 export default function ChangePasswordPage({ forced }: { forced?: boolean }) {
@@ -34,17 +35,17 @@ export default function ChangePasswordPage({ forced }: { forced?: boolean }) {
 
   return (
     <AuthLayout
-      title="Change your password"
-      subtitle={forced ? 'An administrator requires you to set a new password before continuing.' : undefined}
+      title={t('Change your password')}
+      subtitle={forced ? t('An administrator requires you to set a new password before continuing.') : undefined}
     >
       <form onSubmit={submit} className="form-stack">
-        <Field label="Current password" htmlFor="cp-cur" required>
+        <Field label={t('Current password')} htmlFor="cp-cur" required>
           <Input id="cp-cur" type="password" autoComplete="current-password" value={cur} onChange={(e) => setCur(e.target.value)} required autoFocus />
         </Field>
-        <Field label="New password" htmlFor="cp-new" required hint={PASSWORD_RULE} error={left ? problem : null}>
+        <Field label={t('New password')} htmlFor="cp-new" required hint={PASSWORD_RULE} error={left ? problem : null}>
           <Input id="cp-new" onBlur={() => setLeft(true)} type="password" autoComplete="new-password" value={pw} onChange={(e) => setPw(e.target.value)} required />
         </Field>
-        <Field label="Confirm new password" htmlFor="cp-confirm" required error={mismatch ? 'Passwords do not match.' : null}>
+        <Field label={t('Confirm new password')} htmlFor="cp-confirm" required error={mismatch ? t('Passwords do not match.') : null}>
           <Input id="cp-confirm" type="password" autoComplete="new-password" value={confirm} onChange={(e) => setConfirm(e.target.value)} required />
         </Field>
         {error ? (
@@ -53,10 +54,10 @@ export default function ChangePasswordPage({ forced }: { forced?: boolean }) {
           </div>
         ) : null}
         <Button type="submit" variant="primary" loading={busy} disabled={!cur || !pw || !!problem || mismatch}>
-          Set new password
+          {t('Set new password')}
         </Button>
         <Button variant="ghost" onClick={() => void auth.logout()}>
-          Sign out
+          {t('Sign out')}
         </Button>
       </form>
     </AuthLayout>

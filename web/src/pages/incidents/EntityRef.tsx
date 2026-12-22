@@ -4,14 +4,15 @@ import { Link } from 'react-router';
 import { OsBadge } from '../../components/badges';
 import type { OsFamily } from '../../api/types';
 import { shortId } from '../../lib/format';
+import { t } from '../../i18n';
 
 const UUID = /^[0-9a-f]{8}-?[0-9a-f]{4}-?[0-9a-f]{4}-?[0-9a-f]{4}-?[0-9a-f]{12}$/i;
 
 /** First candidate that is a real name: not empty and not an id. */
 export function readableName(...candidates: (string | null | undefined)[]): string | null {
   for (const c of candidates) {
-    const t = c?.trim();
-    if (t && !UUID.test(t)) return t;
+    const txt = c?.trim();
+    if (txt && !UUID.test(txt)) return txt;
   }
   return null;
 }
@@ -27,7 +28,7 @@ function Named({ to, id, name, noun, className, detail }: { to: string; id: stri
 
 export function SystemLink({ id, name }: { id: string | null | undefined; name?: string | null }) {
   if (!id) return <span className="muted">—</span>;
-  return <Named to={`/systems/${id}`} id={id} name={readableName(name)} noun="System" />;
+  return <Named to={`/systems/${id}`} id={id} name={readableName(name)} noun={t('System')} />;
 }
 
 /** `host` is the fallback name when the API sent no agent name. */
@@ -36,7 +37,7 @@ export function AgentLink({ id, name, host, os }: { id: string | null | undefine
   return (
     <span className="row" style={{ gap: 6, flexWrap: 'nowrap' }}>
       {os ? <OsBadge os={os} /> : null}
-      <Named to={`/agents/${id}`} id={id} name={readableName(name, host)} noun="Agent" className="truncate" detail={readableName(host)} />
+      <Named to={`/agents/${id}`} id={id} name={readableName(name, host)} noun={t('Agent')} className="truncate" detail={readableName(host)} />
     </span>
   );
 }

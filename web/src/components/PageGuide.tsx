@@ -24,6 +24,7 @@ import { Children, useCallback, useId, useState, useSyncExternalStore, type Reac
 import { CircleHelp } from 'lucide-react';
 import { Button, cx } from './ui';
 import { useMediaQuery } from '../lib/useMediaQuery';
+import { t } from '../i18n';
 
 const PREFIX = 'ilios.guide.';
 const listeners = new Set<() => void>();
@@ -172,7 +173,7 @@ export function PageGuide({ id, title, children, steps, className }: PageGuidePr
           <>
             {kids[0]}
             <button type="button" className="page-guide-more" aria-expanded={more} aria-controls={more ? moreId : undefined} onClick={() => setMore((m) => !m)}>
-              {more ? 'Show less' : 'Show more'}
+              {more ? t('Show less') : t('Show more')}
             </button>
             {more ? (
               <div id={moreId} className="page-guide-rest">
@@ -190,7 +191,7 @@ export function PageGuide({ id, title, children, steps, className }: PageGuidePr
       </div>
       <div className="page-guide-foot">
         <Button size="sm" variant="secondary" onClick={gotIt}>
-          Got it
+          {t('Got it')}
         </Button>
       </div>
     </section>
@@ -198,7 +199,7 @@ export function PageGuide({ id, title, children, steps, className }: PageGuidePr
 }
 
 /** The small "How this works" button for the page header: toggles the guide with the same `id`. */
-export function PageGuideTrigger({ id, label = 'How this works' }: { id: string; label?: string }) {
+export function PageGuideTrigger({ id, label = t('How this works') }: { id: string; label?: string }) {
   const { expanded, toggle } = usePageGuide(id);
   return (
     <button type="button" className="btn btn-ghost btn-sm" aria-expanded={expanded} aria-controls={expanded ? blockId(id) : undefined} data-guide-trigger={id} onClick={toggle}>

@@ -15,6 +15,8 @@ import { Button, Field, Input, Panel } from '../../components/ui';
 import { settingError } from '../settings/settingsText';
 import { adviceFor, componentName, heartbeatState, levelOf, statusSentence, useSystemStatus } from './systemStatus';
 import '../../styles/settings.css';
+import { t } from '../../i18n';
+import { T } from '../../i18n/T';
 
 export const HEARTBEAT_KEY = 'monitoring.heartbeat_url';
 export const MIN_FREE_KEY = 'monitoring.min_free_disk_mb';
@@ -48,7 +50,7 @@ function SettingForm({
     invalidate: ['/settings', '/system/status'],
     onSuccess: () => {
       setDraft(null);
-      toast.success('Saved');
+      toast.success(t('Saved'));
     },
     onError: (e) => setWrong(settingError(e)),
   });
@@ -78,7 +80,7 @@ function SettingForm({
           {unit ? <span className="settings-unit">{unit}</span> : null}
           {canWrite ? (
             <Button type="submit" loading={save.isPending} disabled={text === saved}>
-              Save
+              {t('Save')}
             </Button>
           ) : null}
         </div>
@@ -90,7 +92,7 @@ function SettingForm({
 function ComponentRows({ status }: { status: SystemStatus }) {
   const { can } = useAuth();
   return (
-    <ul className="status-list" aria-label="Parts of ILIOS">
+    <ul className="status-list" aria-label={t('Parts of ILIOS')}>
       {status.components.map((c) => {
         const level = levelOf(c.state);
         const advice = adviceFor(c);
@@ -105,7 +107,7 @@ function ComponentRows({ status }: { status: SystemStatus }) {
               <p>{c.detail}</p>
               {advice ? (
                 <p className="status-advice">
-                  <strong>What to do:</strong> {advice.text} {advice.link && can(advice.link.perm) ? <Link to={advice.link.to}>{advice.link.label}</Link> : null}
+                  <strong>{t('What to do:')}</strong> {advice.text} {advice.link && can(advice.link.perm) ? <Link to={advice.link.to}>{advice.link.label}</Link> : null}
                 </p>
               ) : null}
             </div>
@@ -120,21 +122,21 @@ function HeartbeatLine({ status }: { status: SystemStatus }) {
   const h = status.heartbeat;
   switch (heartbeatState(status)) {
     case 'off':
-      return <Summary tone="off">No external monitor is set. If this server stops, nobody is told.</Summary>;
+      return <Summary tone="off">{t('No external monitor is set. If this server stops, nobody is told.')}</Summary>;
     case 'paused':
-      return <Summary tone="bad">No sign of life is sent while a part of ILIOS has a problem, so that the monitor raises the alarm.</Summary>;
+      return <Summary tone="bad">{t('No sign of life is sent while a part of ILIOS has a problem, so that the monitor raises the alarm.')}</Summary>;
     case 'refused':
       return (
         <Summary tone="warn">
-          The monitor did not accept the last sign of life (<Time value={h?.last_at} />): {h?.last_error}
+          <T text="The monitor did not accept the last sign of life ({time}):" values={{ time: <Time value={h?.last_at} /> }} />{' '}{h?.last_error}
         </Summary>
       );
     case 'waiting':
-      return <Summary>The first sign of life is sent within a minute.</Summary>;
+      return <Summary>{t('The first sign of life is sent within a minute.')}</Summary>;
     default:
       return (
         <Summary tone="ok">
-          The monitor accepted the last sign of life (<Time value={h?.last_at} />).
+          <T text="The monitor accepted the last sign of life ({time})." values={{ time: <Time value={h?.last_at} /> }} />
         </Summary>
       );
   }
@@ -151,20 +153,20 @@ export function SystemStatusTab() {
   const minFree = settings.data?.[MIN_FREE_KEY];
   return (
     <div className="stack">
-      {q.data && q.isError ? <div className="banner banner-warn" role="status">The server did not answer the last question about its state. This is what it said before.</div> : null}
+      {q.data && q.isError ? <div className="banner banner-warn" role="status">{t('The server did not answer the last question about its state. This is what it said before.')}</div> : null}
       <QueryState query={q} skeletonRows={7}>
         {(s) => {
           const sentence = statusSentence(s);
           return (
             <>
               <Summary tone={sentence.tone}>{sentence.text}</Summary>
-              <Panel title="Parts of ILIOS">
+              <Panel title={t('Parts of ILIOS')}>
                 {s.components.length ? <ComponentRows status={s} /> : null}
                 <p className="small muted" style={{ marginBottom: 0 }}>
-                  Version {s.version}. Running since <Time value={s.started_at} absolute />. {s.collected_at ? <>Checked <Time value={s.collected_at} />.</> : null}
+                  <T text="Version {version}. Running since {time}." values={{ version: s.version, time: <Time value={s.started_at} absolute /> }} />{' '}{s.collected_at ? <><T text="Checked {time}." values={{ time: <Time value={s.collected_at} /> }} /></> : null}
                 </p>
               </Panel>
-              <Panel title="External monitor">
+              <Panel title={t('External monitor')}>
                 <div className="stack">
                   <HeartbeatLine status={s} />
                   {url ? (
@@ -173,10 +175,10 @@ export function SystemStatusTab() {
                       settingKey={HEARTBEAT_KEY}
                       saved={textOf(url.value)}
                       canWrite={canWrite}
-                      label="Address of the monitoring service"
+                      label={t('Address of the monitoring service')}
                       placeholder="https://"
-                      hint="A server that has stopped cannot report it itself. ILIOS calls this address every minute while it works, and the service at that address raises the alarm when the calls stop. The call carries no data. Leave the field empty to turn it off."
-                      parse={(t) => ({ value: t.trim() })}
+                      hint={t('A server that has stopped cannot report it itself. ILIOS calls this address every minute while it works, and the service at that address raises the alarm when the calls stop. The call carries no data. Leave the field empty to turn it off.')}
+                      parse={(txt) => ({ value: txt.trim() })}
                     />
                   ) : null}
                 </div>
@@ -186,16 +188,16 @@ export function SystemStatusTab() {
         }}
       </QueryState>
       {minFree ? (
-        <Panel title="Free disk space">
+        <Panel title={t('Free disk space')}>
           <SettingForm
             id="min-free"
             settingKey={MIN_FREE_KEY}
             saved={textOf(minFree.value)}
             canWrite={canWrite}
-            label="Warn when less is free than"
+            label={t('Warn when less is free than')}
             unit="MB"
-            hint="This is about the disk with the data directory of the server. 1024 MB is 1 GB. With 0 there is no warning."
-            parse={(t) => (/^\d+$/.test(t.trim()) ? { value: Number(t.trim()) } : { error: 'Enter a whole number, for example 2048.' })}
+            hint={t('This is about the disk with the data directory of the server. 1024 MB is 1 GB. With 0 there is no warning.')}
+            parse={(txt) => (/^\d+$/.test(txt.trim()) ? { value: Number(txt.trim()) } : { error: t('Enter a whole number, for example 2048.') })}
           />
         </Panel>
       ) : null}

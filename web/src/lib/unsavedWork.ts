@@ -2,7 +2,9 @@
 // (signing out clears the session first) can ask before discarding it. Editors register while they
 // hold unsaved changes (see `useUnsavedGuard`); the sign-out handler calls `confirmSignOut()`.
 
-export const SIGN_OUT_UNSAVED_PROMPT = 'You have unsaved changes. Sign out anyway?';
+import { t } from '../i18n';
+
+export const SIGN_OUT_UNSAVED_PROMPT = t('You have unsaved changes. Sign out anyway?');
 
 const sources = new Set<symbol>();
 let releasedUntil = 0;

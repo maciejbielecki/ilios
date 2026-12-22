@@ -7,6 +7,7 @@ import { useVirtualizer } from '@tanstack/react-virtual';
 import { ArrowDown, ArrowUp, ArrowUpDown } from 'lucide-react';
 import { cx } from './ui';
 import { useMediaQuery } from '../lib/useMediaQuery';
+import { t } from '../i18n';
 
 export interface Column<T> {
   id: string;
@@ -312,7 +313,7 @@ export function DataTable<T>({
           {padBottom > 0 ? <SpacerRow columns={columns} height={padBottom} /> : null}
         </tbody>
       </table>
-      {sorted.length === 0 ? <EmptyState>{empty ?? 'No entries.'}</EmptyState> : null}
+      {sorted.length === 0 ? <EmptyState>{empty ?? t('No entries.')}</EmptyState> : null}
     </div>
   );
 
@@ -369,15 +370,15 @@ export function Pager({
   const from = total === 0 ? 0 : offset + 1;
   const to = Math.min(total, offset + limit);
   return (
-    <nav className="pager" aria-label="Pagination">
+    <nav className="pager" aria-label={t('Pagination')}>
       <span className="muted">
-        {from}–{to} of {total}
+        {t('{from}–{to} of {total}', { from, to, total })}
       </span>
       <button type="button" className="btn btn-ghost btn-sm" disabled={offset === 0} onClick={() => onOffset(Math.max(0, offset - limit))}>
-        Previous
+        {t('Previous')}
       </button>
       <button type="button" className="btn btn-ghost btn-sm" disabled={to >= total} onClick={() => onOffset(offset + limit)}>
-        Next
+        {t('Next')}
       </button>
     </nav>
   );

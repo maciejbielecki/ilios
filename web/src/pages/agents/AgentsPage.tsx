@@ -21,10 +21,11 @@ import { AgentPreview } from './AgentPreview';
 import { agentsOverview, groupComputers, identitiesText } from './agentGroups';
 import { SystemLink } from './SystemLink';
 import { Badge, EmptyState, PageHeader, Panel, SearchInput, Select, Switch, Tabs, Toolbar } from '../../components/ui';
-import { formatCount } from '../../lib/format';
 import { useElementWidth } from '../../lib/useElementWidth';
 import { useUrlState } from '../../lib/urlState';
 import { EnrollmentTokens } from './EnrollmentTokens';
+import { t, tc, tid, tn } from '../../i18n';
+import { T } from '../../i18n/T';
 
 /** The most agents the server returns at once. */
 const PAGE = 500;
@@ -52,12 +53,12 @@ function AgentsPane({ rows }: { rows: readonly Agent[] }) {
   const silent = o.total - o.reporting - o.away;
   return (
     <div className="stack">
-      <p style={{ margin: 0, maxWidth: 'var(--measure, 68ch)' }}>Select an agent to see what it collects, when it last reported and the way to its page.</p>
+      <p style={{ margin: 0, maxWidth: 'var(--measure, 68ch)' }}>{t('Select an agent to see what it collects, when it last reported and the way to its page.')}</p>
       <dl className="kv-list">
-        <dt>Computers</dt><dd>{o.total}</dd>
-        <dt>Reporting</dt><dd>{o.reporting}</dd>
-        <dt>Silent</dt><dd style={silent > 0 ? { color: 'var(--warn)' } : undefined}>{silent}</dd>
-        {o.away > 0 ? <><dt>Often off, not connected</dt><dd>{o.away}</dd></> : null}
+        <dt>{t('Computers')}</dt><dd>{o.total}</dd>
+        <dt>{t('Reporting')}</dt><dd>{o.reporting}</dd>
+        <dt>{t('Silent')}</dt><dd style={silent > 0 ? { color: 'var(--warn)' } : undefined}>{silent}</dd>
+        {o.away > 0 ? <><dt>{t('Often off, not connected')}</dt><dd>{o.away}</dd></> : null}
       </dl>
       <p className="small muted" style={{ margin: 0 }}>{o.sentence}</p>
     </div>
@@ -79,7 +80,7 @@ function AgentsSummary() {
   if (more) {
     if (!active.data || !online.data) return null;
     const [n, up] = [totalOf(active.data), totalOf(online.data)];
-    return <Summary tone={up === n ? 'ok' : up === 0 ? 'bad' : 'warn'}>{`Reporting: ${up} of ${n} agents.`}</Summary>;
+    return <Summary tone={up === n ? 'ok' : up === 0 ? 'bad' : 'warn'}>{t('Reporting: {reporting} of {total} agents.', { reporting: up, total: n })}</Summary>;
   }
   const o = agentsOverview(asItems(q.data));
   if (o.total === 0) return null;
@@ -112,44 +113,42 @@ export default function AgentsPage() {
   const list = (
     <>
       <Toolbar>
-        <SearchInput value={f.q} onChange={(v) => setF({ q: v, offset: '0' })} placeholder="Search name, hostname, IP…" />
+        <SearchInput value={f.q} onChange={(v) => setF({ q: v, offset: '0' })} placeholder={t('Search name, hostname, IP…')} />
         <SystemSelect value={f.system_id} onChange={(v) => setF({ system_id: v, offset: '0' })} />
         <OsSelect value={f.os} onChange={(v) => setF({ os: v, offset: '0' })} />
         <Select
-          aria-label="Connection"
+          aria-label={t('Connection')}
           value={f.online}
           onChange={(e) => setF({ online: e.target.value, offset: '0' })}
-          placeholder="Online & offline"
+          placeholder={t('Online & offline')}
           options={[
-            { value: 'true', label: 'Online' },
-            { value: 'false', label: 'Offline' },
+            { value: 'true', label: t('Online') },
+            { value: 'false', label: t('Offline') },
           ]}
         />
         <Select
-          aria-label="Status"
+          aria-label={t('Status')}
           value={f.status}
           onChange={(e) => setF({ status: e.target.value, offset: '0' })}
-          placeholder="Any status"
+          placeholder={t('Any status')}
           options={[
-            { value: 'active', label: 'Active' },
-            { value: 'disabled', label: 'Disabled' },
-            { value: 'revoked', label: 'Revoked' },
+            { value: 'active', label: tc('agent', 'Active') },
+            { value: 'disabled', label: t('Disabled') },
+            { value: 'revoked', label: t('Revoked') },
           ]}
         />
-        <Switch checked={every || !!f.status} disabled={!!f.status} onChange={setEvery} label="Show every identity of re-enrolled computers" />
+        <Switch checked={every || !!f.status} disabled={!!f.status} onChange={setEvery} label={t('Show every identity of re-enrolled computers')} />
       </Toolbar>
       <Panel flush>
         <QueryState
           query={q}
           isEmpty={(d) => asItems(d).length === 0 && !f.q && !f.system_id && !f.os && !f.online && !f.status}
           empty={
-            <EmptyState title="No agents enrolled">
+            <EmptyState title={t('No agents enrolled')}>
               {can('agents:enroll') ? (
-                <>
-                  <Link to="/agents/enroll">Add your first computer</Link>: choose Windows or Linux, install the agent there and paste one code.
-                </>
+                <T text="<a>Add your first computer</a>: choose Windows or Linux, install the agent there and paste one code." tags={{ a: (c) => <Link to="/agents/enroll">{c}</Link> }} />
               ) : (
-                'No agent has enrolled with this server yet.'
+                t('No agent has enrolled with this server yet.')
               )}
             </EmptyState>
           }
@@ -165,7 +164,7 @@ export default function AgentsPage() {
               <SplitView
                 open={docked && !!f.sel}
                 onClose={() => setF({ sel: '' })}
-                title={all.find((a) => a.id === f.sel)?.name || all.find((a) => a.id === f.sel)?.hostname || 'Agent'}
+                title={all.find((a) => a.id === f.sel)?.name || all.find((a) => a.id === f.sel)?.hostname || t('Agent')}
                 detail={f.sel ? <AgentPreview id={f.sel} /> : null}
                 minWidth={SPLIT_FROM}
                 keepPaneFrom={PANE_ALWAYS_FROM}
@@ -179,14 +178,14 @@ export default function AgentsPage() {
                 rowKey={(a) => a.id}
                 onRowClick={(a) => (docked ? setF({ sel: a.id }) : navigate(`/agents/${a.id}`))}
                 defaultSort={{ key: 'name', dir: 'asc' }}
-                empty="No agent matches the filters."
-                caption="Agents"
+                empty={t('No agent matches the filters.')}
+                caption={t('Agents')}
                 columns={listColumns([
-                  ...(canWrite ? [selectionColumn({ rows, sel: picked, id: (a: Agent) => a.id, label: (a: Agent) => `Select ${a.name || a.hostname}`, all: 'Select all agents on this page' })] : []),
+                  ...(canWrite ? [selectionColumn({ rows, sel: picked, id: (a: Agent) => a.id, label: (a: Agent) => t('Select {name}', { name: a.name || a.hostname }), all: t('Select all agents on this page') })] : []),
                   { id: 'os', header: 'OS', width: 104, sortValue: (a) => a.os_family, cell: (a) => <OsBadge os={a.os_family} detail={[a.os_name, a.os_version].filter(Boolean).join(' ')} /> },
                   {
                     id: 'name',
-                    header: 'Name',
+                    header: t('Name'),
                     grow: true,
                     sortValue: (a) => (a.name || a.hostname).toLowerCase(),
                     cell: (a) => (
@@ -197,42 +196,41 @@ export default function AgentsPage() {
                       </div>
                     ),
                   },
-                  { id: 'state', header: 'State', width: 110, sortValue: (a) => (a.status !== 'active' ? -1 : a.online ? 1 : 0), cell: (a) => <OnlineBadge online={a.online} status={a.status} /> },
-                  { id: 'osname', header: 'Operating system', hideBelow: 'md', maxWidth: 280, sortValue: (a) => a.os_name, cell: (a) => <span className="small">{[a.os_name, a.os_version].filter(Boolean).join(' ') || '—'} <span className="faint mono">{a.arch}</span></span> },
-                  { id: 'ver', header: 'Agent', sortValue: (a) => a.agent_version, hideBelow: 'sm', cell: (a) => <span className="mono">{a.agent_version || '—'}</span> },
-                  { id: 'system', header: 'System', maxWidth: 240, sortValue: (a) => a.system_name ?? a.system_id, cell: (a) => <span onClick={(e) => e.stopPropagation()}><SystemLink id={a.system_id} name={a.system_name} /></span> },
+                  { id: 'state', header: t('State'), width: 110, sortValue: (a) => (a.status !== 'active' ? -1 : a.online ? 1 : 0), cell: (a) => <OnlineBadge online={a.online} status={a.status} /> },
+                  { id: 'osname', header: t('Operating system'), hideBelow: 'md', maxWidth: 280, sortValue: (a) => a.os_name, cell: (a) => <span className="small">{[a.os_name, a.os_version].filter(Boolean).join(' ') || '—'} <span className="faint mono">{a.arch}</span></span> },
+                  { id: 'ver', header: t('Agent'), sortValue: (a) => a.agent_version, hideBelow: 'sm', cell: (a) => <span className="mono">{a.agent_version || '—'}</span> },
+                  { id: 'system', header: t('System'), maxWidth: 240, sortValue: (a) => a.system_name ?? a.system_id, cell: (a) => <span onClick={(e) => e.stopPropagation()}><SystemLink id={a.system_id} name={a.system_name} /></span> },
                   { id: 'ip', header: 'IP', hideBelow: 'md', width: 150, maxWidth: 200, cell: (a) => <span className="mono small">{(a.ip_addresses ?? []).slice(0, 2).join(', ') || '—'}</span> },
-                  { id: 'seen', header: 'Last seen', width: 110, sortValue: (a) => a.last_seen_at ?? '', cell: (a) => <Time value={a.last_seen_at} /> },
+                  { id: 'seen', header: t('Last seen'), width: 110, sortValue: (a) => a.last_seen_at ?? '', cell: (a) => <Time value={a.last_seen_at} /> },
                   {
                     id: 'ids',
-                    header: 'Identities',
+                    header: t('Identities'),
                     hideBelow: 'xl',
                     width: 220,
                     maxWidth: 320,
                     cell: (a) => {
                       const c = byId.get(a.id);
                       if (showAll) {
-                        if (a.status !== 'active') return <Badge tone="muted">{a.status === 'revoked' ? 'revoked identity' : 'disabled identity'}</Badge>;
-                        return <span className="faint small">{byId.has(a.id) ? 'current agent' : 'older identity of the same computer'}</span>;
+                        if (a.status !== 'active') return <Badge tone="muted">{a.status === 'revoked' ? t('revoked identity') : t('disabled identity')}</Badge>;
+                        return <span className="faint small">{byId.has(a.id) ? t('current agent') : t('older identity of the same computer')}</span>;
                       }
                       return c && c.retired.length ? <span className="small">{identitiesText(c)}</span> : <span className="faint small">—</span>;
                     },
                   },
-                  { id: 'event', header: 'Last event', width: 110, hideBelow: '2xl', sortValue: (a) => a.last_event_at ?? '', cell: (a) => <Time value={a.last_event_at} /> },
-                  { id: 'priv', header: 'Privilege', width: 100, hideBelow: '2xl', sortValue: (a) => String(a.privilege_level), cell: (a) => <span className="small">{String(a.privilege_level)}</span> },
-                  { id: 'enrolled', header: 'Enrolled', width: 110, hideBelow: '3xl', sortValue: (a) => a.enrolled_at, cell: (a) => <Time value={a.enrolled_at} /> },
-                  { id: 'cfg', header: 'Config', width: 90, hideBelow: '3xl', cell: (a) => <span className="mono small">v{a.applied_config_version}/{a.config_version}</span> },
+                  { id: 'event', header: t('Last event'), width: 110, hideBelow: '2xl', sortValue: (a) => a.last_event_at ?? '', cell: (a) => <Time value={a.last_event_at} /> },
+                  { id: 'priv', header: t('Privilege'), width: 100, hideBelow: '2xl', sortValue: (a) => String(a.privilege_level), cell: (a) => <span className="small">{tid(`privilege.${a.privilege_level}`, String(a.privilege_level))}</span> },
+                  { id: 'enrolled', header: t('Enrolled'), width: 110, hideBelow: '3xl', sortValue: (a) => a.enrolled_at, cell: (a) => <Time value={a.enrolled_at} /> },
+                  { id: 'cfg', header: t('Config'), width: 90, hideBelow: '3xl', cell: (a) => <span className="mono small">v{a.applied_config_version}/{a.config_version}</span> },
                 ], masterWidth)}
               />
               </div>
               </SplitView>
               <div className="pager">
                 <span className="muted">
-                  {formatCount(rows.length, 'computer')}
-                  {totalOf(d) > PAGE ? ' on this page' : ''}
-                  {rows.length !== totalOf(d) ? ` · ${formatCount(totalOf(d), 'agent identity', 'agent identities')}` : ''}
+                  {totalOf(d) > PAGE ? tn(rows.length, '{n} computer on this page', '{n} computers on this page') : tn(rows.length, '{n} computer', '{n} computers')}
+                  {rows.length !== totalOf(d) ? ` · ${tn(totalOf(d), '{n} agent identity', '{n} agent identities')}` : ''}
                 </span>
-                {totalOf(d) > PAGE ? <span className="muted small">Search and filters look through all agents. Sorting works within this page.</span> : null}
+                {totalOf(d) > PAGE ? <span className="muted small">{t('Search and filters look through all agents. Sorting works within this page.')}</span> : null}
               </div>
               <Pager total={totalOf(d)} limit={PAGE} offset={offset} onOffset={(o) => setF({ offset: String(o) })} />
             </>
@@ -247,34 +245,33 @@ export default function AgentsPage() {
     <div>
       <PageHeader
         icon={<Server size={20} />}
-        title="Agents"
-        subtitle="The Windows and Linux hosts that report to this server"
+        title={t('Agents')}
+        subtitle={t('The Windows and Linux hosts that report to this server')}
         actions={
           <>
           <PageGuideTrigger id="page-agents" />
           {can('agents:enroll') ? (
             <Link className="btn btn-primary" to={f.system_id ? `/agents/enroll?system_id=${f.system_id}` : '/agents/enroll'}>
               <Plus size={14} aria-hidden />
-              <span>Add computer</span>
+              <span>{t('Add computer')}</span>
             </Link>
           ) : null}
           </>
         }
       />
       {tabNow !== 'tokens' || !can('agents:enroll') ? <AgentsSummary /> : null}
-      <PageGuide id="page-agents" title="How agents work">
+      <PageGuide id="page-agents" title={t('How agents work')}>
         <p>
-          An agent is a small service on one computer. It collects events with its modules and sends them to this server; the server never connects into the host.
-          A computer that is enrolled again gets a new agent identity. The list shows each computer once, with its current agent; its older identities are counted next to it, and “Show every identity” lists them all.
+          {t('An agent is a small service on one computer. It collects events with its modules and sends them to this server; the server never connects into the host. A computer that is enrolled again gets a new agent identity. The list shows each computer once, with its current agent; its older identities are counted next to it, and “Show every identity” lists them all.')}
         </p>
         <FlowDiagram
-          label="From a computer to this server"
+          label={t('From a computer to this server')}
           layout="pipeline"
           nodes={[
-            { id: 'host', label: 'Computer', sublabel: 'Windows or Linux' },
-            { id: 'agent', label: 'Agent', sublabel: 'one service, one identity' },
-            { id: 'mods', label: 'Modules', sublabel: 'what it collects', to: '/modules' },
-            { id: 'srv', label: 'This server', sublabel: 'stores events, runs rules', to: '/rules' },
+            { id: 'host', label: t('Computer'), sublabel: t('Windows or Linux') },
+            { id: 'agent', label: t('Agent'), sublabel: t('one service, one identity') },
+            { id: 'mods', label: t('Modules'), sublabel: t('what it collects'), to: '/modules' },
+            { id: 'srv', label: t('This server'), sublabel: t('stores events, runs rules'), to: '/rules' },
           ]}
         />
       </PageGuide>
@@ -283,10 +280,10 @@ export default function AgentsPage() {
           value={tabNow}
           onValueChange={(v) => setF({ tab: v })}
           tabs={[
-            { value: 'agents', label: 'Agents', content: list },
+            { value: 'agents', label: t('Agents'), content: list },
             {
               value: 'tokens',
-              label: 'Install codes',
+              label: t('Install codes'),
               content: (
                 <Panel flush>
                   <EnrollmentTokens />

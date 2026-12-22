@@ -1,5 +1,6 @@
 import { Fragment, type ReactNode } from 'react';
 import { CopyButton } from './ui';
+import { t } from '../i18n';
 
 function render(v: unknown, indent: number): ReactNode {
   const pad = '  '.repeat(indent);
@@ -56,7 +57,7 @@ export function JsonView({ value, maxHeight = 480 }: { value: unknown; maxHeight
   return (
     <div className="json-view">
       <div className="json-tools">
-        <CopyButton value={JSON.stringify(value, null, 2)} label="Copy JSON" />
+        <CopyButton value={JSON.stringify(value, null, 2)} label={t('Copy JSON')} />
       </div>
       <pre className="code" style={{ maxHeight }}>
         <code>{render(value, 0)}</code>

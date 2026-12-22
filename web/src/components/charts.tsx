@@ -25,6 +25,7 @@ import { useElementWidth } from '../lib/useElementWidth';
 import { useIsWide } from '../lib/useMediaQuery';
 import { CHART_INK, OS_COLORS, OTHER_COLOR, SERIES, SEVERITY_COLORS, useResolvedTheme, type ResolvedTheme } from '../lib/theme';
 import { IconButton } from './ui';
+import { t } from '../i18n';
 
 export type GroupBy = 'category' | 'severity' | 'system' | 'os' | string | undefined;
 
@@ -82,7 +83,7 @@ export function prepareTimeSeries(
     label: labelFor?.(a.key) ?? (groupBy === 'severity' || groupBy === 'category' || groupBy === 'os' ? humanize(a.key) : a.key),
     color: a.color,
   }));
-  if (hasOther) series.push({ key: '__other', label: 'Other', color: OTHER_COLOR[theme] });
+  if (hasOther) series.push({ key: '__other', label: t('Other'), color: OTHER_COLOR[theme] });
 
   const rows = ts.buckets.map((b, i) => {
     const row: Record<string, number | string> = { ts: b };
@@ -152,7 +153,7 @@ function ChartFrame({
   return (
     <figure className="chart" aria-label={label} ref={ref}>
       <div className="chart-tools">
-        <IconButton label={showTable ? 'Show chart' : 'Show as table'} onClick={() => setShowTable((v) => !v)}>
+        <IconButton label={showTable ? t('Show chart') : t('Show as table')} onClick={() => setShowTable((v) => !v)}>
           {showTable ? <BarChart3 size={14} /> : <Table2 size={14} />}
         </IconButton>
       </div>
@@ -172,7 +173,7 @@ export function TimeSeriesChart({
   groupBy,
   height = 220,
   kind = 'bar',
-  label = 'Time series',
+  label = t('Time series'),
   labelFor,
 }: {
   data: TimeSeries;
@@ -189,7 +190,7 @@ export function TimeSeriesChart({
   const total = rows.reduce((acc, r) => acc + series.reduce((s, x) => s + (Number(r[x.key]) || 0), 0), 0);
 
   if (rows.length === 0 || series.length === 0) {
-    return <div className="chart-empty">No data in this time range.</div>;
+    return <div className="chart-empty">{t('No data in this time range.')}</div>;
   }
 
   const common = {
@@ -231,7 +232,7 @@ export function TimeSeriesChart({
     <table className="table dense">
       <thead>
         <tr>
-          <th>Bucket</th>
+          <th>{t('Bucket')}</th>
           {series.map((s) => (
             <th key={s.key} style={{ textAlign: 'right' }}>
               {s.label}
@@ -255,7 +256,7 @@ export function TimeSeriesChart({
   );
 
   return (
-    <ChartFrame table={table} height={height} label={`${label}, total ${formatNumber(total)}`}>
+    <ChartFrame table={table} height={height} label={t('{label}, total {total}', { label, total: formatNumber(total) })}>
       <ResponsiveContainer>
         {kind === 'area' ? (
           <AreaChart {...common}>
@@ -314,7 +315,7 @@ export function MetricChart({
   series,
   height = 180,
   unit,
-  label = 'Metric',
+  label = t('Metric'),
 }: {
   series: MetricSeries[];
   height?: number;
@@ -328,8 +329,8 @@ export function MetricChart({
     const names = sorted.slice(0, MAX_SLOTS).map(seriesName);
     const byTs = new Map<number, Record<string, number>>();
     sorted.slice(0, MAX_SLOTS).forEach((s, i) => {
-      for (const [t, v] of s.points) {
-        const ms = typeof t === 'number' ? (t < 1e12 ? t * 1000 : t) : Date.parse(t);
+      for (const [txt, v] of s.points) {
+        const ms = typeof txt === 'number' ? (txt < 1e12 ? txt * 1000 : txt) : Date.parse(txt);
         if (!Number.isFinite(ms)) continue;
         const row = byTs.get(ms) ?? { ts: ms };
         row[`s${i}`] = v;
@@ -342,13 +343,13 @@ export function MetricChart({
   const palette = SERIES[theme];
   const fmt = (v: number) => (unit === 'bytes' ? formatCompact(v) : `${Number(v).toFixed(Math.abs(v) < 10 ? 1 : 0)}${unit && unit !== 'bytes' ? unit : ''}`);
 
-  if (prepared.rows.length === 0) return <div className="chart-empty">No samples in this time range.</div>;
+  if (prepared.rows.length === 0) return <div className="chart-empty">{t('No samples in this time range.')}</div>;
 
   const table = (
     <table className="table dense">
       <thead>
         <tr>
-          <th>Time</th>
+          <th>{t('Time')}</th>
           {prepared.names.map((n) => (
             <th key={n} style={{ textAlign: 'right' }}>
               {n}
@@ -432,7 +433,7 @@ export interface BarListItem {
 }
 
 /** Horizontal top-N list: label, magnitude bar, value. Plain HTML, fully accessible. */
-export function BarList({ items, empty = 'No data.', mono }: { items: BarListItem[]; empty?: ReactNode; mono?: boolean }) {
+export function BarList({ items, empty = t('No data.'), mono }: { items: BarListItem[]; empty?: ReactNode; mono?: boolean }) {
   if (items.length === 0) return <div className="chart-empty">{empty}</div>;
   const max = Math.max(1, ...items.map((i) => i.value));
   return (

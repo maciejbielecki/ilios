@@ -12,11 +12,14 @@ import { Summary } from '../../components/Summary';
 import { ErrorPanel, QueryState } from '../../components/QueryState';
 import { SplitView } from '../../components/SplitView';
 import { Badge, Button, Disclosure, Input, KeyValue, PageHeader, Panel, SearchInput, Select, Toolbar } from '../../components/ui';
-import { formatCount, isoToLocalInput, localInputToIso } from '../../lib/format';
+import { isoToLocalInput, localInputToIso } from '../../lib/format';
 import { useElementWidth } from '../../lib/useElementWidth';
 import { useUrlState } from '../../lib/urlState';
-import { auditHeadline, auditSentence, auditStats, formatEnSeconds } from './auditText';
+import { auditHeadline, auditSentence, auditStats, formatSeconds } from './auditText';
+import { t, tid, tn } from '../../i18n';
+import { T, TN } from '../../i18n/T';
 
+/** The period that the sentence of `auditHeadline` names. */
 const SUMMARY_DAYS = 7;
 const SUMMARY_LIMIT = 500;
 
@@ -31,11 +34,13 @@ const SHOW_NUMBER = 1800;
 const NARROW = 480;
 const PERMANENT_WIDTH = 2200;
 
+const outcomeWord = (outcome: string) => tid(`outcome.${outcome}`, outcome);
+const actorKind = (type: string) => tid(`word.${type}`, type);
+
 function OutcomeBadge({ outcome }: { outcome: string }) {
   const tone = outcome === 'success' ? 'good' : outcome === 'denied' ? 'warn' : 'bad';
-  return <Badge tone={tone}>{outcome}</Badge>;
+  return <Badge tone={tone}>{outcomeWord(outcome)}</Badge>;
 }
-
 
 function AuditDetail({ entry }: { entry: AuditEntry }) {
   const target = entry.target_type ? `${entry.target_type}${entry.target_id ? `:${entry.target_id}` : ''}` : null;
@@ -44,31 +49,31 @@ function AuditDetail({ entry }: { entry: AuditEntry }) {
       <p className="ev-sentence">{auditSentence(entry)}</p>
       <KeyValue
         items={[
-          ['When', formatEnSeconds(entry.ts)],
-          ['Who', `${entry.actor_type}: ${entry.actor_name || '—'}`],
-          ['Outcome', <OutcomeBadge outcome={entry.outcome} key="o" />],
+          [t('When'), formatSeconds(entry.ts)],
+          [t('Who'), `${actorKind(entry.actor_type)}: ${entry.actor_name || '—'}`],
+          [t('Outcome'), <OutcomeBadge outcome={entry.outcome} key="o" />],
         ]}
       />
-      <Disclosure title="More details">
+      <Disclosure title={t('More details')}>
         <div className="stack">
           <KeyValue
             items={[
-              ['Action id', <span className="mono" key="a">{entry.action}</span>],
-              ['Actor id', entry.actor_id ? <span className="mono">{entry.actor_id}</span> : null],
-              ['Target', target ? <span className="mono">{target}</span> : null],
+              [t('Action id'), <span className="mono" key="a">{entry.action}</span>],
+              [t('Actor id'), entry.actor_id ? <span className="mono">{entry.actor_id}</span> : null],
+              [t('Target'), target ? <span className="mono">{target}</span> : null],
               ['IP', entry.ip ? <span className="mono">{entry.ip}</span> : null],
-              ['Entry', <span className="mono" key="i">#{entry.id}</span>],
+              [t('Entry'), <span className="mono" key="i">#{entry.id}</span>],
             ]}
           />
-          <Disclosure title="Hash chain">
+          <Disclosure title={t('Hash chain')}>
             <KeyValue
               items={[
-                ['Hash', entry.hash ? <span className="mono small break">{entry.hash}</span> : null],
-                ['Previous hash', entry.prev_hash ? <span className="mono small break">{entry.prev_hash}</span> : null],
+                [t('Hash'), entry.hash ? <span className="mono small break">{entry.hash}</span> : null],
+                [t('Previous hash'), entry.prev_hash ? <span className="mono small break">{entry.prev_hash}</span> : null],
               ]}
             />
           </Disclosure>
-          <Disclosure title="Raw details">
+          <Disclosure title={t('Raw details')}>
             <JsonView value={entry.details ?? {}} />
           </Disclosure>
         </div>
@@ -95,7 +100,7 @@ export default function AuditPage() {
   const since = useMemo(() => new Date(Date.now() - SUMMARY_DAYS * 86_400_000).toISOString(), []);
   const recent = useApiQuery<ListResponse<AuditEntry>>('/audit', { from: since, limit: SUMMARY_LIMIT, offset: 0 }, { retry: false });
   const recentItems = recent.data ? asItems(recent.data) : null;
-  const headline = recentItems ? auditHeadline(auditStats(recentItems), `the last ${SUMMARY_DAYS} days`, totalOf(recent.data!) > recentItems.length) : null;
+  const headline = recentItems ? auditHeadline(auditStats(recentItems), totalOf(recent.data!) > recentItems.length) : null;
   const [verifyOn, setVerifyOn] = useState(false);
   const verify = useApiQuery<AuditVerifyResult>(verifyOn ? '/audit/verify' : null, undefined, { staleTime: 0, placeholderData: undefined });
   const [selected, setSelected] = useState<AuditEntry | null>(null);
@@ -107,31 +112,31 @@ export default function AuditPage() {
 
   const withTarget = listWidth >= SHOW_TARGET;
   const columns: Column<AuditEntry>[] = [
-    { id: 'ts', header: 'When', width: narrow ? 112 : 128, nowrap: true, cell: (e) => <Time value={e.ts} /> },
+    { id: 'ts', header: t('When'), width: narrow ? 112 : 128, nowrap: true, cell: (e) => <Time value={e.ts} /> },
     {
       id: 'what',
-      header: 'What happened',
+      header: t('What happened'),
       className: 'cell-grow',
       maxWidth: 900,
       cell: (e) => (
         <span className="audit-sentence" title={`${auditSentence(e)}\n${e.action}`}>
           {auditSentence(e)}
-          {narrow && e.outcome !== 'success' ? <span className="faint"> ({e.outcome})</span> : null}
+          {narrow && e.outcome !== 'success' ? <span className="faint"> ({outcomeWord(e.outcome)})</span> : null}
           {withTarget ? null : <span className="mono small faint"> {e.action}</span>}
         </span>
       ),
     },
   ];
-  if (!narrow) columns.push({ id: 'outcome', header: 'Outcome', width: 90, cell: (e) => <OutcomeBadge outcome={e.outcome} /> });
+  if (!narrow) columns.push({ id: 'outcome', header: t('Outcome'), width: 90, cell: (e) => <OutcomeBadge outcome={e.outcome} /> });
   if (listWidth >= SHOW_IP) columns.push({ id: 'ip', header: 'IP', width: 130, nowrap: true, cell: (e) => <span className="mono small">{e.ip || '—'}</span> });
   if (listWidth >= SHOW_WHO) {
     columns.push({
       id: 'actor',
-      header: 'Who',
+      header: t('Who'),
       width: 170,
       cell: (e) => (
         <span className="row" style={{ flexWrap: 'nowrap', gap: 6 }}>
-          <Badge tone="muted">{e.actor_type}</Badge>
+          <Badge tone="muted">{actorKind(e.actor_type)}</Badge>
           <span className="truncate">{e.actor_name || e.actor_id || '—'}</span>
         </span>
       ),
@@ -141,15 +146,15 @@ export default function AuditPage() {
     columns.push(
       {
         id: 'target',
-        header: 'Target',
+        header: t('Target'),
         width: 240,
         maxWidth: 240,
         cell: (e) => {
-          const t = e.target_type ? `${e.target_type}${e.target_id ? `:${e.target_id}` : ''}` : '';
-          return t ? <span className="mono small truncate" title={t}>{t}</span> : <span className="muted">—</span>;
+          const txt = e.target_type ? `${e.target_type}${e.target_id ? `:${e.target_id}` : ''}` : '';
+          return txt ? <span className="mono small truncate" title={txt}>{txt}</span> : <span className="muted">—</span>;
         },
       },
-      { id: 'action', header: 'Action id', width: 240, maxWidth: 240, cell: (e) => <span className="mono small truncate" title={e.action}>{e.action}</span> },
+      { id: 'action', header: t('Action id'), width: 240, maxWidth: 240, cell: (e) => <span className="mono small truncate" title={e.action}>{e.action}</span> },
     );
   }
   if (listWidth >= SHOW_NUMBER) columns.push({ id: 'id', header: '#', width: 70, cell: (e) => <span className="mono faint">{e.id}</span> });
@@ -157,41 +162,42 @@ export default function AuditPage() {
   return (
     <>
       <PageHeader
-        title="Audit Logs"
+        title={t('Audit Logs')}
         icon={<BookCheck size={20} />}
-        subtitle="Append-only, hash-chained record of authentication events and every state-changing action."
+        subtitle={t('Append-only, hash-chained record of authentication events and every state-changing action.')}
         actions={
           <>
           <PageGuideTrigger id="page-audit" />
           <Button icon={<Link2 size={14} />} loading={verify.isFetching} onClick={() => (verifyOn ? void verify.refetch() : setVerifyOn(true))}>
-            Verify chain
+            {t('Verify chain')}
           </Button>
           </>
         }
       />
       {headline ? (
         <Summary tone={recentItems && auditStats(recentItems).failedSignIns > 0 ? 'warn' : 'neutral'}>
+          {headline.before}
           <strong>{headline.lead}</strong>
           {headline.rest}
         </Summary>
       ) : null}
       <PageGuide
         id="page-audit"
-        title="What the audit log is"
+        title={t('What the audit log is')}
         steps={[
-          { title: 'Every change is recorded', text: 'Who did what, to which object, from which address, and whether it worked or was refused.' },
-          { title: 'Nobody can quietly edit it', text: 'Each entry carries a fingerprint of the one before it. “Verify chain” checks the whole record and names the first entry that was altered.' },
+          { title: t('Every change is recorded'), text: t('Who did what, to which object, from which address, and whether it worked or was refused.') },
+          { title: t('Nobody can quietly edit it'), text: t('Each entry carries a fingerprint of the one before it. “Verify chain” checks the whole record and names the first entry that was altered.') },
         ]}
       >
-        <p>Use it to answer “who changed this, and when?”. Events from your machines are not here: they are on the Events pages.</p>
+        <p>{t('Use it to answer “who changed this, and when?”. Events from your machines are not here: they are on the Events pages.')}</p>
         <FlowDiagram
-          label="How an entry is made"
+          label={t('How an entry is made')}
           layout="pipeline"
           nodes={[
-            { id: 'who', label: 'A person or the system', icon: UserCheck },
-            { id: 'act', label: 'Changes something', sublabel: 'or signs in', icon: PenLine },
-            { id: 'log', label: 'Entry is appended', sublabel: 'chained to the previous one', icon: Table2 },
-            { id: 'verify', label: 'Verify chain', sublabel: 'finds any later edit', icon: ShieldCheck },
+            { id: 'who', label: t('A person or the system'), icon: UserCheck },
+            { id: 'act', label: t('Changes something'), sublabel: t('or signs in'), icon: PenLine },
+            { id: 'log', label: t('Entry is appended'), sublabel: t('chained to the previous one'), icon: Table2 },
+            { id: 'verify', label: t('Verify chain'), sublabel: t('finds any later edit'), icon: ShieldCheck },
           ]}
         />
       </PageGuide>
@@ -199,59 +205,64 @@ export default function AuditPage() {
         verify.data ? (
           verify.data.ok ? (
             <div className="banner banner-good" role="status">
-              <ShieldCheck size={14} /> Hash chain intact — {formatCount(verify.data.entries, 'entry', 'entries')} verified.
+              <ShieldCheck size={14} />{' '}{tn(verify.data.entries, 'Hash chain intact — {n} entry verified.', 'Hash chain intact — {n} entries verified.')}
             </div>
           ) : verify.data.first_broken_id == null ? (
             <div className="banner banner-error" role="alert">
               {verify.data.tail === 'truncated' ? (
                 <>
-                  <strong>The newest entries are missing.</strong> They were deleted from the database, or an older backup was restored. After a restore, run <span className="mono">ilios-server admin accept-audit-tail</span> on the server.
+                  <T text="<b>The newest entries are missing.</b> They were deleted from the database, or an older backup was restored. After a restore, run <code>ilios-server admin accept-audit-tail</code> on the server." tags={{ b: (c) => <strong>{c}</strong>, code: (c) => <span className="mono">{c}</span> }} />
                 </>
               ) : (
                 <>
-                  <strong>The server’s mark of the newest entry is damaged.</strong> It is the file audit-chain.tail in the data directory. Find out who changed it before you trust the audit log again.
+                  <T text="<b>The server’s mark of the newest entry is damaged.</b> It is the file audit-chain.tail in the data directory. Find out who changed it before you trust the audit log again." tags={{ b: (c) => <strong>{c}</strong> }} />
                 </>
               )}
             </div>
           ) : (
             <div className="banner banner-error" role="alert">
-              <strong>Hash chain broken.</strong> {formatCount(verify.data.entries, 'entry', 'entries')} checked; first inconsistent entry:{' '}
-              <span className="mono">#{verify.data.first_broken_id}</span>. The audit trail may have been altered.
+              <TN
+                n={verify.data.entries}
+                one="<b>Hash chain broken.</b> {n} entry checked; first inconsistent entry: {id}. The audit trail may have been altered."
+                other="<b>Hash chain broken.</b> {n} entries checked; first inconsistent entry: {id}. The audit trail may have been altered."
+                values={{ id: <span className="mono">#{verify.data.first_broken_id}</span> }}
+                tags={{ b: (c) => <strong>{c}</strong> }}
+              />
             </div>
           )
         ) : verify.isError ? (
           <ErrorPanel error={verify.error} compact onRetry={() => void verify.refetch()} />
         ) : (
-          <div className="banner banner-info">Verifying hash chain…</div>
+          <div className="banner banner-info">{t('Verifying hash chain…')}</div>
         )
       ) : null}
       <div>
       <SplitView
         open={selected !== null}
         keepPaneFrom={PERMANENT_WIDTH}
-        placeholder={<p className="muted" style={{ textAlign: 'center', padding: 24 }}>Select an entry to see it here.</p>}
+        placeholder={<p className="muted" style={{ textAlign: 'center', padding: 24 }}>{t('Select an entry to see it here.')}</p>}
         onClose={() => setSelected(null)}
         minWidth={DOCK_WIDTH}
-        title={selected ? auditSentence(selected) : 'Audit entry'}
+        title={selected ? auditSentence(selected) : t('Audit entry')}
         detail={selected ? <AuditDetail entry={selected} /> : null}
       >
       <div ref={listRef}>
       <Panel flush>
         <div style={{ padding: '10px 14px 0' }}>
           <Toolbar>
-            <SearchInput value={f.actor} onChange={(v) => set({ actor: v })} placeholder="Actor (name or id)" />
-            <SearchInput value={f.action} onChange={(v) => set({ action: v })} placeholder="Action, e.g. auth.login" />
-            <SearchInput value={f.target_type} onChange={(v) => set({ target_type: v })} placeholder="Target type" />
-            <SearchInput value={f.target_id} onChange={(v) => set({ target_id: v })} placeholder="Target id" />
+            <SearchInput value={f.actor} onChange={(v) => set({ actor: v })} placeholder={t('Actor (name or id)')} />
+            <SearchInput value={f.action} onChange={(v) => set({ action: v })} placeholder={t('Action, e.g. auth.login')} />
+            <SearchInput value={f.target_type} onChange={(v) => set({ target_type: v })} placeholder={t('Target type')} />
+            <SearchInput value={f.target_id} onChange={(v) => set({ target_id: v })} placeholder={t('Target id')} />
             <Select
-              aria-label="Outcome"
+              aria-label={t('Outcome')}
               value={f.outcome}
               onChange={(e) => set({ outcome: e.target.value })}
-              placeholder="Any outcome"
-              options={['success', 'failure', 'denied']}
+              placeholder={t('Any outcome')}
+              options={['success', 'failure', 'denied'].map((o) => ({ value: o, label: outcomeWord(o) }))}
             />
-            <Input type="datetime-local" aria-label="From" value={isoToLocalInput(f.from)} onChange={(e) => set({ from: localInputToIso(e.target.value) ?? '' })} />
-            <Input type="datetime-local" aria-label="To" value={isoToLocalInput(f.to)} onChange={(e) => set({ to: localInputToIso(e.target.value) ?? '' })} />
+            <Input type="datetime-local" aria-label={t('From')} value={isoToLocalInput(f.from)} onChange={(e) => set({ from: localInputToIso(e.target.value) ?? '' })} />
+            <Input type="datetime-local" aria-label={t('To')} value={isoToLocalInput(f.to)} onChange={(e) => set({ to: localInputToIso(e.target.value) ?? '' })} />
           </Toolbar>
         </div>
         <QueryState query={q}>
@@ -263,8 +274,8 @@ export default function AuditPage() {
                 rowKey={(e) => String(e.id)}
                 onRowClick={setSelected}
                 activeKey={selected ? String(selected.id) : null}
-                empty="No audit entries match these filters."
-                caption="Audit log"
+                empty={t('No audit entries match these filters.')}
+                caption={t('Audit log')}
               />
               <Pager total={totalOf(d)} limit={LIMIT} offset={offset} onOffset={(o) => setF({ offset: String(o) })} />
             </>

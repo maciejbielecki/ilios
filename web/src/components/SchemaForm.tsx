@@ -8,6 +8,8 @@ import { Eye, EyeOff, KeyRound } from 'lucide-react';
 import type { JsonSchema } from '../api/types';
 import { differsFromDefault, isAdvancedProperty, isNullable, isSecret, jsonExample, jsonShape, labelForKey, orderedProperties, schemaKind, SECRET_MASK, withDefaults } from '../lib/schema';
 import { Checkbox, CheckboxGroup, cx, Disclosure } from './ui';
+import { t, tServer } from '../i18n';
+import { T } from '../i18n/T';
 
 export interface SchemaFormProps {
   schema: JsonSchema;
@@ -69,7 +71,7 @@ export function SchemaForm({
     );
   }
   const props = Object.entries(schema.properties ?? {});
-  if (props.length === 0) return <p className="muted">This module has no configurable settings.</p>;
+  if (props.length === 0) return <p className="muted">{t('This module has no configurable settings.')}</p>;
   return (
     <div className="schema-form">
       {errors[''] ? (
@@ -158,7 +160,7 @@ function ObjectFields({
         <Disclosure
           key={hasError ? 'adv-open' : 'adv'}
           id={`${ctx.idPrefix}-advanced-${path.replace(/[^a-zA-Z0-9_-]/g, '_') || 'root'}`}
-          title="Advanced"
+          title={t('Advanced')}
           count={adv.length}
           defaultOpen={hasError || changed}
         >
@@ -191,7 +193,8 @@ function SchemaField({
 }) {
   const kind = schemaKind(schema);
   const id = fieldId(ctx.idPrefix, path);
-  const label = schema.title ?? labelForKey(name);
+  const label = schema.title ? tServer(schema.title) : labelForKey(name);
+  const description = schema.description ? tServer(schema.description) : undefined;
   const error = ctx.errors[path];
   const secret = isSecret(schema);
   const stored = ctx.secretMode === 'edit' && secret && (ctx.storedSecrets ? ctx.storedSecrets.has(path) : true);
@@ -204,7 +207,7 @@ function SchemaField({
     return (
       <fieldset className="schema-group">
         <legend>{label}</legend>
-        {schema.description ? <p className="field-hint">{schema.description}</p> : null}
+        {description ? <p className="field-hint">{description}</p> : null}
         <ObjectFields
           schema={schema}
           value={(value && typeof value === 'object' ? value : {}) as Record<string, unknown>}
@@ -225,8 +228,8 @@ function SchemaField({
           disabled={ctx.disabled}
           onChange={(c) => onChange(c)}
         />
-        {schema.description ? <div className="field-hint" id={descId}>{schema.description}</div> : null}
-        {error ? <div className="field-error" id={errId} role="alert">{label} {error}</div> : null}
+        {description ? <div className="field-hint" id={descId}>{description}</div> : null}
+        {error ? <div className="field-error" id={errId} role="alert">{t('{label} {problem}', { label, problem: error })}</div> : null}
       </div>
     );
   }
@@ -249,7 +252,7 @@ function SchemaField({
           onChange(match);
         }}
       >
-        {!required || value === undefined ? <option value="">{required ? 'Select…' : '(not set)'}</option> : null}
+        {!required || value === undefined ? <option value="">{required ? t('Select…') : t('(not set)')}</option> : null}
         {opts.map((o) => (
           <option key={String(o)} value={String(o)}>
             {String(o)}
@@ -271,7 +274,7 @@ function SchemaField({
         />
         {stored && ctx.allowSecretRemoval ? (
           <Checkbox
-            label="Remove the stored value"
+            label={t('Remove the stored value')}
             checked={value === null}
             disabled={ctx.disabled}
             onChange={(c) => onChange(c ? null : undefined)}
@@ -344,22 +347,22 @@ function SchemaField({
       <label className="field-label" htmlFor={id}>
         {label}
         {showRequired ? <span className="req" aria-hidden> *</span> : null}
-        {secret ? <KeyRound size={12} className="faint" aria-label="secret" /> : null}
+        {secret ? <KeyRound size={12} className="faint" aria-label={t('secret')} /> : null}
         <span className="field-key mono">{name}</span>
       </label>
       {control}
       {error ? (
         <div className="field-error" id={errId} role="alert">
-          {label} {error}
+          {t('{label} {problem}', { label, problem: error })}
         </div>
       ) : null}
-      {schema.description ? (
+      {description ? (
         <div className="field-hint" id={descId}>
-          {schema.description}
+          {description}
         </div>
       ) : null}
       {(kind === 'array' && schemaKind(schema.items as JsonSchema) !== 'enum') || (kind === 'json' && jsonShape(schema) === 'strings') ? (
-        <div className="field-hint">One entry per line.</div>
+        <div className="field-hint">{t('One entry per line.')}</div>
       ) : null}
     </div>
   );
@@ -391,13 +394,13 @@ function SecretInput({
         type={show ? 'text' : 'password'}
         autoComplete="new-password"
         value={value}
-        placeholder={stored ? 'Stored — leave empty to keep' : ''}
+        placeholder={stored ? t('Stored — leave empty to keep') : ''}
         disabled={disabled}
         aria-invalid={invalid}
         aria-describedby={describedBy}
         onChange={(e) => onChange(e.target.value)}
       />
-      <button type="button" className="icon-btn" aria-label={show ? 'Hide value' : 'Show value'} onClick={() => setShow((s) => !s)}>
+      <button type="button" className="icon-btn" aria-label={show ? t('Hide value') : t('Show value')} onClick={() => setShow((s) => !s)}>
         {show ? <EyeOff size={14} /> : <Eye size={14} />}
       </button>
     </div>
@@ -441,18 +444,18 @@ function MapInput({
           <div className="row" key={i} style={{ flexWrap: 'nowrap' }}>
             <input
               className="input mono"
-              aria-label={`${label} name ${i + 1}`}
-              placeholder="Name"
+              aria-label={t('{label} name {i}', { label, i: i + 1 })}
+              placeholder={t('Name')}
               value={r.k}
               disabled={disabled}
               onChange={(e) => emit(rows.map((x, j) => (j === i ? { ...x, k: e.target.value } : x)))}
             />
             <input
               className="input mono"
-              aria-label={`${label} value ${i + 1}`}
+              aria-label={t('{label} value {i}', { label, i: i + 1 })}
               type={secret ? 'password' : 'text'}
               autoComplete={secret ? 'new-password' : 'off'}
-              placeholder={kept ? 'Stored — leave empty to keep' : 'Value'}
+              placeholder={kept ? t('Stored — leave empty to keep') : t('Value')}
               value={kept ? '' : r.v}
               disabled={disabled}
               onChange={(e) => emit(rows.map((x, j) => (j === i ? { ...x, v: e.target.value === '' && kept ? SECRET_MASK : e.target.value } : x)))}
@@ -460,7 +463,7 @@ function MapInput({
             <button
               type="button"
               className="icon-btn"
-              aria-label={`Remove ${label} ${r.k || i + 1}`}
+              aria-label={t('Remove {label} {k}', { label, k: r.k || i + 1 })}
               disabled={disabled}
               onClick={() => emit(rows.filter((_, j) => j !== i))}
             >
@@ -471,7 +474,7 @@ function MapInput({
       })}
       <div>
         <button type="button" className="btn btn-secondary btn-sm" disabled={disabled} onClick={() => setRows([...rows, { k: '', v: '' }])}>
-          Add entry
+          {t('Add entry')}
         </button>
       </div>
     </div>
@@ -516,12 +519,12 @@ function NumberInput({
       aria-invalid={invalid}
       aria-describedby={describedBy}
       onChange={(e) => {
-        const t = e.target.value;
-        setText(t);
-        if (t.trim() === '') return onChange(undefined);
-        const n = Number(t);
+        const txt = e.target.value;
+        setText(txt);
+        if (txt.trim() === '') return onChange(undefined);
+        const n = Number(txt);
         // keep the raw text when it is not a number so validation can report it
-        onChange(Number.isNaN(n) ? t : n);
+        onChange(Number.isNaN(n) ? txt : n);
       }}
     />
   );
@@ -592,7 +595,7 @@ function ObjectListInput({
   const emit = (next: Record<string, unknown>[]) => onChange(next.length === 0 && schema.default === undefined ? undefined : next);
   return (
     <div className="stack-sm" id={id}>
-      {list.length === 0 ? <div className="field-hint">No entries yet.</div> : null}
+      {list.length === 0 ? <div className="field-hint">{t('No entries yet.')}</div> : null}
       {list.map((item, i) => (
         <fieldset className="schema-group" key={i}>
           <legend>{`${label} ${i + 1}`}</legend>
@@ -604,8 +607,8 @@ function ObjectListInput({
             {...ctx}
           />
           <div>
-            <button type="button" className="btn btn-ghost btn-sm" disabled={ctx.disabled} aria-label={`Remove ${label} ${i + 1}`} onClick={() => emit(list.filter((_, j) => j !== i))}>
-              Remove
+            <button type="button" className="btn btn-ghost btn-sm" disabled={ctx.disabled} aria-label={t('Remove {label} {i}', { label, i: i + 1 })} onClick={() => emit(list.filter((_, j) => j !== i))}>
+              {t('Remove')}
             </button>
           </div>
         </fieldset>
@@ -617,7 +620,7 @@ function ObjectListInput({
           disabled={ctx.disabled}
           onClick={() => emit([...list, withDefaults(items, undefined) as Record<string, unknown>])}
         >
-          {`Add ${label.toLowerCase()} entry`}
+          {t('Add {label} entry', { label: label.toLowerCase() })}
         </button>
       </div>
     </div>
@@ -664,11 +667,11 @@ function JsonInput({
             onChange(JSON.parse(e.target.value));
             setParseError(null);
           } catch {
-            setParseError('Not valid JSON yet.');
+            setParseError(t('Not valid JSON yet.'));
           }
         }}
       />
-      {parseError ? <div className="field-error">{parseError}</div> : <div className="field-hint">Free-form JSON, for example <span className="mono">{example}</span>.</div>}
+      {parseError ? <div className="field-error">{parseError}</div> : <div className="field-hint"><T text="Free-form JSON, for example {example}." values={{ example: <span className="mono">{example}</span> }} /></div>}
     </>
   );
 }

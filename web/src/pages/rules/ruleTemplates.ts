@@ -3,6 +3,8 @@
 // in the built-in rules); the server still validates it (`POST /rules/validate`).
 // Not data: these are authoring skeletons.
 
+import { t } from '../../i18n';
+
 export interface RuleTemplate {
   id: string;
   name: string;
@@ -220,30 +222,30 @@ tests:
 `;
 
 export const RULE_TEMPLATES: readonly RuleTemplate[] = [
-  { id: 'process-started', name: 'Process started by name', when: 'Alert whenever a specific program is started.', yaml: PROCESS_STARTED },
+  { id: 'process-started', name: t('Process started by name'), when: t('Alert whenever a specific program is started.'), yaml: PROCESS_STARTED },
   {
     id: 'command-line',
-    name: 'Command line contains a pattern',
-    when: 'Alert when a process is started with suspicious options or text in its command line.',
+    name: t('Command line contains a pattern'),
+    when: t('Alert when a process is started with suspicious options or text in its command line.'),
     yaml: COMMAND_LINE,
   },
   {
     id: 'threshold',
-    name: 'Repeated failed logins (threshold)',
-    when: 'Alert when the same thing happens many times in a short time, such as a brute-force attempt.',
+    name: t('Repeated failed logins (threshold)'),
+    when: t('Alert when the same thing happens many times in a short time, such as a brute-force attempt.'),
     yaml: REPEATED_FAILED_LOGINS,
   },
-  { id: 'file-change', name: 'File changed under a path', when: 'Alert when files in a protected directory are created or changed.', yaml: FILE_CHANGED },
+  { id: 'file-change', name: t('File changed under a path'), when: t('Alert when files in a protected directory are created or changed.'), yaml: FILE_CHANGED },
   {
     id: 'sequence',
-    name: 'Login after failures (sequence)',
-    when: 'Alert when events happen in a specific order for the same account, host or address.',
+    name: t('Login after failures (sequence)'),
+    when: t('Alert when events happen in a specific order for the same account, host or address.'),
     yaml: SUCCESS_AFTER_FAILURES,
   },
   {
     id: 'absence',
-    name: 'Expected event is missing (absence)',
-    when: 'Alert when something that should follow an event does not happen in time.',
+    name: t('Expected event is missing (absence)'),
+    when: t('Alert when something that should follow an event does not happen in time.'),
     yaml: NOTHING_FOLLOWED,
   },
 ];

@@ -6,6 +6,7 @@
 import type { Detection, IncidentEventRow } from '../../api/types';
 import { normalizeSeverity } from '../../lib/severity';
 import { humanize } from '../../lib/format';
+import { listAnd, t } from '../../i18n';
 
 export type StoryKind = 'host' | 'user' | 'process' | 'file' | 'network' | 'registry' | 'service' | 'rule';
 export type StoryTone = 'ok' | 'warn' | 'bad' | 'off' | 'neutral';
@@ -47,9 +48,9 @@ export interface StoryGraph {
   events: number;
 }
 
-export const STORY_COLUMNS = ['Where and who', 'What ran', 'What it touched', 'What noticed it'] as const;
-const COLUMN_NOUN = ['hosts and users', 'processes', 'files, connections and settings', 'detections'];
-const COLUMN_ABSENT = ['hosts or users', 'processes', 'files, connections or registry keys', 'rule detections'];
+export const STORY_COLUMNS = [t('Where and who'), t('What ran'), t('What it touched'), t('What noticed it')] as const;
+const COLUMN_NOUN = [t('hosts and users'), t('processes'), t('files, connections and settings'), t('detections')];
+const COLUMN_ABSENT = [t('hosts or users'), t('processes'), t('files, connections or registry keys'), t('rule detections')];
 
 /** Nodes shown per column; the rest is counted in `overflow`. */
 export const MAX_PER_COLUMN = 8;
@@ -67,8 +68,8 @@ export function basename(path: string): string {
 }
 
 export function truncate(s: string, max: number): string {
-  const t = s.replace(/\s+/g, ' ').trim();
-  return t.length > max ? `${t.slice(0, max - 1)}…` : t;
+  const txt = s.replace(/\s+/g, ' ').trim();
+  return txt.length > max ? `${txt.slice(0, max - 1)}…` : txt;
 }
 
 function link(path: string, params: Record<string, string | null | undefined>, ctx: StoryContext): string {
@@ -85,10 +86,10 @@ export function evidenceWindow(events: readonly IncidentEventRow[]): StoryContex
   let lo = Infinity;
   let hi = -Infinity;
   for (const e of events) {
-    const t = Date.parse(e.ts);
-    if (Number.isFinite(t)) {
-      lo = Math.min(lo, t);
-      hi = Math.max(hi, t);
+    const ms = Date.parse(e.ts);
+    if (Number.isFinite(ms)) {
+      lo = Math.min(lo, ms);
+      hi = Math.max(hi, ms);
     }
   }
   return Number.isFinite(lo) ? { from: new Date(lo).toISOString(), to: new Date(hi).toISOString() } : {};
@@ -158,8 +159,8 @@ export function buildStory(events: readonly IncidentEventRow[], detections: read
     const procId = pname ? `process:${pname.toLowerCase()}` : null;
     if (pname && procId) {
       touch(procId, () => ({ id: procId, kind: 'process', label: pname, column: 1, to: link('/processes', { process: pname }, ctx), title: d?.process?.exe ?? undefined }));
-      edge(hostId, procId, 'ran on');
-      edge(userId, procId, 'ran as');
+      edge(hostId, procId, t('ran on'));
+      edge(userId, procId, t('ran as'));
     }
     // what the event touched (a process event touches nothing: it is the process)
     const touched: string[] = [];
@@ -178,7 +179,7 @@ export function buildStory(events: readonly IncidentEventRow[], detections: read
         id,
         kind: 'network',
         label,
-        sublabel: net.dns_query && !net.dst_ip ? 'DNS lookup' : net.protocol ? net.protocol.toUpperCase() : 'Connection',
+        sublabel: net.dns_query && !net.dst_ip ? t('DNS lookup') : net.protocol ? net.protocol.toUpperCase() : t('Connection'),
         column: 2,
         to: net.dst_ip ? link('/network', { ip: net.dst_ip }, ctx) : link('/network', { q: dest }, ctx),
       }));
@@ -187,16 +188,16 @@ export function buildStory(events: readonly IncidentEventRow[], detections: read
     if (d?.registry?.key) {
       const key = d.registry.key;
       const id = `reg:${key.toLowerCase()}`;
-      touch(id, () => ({ id, kind: 'registry', label: basename(key), sublabel: 'Registry', column: 2, title: key, to: link('/logs', { q: key }, ctx) }));
+      touch(id, () => ({ id, kind: 'registry', label: basename(key), sublabel: t('Registry'), column: 2, title: key, to: link('/logs', { q: key }, ctx) }));
       touched.push(id);
     }
     if (d?.service?.name) {
       const name = d.service.name;
       const id = `svc:${name.toLowerCase()}`;
-      touch(id, () => ({ id, kind: 'service', label: d.service?.display_name || name, sublabel: 'Service', column: 2, title: name, to: link('/logs', { q: name }, ctx) }));
+      touch(id, () => ({ id, kind: 'service', label: d.service?.display_name || name, sublabel: t('Service'), column: 2, title: name, to: link('/logs', { q: name }, ctx) }));
       touched.push(id);
     }
-    for (const t of touched) edge(procId ?? hostId, t);
+    for (const txt of touched) edge(procId ?? hostId, txt);
     const subj = procId ?? touched[0] ?? hostId;
     if (subj) subject.set(e.id, subj);
   }
@@ -218,13 +219,13 @@ export function buildStory(events: readonly IncidentEventRow[], detections: read
       const s = subject.get(eid);
       if (!s) continue;
       acc.get(s)!.involved = true;
-      edge(s, rid, 'fired on');
+      edge(s, rid, t('fired on'));
       connected = true;
     }
     if (!connected && byId.size > 0) {
       // the events behind it are not part of the evidence we have: tie it to its host at least
       const h = det.host ? `host:${det.host.toLowerCase()}` : null;
-      if (h && acc.has(h)) edge(h, rid, 'fired on');
+      if (h && acc.has(h)) edge(h, rid, t('fired on'));
     }
   }
 
@@ -245,7 +246,7 @@ export function buildStory(events: readonly IncidentEventRow[], detections: read
       ...a.node,
       value: a.count > 1 ? a.count : undefined,
       tone: a.node.tone ?? (a.involved && a.node.kind !== 'host' ? 'warn' : undefined),
-      sublabel: a.node.sublabel ?? (a.involved ? 'where a rule fired' : undefined),
+      sublabel: a.node.sublabel ?? (a.involved ? t('where a rule fired') : undefined),
     }));
   const keptEdges = [...edges.values()].filter((e) => kept.has(e.from) && kept.has(e.to)).map(({ from, to, label }) => ({ from, to, label }));
 
@@ -261,7 +262,7 @@ export function buildStory(events: readonly IncidentEventRow[], detections: read
 /** "and 14 more processes, 3 more detections" for the cut-off columns, '' when nothing was cut. */
 export function overflowSentence(o: readonly StoryOverflow[]): string {
   if (!o.length) return '';
-  return `and ${o.map((x) => `${x.hidden} more ${x.noun}`).join(', ')} not drawn`;
+  return t('and {list} not drawn', { list: o.map((x) => t('{hidden} more {noun}', { hidden: x.hidden, noun: x.noun })).join(', ') });
 }
 
 // ---------------------------------------------------------------------------------------------------
@@ -292,6 +293,8 @@ interface PNode {
   key: string;
   pid: number;
   name: string;
+  /** False while only the pid is known, from the event of a child. */
+  named: boolean;
   cmdline?: string;
   ts: number;
   parent: PNode | null;
@@ -306,16 +309,19 @@ export function buildProcessTree(events: readonly IncidentEventRow[], detections
   if (events.length < 2) return null; // one event is not a story
   const detectedEvents = new Set(detections.flatMap((d) => d.event_ids ?? []));
   const nodes = new Map<string, PNode>();
-  const get = (host: string, pid: number, name: string, ts: number, cmdline?: string): PNode => {
+  const get = (host: string, pid: number, name: string | null, ts: number, cmdline?: string): PNode => {
     const key = `${host}|${pid}`;
     let n = nodes.get(key);
     if (!n) {
-      n = { key, pid, name, cmdline, ts, parent: null, children: [], detected: false, detectedAt: Infinity };
+      n = { key, pid, name: name ?? t('pid {pid}', { pid }), named: name !== null, cmdline, ts, parent: null, children: [], detected: false, detectedAt: Infinity };
       nodes.set(key, n);
     } else {
       // the event that says most wins: a real name over a placeholder, a command line over none
       if (!n.cmdline && cmdline) n.cmdline = cmdline;
-      if (n.name.startsWith('pid ') && !name.startsWith('pid ')) n.name = name;
+      if (!n.named && name !== null) {
+        n.name = name;
+        n.named = true;
+      }
       n.ts = Math.min(n.ts, ts);
     }
     return n;
@@ -333,7 +339,7 @@ export function buildProcessTree(events: readonly IncidentEventRow[], detections
       node.detectedAt = Math.min(node.detectedAt, ts);
     }
     if (typeof p.ppid === 'number' && p.ppid > 0 && p.ppid !== p.pid) {
-      const pname = p.parent_name || (p.parent_exe ? basename(p.parent_exe) : `pid ${p.ppid}`);
+      const pname = p.parent_name || (p.parent_exe ? basename(p.parent_exe) : null);
       const parent = get(host, p.ppid, pname, ts - 1, p.parent_cmdline);
       if (!node.parent) {
         // never make a process its own ancestor (pid reuse in a long evidence window)
@@ -367,11 +373,11 @@ export function buildProcessTree(events: readonly IncidentEventRow[], detections
     return {
       id: n.key,
       label: n.name,
-      meta: `pid ${n.pid}${n.cmdline ? ` · ${truncate(n.cmdline, CMD_MAX)}` : ''}`,
+      meta: [t('pid {pid}', { pid: n.pid }), n.cmdline ? truncate(n.cmdline, CMD_MAX) : null].filter(Boolean).join(' · '),
       highlight: n === focus || undefined,
       tone: n.detected ? 'warn' : undefined,
-      badge: n === focus ? 'first detection' : n.detected ? 'detected' : undefined,
-      to: link('/processes', { process: n.name }, ctx),
+      badge: n === focus ? t('first detection') : n.detected ? t('detected') : undefined,
+      to: n.named ? link('/processes', { process: n.name }, ctx) : undefined,
       children: n.children.sort((a, b) => a.ts - b.ts).map(convert),
     };
   };
@@ -379,16 +385,11 @@ export function buildProcessTree(events: readonly IncidentEventRow[], detections
   return { roots: out, shown, hidden: Math.max(0, total - shown) };
 }
 
-const COLUMN_PHRASE: Record<string, string> = {
-  'Where and who': 'where it happened',
-  'What ran': 'what ran',
-  'What it touched': 'what that touched',
-  'What noticed it': 'which rule noticed it',
-};
+/** What each column shows, inside a sentence; in the order of `STORY_COLUMNS`. */
+const COLUMN_PHRASE = [t('where it happened'), t('what ran'), t('what that touched'), t('which rule noticed it')];
 
 /** "Read it from left to right: where it happened, what ran and which rule noticed it." follows the columns drawn. */
 export function storyIntro(columns: readonly string[]): string {
-  const parts = columns.map((c) => COLUMN_PHRASE[c] ?? c.toLowerCase());
-  const list = parts.length <= 1 ? parts.join('') : `${parts.slice(0, -1).join(', ')} and ${parts[parts.length - 1]}`;
-  return `Read it from left to right: ${list}. Hover or focus a box to follow its connections; a box opens the matching events.`;
+  const list = listAnd(STORY_COLUMNS.flatMap((title, i) => (columns.includes(title) ? [COLUMN_PHRASE[i]!] : [])));
+  return t('Read it from left to right: {list}. Hover or focus a box to follow its connections; a box opens the matching events.', { list });
 }

@@ -7,6 +7,7 @@ import { useQueryClient } from '@tanstack/react-query';
 import { errorMessage } from '../api/client';
 import type { Column } from './DataTable';
 import { Button, Modal } from './ui';
+import { t, tn } from '../i18n';
 
 export interface Selection {
   has: (id: string) => boolean;
@@ -56,11 +57,11 @@ export function selectionColumn<T>({ rows, sel, id, label, all }: { rows: readon
 export function SelectionBar({ count, onClear, children }: { count: number; onClear: () => void; children: ReactNode }) {
   if (count === 0) return null;
   return (
-    <div className="selection-bar" role="region" aria-label="Actions for the selected rows">
-      <strong>Selected: {count}</strong>
+    <div className="selection-bar" role="region" aria-label={t('Actions for the selected rows')}>
+      <strong>{t('Selected: {count}', { count })}</strong>
       {children}
       <Button size="sm" variant="ghost" onClick={onClear}>
-        Clear selection
+        {t('Clear selection')}
       </Button>
     </div>
   );
@@ -135,12 +136,12 @@ export function BulkDialog({
       footer={
         state === 'done' ? (
           <Button variant="primary" onClick={() => onClose(true)}>
-            Close
+            {t('Close')}
           </Button>
         ) : (
           <>
             <Button variant="ghost" disabled={state === 'running'} onClick={() => onClose(false)}>
-              Cancel
+              {t('Cancel')}
             </Button>
             <Button variant={danger ? 'danger' : 'primary'} loading={state === 'running'} disabled={!ready} onClick={() => void start()}>
               {confirmLabel}
@@ -152,21 +153,21 @@ export function BulkDialog({
       {state === 'ask' ? (
         <div className="stack-sm">
           {children}
-          <ul className="bulk-list" aria-label="Selected">
-            {targets.map((t) => (
-              <li key={t.id}>{t.label}</li>
+          <ul className="bulk-list" aria-label={t('Selected')}>
+            {targets.map((entry) => (
+              <li key={entry.id}>{entry.label}</li>
             ))}
           </ul>
         </div>
       ) : (
         <div className="stack-sm">
           <p role="status" style={{ margin: 0 }}>
-            {state === 'running' ? `Working: ${results.length} of ${targets.length}.` : failed.length === 0 ? `All ${targets.length} are done.` : `Done: ${results.length - failed.length}. Failed: ${failed.length}.`}
+            {state === 'running' ? t('Working: {n} of {total}.', { n: results.length, total: targets.length }) : failed.length === 0 ? tn(targets.length, 'All {n} are done.', 'All {n} are done.') : t('Done: {done}. Failed: {failed}.', { done: results.length - failed.length, failed: failed.length })}
           </p>
-          <ul className="bulk-list" aria-label="Results">
+          <ul className="bulk-list" aria-label={t('Results')}>
             {results.map((r) => (
               <li key={r.id} className={r.error ? 'is-failed' : 'is-done'}>
-                {r.error ? <CircleAlert size={14} aria-label="Failed" /> : <CheckCircle2 size={14} aria-label="Done" />}
+                {r.error ? <CircleAlert size={14} aria-label={t('Failed')} /> : <CheckCircle2 size={14} aria-label={t('Done')} />}
                 <span>
                   {r.label}
                   {r.error ? <span className="small">: {r.error}</span> : null}

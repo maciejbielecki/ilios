@@ -1,6 +1,8 @@
 // Conditions of a suppression as "field, how, value" instead of dotted paths and globs. The server compares
 // case-insensitively; `*` and `?` in a value make a glob (crates/ilios-detect/src/suppress.rs).
 
+import { t } from '../../i18n';
+
 export interface ConditionRow {
   key: string;
   value: string;
@@ -16,27 +18,27 @@ export interface PickField {
 
 /** The fields people hide alerts by; any other path needs the expert mode. */
 export const PICK_FIELDS: readonly PickField[] = [
-  { path: 'process.exe', label: 'Program (full path)', example: 'C:\\Program Files\\Backup\\backup.exe' },
-  { path: 'process.name', label: 'Program (file name)', example: 'backup.exe', top: 'process_name' },
-  { path: 'process.cmdline', label: 'Command line', example: '--nightly' },
-  { path: 'process.parent_name', label: 'Program that started it', example: 'services.exe' },
-  { path: 'actor.user', label: 'User', example: 'backup', top: 'actor_user' },
-  { path: 'file.path', label: 'File or folder', example: '/var/backups/', top: 'file_path' },
-  { path: 'network.dst_ip', label: 'Address it connects to', example: '10.0.0.5', top: 'dst_ip' },
-  { path: 'network.src_ip', label: 'Address the connection comes from', example: '10.0.0.7', top: 'src_ip' },
-  { path: 'network.dst_host', label: 'Server name it connects to', example: 'updates.example.com' },
-  { path: 'auth.user', label: 'Account that signs in', example: 'svc-backup' },
-  { path: 'auth.src_ip', label: 'Address the sign-in comes from', example: '10.0.0.9' },
-  { path: 'service.name', label: 'Service', example: 'Spooler' },
-  { path: 'registry.key', label: 'Registry key', example: 'HKLM\\Software\\Example' },
-  { path: 'detection.host', label: 'Computer name', example: 'WEB-01', top: 'host' },
+  { path: 'process.exe', label: t('Program (full path)'), example: 'C:\\Program Files\\Backup\\backup.exe' },
+  { path: 'process.name', label: t('Program (file name)'), example: 'backup.exe', top: 'process_name' },
+  { path: 'process.cmdline', label: t('Command line'), example: '--nightly' },
+  { path: 'process.parent_name', label: t('Program that started it'), example: 'services.exe' },
+  { path: 'actor.user', label: t('User'), example: 'backup', top: 'actor_user' },
+  { path: 'file.path', label: t('File or folder'), example: '/var/backups/', top: 'file_path' },
+  { path: 'network.dst_ip', label: t('Address it connects to'), example: '10.0.0.5', top: 'dst_ip' },
+  { path: 'network.src_ip', label: t('Address the connection comes from'), example: '10.0.0.7', top: 'src_ip' },
+  { path: 'network.dst_host', label: t('Server name it connects to'), example: 'updates.example.com' },
+  { path: 'auth.user', label: t('Account that signs in'), example: 'svc-backup' },
+  { path: 'auth.src_ip', label: t('Address the sign-in comes from'), example: '10.0.0.9' },
+  { path: 'service.name', label: t('Service'), example: 'Spooler' },
+  { path: 'registry.key', label: t('Registry key'), example: 'HKLM\\Software\\Example' },
+  { path: 'detection.host', label: t('Computer name'), example: 'WEB-01', top: 'host' },
 ];
 
 export const MATCH_MODES = [
-  { value: 'is', label: 'is exactly' },
-  { value: 'starts', label: 'starts with' },
-  { value: 'ends', label: 'ends with' },
-  { value: 'contains', label: 'contains' },
+  { value: 'is', label: t('is exactly') },
+  { value: 'starts', label: t('starts with') },
+  { value: 'ends', label: t('ends with') },
+  { value: 'contains', label: t('contains') },
 ] as const;
 export type MatchMode = (typeof MATCH_MODES)[number]['value'];
 

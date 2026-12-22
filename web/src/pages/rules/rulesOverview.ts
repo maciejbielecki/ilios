@@ -7,6 +7,7 @@
 
 import type { Agent, DetectionRuleSummary, OsFamily } from '../../api/types';
 import { liveAgents } from '../modules/dataSources';
+import { t, tc, tn } from '../../i18n';
 
 export type ReachState = 'yes' | 'off' | 'rejected' | 'no-host' | 'unknown';
 
@@ -22,13 +23,13 @@ const OS_NAME: Record<OsFamily, string> = { windows: 'Windows', linux: 'Linux' }
 export const DAY_MS = 24 * 3_600_000;
 
 export function ruleReach(rule: Pick<DetectionRuleSummary, 'enabled' | 'os' | 'load_errors'>, agents: readonly Agent[] | undefined): Reach {
-  if ((rule.load_errors?.length ?? 0) > 0) return { state: 'rejected', text: 'Rejected by the engine', hosts: null };
-  if (!rule.enabled) return { state: 'off', text: 'Turned off', hosts: null };
+  if ((rule.load_errors?.length ?? 0) > 0) return { state: 'rejected', text: t('Rejected by the engine'), hosts: null };
+  if (!rule.enabled) return { state: 'off', text: tc('rule', 'Turned off'), hosts: null };
   if (!agents) return { state: 'unknown', text: '—', hosts: null };
   const live = liveAgents(agents);
   const hosts = rule.os ? live.filter((a) => a.os_family === rule.os).length : live.length;
-  if (hosts === 0) return { state: 'no-host', text: rule.os ? `No ${OS_NAME[rule.os]} host` : 'No host enrolled', hosts };
-  return { state: 'yes', text: hosts === 1 ? 'Yes, 1 host' : `Yes, ${hosts} hosts`, hosts };
+  if (hosts === 0) return { state: 'no-host', text: rule.os ? t('No {os} host', { os: OS_NAME[rule.os] }) : t('No host enrolled'), hosts };
+  return { state: 'yes', text: tn(hosts, 'Yes, {n} host', 'Yes, {n} hosts'), hosts };
 }
 
 export interface RulesOverview {
@@ -41,8 +42,6 @@ export interface RulesOverview {
   tone: 'ok' | 'warn' | 'bad' | 'neutral';
 }
 
-const plural = (n: number, one: string, many = `${one}s`) => `${n.toLocaleString('en-US')} ${n === 1 ? one : many}`;
-
 export function rulesOverview(rules: readonly DetectionRuleSummary[], agents: readonly Agent[] | undefined, now: number = Date.now()): RulesOverview {
   let on = 0;
   let rejected = 0;
@@ -53,16 +52,18 @@ export function rulesOverview(rules: readonly DetectionRuleSummary[], agents: re
     if (r.enabled) on += 1;
     if (r.enabled && reach.state === 'rejected') rejected += 1;
     if (reach.state === 'no-host') noHost += 1; // only an enabled rule gets this state
-    const t = r.last_hit_at ? Date.parse(r.last_hit_at) : NaN;
-    if (!Number.isNaN(t) && now - t <= DAY_MS) fired += 1;
+    const ms = r.last_hit_at ? Date.parse(r.last_hit_at) : NaN;
+    if (!Number.isNaN(ms) && now - ms <= DAY_MS) fired += 1;
   }
   const cannot = rejected + noHost;
-  const parts: string[] = [`${plural(on, 'rule is', 'rules are')} on`];
+  const parts: string[] = [tn(on, '{n} rule is on', '{n} rules are on')];
   if (cannot > 0) {
-    const why = [rejected ? `${rejected} rejected by the engine` : '', noHost ? `${noHost} limited to an OS with no enrolled host` : ''].filter(Boolean).join(', ');
-    parts.push(`${cannot} cannot fire (${why})`);
+    const reasons: string[] = [];
+    if (rejected) reasons.push(tn(rejected, '{n} rejected by the engine', '{n} rejected by the engine'));
+    if (noHost) reasons.push(tn(noHost, '{n} limited to an OS with no enrolled host', '{n} limited to an OS with no enrolled host'));
+    parts.push(tn(cannot, '{n} cannot fire ({reasons})', '{n} cannot fire ({reasons})', { reasons: reasons.join(', ') }));
   }
-  parts.push(fired === 0 ? 'none fired in the last 24 hours' : `${fired} fired in the last 24 hours`);
+  parts.push(fired === 0 ? t('none fired in the last 24 hours') : tn(fired, '{n} fired in the last 24 hours', '{n} fired in the last 24 hours'));
   const sentence = `${parts.join('; ')}.`;
   const tone = rejected > 0 ? 'bad' : noHost > 0 ? 'warn' : rules.length === 0 ? 'neutral' : 'ok';
   return { total: rules.length, on, cannotFire: { rejected, noHost }, firedLast24h: fired, sentence, tone };

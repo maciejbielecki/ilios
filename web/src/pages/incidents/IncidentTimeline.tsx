@@ -13,6 +13,7 @@ import { Button, Panel, Textarea } from '../../components/ui';
 import { formatNumber, humanize } from '../../lib/format';
 import '../../styles/incident.css';
 import { actorLabel, actorTitle, aiHeadline, entryText, entryTitle, groupTimeline, isRoutine, kindLabel, recordCount, sortTimeline, splitAiError, type TimelineContext, type TimelineGroup } from './IncidentTimelineGroups';
+import { t, tn } from '../../i18n';
 
 export { entryText, sortTimeline };
 
@@ -47,7 +48,7 @@ function MergeLink({ e }: { e: TimelineEntry }) {
   if (!id) return null;
   return (
     <Link to={`/incidents/${id}`} className="mono small">
-      {ref ?? 'Open incident'}
+      {ref ?? t('Open incident')}
     </Link>
   );
 }
@@ -130,7 +131,7 @@ function GroupRow({ g, ctx }: { g: TimelineGroup; ctx: TimelineContext }) {
       </div>
       <EntryBody e={head} text={g.text} ctx={ctx} />
       <button type="button" className="tl-expand" aria-expanded={open} onClick={() => setOpen((o) => !o)}>
-        <ChevronRight size={12} className="tl-chevron" aria-hidden /> {open ? 'Hide' : 'Show'} {g.entries.length} entries
+        <ChevronRight size={12} className="tl-chevron" aria-hidden /> {open ? tn(g.entries.length, 'Hide {n} entry', 'Hide {n} entries') : tn(g.entries.length, 'Show {n} entry', 'Show {n} entries')}
       </button>
       {open ? (
         <ul className="tl-sub">
@@ -170,13 +171,12 @@ export function TimelineList({ entries, pageSize, ctx, foldRoutine }: { entries:
       </ol>
       {pageSize && listed.length > visible.length ? (
         <button type="button" className="link-button small" onClick={() => setShown((n) => n + pageSize)}>
-          Show {Math.min(pageSize, listed.length - visible.length)} more ({listed.length - visible.length} older)
+          {t('Show {n} more ({older} older)', { n: Math.min(pageSize, listed.length - visible.length), older: listed.length - visible.length })}
         </button>
       ) : null}
       {routine.length > 0 ? (
         <button type="button" className="tl-expand tl-routine" aria-expanded={routineOpen} onClick={() => setRoutineOpen((o) => !o)}>
-          <ChevronRight size={12} className="tl-chevron" aria-hidden />{' '}
-          {routineOpen ? 'Hide' : 'Show'} {records} routine {records === 1 ? 'entry' : 'entries'}
+          <ChevronRight size={12} className="tl-chevron" aria-hidden />{' '}{routineOpen ? tn(records, 'Hide {n} routine entry', 'Hide {n} routine entries') : tn(records, 'Show {n} routine entry', 'Show {n} routine entries')}
         </button>
       ) : null}
     </>
@@ -190,17 +190,18 @@ export function IncidentTimeline({ incidentId, incident }: { incidentId: string;
   const q = useIncidentTimeline(incidentId);
   const ctx = useTimelineContext(incidentId, incident);
   return (
-    <Panel title="Timeline">
+    <Panel title={t('Timeline')}>
       <QueryState query={q} skeletonRows={6} compact>
         {(d) => {
           const entries = sortTimeline(asItems(d)).reverse();
-          if (entries.length === 0) return <p className="muted">No history yet.</p>;
+          if (entries.length === 0) return <p className="muted">{t('No history yet.')}</p>;
           const n = groupTimeline(entries, ctx).length;
           return (
             <div className="stack-sm">
               <p className="muted small" style={{ margin: 0 }}>
-                Newest first. {formatNumber(entries.length)} {entries.length === 1 ? 'record' : 'records'}
-                {n !== entries.length ? `, grouped into ${formatNumber(n)} entries` : ''}.
+                {n !== entries.length
+                  ? tn(entries.length, 'Newest first. {n} record, grouped into {entries} entries.', 'Newest first. {n} records, grouped into {entries} entries.', { entries: formatNumber(n) })
+                  : tn(entries.length, 'Newest first. {n} record.', 'Newest first. {n} records.')}
               </p>
               <TimelineList entries={entries} pageSize={TIMELINE_PAGE} ctx={ctx} foldRoutine />
             </div>
@@ -218,9 +219,9 @@ export function CommentBox({ incidentId }: { incidentId: string }) {
     invalidate: ['/incidents'],
     onSuccess: () => {
       setText('');
-      toast.success('Comment added');
+      toast.success(t('Comment added'));
     },
-    onError: (e) => toast.error('Comment not saved', e.message),
+    onError: (e) => toast.error(t('Comment not saved'), e.message),
   });
   return (
     <Can perm="incidents:write">
@@ -232,12 +233,12 @@ export function CommentBox({ incidentId }: { incidentId: string }) {
         }}
       >
         <label htmlFor="inc-comment" className="field-label">
-          Add comment
+          {t('Add comment')}
         </label>
         <div className="comment-row">
-          <Textarea id="inc-comment" rows={2} value={text} onChange={(e) => setText(e.target.value)} placeholder="Findings, next steps, hand-over notes…" />
+          <Textarea id="inc-comment" rows={2} value={text} onChange={(e) => setText(e.target.value)} placeholder={t('Findings, next steps, hand-over notes…')} />
           <Button type="submit" icon={<MessageSquare size={14} />} loading={comment.isPending} disabled={!text.trim()}>
-            Comment
+            {t('Comment')}
           </Button>
         </div>
       </form>
@@ -253,10 +254,10 @@ export function RecentActivity({ incidentId, incident, onShowAll }: { incidentId
   const ctx = useTimelineContext(incidentId, incident);
   return (
     <Panel
-      title="Activity"
+      title={t('Activity')}
       actions={
         <button type="button" className="link-button small" onClick={onShowAll}>
-          Full timeline{q.data ? ` (${formatNumber(groupTimeline(asItems(q.data), ctx).length)})` : ''}
+          {q.data ? t('Full timeline ({count})', { count: formatNumber(groupTimeline(asItems(q.data), ctx).length) }) : t('Full timeline')}
         </button>
       }
     >
@@ -277,7 +278,7 @@ export function RecentActivity({ incidentId, incident, onShowAll }: { incidentId
                 {decisions.length ? (
                   <div>
                     <div className="section-title">
-                      <Gavel size={12} aria-hidden /> Decisions
+                      <Gavel size={12} aria-hidden />{' '}{t('Decisions')}
                     </div>
                     <ul className="tl-decisions">
                       {decisions.map((e) => (
@@ -294,11 +295,11 @@ export function RecentActivity({ incidentId, incident, onShowAll }: { incidentId
                 ) : null}
                 {latest.length ? (
                   <div>
-                    <div className="section-title">Latest</div>
+                    <div className="section-title">{t('Latest')}</div>
                     <TimelineList entries={latest.flatMap((g) => g.entries)} ctx={ctx} />
                   </div>
                 ) : (
-                  <p className="muted small">No history yet.</p>
+                  <p className="muted small">{t('No history yet.')}</p>
                 )}
               </>
             );

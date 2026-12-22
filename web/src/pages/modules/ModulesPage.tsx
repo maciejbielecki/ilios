@@ -11,6 +11,7 @@ import { PolicyTab } from './PolicyTab';
 import { ServerModulesTab } from './ServerModulesTab';
 import { SignersTab } from './SignersTab';
 import '../../styles/agents.css';
+import { t } from '../../i18n';
 
 export default function ModulesPage() {
   const { can } = useAuth();
@@ -24,26 +25,25 @@ export default function ModulesPage() {
       {(slot) => (
     <div className="stack modules-page">
       <PageHeader
-        title="Modules"
+        title={t('Modules')}
         icon={<Puzzle size={20} />}
-        subtitle="What each host collects and how well it works. Settings apply to all agents, one system or one agent."
+        subtitle={t('What each host collects and how well it works. Settings apply to all agents, one system or one agent.')}
         actions={<PageGuideTrigger id="page-modules" />}
       />
       {slot}
-      <PageGuide id="page-modules" title="How modules fit in">
+      <PageGuide id="page-modules" title={t('How modules fit in')}>
         <p>
-          A module is a data source on a host: it watches one thing (processes, a log, files…) and turns it into events. Detection rules read those events,
-          so a rule can only fire where the module that feeds it is on and working. The map shows, per host, which data sources do.
+          {t('A module is a data source on a host: it watches one thing (processes, a log, files…) and turns it into events. Detection rules read those events, so a rule can only fire where the module that feeds it is on and working. The map shows, per host, which data sources do.')}
         </p>
         <FlowDiagram
-          label="From host to detection"
+          label={t('From host to detection')}
           layout="pipeline"
           nodes={[
-            { id: 'host', label: 'Host', sublabel: 'a Windows or Linux computer', to: '/agents' },
-            { id: 'agent', label: 'Agent', sublabel: 'the service ILIOS installs there' },
-            { id: 'mod', label: 'Modules', sublabel: 'data sources you switch on or off' },
-            { id: 'ev', label: 'Events', sublabel: 'what happened', to: '/logs' },
-            { id: 'rules', label: 'Rules', sublabel: 'decide what is suspicious', to: '/rules' },
+            { id: 'host', label: t('Host'), sublabel: t('a Windows or Linux computer'), to: '/agents' },
+            { id: 'agent', label: t('Agent'), sublabel: t('the service ILIOS installs there') },
+            { id: 'mod', label: t('Modules'), sublabel: t('data sources you switch on or off') },
+            { id: 'ev', label: t('Events'), sublabel: t('what happened'), to: '/logs' },
+            { id: 'rules', label: t('Rules'), sublabel: t('decide what is suspicious'), to: '/rules' },
           ]}
         />
       </PageGuide>
@@ -51,22 +51,22 @@ export default function ModulesPage() {
         value={advanced ? 'advanced' : tab}
         onValueChange={(v) => setU({ tab: v === 'advanced' ? 'server' : v })}
         tabs={[
-          { value: 'agent', label: 'Agent modules', content: <AgentModulesTab canWrite={canWrite} /> },
-          { value: 'policy', label: 'Privacy & agent policy', content: <PolicyTab canWrite={canWrite} /> },
+          { value: 'agent', label: t('Agent modules'), content: <AgentModulesTab canWrite={canWrite} /> },
+          { value: 'policy', label: t('Privacy & agent policy'), content: <PolicyTab canWrite={canWrite} /> },
           {
             value: 'advanced',
-            label: 'Advanced',
+            label: t('Advanced'),
             content: (
               <div className="stack">
                 <p className="muted settings-prose" style={{ margin: 0 }}>
-                  The parts of the server itself, plugins you add to it, and whose plugins it accepts. Most installations never need to change anything here.
+                  {t('The parts of the server itself, plugins you add to it, and whose plugins it accepts. Most installations never need to change anything here.')}
                 </p>
                 <Tabs
                   value={tab}
                   onValueChange={(v) => setU({ tab: v })}
                   tabs={[
-                    { value: 'server', label: 'Server modules & plugins', content: <ServerModulesTab canWrite={canWrite} /> },
-                    { value: 'signers', label: 'Trusted signers', content: <SignersTab canManage={can('pki:manage')} /> },
+                    { value: 'server', label: t('Server modules & plugins'), content: <ServerModulesTab canWrite={canWrite} /> },
+                    { value: 'signers', label: t('Trusted signers'), content: <SignersTab canManage={can('pki:manage')} /> },
                   ]}
                 />
               </div>
