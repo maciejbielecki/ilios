@@ -44,6 +44,53 @@ describe('MFA setup', () => {
   });
 });
 
+describe('API tokens', () => {
+  const page = (items: object[]) => ({ items, total: items.length, limit: 50, offset: 0 });
+  const token = (id: string, more: object = {}) => ({ id, name: id, token_prefix: 'ilt_x', scopes: [], created_at: '2026-01-01T00:00:00Z', expires_at: null, last_used_at: null, revoked_at: null, ...more });
+  const sent = (fetchMock: ReturnType<typeof mockServer>['fetchMock'], path: string) =>
+    fetchMock.mock.calls.filter(([u, i]) => String(u).endsWith(path) && i?.method === 'POST').map(([, i]) => JSON.parse(String(i?.body)) as unknown);
+
+  it('a password change keeps only the tokens that were ticked', async () => {
+    const { fetchMock } = mockServer(
+      [
+        { path: '/auth/sessions', body: page([]) },
+        { path: '/auth/tokens', body: page([token('backup'), token('old-script'), token('gone', { revoked_at: '2026-01-02T00:00:00Z' })]) },
+        { method: 'POST', path: '/auth/password', body: { ok: true } },
+      ],
+      { role: 'viewer' },
+    );
+    renderPage(<ProfilePage />, { url: '/profile' });
+    await userEvent.click(await screen.findByRole('checkbox', { name: 'backup' }));
+    expect(screen.queryByRole('checkbox', { name: 'gone' })).not.toBeInTheDocument();
+    await userEvent.type(screen.getByLabelText(/^Current password/), 'old password');
+    await userEvent.type(screen.getByLabelText(/^New password/), 'new password 1');
+    await userEvent.type(screen.getByLabelText(/^Confirm new password/), 'new password 1');
+    await userEvent.click(screen.getByRole('button', { name: 'Change password' }));
+    expect(await screen.findByText('Password changed')).toBeInTheDocument();
+    expect(sent(fetchMock, '/auth/password')).toEqual([{ current_password: 'old password', new_password: 'new password 1', keep_api_tokens: ['backup'] }]);
+  });
+
+  it('a token without an end has to be asked for', async () => {
+    const { fetchMock } = mockServer(
+      [
+        { path: '/auth/sessions', body: page([]) },
+        { path: '/auth/tokens', body: page([]) },
+        { method: 'POST', path: '/auth/tokens', body: { token: 'ilt_secret' } },
+      ],
+      { role: 'viewer' },
+    );
+    renderPage(<ProfilePage />, { url: '/profile' });
+    for (const never of [false, true]) {
+      await userEvent.click(await screen.findByRole('button', { name: 'New token' }));
+      await userEvent.type(await screen.findByLabelText(/^Name/), 'ci');
+      if (never) await userEvent.click(screen.getByRole('checkbox', { name: /^Never expires/ }));
+      await userEvent.click(screen.getByRole('button', { name: 'Create token' }));
+      await userEvent.click(await screen.findByRole('button', { name: 'Done' }));
+    }
+    expect(sent(fetchMock, '/auth/tokens')).toEqual([{ name: 'ci' }, { name: 'ci', never_expires: true }]);
+  });
+});
+
 import { profileLead } from './ProfilePage';
 
 describe('profileLead', () => {

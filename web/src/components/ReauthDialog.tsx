@@ -46,7 +46,7 @@ export function ReauthDialog() {
     setBusy(true);
     setError(null);
     try {
-      await api.post('/auth/confirm', { password, totp_code: code.trim() || undefined }, { skipAuthRedirect: true, skipReauth: true });
+      await api.post('/auth/confirm', { password, code: code.trim() || undefined }, { skipAuthRedirect: true, skipReauth: true });
       finish(true);
     } catch (err) {
       setError(errorMessage(err));
@@ -77,7 +77,7 @@ export function ReauthDialog() {
           <Input id="reauth-pass" type="password" autoComplete="current-password" value={password} onChange={(e) => setPassword(e.target.value)} autoFocus />
         </Field>
         {me?.mfa_enabled ? (
-          <Field label="Code from your authenticator app" htmlFor="reauth-code">
+          <Field label="Code from your authenticator app" htmlFor="reauth-code" hint="A code works only once. If you have just signed in with it, wait for the next one. A recovery code works too.">
             <Input id="reauth-code" mono autoComplete="one-time-code" value={code} onChange={(e) => setCode(e.target.value)} />
           </Field>
         ) : null}

@@ -53,16 +53,16 @@ export function permsOf(role: Role): Permission[] {
   return ROLE_PERMS[role];
 }
 
-function meFor(perms: Permission[], role: Role): MeResponse {
+function meFor(perms: Permission[], role: Role, mfa = false): MeResponse {
   return {
     user: {
       id: '00000000-0000-0000-0000-0000000000aa', username: 'tester', email: null, display_name: 'Tester', role,
-      mfa_enabled: false, disabled: false, must_change_password: false, last_login_at: null,
+      mfa_enabled: mfa, disabled: false, must_change_password: false, last_login_at: null,
       created_at: '2026-12-17T00:00:00Z',
     },
     permissions: perms,
     csrf_token: 'csrf-test',
-    mfa_enabled: false,
+    mfa_enabled: mfa,
   };
 }
 
@@ -75,7 +75,7 @@ function json(status: number, body: unknown): Response {
  * Install a fake server. Unmatched routes answer a bare 404 (like the real
  * server for unknown routes). Returns the list of recorded requests.
  */
-export function mockServer(routes: MockRoute[], opts: { perms?: Permission[]; role?: Role } = {}) {
+export function mockServer(routes: MockRoute[], opts: { perms?: Permission[]; role?: Role; mfa?: boolean } = {}) {
   const role = opts.role ?? 'admin';
   const perms = opts.perms ?? permsOf(role);
   const calls: RecordedRequest[] = [];
@@ -96,7 +96,7 @@ export function mockServer(routes: MockRoute[], opts: { perms?: Permission[]; ro
     }
     const req: RecordedRequest = { method, path, query: url.searchParams, body };
     if (path === '/setup/status') return json(200, { needs_setup: false });
-    if (path === '/auth/me') return json(200, meFor(perms, role));
+    if (path === '/auth/me') return json(200, meFor(perms, role, opts.mfa));
     if (path === '/auth/ws-ticket') return json(404, undefined);
     calls.push(req);
     const r = routes.find(

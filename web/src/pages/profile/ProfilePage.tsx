@@ -13,6 +13,7 @@ import { useToast } from '../../components/Toasts';
 import {
   Badge,
   Button,
+  Checkbox,
   CheckboxGroup,
   ConfirmButton,
   CopyButton,
@@ -31,13 +32,23 @@ import { Summary } from '../../components/Summary';
 import { PageGuide, PageGuideTrigger, resetPageGuides } from '../../components/PageGuide';
 import { useThemePref, type ThemePref } from '../../lib/theme';
 
+/** Tokens that still give access. */
+function activeTokens(items: readonly ApiToken[], now = Date.now()): ApiToken[] {
+  return items.filter((t) => !t.revoked_at && (!t.expires_at || Date.parse(t.expires_at) > now));
+}
+
 function PasswordPanel() {
   const toast = useToast();
+  const tokens = activeTokens(asItems(useApiQuery<ListResponse<ApiToken>>('/auth/tokens').data));
+  // the server revokes every token that is not named here: whoever knew the old password may have made one
+  const [keep, setKeep] = useState<string[]>([]);
   const [f, setF] = useState({ cur: '', pw: '', confirm: '' });
   const mismatch = f.confirm.length > 0 && f.pw !== f.confirm;
-  const m = useApiMutation(() => api.post('/auth/password', { current_password: f.cur, new_password: f.pw }), {
+  const m = useApiMutation(() => api.post('/auth/password', { current_password: f.cur, new_password: f.pw, keep_api_tokens: tokens.filter((t) => keep.includes(t.id)).map((t) => t.id) }), {
+    invalidate: ['/auth/tokens', '/auth/sessions'],
     onSuccess: () => {
       toast.success('Password changed');
+      setKeep([]);
       setF({ cur: '', pw: '', confirm: '' });
     },
   });
@@ -57,6 +68,11 @@ function PasswordPanel() {
         <Field label="Confirm new password" htmlFor="pp-conf" required error={mismatch ? 'Passwords do not match.' : null}>
           <Input id="pp-conf" type="password" autoComplete="new-password" value={f.confirm} onChange={(e) => setF({ ...f, confirm: e.target.value })} />
         </Field>
+        {tokens.length > 0 ? (
+          <Field label="API tokens to keep" hint="Changing the password revokes your API tokens. Tick the ones that programs still need and that you trust.">
+            <CheckboxGroup columns={1} options={tokens.map((t) => ({ value: t.id, label: t.name }))} value={keep} onChange={setKeep} />
+          </Field>
+        ) : null}
         {m.error ? <InlineError error={m.error} /> : null}
         <div className="form-actions">
           <Button type="submit" variant="primary" loading={m.isPending} disabled={!f.cur || !f.pw || mismatch}>
@@ -240,9 +256,14 @@ function SessionsPanel() {
 
 function CreateTokenDialog({ open, onOpenChange }: { open: boolean; onOpenChange: (o: boolean) => void }) {
   const { permissions } = useAuth();
-  const [f, setF] = useState<{ name: string; scopes: string[]; expires_at: string }>({ name: '', scopes: [], expires_at: '' });
+  const [f, setF] = useState<{ name: string; scopes: string[]; expires_at: string; never: boolean }>({ name: '', scopes: [], expires_at: '', never: false });
   const create = useApiMutation(
-    () => api.post<{ token: string } & Partial<ApiToken>>('/auth/tokens', { name: f.name.trim(), scopes: f.scopes.length ? f.scopes : undefined, expires_at: localInputToIso(f.expires_at) }),
+    () =>
+      api.post<{ token: string } & Partial<ApiToken>>('/auth/tokens', {
+        name: f.name.trim(),
+        scopes: f.scopes.length ? f.scopes : undefined,
+        ...(f.never ? { never_expires: true } : { expires_at: localInputToIso(f.expires_at) }),
+      }),
     { invalidate: ['/auth/tokens'] },
   );
   const token = create.data?.token;
@@ -284,8 +305,9 @@ function CreateTokenDialog({ open, onOpenChange }: { open: boolean; onOpenChange
           <Field label="Name" htmlFor="tok-name" required>
             <Input id="tok-name" value={f.name} onChange={(e) => setF({ ...f, name: e.target.value })} placeholder="e.g. ci-export" />
           </Field>
-          <Field label="Expires" htmlFor="tok-exp" hint="Empty = no expiry (not recommended).">
-            <Input id="tok-exp" type="datetime-local" value={f.expires_at} onChange={(e) => setF({ ...f, expires_at: e.target.value })} />
+          <Field label="Expires" htmlFor="tok-exp" hint="If you leave this empty, the token ends after 90 days.">
+            <Input id="tok-exp" type="datetime-local" disabled={f.never} value={f.never ? '' : f.expires_at} onChange={(e) => setF({ ...f, expires_at: e.target.value })} />
+            <Checkbox checked={f.never} onChange={(never) => setF({ ...f, never })} label="Never expires (not recommended)" />
           </Field>
           <Field label="Scopes" hint="Restrict the token to a subset of your own permissions. None selected = all of your permissions.">
             <CheckboxGroup columns={3} options={[...permissions].sort().map((p) => ({ value: p, label: <span className="mono small">{p}</span> }))} value={f.scopes} onChange={(v) => setF({ ...f, scopes: v })} />

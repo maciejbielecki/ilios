@@ -26,20 +26,20 @@ function Sensitive() {
 }
 
 /** A server that wants the password first, answering 401 as strictly as it could. */
-function server() {
+function server(user?: Parameters<typeof mockServer>[1]) {
   let confirmed = false;
-  const original = mockServer([]);
+  const original = mockServer([], user);
   const fetchMock = original.fetchMock.getMockImplementation()!;
   const seen: string[] = [];
   const json = (status: number, body: unknown) => new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } });
   vi.stubGlobal('fetch', async (input: string, init?: RequestInit) => {
     const path = input.replace('/api/v1', '');
     if (path === '/auth/confirm') {
-      const body = JSON.parse(String(init?.body)) as { password: string };
-      seen.push(`confirm ${body.password}`);
+      const body = JSON.parse(String(init?.body)) as { password: string; code?: string };
+      seen.push(`confirm ${body.password}${body.code ? ` ${body.code}` : ''}`);
       if (body.password !== 'right') return json(401, apiError('invalid_credentials', 'the password is wrong'));
       confirmed = true;
-      return new Response(null, { status: 204 });
+      return json(200, { ok: true, confirmed_until: '2026-01-31T12:10:00Z' });
     }
     if (path.startsWith('/users')) {
       seen.push(`${init?.method} ${path} ${confirmed}`);
@@ -67,6 +67,17 @@ describe('Confirm your password', () => {
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
     expect(screen.getByText('signed in')).toBeInTheDocument();
     expect(seen).toEqual(['POST /users false', 'DELETE /users/b false', 'confirm wrong', 'confirm right', 'POST /users true', 'DELETE /users/b true']);
+  });
+
+  it('sends the second factor in the field the server reads', async () => {
+    const seen = server({ role: 'admin', mfa: true });
+    renderPage(<Sensitive />);
+    await userEvent.click(await screen.findByRole('button', { name: 'Change users' }));
+    await userEvent.type(await screen.findByLabelText(/^Password/), 'right');
+    await userEvent.type(screen.getByLabelText(/^Code from your authenticator app/), ' 123456 ');
+    await userEvent.click(screen.getByRole('button', { name: 'Confirm' }));
+    expect(await screen.findByText('done')).toBeInTheDocument();
+    expect(seen).toContain('confirm right 123456');
   });
 
   it('Cancel gives the page the original refusal and repeats nothing', async () => {
