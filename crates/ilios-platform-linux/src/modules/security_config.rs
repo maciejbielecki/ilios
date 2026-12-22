@@ -17,7 +17,8 @@ use serde_json::json;
 use sha2::Digest;
 
 use crate::messages::PRIVILEGED_GROUPS;
-use crate::util::{StateFile, list_dir, manifest, parse_settings, read_trim, sleep_or_cancel, user_homes};
+use crate::netlink::network_namespace;
+use crate::util::{StateFile, list_dir, manifest, parse_settings, read_trim, read_user_text, sleep_or_cancel, user_homes};
 
 pub const ID: &str = "linux.security_config";
 
@@ -305,8 +306,14 @@ const WEAKENING: &[(&str, &str)] = &[
     ("net.ipv4.tcp_syncookies", "0"),
 ];
 
-fn read_sysctls() -> BTreeMap<String, String> {
-    SYSCTLS.iter().filter_map(|k| Some((k.to_string(), read_trim(format!("/proc/sys/{}", k.replace('.', "/")))?))).collect()
+/// `host_net`: `net.*` settings belong to a network namespace; those of a
+/// namespace of our own say nothing about the host.
+fn read_sysctls(host_net: bool) -> BTreeMap<String, String> {
+    SYSCTLS
+        .iter()
+        .filter(|k| host_net || !k.starts_with("net."))
+        .filter_map(|k| Some((k.to_string(), read_trim(format!("/proc/sys/{}", k.replace('.', "/")))?)))
+        .collect()
 }
 
 fn read_mac() -> BTreeMap<String, String> {
@@ -351,6 +358,10 @@ pub struct Snapshot {
     /// authorized_keys path → (owner, fingerprint → key)
     pub keys: BTreeMap<String, (String, BTreeMap<String, AuthKey>)>,
     pub sysctl: BTreeMap<String, String>,
+    /// `sysctl` holds the `net.*` settings of the host (absent in the state
+    /// of 0.1.3 and earlier, whose helper saw a network namespace of its own).
+    #[serde(default)]
+    pub host_net: bool,
     pub mac: BTreeMap<String, String>,
 }
 
@@ -370,11 +381,13 @@ fn sudoers_d_files(dir: &Path) -> Vec<PathBuf> {
 }
 
 pub fn take_snapshot(cfg: &Config) -> Snapshot {
+    let host_net = network_namespace().is_ok();
     let mut s = Snapshot {
         users: std::fs::read_to_string("/etc/passwd").ok().map(|t| parse_passwd(&t)),
         groups: std::fs::read_to_string("/etc/group").ok().map(|t| parse_group(&t)),
         shadow: std::fs::read_to_string("/etc/shadow").ok().map(|t| parse_shadow(&t)),
-        sysctl: read_sysctls(),
+        sysctl: read_sysctls(host_net),
+        host_net,
         mac: read_mac(),
         ..Default::default()
     };
@@ -410,7 +423,7 @@ pub fn take_snapshot(cfg: &Config) -> Snapshot {
                 if !seen.insert(p.clone()) {
                     continue;
                 }
-                if let Ok(t) = std::fs::read_to_string(&p) {
+                if let Ok(t) = read_user_text(&p) {
                     s.keys.insert(p.display().to_string(), (user.clone(), parse_authorized_keys(&t)));
                 }
             }
@@ -757,6 +770,9 @@ pub fn diff(old: &Snapshot, new: &Snapshot, privacy: &PrivacyPolicy) -> Vec<Even
     }
     diff_keys(&old.keys, &new.keys, privacy, &mut out);
     for (k, ov, nv) in diff_map(&old.sysctl, &new.sysctl) {
+        if k.starts_with("net.") && !(old.host_net && new.host_net) {
+            continue;
+        }
         let weak = WEAKENING.iter().any(|(s, v)| *s == k && nv.as_deref() == Some(*v));
         // A core_pattern pipe runs a program as root on every crash.
         let piped_core = k == "kernel.core_pattern" && nv.as_deref().is_some_and(|v| v.starts_with('|'));
@@ -858,7 +874,10 @@ impl Collector for SecurityConfig {
                     .privileged()
             },
             file_cap("config.hosts", "/etc/hosts"),
-            Capability::supported("config.sysctl", "procfs"),
+            match network_namespace() {
+                Ok(()) => Capability::supported("config.sysctl", "procfs"),
+                Err(e) => Capability::limited("config.sysctl", "procfs", format!("net.* settings are not checked: {e}")),
+            },
             Capability::supported("config.mac", "sysfs"),
         ];
         for c in &mut caps {
@@ -1048,6 +1067,21 @@ mod tests {
         assert_eq!(evs[0].severity, Severity::High);
         assert_eq!(evs[0].fields["change"], "key_added");
         assert!(!evs[0].fields.contains_key("key_comment"));
+    }
+
+    #[test]
+    fn net_sysctls_of_another_namespace_are_not_compared() {
+        let p = PrivacyPolicy::default();
+        let snap = |v: &str, host_net| Snapshot {
+            sysctl: [("net.ipv4.ip_forward".to_string(), v.to_string())].into(),
+            host_net,
+            ..Default::default()
+        };
+        // State written by a helper that ran with PrivateNetwork=yes.
+        let old: Snapshot =
+            serde_json::from_value(json!({"files": {}, "keys": {}, "sysctl": {"net.ipv4.ip_forward": "0"}, "mac": {}})).unwrap();
+        assert!(diff(&old, &snap("1", true), &p).is_empty(), "the upgrade is not a change on the host");
+        assert_eq!(diff(&snap("0", true), &snap("1", true), &p).len(), 1);
     }
 
     #[test]

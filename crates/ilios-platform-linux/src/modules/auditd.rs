@@ -93,7 +93,10 @@ where
     let saved: Option<TailPos> = state.load::<BTreeMap<String, TailPos>>().and_then(|m| m.get("audit").copied());
     let mut tailer = FileTailer::new(log.to_path_buf(), saved, start_at_end);
     let mut asm = Assembler::default();
+    let mut dirty = false;
     loop {
+        // Read before the poll: what arrives later is left for the next start.
+        let stop = ctx.cancel.is_cancelled();
         let lines = match tailer.poll() {
             Ok(l) => l,
             Err(e) => {
@@ -101,29 +104,36 @@ where
                 Vec::new()
             }
         };
-        let changed = !lines.is_empty();
+        dirty |= !lines.is_empty();
         let mut events = Vec::new();
         for l in lines {
             if let Some(r) = parse_record(&l.text) {
                 events.extend(asm.push(r));
             }
         }
-        events.extend(asm.flush_stale(Duration::from_secs(2)));
+        events.extend(asm.flush_stale(if stop { Duration::ZERO } else { Duration::from_secs(2) }));
         for ae in &events {
             if let Some(ev) = handle(ae) {
                 ctx.sink.emit(ev).await?;
             }
         }
-        if changed && let Some(p) = tailer.position() {
+        // Not while records are held back: their lines are behind the position
+        // and would be lost if the agent ended now.
+        if dirty
+            && !asm.is_pending()
+            && let Some(p) = tailer.position()
+        {
+            dirty = false;
             let mut m = BTreeMap::new();
             m.insert("audit".to_string(), p);
             if let Err(e) = state.save(&m) {
                 ctx.health.error(format!("cannot persist audit offset: {e}"));
             }
         }
-        if !sleep_or_cancel(&ctx.cancel, Duration::from_millis(500)).await {
+        if stop {
             return Ok(());
         }
+        sleep_or_cancel(&ctx.cancel, Duration::from_millis(500)).await;
     }
 }
 

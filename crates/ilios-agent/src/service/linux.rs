@@ -168,8 +168,12 @@ mod tests {
         for k in ["NoNewPrivileges=yes", "ProtectSystem=strict", "User=ilios-agent", "Type=notify", "CapabilityBoundingSet="] {
             assert!(MAIN_UNIT.contains(k), "{k}");
         }
-        for k in ["PrivateNetwork=yes", "User=root", "helper --service"] {
+        for k in ["RestrictAddressFamilies=AF_UNIX AF_NETLINK\n", "IPAddressDeny=any", "User=root", "helper --service"] {
             assert!(HELPER_UNIT.contains(k), "{k}");
+        }
+        // These hide from the modules what they are there to watch.
+        for k in ["PrivateNetwork=", "PrivateTmp=", "ProtectClock=", "ProtectProc=", "PrivateDevices=", "ProtectKernelLogs="] {
+            assert!(!HELPER_UNIT.lines().any(|l| l.starts_with(k)), "{k}");
         }
     }
 }

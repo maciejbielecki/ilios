@@ -676,8 +676,10 @@ shipped service definitions start the main process with
   connection.
 * **Helper**: root / LocalSystem. Runs only the collectors that need elevation
   and streams their events to main. It opens no network connection and holds
-  no identity material. On Linux the unit enforces `PrivateNetwork=yes` and
-  `IPAddressDeny=any`; on Windows there is no OS-level network restriction for
+  no identity material. On Linux the unit enforces
+  `RestrictAddressFamilies=AF_UNIX AF_NETLINK` (an internet socket cannot be
+  created) and `IPAddressDeny=any`; it stays in the host's network namespace,
+  because the network and process collectors read that namespace. On Windows there is no OS-level network restriction for
   the helper service.
 * Which modules run in the helper is derived from the free-text `permissions`
   of the module manifests (word matching on `root`, `Administrator`, `CAP_*`,
@@ -722,12 +724,14 @@ shipped service definitions start the main process with
   `RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6`, `UMask=0077`,
   `WatchdogSec=90`.
 * `crates/ilios-agent/dist/ilios-agent-helper.service`: `User=root`,
-  `PrivateNetwork=yes`, `IPAddressDeny=any`,
-  `RestrictAddressFamilies=AF_UNIX AF_NETLINK`, `ProtectHome=read-only`,
-  `PrivateTmp`. No `ProtectSystem`, because it must read system telemetry and
-  install verified packages.
-* `systemd-analyze security` in WSL: main **1.4 OK**, helper **7.0 MEDIUM**
-  (agent-core.md).
+  `IPAddressDeny=any`, `RestrictAddressFamilies=AF_UNIX AF_NETLINK`,
+  `ProtectHome=read-only`, no `CAP_SYS_TIME` / `CAP_WAKE_ALARM`,
+  `MemoryMax=1G`, `TasksMax=256`. No `ProtectSystem`, because it must read
+  system telemetry and install verified packages. No `PrivateNetwork`,
+  `PrivateTmp` or `ProtectClock`: they hid the host's sockets, its `/tmp` and,
+  with older systemd versions, `/dev/kmsg` from the collectors.
+* `systemd-analyze security` in WSL: main **1.4 OK**, helper **7.8 EXPOSED**
+  (7.0 before `PrivateNetwork` was removed).
 * `deploy/systemd/ilios-server.service`: `User=ilios`, `Type=notify`,
   `StateDirectory=ilios` mode 0700, `UMask=0077`, `NoNewPrivileges`,
   `ProtectSystem=strict`, `PrivateUsers`, `MemoryDenyWriteExecute`,

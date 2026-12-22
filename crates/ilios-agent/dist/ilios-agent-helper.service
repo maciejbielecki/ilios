@@ -21,21 +21,30 @@ RuntimeDirectoryMode=0755
 StateDirectory=ilios-agent-helper
 StateDirectoryMode=0700
 
-# No network access at all: only local IPC.
-PrivateNetwork=yes
+# No network access: internet sockets cannot be created (only local IPC and
+# netlink), and any IP packet of this unit would be dropped as well.
+# Not PrivateNetwork=yes: /proc/net, the net.* sysctls and the kernel's process
+# events would then be those of an empty namespace, not of this host.
 RestrictAddressFamilies=AF_UNIX AF_NETLINK
 IPAddressDeny=any
 
 # Hardening that does not get in the way of reading system telemetry or
 # installing verified agent packages.
+# Not PrivateTmp=yes: the file monitoring watches the /tmp of the host.
+# Not ProtectClock=yes: with older versions of systemd it closes /dev/kmsg, the
+# source of kernel events; the capabilities below are its other half.
 ProtectHome=read-only
-PrivateTmp=yes
-ProtectClock=yes
+CapabilityBoundingSet=~CAP_SYS_TIME CAP_WAKE_ALARM
 ProtectHostname=yes
 RestrictRealtime=yes
 RestrictSUIDSGID=yes
 LockPersonality=yes
 SystemCallArchitectures=native
+
+# Backstop against a runaway module. Raise it with `systemctl edit
+# ilios-agent-helper` when very large folders are monitored.
+MemoryMax=1G
+TasksMax=256
 
 [Install]
 WantedBy=multi-user.target
