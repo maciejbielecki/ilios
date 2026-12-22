@@ -15,6 +15,7 @@ import type { TreeNode } from '../../components/TreeDiagram';
 import type { EventRow, OsFamily } from '../../api/types';
 import { formatTime } from '../../lib/format';
 import { rowProcess } from './eventFields';
+import { t, tn } from '../../i18n';
 
 export interface ProcNode {
   /** Event id for a real process, `v:host:ppid:name` for the virtual "parent not in view" node. */
@@ -82,7 +83,7 @@ export function buildProcessGraph(rows: readonly EventRow[]): ProcGraph {
       os: row.os ?? null,
       pid: p.pid,
       ppid: p.ppid,
-      name: p.name ?? `pid ${p.pid}`,
+      name: p.name ?? t('pid {pid}', { pid: p.pid }),
       parentName: p.parent,
       start: startMs(row),
       ts: row.ts,
@@ -141,7 +142,7 @@ export function buildProcessGraph(rows: readonly EventRow[]): ProcGraph {
         os: n.os,
         pid: n.ppid,
         ppid: null,
-        name: n.parentName ?? (n.ppid != null ? `pid ${n.ppid}` : 'unknown'),
+        name: n.parentName ?? (n.ppid != null ? t('pid {pid}', { pid: n.ppid }) : t('unknown')),
         parentName: null,
         start: n.start,
         ts: n.ts,
@@ -184,11 +185,11 @@ export function findProcNode(graph: ProcGraph, row: EventRow): ProcNode | null {
   if (own) return own;
   const pid = rowProcess(row).pid;
   if (pid == null) return null;
-  const t = Date.parse(row.ts);
+  const ms = Date.parse(row.ts);
   let best: ProcNode | null = null;
   for (const n of graph.nodes.values()) {
     if (n.virtual || n.host !== (row.host || '—') || n.pid !== pid) continue;
-    if (Number.isFinite(t) && n.start > t) continue;
+    if (Number.isFinite(ms) && n.start > ms) continue;
     if (!best || n.start > best.start) best = n;
   }
   return best;
@@ -237,15 +238,15 @@ export function toTreeNode(graph: ProcGraph, id: string, opts: TreeOptions, dept
   }
   const meta = n.virtual
     ? n.pid != null
-      ? `pid ${n.pid}`
+      ? t('pid {pid}', { pid: n.pid })
       : undefined
-    : [n.pid != null ? `pid ${n.pid}` : null, formatTime(n.ts)].filter(Boolean).join(' · ');
+    : [n.pid != null ? t('pid {pid}', { pid: n.pid }) : null, formatTime(n.ts)].filter(Boolean).join(' · ');
   return {
     id: n.id,
-    label: n.virtual ? `parent not in view (${n.name})` : n.name,
+    label: n.virtual ? t('parent not in view ({name})', { name: n.name }) : n.name,
     meta,
     tone: !n.virtual && det > 0 ? 'warn' : undefined,
-    badge: det > 0 ? (det === 1 ? '1 detection' : `${det} detections`) : undefined,
+    badge: det > 0 ? tn(det, '{n} detection', '{n} detections') : undefined,
     to: !n.virtual && opts.href ? opts.href(n.id) : undefined,
     highlight: opts.highlight === n.id,
     children: kids.length ? kids : undefined,
@@ -266,10 +267,10 @@ export function ancestryTreeNodes(a: Ancestry, opts: TreeOptions = {}): TreeNode
     const det = opts.detections?.get(n.id) ?? 0;
     return {
       id: n.id,
-      label: n.virtual ? `parent not in view (${n.name})` : n.name,
-      meta: n.pid != null ? `pid ${n.pid}` : undefined,
+      label: n.virtual ? t('parent not in view ({name})', { name: n.name }) : n.name,
+      meta: n.pid != null ? t('pid {pid}', { pid: n.pid }) : undefined,
       tone: !n.virtual && det > 0 ? 'warn' : undefined,
-      badge: det > 0 ? (det === 1 ? '1 detection' : `${det} detections`) : undefined,
+      badge: det > 0 ? tn(det, '{n} detection', '{n} detections') : undefined,
       to: !n.virtual && n.id !== a.node.id && opts.href ? opts.href(n.id) : undefined,
       highlight: n.id === a.node.id,
       children,

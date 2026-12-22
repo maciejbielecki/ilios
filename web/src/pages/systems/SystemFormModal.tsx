@@ -4,14 +4,18 @@ import { useApiMutation } from '../../api/hooks';
 import type { SystemRecord } from '../../api/types';
 import { useToast } from '../../components/Toasts';
 import { Button, Field, InlineError, Input, Modal, Select, Textarea } from '../../components/ui';
+import { t, tc, tid } from '../../i18n';
 
-export const CRITICALITY_LABEL = ['Minimal', 'Low', 'Medium', 'High', 'Critical'];
+export const CRITICALITY_LABEL = [tc('criticality', 'Minimal'), tc('criticality', 'Low'), tc('criticality', 'Medium'), tc('criticality', 'High'), tc('criticality', 'Critical')];
 
 export function criticalityLabel(n: number | null | undefined): string {
   return typeof n === 'number' ? `${n} · ${CRITICALITY_LABEL[n] ?? n}` : '—';
 }
 
 export const ENVIRONMENTS = ['production', 'staging', 'development', 'lab'];
+
+/** The environment as a word; the id itself when somebody typed their own. */
+export const environmentLabel = (id: string): string => tid(`environment.${id}`, id);
 
 interface FormState {
   name: string;
@@ -62,7 +66,7 @@ export function SystemFormModal({
     {
       invalidate: ['/systems', '/dashboard'],
       onSuccess: (s) => {
-        toast.success(system ? 'System updated' : 'System created', s?.name);
+        toast.success(system ? t('System updated') : t('System created'), s?.name);
         onOpenChange(false);
         if (s) onSaved?.(s);
       },
@@ -77,7 +81,7 @@ export function SystemFormModal({
       environment: form.environment.trim() || 'production',
       criticality: Number(form.criticality),
       owner: form.owner,
-      tags: form.tags.split(',').map((t) => t.trim()).filter(Boolean),
+      tags: form.tags.split(',').map((txt) => txt.trim()).filter(Boolean),
     });
   }
 
@@ -87,29 +91,29 @@ export function SystemFormModal({
     <Modal
       open={open}
       onOpenChange={onOpenChange}
-      title={system ? `Edit system ${system.name}` : 'New system'}
+      title={system ? t('Edit system {name}', { name: system.name }) : t('New system')}
       footer={
         <>
           <Button variant="ghost" onClick={() => onOpenChange(false)}>
-            Cancel
+            {t('Cancel')}
           </Button>
           <Button variant="primary" type="submit" form="system-form" loading={save.isPending} disabled={!form.name.trim()}>
-            {system ? 'Save' : 'Create'}
+            {system ? t('Save') : t('Create')}
           </Button>
         </>
       }
     >
       <form id="system-form" className="form-grid" onSubmit={submit}>
-        <Field label="Name" htmlFor="sys-name" required className="full">
+        <Field label={t('Name')} htmlFor="sys-name" required className="full">
           <Input id="sys-name" value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} required autoFocus />
         </Field>
-        <Field label="Description" htmlFor="sys-desc" className="full">
+        <Field label={t('Description')} htmlFor="sys-desc" className="full">
           <Textarea id="sys-desc" value={form.description} onChange={(e) => setForm({ ...form, description: e.target.value })} />
         </Field>
-        <Field label="Environment" htmlFor="sys-env">
-          <Select id="sys-env" value={form.environment} onChange={(e) => setForm({ ...form, environment: e.target.value })} options={envOptions} />
+        <Field label={t('Environment')} htmlFor="sys-env">
+          <Select id="sys-env" value={form.environment} onChange={(e) => setForm({ ...form, environment: e.target.value })} options={envOptions.map((e) => ({ value: e, label: environmentLabel(e) }))} />
         </Field>
-        <Field label="Criticality" htmlFor="sys-crit">
+        <Field label={t('Criticality')} htmlFor="sys-crit">
           <Select
             id="sys-crit"
             value={form.criticality}
@@ -117,10 +121,10 @@ export function SystemFormModal({
             options={CRITICALITY_LABEL.map((l, i) => ({ value: String(i), label: `${i} · ${l}` }))}
           />
         </Field>
-        <Field label="Owner" htmlFor="sys-owner">
+        <Field label={tc('system', 'Owner')} htmlFor="sys-owner">
           <Input id="sys-owner" value={form.owner} onChange={(e) => setForm({ ...form, owner: e.target.value })} />
         </Field>
-        <Field label="Tags" htmlFor="sys-tags" hint="Comma-separated.">
+        <Field label={t('Tags')} htmlFor="sys-tags" hint={t('Comma-separated.')}>
           <Input id="sys-tags" mono value={form.tags} onChange={(e) => setForm({ ...form, tags: e.target.value })} />
         </Field>
         {save.error ? (

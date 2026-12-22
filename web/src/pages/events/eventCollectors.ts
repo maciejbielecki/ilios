@@ -4,6 +4,8 @@
 
 import type { ModuleCatalogEntry, ModuleConfig } from '../../api/types';
 import { VIEW_MODULES, type ExplorerView } from './eventFields';
+import { moduleName } from '../modules/dataSources';
+import { t } from '../../i18n';
 
 export interface CollectorInfo {
   id: string;
@@ -25,7 +27,7 @@ function entryId(e: ModuleCatalogEntry): string {
 }
 
 function entryName(e: ModuleCatalogEntry): string {
-  return e.manifest?.name ?? e.name ?? entryId(e);
+  return moduleName(entryId(e), e.manifest?.name ?? e.name);
 }
 
 function entryDefault(e: ModuleCatalogEntry): boolean | undefined {
@@ -61,7 +63,7 @@ export function offSentence(collectors: readonly CollectorInfo[]): string {
   const off = collectors.filter((c) => c.state === 'off');
   if (off.length === 1) {
     const c = off[0] as CollectorInfo;
-    return `The ${c.name} collector (${c.id}) is turned off for all agents.`;
+    return t('The {name} collector ({id}) is turned off for all agents.', { name: c.name, id: c.id });
   }
-  return `The collectors that feed this view (${off.map((c) => `${c.name} (${c.id})`).join(', ')}) are turned off for all agents.`;
+  return t('The collectors that feed this view ({collectors}) are turned off for all agents.', { collectors: off.map((c) => `${c.name} (${c.id})`).join(', ') });
 }
