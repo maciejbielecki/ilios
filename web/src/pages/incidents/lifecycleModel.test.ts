@@ -147,7 +147,7 @@ const cases: Case[] = [
     timeline: [decision('escalate')],
     states: 'done skipped current upcoming upcoming',
     focus: 'decision:escalated',
-    text: /Escalated by admin/,
+    text: /Marked for review by admin/,
   },
   {
     name: 'merged into another incident',

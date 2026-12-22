@@ -1,5 +1,5 @@
 // One flow for closing an incident: record the decision, then move the status accordingly.
-// "Escalate" records a decision without changing the status.
+// "Mark for review" records the `escalate` decision without changing the status; the server notifies nobody.
 
 import { useState } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
@@ -42,7 +42,18 @@ export function latestOutcome(entries: TimelineEntry[]): ResolveOutcome | null {
  * status and only the outcomes that lead to it are offered. Without it (the "Resolve…" button) the
  * chosen outcome decides the status.
  */
-export function ResolveModal({ inc, status, onClose }: { inc: Incident; status?: Incident['status']; onClose: () => void }) {
+export function ResolveModal({
+  inc,
+  status,
+  onClose,
+  onResolved,
+}: {
+  inc: Incident;
+  status?: Incident['status'];
+  onClose: () => void;
+  /** Called after `onClose` when the incident was closed; the page may offer the next step for this outcome. */
+  onResolved?: (outcome: ResolveOutcome) => void;
+}) {
   const toast = useToast();
   const qc = useQueryClient();
   const offered = status ? outcomesForStatus(status) : OUTCOMES;
@@ -81,6 +92,7 @@ export function ResolveModal({ inc, status, onClose }: { inc: Incident; status?:
       onSuccess: () => {
         toast.success(RESULT_TOAST[target ?? 'resolved'] ?? 'Incident resolved', `${incidentRef(inc)} is now ${humanize(target ?? '')}.`);
         onClose();
+        if (outcome) onResolved?.(outcome);
       },
     },
   );
@@ -110,9 +122,16 @@ export function ResolveModal({ inc, status, onClose }: { inc: Incident; status?:
             disabled={partial !== null}
             onChange={(e) => setOutcome(e.target.value as ResolveOutcome)}
             placeholder={status ? undefined : 'Select…'}
-            options={offered}
+            options={offered.map((o) => ({ value: o.value, label: o.label }))}
           />
         </Field>
+        <dl className="outcome-help" aria-label="What the outcomes mean">
+          {offered.map((o) => (
+            <div key={o.value} className={o.value === outcome ? 'is-chosen' : undefined}>
+              <dt>{o.label}:</dt> <dd>{o.help}</dd>
+            </div>
+          ))}
+        </dl>
         <Field
           label="Justification"
           htmlFor="res-note"
@@ -148,14 +167,14 @@ export function ResolveModal({ inc, status, onClose }: { inc: Incident; status?:
   );
 }
 
-/** Records an `escalate` decision; the status stays as it is. */
+/** Records an `escalate` decision: an entry in the history, nothing else. The status stays and nobody is notified. */
 export function EscalateModal({ inc, onClose }: { inc: Incident; onClose: () => void }) {
   const toast = useToast();
   const [note, setNote] = useState('');
   const m = useApiMutation(() => api.post(`/incidents/${inc.id}/decisions`, { decision: 'escalate', note: note.trim() }), {
     invalidate: ['/incidents'],
     onSuccess: () => {
-      toast.success('Escalation recorded', 'The incident stays open; the decision is in the timeline.');
+      toast.success('Marked for review', 'The incident stays open. Your note is in the timeline; nobody was notified.');
       onClose();
     },
   });
@@ -163,23 +182,24 @@ export function EscalateModal({ inc, onClose }: { inc: Incident; onClose: () => 
     <Modal
       open
       onOpenChange={(o) => !o && onClose()}
-      title={`Escalate ${incidentRef(inc)}`}
+      title={`Mark ${incidentRef(inc)} for review`}
       footer={
         <>
           <Button variant="ghost" onClick={onClose}>
             Cancel
           </Button>
           <Button variant="primary" loading={m.isPending} disabled={!note.trim()} onClick={() => m.mutate()}>
-            Escalate
+            Mark for review
           </Button>
         </>
       }
     >
       <div className="stack">
         <p className="muted small" style={{ margin: 0 }}>
-          Records an escalation in the timeline. The status does not change.
+          ILIOS writes your note into the timeline of this incident. It does not send a message to anybody and does not change the status. Tell the person yourself, or make them the
+          assignee.
         </p>
-        <Field label="Justification" htmlFor="esc-note" required>
+        <Field label="What should be checked?" htmlFor="esc-note" required>
           <Textarea id="esc-note" rows={4} value={note} onChange={(e) => setNote(e.target.value)} />
         </Field>
         {m.error ? (
