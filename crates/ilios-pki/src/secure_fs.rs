@@ -82,6 +82,14 @@ pub fn admin_controlled(path: &Path, control: Control) -> io::Result<Result<(), 
     imp::admin_controlled(path, control)
 }
 
+/// [`admin_controlled`] without counting the current user as an administrator:
+/// for files that will run with more rights than that user's own programs
+/// have (a service executable; the user's programs are not elevated).
+#[cfg(windows)]
+pub fn admins_only(path: &Path, control: Control) -> io::Result<Result<(), String>> {
+    imp::controlled_by(path, control, imp::NOBODY)
+}
+
 /// Whether this process acts with the rights of the Administrators group
 /// (LocalSystem does). A service account does not, although Windows can report
 /// its token as elevated.
@@ -421,7 +429,15 @@ mod imp {
             || (sid == "LA" && me.ends_with("-500"))
     }
 
+    /// In place of the current user's SID. The suffix makes [`trusted_sid`]
+    /// accept the built-in Administrator, whose programs are always elevated.
+    pub(super) const NOBODY: &str = "-500";
+
     pub(super) fn admin_owned(path: &Path) -> io::Result<Result<(), String>> {
+        owned_by(path, &current_user_sid()?)
+    }
+
+    fn owned_by(path: &Path, me: &str) -> io::Result<Result<(), String>> {
         use std::os::windows::fs::MetadataExt as _;
         const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
         if std::fs::symlink_metadata(path)?.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
@@ -429,7 +445,7 @@ mod imp {
         }
         let sddl = security_sddl(path, OWNER_SECURITY_INFORMATION)?;
         let owner = sddl.strip_prefix("O:").unwrap_or_default();
-        Ok(if trusted_sid(owner, &current_user_sid()?) {
+        Ok(if trusted_sid(owner, me) {
             Ok(())
         } else {
             Err(format!("{} is owned by {owner}, not by SYSTEM or Administrators", path.display()))
@@ -437,11 +453,15 @@ mod imp {
     }
 
     pub(super) fn admin_controlled(path: &Path, control: super::Control) -> io::Result<Result<(), String>> {
-        if let Err(why) = admin_owned(path)? {
+        controlled_by(path, control, &current_user_sid()?)
+    }
+
+    pub(super) fn controlled_by(path: &Path, control: super::Control, me: &str) -> io::Result<Result<(), String>> {
+        if let Err(why) = owned_by(path, me)? {
             return Ok(Err(why));
         }
         let sddl = dacl_sddl(path)?;
-        Ok(match foreign_writer(&sddl, &current_user_sid()?, control) {
+        Ok(match foreign_writer(&sddl, me, control) {
             None => Ok(()),
             Some(who) => Err(format!("{} can be changed by {who}", path.display())),
         })
