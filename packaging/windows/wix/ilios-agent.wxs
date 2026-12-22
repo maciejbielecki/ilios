@@ -50,7 +50,9 @@
            Language="1033">
     <SummaryInformation Description="ILIOS infrastructure security monitoring - agent" />
     <!-- AllowSameVersionUpgrades: a rebuilt installer of the same version replaces the installed one instead of installing beside it. -->
-    <MajorUpgrade AllowSameVersionUpgrades="yes" DowngradeErrorMessage="A newer version of [ProductName] is already installed." />
+    <!-- Inside the transaction: when a step fails, the version that was installed comes back.
+         The default removes it first and leaves the computer with none. -->
+    <MajorUpgrade Schedule="afterInstallInitialize" AllowSameVersionUpgrades="yes" DowngradeErrorMessage="A newer version of [ProductName] is already installed." />
     <!-- Replace every file, also one of the same version: a copy left by the install script or by an
          earlier build has the same version number, and Windows Installer would otherwise keep it and
          then run the old program with this installer's options. -->

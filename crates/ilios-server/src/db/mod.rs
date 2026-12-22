@@ -58,6 +58,24 @@ pub async fn connect(cfg: &DatabaseSection) -> anyhow::Result<PgPool> {
     Ok(pool)
 }
 
+/// One connection attempt, for a message a person can act on: a pool retries a
+/// refused connection until its time is up and then only reports the timeout.
+/// The error names the address, never the password.
+pub async fn probe(cfg: &DatabaseSection) -> anyhow::Result<()> {
+    use sqlx::Connection as _;
+    let opts: PgConnectOptions = cfg.url.parse().map_err(|_| anyhow::anyhow!("database.url is not a valid PostgreSQL URL"))?;
+    let place = format!("{}:{}", opts.get_host(), opts.get_port());
+    match tokio::time::timeout(Duration::from_secs(5), sqlx::PgConnection::connect_with(&opts)).await {
+        Ok(Ok(c)) => {
+            let _ = c.close().await;
+            Ok(())
+        }
+        Ok(Err(sqlx::Error::Io(e))) => anyhow::bail!("PostgreSQL does not answer at {place} ({e}); start it and try again"),
+        Ok(Err(e)) => anyhow::bail!("PostgreSQL at {place} refused the connection: {e}"),
+        Err(_) => anyhow::bail!("PostgreSQL does not answer at {place} (no reply within 5 seconds); start it and try again"),
+    }
+}
+
 /// Apply pending migrations.
 pub async fn migrate(pool: &PgPool) -> anyhow::Result<()> {
     let mut conn = pool.acquire().await?;
@@ -150,5 +168,20 @@ pub async fn maintenance_loop(state: AppState, cancel: CancellationToken, on_cer
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn probe_names_the_address_and_never_the_password() {
+        // a port that was free a moment ago: nothing listens there
+        let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+        let url = format!("postgres://ilios:s3cret-pw@127.0.0.1:{port}/ilios");
+        let e = probe(&DatabaseSection { url, ..DatabaseSection::default() }).await.unwrap_err().to_string();
+        assert!(e.contains(&format!("127.0.0.1:{port}")) && e.contains("does not answer"), "{e}");
+        assert!(!e.contains("s3cret-pw"), "{e}");
     }
 }

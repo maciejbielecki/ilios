@@ -210,13 +210,24 @@ fn real_main(cli: Cli) -> anyhow::Result<()> {
                 ilios_server::setup::record_outcome(
                     f,
                     "ILIOS server setup could not start the ILIOS service.",
-                    "The server's own log is C:\\ProgramData\\ILIOS\\server\\logs\\ilios-server.log; the usual cause is a \
-                     database that cannot be reached. Run the installer again after correcting the cause.",
+                    "The server's own log is C:\\ProgramData\\ILIOS\\server\\logs\\ilios-server.log. Run the installer \
+                     again after correcting the cause.",
                     &result,
                 );
             }
             result
         }
+    }
+}
+
+/// Why the service did not start, as far as this process can find out: Windows
+/// only passes on an exit code.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn start_failure(config: &std::path::Path, start: anyhow::Error) -> anyhow::Error {
+    let cause = load_config(&Some(config.to_path_buf())).and_then(|cfg| runtime()?.block_on(ilios_server::db::probe(&cfg.database)));
+    match cause {
+        Err(cause) => anyhow::anyhow!("{cause:#} ({start:#})"),
+        Ok(()) => start,
     }
 }
 
@@ -229,7 +240,9 @@ fn installer_start(config: Option<PathBuf>) -> anyhow::Result<()> {
     }
     #[cfg(windows)]
     {
-        ilios_server::service::windows::start_and_wait(std::time::Duration::from_secs(60))?;
+        if let Err(e) = ilios_server::service::windows::start_and_wait(std::time::Duration::from_secs(60)) {
+            return Err(start_failure(&path, e));
+        }
         // Running is not yet "answers requests": give the first start a moment, without failing the installation for it.
         let cfg = load_config(&Some(path))?;
         let rt = tokio::runtime::Builder::new_current_thread().enable_all().build()?;

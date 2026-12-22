@@ -9,6 +9,8 @@
 
 #[cfg(target_os = "linux")]
 pub mod linux;
+#[cfg_attr(not(windows), allow(dead_code))]
+pub mod startup_error;
 #[cfg(windows)]
 pub mod windows;
 

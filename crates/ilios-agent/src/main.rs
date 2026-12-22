@@ -240,7 +240,14 @@ fn installer_start(cfg: &AgentConfig) -> Result<i32> {
     }
     #[cfg(windows)]
     {
-        ilios_agent::service::windows::start_and_wait(std::time::Duration::from_secs(30))?;
+        use ilios_agent::service::{HELPER_SERVICE, MAIN_SERVICE, startup_error};
+        for name in [HELPER_SERVICE, MAIN_SERVICE] {
+            startup_error::clear(name);
+        }
+        if let Err(e) = ilios_agent::service::windows::start_and_wait(std::time::Duration::from_secs(30)) {
+            let causes: Vec<String> = [HELPER_SERVICE, MAIN_SERVICE].into_iter().filter_map(startup_error::read).collect();
+            return Err(if causes.is_empty() { e } else { anyhow!("{} ({e:#})", causes.join("; ")) });
+        }
         println!("services started");
         Ok(0)
     }
@@ -268,6 +275,17 @@ fn real_main(cli: Cli) -> Result<i32> {
             if let Cmd::Enroll(EnrollArgs { error_file: Some(f), .. }) | Cmd::InstallerStart { error_file: Some(f) } = &cli.cmd {
                 let advice = "Correct the cause and run the installer again.";
                 record_outcome(f, "ILIOS agent setup cannot use the existing configuration.", advice, &Err(anyhow!("{e:#}")));
+            }
+            // Nor can a service: without this its reason is lost, the log starts only after the configuration.
+            #[cfg(windows)]
+            match &cli.cmd {
+                Cmd::Run { service: true, .. } => {
+                    ilios_agent::service::startup_error::record(ilios_agent::service::MAIN_SERVICE, &format!("{e:#}"));
+                }
+                Cmd::Helper { service: true } => {
+                    ilios_agent::service::startup_error::record(ilios_agent::service::HELPER_SERVICE, &format!("{e:#}"));
+                }
+                _ => {}
             }
             return Err(e);
         }
@@ -350,6 +368,7 @@ fn run_agent(cfg: AgentConfig, service: bool) -> Result<i32> {
                     Ok(c) => c,
                     Err(e) => {
                         tracing::error!(error = %format!("{e:#}"), "agent failed");
+                        ilios_agent::service::startup_error::record(ilios_agent::service::MAIN_SERVICE, &format!("{e:#}"));
                         1
                     }
                 };
@@ -381,6 +400,7 @@ fn run_helper(cfg: AgentConfig, service: bool) -> Result<i32> {
                 Ok(()) => 0,
                 Err(e) => {
                     tracing::error!(error = %format!("{e:#}"), "helper failed");
+                    ilios_agent::service::startup_error::record(ilios_agent::service::HELPER_SERVICE, &format!("{e:#}"));
                     1
                 }
             }),
