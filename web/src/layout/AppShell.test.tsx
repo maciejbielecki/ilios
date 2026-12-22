@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { screen, waitFor } from '@testing-library/react';
+import { screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { mockServer, renderPage, type RecordedRequest } from '../test/harness';
 import { registerUnsavedWork } from '../lib/unsavedWork';
@@ -7,7 +7,7 @@ import { AppShell } from './AppShell';
 
 const action = (id: string, status: string, executor: string) => ({ id, status, executor });
 
-describe('sidebar Approvals badge', () => {
+describe('approvals badge on Incidents', () => {
   afterEach(() => vi.unstubAllGlobals());
 
   it('stays hidden until both queries have settled, then shows the total at once', async () => {
@@ -24,13 +24,58 @@ describe('sidebar Approvals badge', () => {
       return fetchMock(input, init);
     }));
     renderPage(<AppShell />, { url: '/' });
-    await screen.findByRole('link', { name: /Approvals/ });
+    await screen.findByRole('link', { name: /Incidents/ });
     // the "proposed" query has answered (1), the "approved" one has not: no badge, in particular no "1"
     await waitFor(() => expect(fetchMock.mock.calls.some((c) => String(c[0]).includes('status=proposed'))).toBe(true));
     await new Promise((r) => setTimeout(r, 100));
-    expect(screen.queryByRole('status', { name: /waiting/ })).not.toBeInTheDocument();
+    expect(screen.queryByRole('status', { name: /Waiting/ })).not.toBeInTheDocument();
     release();
-    expect(await screen.findByRole('status', { name: '3 waiting' })).toHaveTextContent('3');
+    expect(await screen.findByRole('status', { name: 'Waiting for approval: 3' })).toHaveTextContent('3');
+  });
+});
+
+describe('menu', () => {
+  const none = [{ path: '/remediations', body: { items: [], total: 0 } }];
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    localStorage.clear();
+  });
+  const menu = async () => (await screen.findByRole('complementary', { name: 'Main navigation', hidden: true })) as HTMLElement;
+
+  it('folds the administration pages away and remembers when they are opened', async () => {
+    mockServer(none);
+    const first = renderPage(<AppShell />, { url: '/' });
+    const nav = within(await menu());
+    expect(nav.queryByRole('link', { name: 'Audit Logs' })).not.toBeInTheDocument();
+    expect(nav.queryByRole('link', { name: 'Approvals' })).not.toBeInTheDocument();
+    await userEvent.click(nav.getByRole('button', { name: 'Administration' }));
+    for (const name of ['Settings', 'Modules', 'Reports', 'Audit Logs']) expect(nav.getByRole('link', { name })).toBeInTheDocument();
+    first.unmount();
+    renderPage(<AppShell />, { url: '/' });
+    expect(within(await menu()).getByRole('link', { name: 'Modules' })).toBeInTheDocument();
+  });
+
+  it('shows where you are: Administration opens on its pages, Approvals belongs to Incidents', async () => {
+    mockServer(none);
+    const first = renderPage(<AppShell />, { url: '/modules' });
+    expect(within(await menu()).getByRole('link', { name: 'Modules' })).toHaveAttribute('aria-current', 'page');
+    first.unmount();
+    renderPage(<AppShell />, { url: '/approvals' });
+    expect(within(await menu()).getByRole('link', { name: 'Incidents' })).toHaveAttribute('aria-current', 'page');
+  });
+
+  it('on a phone the closed menu is out of the tab order, and Escape closes the open one', async () => {
+    vi.stubGlobal('matchMedia', (query: string) => ({ matches: query.includes('max-width: 860px'), addEventListener: () => undefined, removeEventListener: () => undefined }));
+    mockServer(none);
+    renderPage(<AppShell />, { url: '/' });
+    const aside = await menu();
+    expect(aside).toHaveAttribute('inert');
+    await userEvent.click(screen.getByRole('button', { name: 'Open navigation' }));
+    expect(aside).not.toHaveAttribute('inert');
+    expect(aside).toContainElement(document.activeElement as HTMLElement);
+    await userEvent.keyboard('{Escape}');
+    expect(aside).toHaveAttribute('inert');
+    expect(screen.getByRole('button', { name: 'Open navigation' })).toHaveFocus();
   });
 });
 

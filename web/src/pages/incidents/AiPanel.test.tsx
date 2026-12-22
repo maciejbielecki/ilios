@@ -43,7 +43,7 @@ describe('AiPanel', () => {
     await waitFor(() => expect(btn).toBeEnabled());
     await userEvent.click(btn);
     expect(await screen.findByText(/no usable model is routed for the investigation task/)).toBeInTheDocument();
-    expect(screen.getByText(/Route a model to this task in AI Center/)).toBeInTheDocument();
+    expect(screen.getByText(/Route a model to this task on the AI page/)).toBeInTheDocument();
     expect(calls.find((c) => c.method === 'POST')!.body).toEqual({ task: 'investigation' });
   });
 

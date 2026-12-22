@@ -1,6 +1,6 @@
-import { Suspense, useEffect, useState } from 'react';
-import { NavLink, Outlet, useLocation, useNavigate } from 'react-router';
-import { ChevronsLeft, ChevronsRight, CircleHelp, LogOut, Menu, Monitor, Moon, Sun, UserRound } from 'lucide-react';
+import { Suspense, useEffect, useRef, useState } from 'react';
+import { Link, NavLink, Outlet, useLocation, useNavigate } from 'react-router';
+import { ChevronDown, ChevronRight, ChevronsLeft, ChevronsRight, CircleHelp, LogOut, Menu, Monitor, Moon, Sun, UserRound } from 'lucide-react';
 import { asItems } from '../api/client';
 import { useApiQuery } from '../api/hooks';
 import type { ListResponse, RemediationAction } from '../api/types';
@@ -13,10 +13,14 @@ import { confirmSignOut } from '../lib/unsavedWork';
 import { useRealtime } from '../realtime/RealtimeProvider';
 import type { WsStatus } from '../realtime/ws';
 import { useThemePref, type ThemePref } from '../lib/theme';
-import { HELP_LABEL, HELP_ROUTE, NAV, type NavItem } from './nav';
+import { useMediaQuery } from '../lib/useMediaQuery';
+import { HELP_LABEL, HELP_ROUTE, NAV, type NavGroup, type NavItem } from './nav';
 import '../pages/help/shell.css';
 
 const COLLAPSE_KEY = 'ilios.nav.collapsed';
+const ADMIN_KEY = 'ilios.nav.administration';
+/** Below this the sidebar is a drawer (styles/app.css). */
+const DRAWER = '(max-width: 860px)';
 
 function ConnectionIndicator({ status }: { status: WsStatus }) {
   const meta: Record<WsStatus, { label: string; cls: string; title: string }> = {
@@ -71,6 +75,55 @@ function isItemActive(item: NavItem, pathname: string): boolean {
   return pathname === item.to || pathname.startsWith(`${item.to}/`);
 }
 
+function NavEntries({ group, items, collapsed, approvals }: { group: NavGroup; items: NavItem[]; collapsed: boolean; approvals: number | null }) {
+  const { pathname } = useLocation();
+  const [opened, setOpened] = useState(() => localStorage.getItem(ADMIN_KEY) === '1');
+  const here = items.some((i) => isItemActive(i, pathname));
+  // the narrow rail has no room for a heading: its icons are always there
+  const open = !group.folded || opened || here || collapsed;
+  return (
+    <div className="nav-group">
+      {group.folded && !collapsed ? (
+        <button
+          type="button"
+          className="nav-group-toggle"
+          aria-expanded={open}
+          disabled={here}
+          title={here ? 'You are on one of these pages.' : undefined}
+          onClick={() => {
+            setOpened(!opened);
+            localStorage.setItem(ADMIN_KEY, opened ? '0' : '1');
+          }}
+        >
+          {group.label}
+          {open ? <ChevronDown size={13} aria-hidden /> : <ChevronRight size={13} aria-hidden />}
+        </button>
+      ) : null}
+      {open ? (
+        <ul>
+          {items.map((i) => {
+            const active = isItemActive(i, pathname);
+            return (
+              <li key={i.to}>
+                {/* not NavLink: it drops aria-current when only a `match` path is active */}
+                <Link to={i.to} className={cx('nav-link', active && 'active')} title={collapsed ? i.label : undefined} aria-current={active ? 'page' : undefined}>
+                  <i.icon size={16} aria-hidden />
+                  <span className="nav-label">{i.label}</span>
+                  {i.badge === 'approvals' && approvals !== null && approvals > 0 ? (
+                    <span className="nav-badge" role="status" aria-label={`Waiting for approval: ${approvals}`} title={`Waiting for approval: ${approvals}`}>
+                      {approvals}
+                    </span>
+                  ) : null}
+                </Link>
+              </li>
+            );
+          })}
+        </ul>
+      ) : null}
+    </div>
+  );
+}
+
 export function AppShell() {
   const { user, canAny, logout } = useAuth();
   const { status } = useRealtime();
@@ -80,7 +133,22 @@ export function AppShell() {
   const navigate = useNavigate();
   const approvals = useApprovalsCount();
 
+  const drawer = useMediaQuery(DRAWER);
+  const navRef = useRef<HTMLElement>(null);
+  const menuRef = useRef<HTMLButtonElement>(null);
+
   useEffect(() => setMobileOpen(false), [loc.pathname]);
+  useEffect(() => {
+    if (!drawer || !mobileOpen) return;
+    navRef.current?.querySelector('a')?.focus();
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape') return;
+      setMobileOpen(false);
+      menuRef.current?.focus();
+    };
+    document.addEventListener('keydown', onKey);
+    return () => document.removeEventListener('keydown', onKey);
+  }, [drawer, mobileOpen]);
   useEffect(() => {
     localStorage.setItem(COLLAPSE_KEY, collapsed ? '1' : '0');
   }, [collapsed]);
@@ -90,39 +158,16 @@ export function AppShell() {
       <a className="skip-link" href="#main">
         Skip to content
       </a>
-      <aside className="sidebar" aria-label="Main navigation">
+      {/* the closed drawer is only moved out of sight: `inert` takes its links out of the tab order as well */}
+      <aside className="sidebar" aria-label="Main navigation" inert={drawer && !mobileOpen}>
         <div className="sidebar-brand">
           <Logo size={28} wordmark={!collapsed} />
         </div>
-        <nav className="sidebar-nav">
+        <nav className="sidebar-nav" ref={navRef}>
           {NAV.map((g) => {
             const items = g.items.filter((i) => canAny(i.perms));
             if (items.length === 0) return null;
-            return (
-              <div className="nav-group" key={g.label}>
-                <div className="nav-group-label">{g.label}</div>
-                <ul>
-                  {items.map((i) => (
-                    <li key={i.to}>
-                      <NavLink
-                        to={i.to}
-                        className={cx('nav-link', isItemActive(i, loc.pathname) && 'active')}
-                        title={collapsed ? i.label : undefined}
-                        aria-current={isItemActive(i, loc.pathname) ? 'page' : undefined}
-                      >
-                        <i.icon size={16} aria-hidden />
-                        <span className="nav-label">{i.label}</span>
-                        {i.badge === 'approvals' && approvals !== null && approvals > 0 ? (
-                          <span className="nav-badge" role="status" aria-label={`${approvals} waiting`}>
-                            {approvals}
-                          </span>
-                        ) : null}
-                      </NavLink>
-                    </li>
-                  ))}
-                </ul>
-              </div>
-            );
+            return <NavEntries key={g.label ?? 'main'} group={g} items={items} collapsed={collapsed && !drawer} approvals={approvals} />;
           })}
         </nav>
         <NavLink to={HELP_ROUTE} className="sidebar-source sidebar-help" title={HELP_LABEL}>
@@ -138,7 +183,7 @@ export function AppShell() {
       <div className="scrim" onClick={() => setMobileOpen(false)} aria-hidden />
       <div className="main-col">
         <header className="topbar">
-          <button type="button" className="icon-btn mobile-only" aria-label="Open navigation" onClick={() => setMobileOpen(true)}>
+          <button type="button" ref={menuRef} className="icon-btn mobile-only" aria-label="Open navigation" aria-expanded={mobileOpen} onClick={() => setMobileOpen(true)}>
             <Menu size={18} />
           </button>
           <span className="mobile-only">

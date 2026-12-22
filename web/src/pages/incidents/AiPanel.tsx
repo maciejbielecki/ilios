@@ -156,9 +156,9 @@ function AnalysisBody({ a, hideSummaryOf, metaOpen, collapse }: { a: AiAnalysis;
 function refusalHint(e: ApiError): string | null {
   switch (e.code) {
     case 'ai_disabled':
-      return 'Enable AI analysis in AI Center → Policy (and the ai.analysis module) to analyze incidents.';
+      return 'Enable AI analysis on the AI page, under Policy, (and the ai.analysis module) to analyze incidents.';
     case 'no_route':
-      return 'Route a model to this task in AI Center → Routes, or pick a model explicitly.';
+      return 'Route a model to this task on the AI page, or pick a model explicitly.';
     case 'queue_full':
       return 'The analysis queue is full; try again in a little while.';
     default:
@@ -258,7 +258,7 @@ export function AiPanel({ incident }: { incident: Incident }) {
           <div className="stack-sm">
             {aiOff ? (
               <div className="banner banner-warn" role="status">
-                AI analysis is disabled on this server. {canReadAi ? 'An administrator can enable it in AI Center → Policy.' : null}
+                AI analysis is disabled on this server. {canReadAi ? 'An administrator can enable it on the AI page, under Policy.' : null}
               </div>
             ) : null}
             <div className="row ai-controls">
@@ -288,7 +288,7 @@ export function AiPanel({ incident }: { incident: Incident }) {
             </div>
             {!aiOff && unrouted ? (
               <p className="small muted" style={{ margin: 0 }}>
-                No usable model is routed for the {humanize(task)} task. Pick a model explicitly or configure a route in AI Center.
+                No usable model is routed for the {humanize(task)} task. Pick a model explicitly or configure a route on the AI page.
               </p>
             ) : null}
             {lastError ? (
