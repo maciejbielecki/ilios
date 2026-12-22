@@ -11,7 +11,6 @@ import {
   type ChannelKind,
   type ChannelTestResult,
   type ChannelWriteBody,
-  type DeliveryStatus,
   type JsonSchema,
   type ListResponse,
   type NotificationChannel,
@@ -51,7 +50,7 @@ import { useKnownTab } from '../agents/useKnownTab';
 import { cleanForSubmit, isSecret, schemaKind, SECRET_MASK, validateSchema, withDefaults } from '../../lib/schema';
 import { normalizeSeverity, SEVERITY_LABEL } from '../../lib/severity';
 import { useUrlState } from '../../lib/urlState';
-import { activePoliciesByChannel, describeThrottle, isUnusedChannel, kindAudience, policyScope, triggerLabel, useLastFailures } from './notify';
+import { activePoliciesByChannel, describeThrottle, isUnusedChannel, kindAudience, neverSent, deliveryStatusLabel, deliveryTone, deliveryWord, policyScope, triggerLabel, useLastFailures } from './notify';
 import { BaseUrlNotice } from './BaseUrlNotice';
 import { RoutingOverview } from './RoutingOverview';
 import '../../styles/ai.css';
@@ -632,7 +631,7 @@ function toForm(p: NotificationPolicy | null): PolicyForm {
   return {
     name: p?.name ?? '',
     enabled: p?.enabled ?? true,
-    triggers: p?.triggers ?? ['incident_created', 'incident_escalated', 'agent_offline'],
+    triggers: p?.triggers ?? ['incident_created', 'incident_escalated', 'agent_offline', 'system_health'],
     min_severity: normalizeSeverity(p?.min_severity ?? 'medium'),
     system_ids: p?.system_ids ?? [],
     categories: p?.categories ?? [],
@@ -681,6 +680,7 @@ function PolicyDialog({
   const [advOpen, setAdvOpen] = useState(false);
   const fe = { ...Object.fromEntries(Object.entries(save.error?.fieldErrors() ?? {}).map(([k, v]) => [k, sentence(v)])), ...clientErr };
   const advError = ['throttle_window_secs', 'throttle_max', 'dedup_window_secs'].some((k) => k in fe);
+  const inVain = f.triggers.map((t) => neverSent(t, f)).filter((x): x is string => x !== null);
   const clearErr = (k: string) =>
     setClientErr((e) => {
       if (!(k in e)) return e;
@@ -733,7 +733,7 @@ function PolicyDialog({
         <Field label="Name" htmlFor="np-name" required error={fe.name}>
           <Input id="np-name" value={f.name} onChange={(e) => setF({ ...f, name: e.target.value })} />
         </Field>
-        <Field label="Minimum severity" htmlFor="np-sev" error={fe.min_severity} hint="Messages below this are not sent.">
+        <Field label="Minimum severity" htmlFor="np-sev" error={fe.min_severity} hint="Messages about less severe incidents are not sent.">
           <Select id="np-sev" value={f.min_severity} onChange={(e) => setF({ ...f, min_severity: e.target.value })} options={SEVERITIES.map((s) => ({ value: s, label: `≥ ${SEVERITY_LABEL[s]}` }))} />
         </Field>
         <div className="full">
@@ -749,9 +749,20 @@ function PolicyDialog({
         </Field>
         {f.triggers.includes('agent_offline') ? (
           <p className="field-hint full" style={{ margin: 0 }}>
-            An offline computer has no severity of its own: ILIOS uses the criticality of the system it belongs to. With “≥ {SEVERITY_LABEL[normalizeSeverity(f.min_severity)]}”, you are told only
-            about computers in systems of at least that criticality. You set the criticality on the page of the system.
+            You are told about every offline computer, whatever the minimum severity is. Computers marked as often switched off are left out; you mark a computer on its page.
           </p>
+        ) : null}
+        {f.triggers.includes('system_health') ? (
+          <p className="field-hint full" style={{ margin: 0 }}>
+            You are told when a part of ILIOS, such as its database or its disk, has had a problem for a minute, and when it works again.
+          </p>
+        ) : null}
+        {inVain.length > 0 ? (
+          <div className="banner banner-warn full" role="status">
+            {inVain.map((text) => (
+              <div key={text}>{text}</div>
+            ))}
+          </div>
         ) : null}
         <Field label="Channels" className="full" required error={fe.channel_ids} hint={channels.length === 0 ? 'No channels configured yet.' : undefined}>
           <div className="notif-check-grid">
@@ -956,13 +967,6 @@ function PoliciesTab({ canWrite }: { canWrite: boolean }) {
 // Deliveries
 // ---------------------------------------------------------------------------
 
-const DELIVERY_TONE: Record<DeliveryStatus, 'good' | 'bad' | 'warn' | 'neutral' | 'info' | 'muted'> = {
-  sent: 'good',
-  failed: 'bad',
-  throttled: 'warn',
-  deduplicated: 'muted',
-  test: 'neutral',
-};
 const PAGE = 100;
 
 function DeliveriesTab() {
@@ -975,10 +979,19 @@ function DeliveriesTab() {
     trigger: f.d_trigger,
     limit: PAGE,
     offset,
+  }, {
+    // a message that is still on its way changes without anybody doing anything
+    refetchInterval: (query) => (query.state.data?.items.some((d) => d.status === 'queued') ? 15_000 : false),
   });
   const cols: Column<NotificationDelivery>[] = [
     { id: 'ts', header: 'Time', cell: (d) => <Time value={d.ts} />, width: 110 },
-    { id: 'status', header: 'Status', cell: (d) => <Badge tone={DELIVERY_TONE[d.status] ?? 'neutral'}>{humanize(d.status)}</Badge> },
+    { id: 'status', header: 'Status', cell: (d) => (
+        <span>
+          <Badge tone={deliveryTone(d)}>{deliveryWord(d)}</Badge>
+          {d.status === 'queued' && d.attempts > 0 ? <div className="small faint">Attempts so far: {d.attempts}</div> : null}
+        </span>
+      ),
+    },
     { id: 'channel', header: 'Channel', cell: (d) => <span>{d.channel_name || '—'} <span className="faint small">{d.channel_kind}</span></span> },
     {
       id: 'trigger',
@@ -1004,13 +1017,13 @@ function DeliveriesTab() {
         ),
     },
     { id: 'attempts', header: 'Attempts', cell: (d) => <span className="mono">{d.attempts}</span>, align: 'right', hideBelow: 'xl' },
-    { id: 'error', header: 'Error', cell: (d) => (d.error ? <ErrorDetail raw={d.error} compact /> : <span className="muted">—</span>) },
+    { id: 'error', header: 'Error', cell: (d) => (d.error ? <ErrorDetail raw={d.error} tone={d.status === 'queued' ? 'warn' : 'bad'} compact /> : <span className="muted">—</span>) },
   ];
   return (
     <Panel title="Delivery log" flush>
       <div style={{ padding: '12px 14px 0' }}>
         <Toolbar>
-          <Select aria-label="Status" value={f.d_status} onChange={(e) => setF({ d_status: e.target.value, d_offset: '0' })} placeholder="Any status" options={DELIVERY_STATUSES.map((s) => ({ value: s, label: humanize(s) }))} />
+          <Select aria-label="Status" value={f.d_status} onChange={(e) => setF({ d_status: e.target.value, d_offset: '0' })} placeholder="Any status" options={DELIVERY_STATUSES.map((s) => ({ value: s, label: deliveryStatusLabel(s) }))} />
           <Select aria-label="Channel" value={f.d_channel} onChange={(e) => setF({ d_channel: e.target.value, d_offset: '0' })} placeholder="Any channel" options={channels.map((c) => ({ value: c.id, label: c.name }))} />
           <Select
             aria-label="Trigger"
@@ -1024,6 +1037,11 @@ function DeliveriesTab() {
       <QueryState query={q}>
         {(d) => (
           <>
+            {d.items.some((x) => x.status === 'queued' && x.attempts > 0) ? (
+              <p className="small" style={{ margin: '0 14px 10px' }}>
+                Some channels do not accept messages at the moment. You need not send them again: ILIOS repeats them by itself at growing intervals of up to 30 minutes, for one day unless the settings say otherwise.
+              </p>
+            ) : null}
             <DataTable columns={cols} rows={d.items} rowKey={(x) => x.id} empty="No deliveries match these filters." />
             <Pager total={d.total} limit={PAGE} offset={offset} onOffset={(o) => setF({ d_offset: String(o) })} />
           </>

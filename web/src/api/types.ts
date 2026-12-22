@@ -1248,14 +1248,10 @@ export interface ChannelTestResult {
   delivery_id: Uuid;
 }
 
-/**
- * Triggers accepted in a policy (ilios-notify `Trigger::POLICY_TRIGGERS`
- * minus `system_health`, which the server rejects: no event source). There is
- * no endpoint listing them.
- */
+/** Triggers accepted in a policy (ilios-notify `Trigger::POLICY_TRIGGERS`). There is no endpoint listing them. */
 export const NOTIFICATION_TRIGGERS = [
   'incident_created', 'incident_escalated', 'incident_status_changed', 'incident_ai_analyzed',
-  'agent_offline', 'agent_online', 'remediation_pending',
+  'agent_offline', 'agent_online', 'remediation_pending', 'system_health',
 ] as const;
 
 /** Triggers that appear only in the delivery log. */
@@ -1277,7 +1273,8 @@ export interface NotificationPolicy {
   updated_at: Timestamp;
 }
 
-export const DELIVERY_STATUSES = ['sent', 'failed', 'throttled', 'deduplicated', 'test'] as const;
+/** `queued`: not sent yet; with `attempts` above 0 the channel refused it and it is tried again. */
+export const DELIVERY_STATUSES = ['queued', 'sent', 'failed', 'throttled', 'deduplicated', 'test'] as const;
 export type DeliveryStatus = (typeof DELIVERY_STATUSES)[number];
 
 export interface NotificationDelivery {
@@ -1433,6 +1430,32 @@ export interface SettingEntry {
 }
 
 export type SettingsResponse = Record<string, SettingEntry>;
+
+// ---------------------------------------------------------------------------
+// The state of ILIOS itself (`GET /system/status`)
+// ---------------------------------------------------------------------------
+
+export type SystemLevel = 'ok' | 'warning' | 'failed' | 'unknown';
+
+export interface SystemComponent {
+  /** `database`, `detection`, `notifications`, `retention`, `disk`, `certificate`, `tasks` */
+  id: string;
+  name: string;
+  state: SystemLevel;
+  /** a sentence for a person */
+  detail: string;
+  data: Record<string, unknown>;
+}
+
+export interface SystemStatus {
+  /** the worst of the components; `unknown` in the first seconds after the start */
+  state: SystemLevel;
+  collected_at: Timestamp | null;
+  version: string;
+  started_at: Timestamp;
+  components: SystemComponent[];
+  heartbeat: { enabled: boolean; last_at: Timestamp | null; last_error: string | null } | null;
+}
 
 // ---------------------------------------------------------------------------
 // JSON Schema subset rendered by SchemaForm

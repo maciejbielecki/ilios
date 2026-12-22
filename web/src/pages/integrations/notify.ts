@@ -2,6 +2,7 @@ import { useMemo } from 'react';
 import { useApiQuery } from '../../api/hooks';
 import type { NotificationChannel, NotificationDelivery, NotificationPolicy, Page } from '../../api/types';
 import { humanize } from '../../lib/format';
+import { severityRank } from '../../lib/severity';
 
 const TRIGGER_LABEL: Record<string, string> = {
   incident_created: 'Incident created',
@@ -11,6 +12,7 @@ const TRIGGER_LABEL: Record<string, string> = {
   agent_offline: 'Agent went offline',
   agent_online: 'Agent came back online',
   remediation_pending: 'Remediation awaiting approval',
+  system_health: 'ILIOS itself has a problem',
   test: 'Test message',
   throttle_digest: 'Summary of held-back alerts',
 };
@@ -18,6 +20,51 @@ const TRIGGER_LABEL: Record<string, string> = {
 /** Plain-words name of a notification trigger (falls back to a humanised id). */
 export function triggerLabel(t: string): string {
   return TRIGGER_LABEL[t] ?? humanize(t);
+}
+
+const DELIVERY_LABEL: Record<string, string> = { queued: 'Being sent', deduplicated: 'Skipped as a repeat', throttled: 'Held back by the limit' };
+
+/** The state of a delivery in words. A message its channel has refused so far is still on its way. */
+export function deliveryWord(d: Pick<NotificationDelivery, 'status' | 'attempts'>): string {
+  if (d.status === 'queued' && d.attempts > 0) return 'Will be tried again';
+  return DELIVERY_LABEL[d.status] ?? humanize(d.status);
+}
+
+/** Filter choice for a status: it covers both kinds of `queued`. */
+export function deliveryStatusLabel(status: string): string {
+  return status === 'queued' ? 'Not sent yet' : (DELIVERY_LABEL[status] ?? humanize(status));
+}
+
+export function deliveryTone(d: Pick<NotificationDelivery, 'status' | 'attempts'>): 'good' | 'bad' | 'warn' | 'neutral' | 'info' | 'muted' {
+  switch (d.status) {
+    case 'sent':
+      return 'good';
+    case 'failed':
+      return 'bad';
+    case 'throttled':
+      return 'warn';
+    case 'queued':
+      return d.attempts > 0 ? 'warn' : 'info';
+    case 'deduplicated':
+      return 'muted';
+    default:
+      return 'neutral';
+  }
+}
+
+/**
+ * Why a policy never sends a trigger although it names it (ilios-notify policy.rs `matches`), as a sentence; null
+ * when it does. Messages about computers belong to no incident category, those about ILIOS itself to no system
+ * either; "came back online" has the severity Low. The minimum severity does not apply to offline computers and
+ * to ILIOS itself.
+ */
+export function neverSent(trigger: string, p: Pick<NotificationPolicy, 'system_ids' | 'categories'> & { min_severity: unknown }): string | null {
+  const [systems, categories] = [(p.system_ids ?? []).length > 0, (p.categories ?? []).length > 0];
+  if (trigger === 'system_health' && (systems || categories)) return 'Messages about ILIOS itself are not sent by a policy that is limited to systems or incident categories. Make a separate policy for them.';
+  if (trigger === 'agent_offline' && categories) return 'Messages about offline computers are not sent by a policy that is limited to incident categories. Make a separate policy for them.';
+  if (trigger === 'agent_online' && categories) return 'Messages about computers that came back are not sent by a policy that is limited to incident categories.';
+  if (trigger === 'agent_online' && severityRank(p.min_severity) > 1) return '“Agent came back online” counts as Low, so it is not sent with this minimum severity.';
+  return null;
 }
 
 /** "5 min", "1 h 30 min", "2 days": whole units, at most two of them. */
