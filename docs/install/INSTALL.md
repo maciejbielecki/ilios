@@ -197,6 +197,14 @@ docker compose logs server | Select-String "agent CA"
 from `ILIOS_HOSTNAMES` and the published gRPC port), `ILIOS_HTTPS_PORT`
 (8443), `ILIOS_GRPC_PORT` (8444), optional `ILIOS_IMAGE`, `ILIOS_LOG_LEVEL`.
 
+To run a published image instead of building one, set
+`ILIOS_IMAGE=ghcr.io/maciejbielecki/ilios-server:<version>` in `.env` and use
+`docker compose pull` and `docker compose up -d --no-build`. Releases push it
+only when the repository variable `PUBLISH_IMAGE` is `true` (not done so far);
+there is no `latest` tag. Without it, every release has the same image as
+`ilios-server-image-<version>.tar.gz`: `docker load --input <file>`, then
+`ILIOS_IMAGE=ilios-server:<version>`.
+
 `deploy/docker/smoke-test.sh [--https-port 11443] [--grpc-port 11444] [--keep]`
 builds and starts a throw-away Compose project (`ilios-smoke`), waits for the
 health check, queries readiness and `/api/v1/setup/status`, and removes the
