@@ -258,9 +258,11 @@ async fn http2_and_graceful_shutdown_work() {
     assert_eq!((r.version(), r.status()), (reqwest::Version::HTTP_2, StatusCode::OK));
     // the client keeps its connection open: stopping must not wait for it
     let started = Instant::now();
-    srv.stop().await;
+    // not `stop`: that also drops the database, which takes longer than the server
+    let halted = srv.halt().await;
     assert!(started.elapsed() < Duration::from_secs(15), "{:?}", started.elapsed());
     assert!(http.get(&url).send().await.is_err());
+    drop(halted);
 }
 
 #[tokio::test]
