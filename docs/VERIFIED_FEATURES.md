@@ -579,7 +579,7 @@ Short form; details and evidence are in each status file.
 (LocalSystem helper + `NT SERVICE\ilios-agent`) not verified; package updates (deb/rpm/msi) and the Windows
 running-exe swap not exercised; clock-skew warning and the 1/3-lifetime renewal trigger not provoked; helper
 placement derived from free-text manifest permissions; modules whose source is missing restart with backoff
-(1 s → 300 s); Windows services log to `agent.log` / `helper.log` only (rotated at start-up, no Event
+(1 s → 300 s); Windows services log to `agent.log` / `helper.log` only (no Event
 Log), and `service install` itself does not create the `logs` folder (the script and MSI do); the elevated
 enroll ACL hand-off is not run; the install scripts pass the bundle with `--bundle-file` / `--bundle-stdin` (changed on 2026-12-18).
 

@@ -542,14 +542,18 @@ Signature primitives: `crates/ilios-pki/src/signing.rs`.
   `DownloadUpdate` is resumable.
 * Before anything is applied, the agent checks the SHA-256 and verifies the
   Ed25519 signature against the **pinned** key. A failing artifact is deleted,
-  not re-downloaded, and an `update_rejected` event is emitted. An older version
+  not downloaded again for a day, and an `update_rejected` event is emitted. An older version
   than the installed one is refused. The helper copies the package into its own
   folder first and verifies the copy. Verified:
   lifecycle test with a tampered artifact and a wrong-key signature
   (agent-core.md).
 * Agent policy (`agent.toml` `[update]`): `enabled = true` by default.
   `package = "binary"` updates replace the executable atomically and exit with
-  code 75 so the service manager restarts the agent. `deb`/`rpm`/`msi` updates
+  code 75 so the service manager restarts the agent. The new file must first
+  print the announced version. The previous executable and the marker of the
+  pending update are in the helper's folder, which only administrators can
+  change; the agent account cannot make the helper restore anything else
+  (`rollback.rs`). `deb`/`rpm`/`msi` updates
   are installed only with `allow_package_updates = true` (default `false`),
   through the privileged helper, which enforces both switches and re-verifies
   hash and signature itself.
@@ -695,12 +699,19 @@ shipped service definitions start the main process with
   `first_pipe_instance`, remote clients rejected, a protected DACL that grants
   access only to `SYSTEM`, the helper's own account and the agent account, and
   a check of the connecting client's token SID against the same set. Main
-  checks that the server is `SYSTEM` or itself when it can query the token;
-  otherwise it logs `sid=unverifiable`.
+  reads the owner of the pipe and refuses it unless that is `SYSTEM`,
+  `Administrators` or its own account. An ordinary user who takes the name
+  while the helper is down can only be the owner under their own SID.
 * Framing: length-delimited JSON, frames above 16 MiB refused, cancel-safe
   reader.
 * Commands main can send: `Hello`, `Configure`, `Probe`, `InstallPackage`
-  (the helper re-verifies SHA-256 and signature), `Stop`.
+  (the helper re-verifies SHA-256 and signature; on Windows it opens packages on
+  local drives only), `Ack`, `Contact`, `Stop`.
+* The helper logs into its own folder (`<helper_state_dir>\logs` on Windows). In
+  the folder of the main process the agent account could plant links that
+  LocalSystem would follow.
+* `service install` (Windows) refuses an executable that others than
+  administrators can change, or in a folder where they can.
 
 ### What was verified
 
@@ -748,11 +759,18 @@ policy:
   `process.parent_cmdline` and `auth.command` are removed.
 * `collect_raw` (default **false**): when false, `raw` is removed.
 * `redact_patterns`: case-insensitive regexes; matches become `[REDACTED]` in
-  the message, command lines, raw record and every string inside `fields`.
+  the message, command lines (also `service.exe`), `auth.reason`, registry data,
+  metric labels, the raw record and every string inside `fields`. A value whose
+  name says that it is a secret (`fields.password`, a registry value
+  `DefaultPassword`) is replaced as a whole.
   Built-in patterns cover `password|secret|token|api_key|…` assignments, URL
   credentials and bearer tokens. They always apply; a policy can only add
-  patterns.
-* `max_field_len` (default 8192) truncates those strings.
+  patterns. Paths and names (files, processes, services, registry keys, hosts,
+  tags) get the same patterns, but a built-in one needs `=` or `:` there, so that
+  a path like `…\1Password 7\…` stays readable. Identifiers with a fixed form
+  (hashes, SIDs, addresses, states) are not redacted; `KEPT` in `privacy.rs`
+  lists them, and a new event field does not compile without a decision.
+* `max_field_len` (default 8192) truncates free text, not paths and names.
 * `collect_usernames` (default true): when false, user fields become
   `anon:<16 hex>`, a SHA-256 over a random per-agent salt (`privacy.salt`,
   0600) and the lower-cased name. Stable on one agent, not joinable across

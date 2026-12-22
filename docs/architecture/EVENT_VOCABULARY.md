@@ -652,6 +652,11 @@ Statements tagged `sqli_suspected` are raised to at least `high`.
 | `module_unavailable` | - | `agent.core` | `low`; a module returned "unavailable"; reported once until it recovers. `fields.module_id`, `reason`. |
 | `certificate_renewed` | - | `agent.core` | `info`; `fields.not_after`. |
 | `update_rejected` | - | `agent.core` | `high`; `fields.version`, `artifact_id`. |
+| `update_rolled_back` | - | `agent.core` | `high`; the previous executable was restored. `fields.version`, `restored_version`, `reason`, `rolled_back_at`. |
+| `update_installed` | - | `agent.core` | `info`; a package installer (deb/rpm/msi) succeeded. `fields.version`, `package`. |
+| `update_failed` | - | `agent.core` | `high`; a package installer failed. `fields.version`, `package`, `error`. |
+| `buffer_corrupt` | - | `agent.core` | `high`; the damaged buffer file was set aside, unsent events are lost. `fields.moved_to`, `error`. |
+| `events_lost` | - | `agent.core` | `high`; events could not be stored or handed over. `fields.lost_events`, `error`. |
 
 No module emits `category = vulnerability`; vulnerability findings are created
 on the server from inventory data.
@@ -666,7 +671,7 @@ Mechanism values are the `mechanism` strings the modules report in `probe()`.
 
 | Module | OS | Categories → actions | Mechanism | `source.kind` |
 |---|---|---|---|---|
-| `agent.core` | both | agent → `agent_start`, `agent_stop`, `config_applied`, `module_failed`, `module_unavailable`, `buffer_overflow`, `certificate_renewed`, `update_rejected` | agent runtime | none |
+| `agent.core` | both | agent → `agent_start`, `agent_stop`, `config_applied`, `module_failed`, `module_unavailable`, `buffer_overflow`, `certificate_renewed`, `update_rejected`, `update_rolled_back`, `update_installed`, `update_failed`, `buffer_corrupt`, `events_lost` | agent runtime | none |
 | `agent.metrics` | both | metric → `metrics_sample`; application → `performance_anomaly` | `sysinfo`; thresholds `edge-triggered` | none |
 | `agent.fim` | both | file → `file_create`, `file_modify`, `file_delete`, `file_rename`, `file_permission_change`, `integrity_violation` | `sha256-baseline`, realtime via notify (`ReadDirectoryChangesW` / `inotify`), `rescan` / `polling` | `fim` |
 | `agent.healthcheck` | both | application → `health_ok`, `health_failed`, `api_unavailable`, `app_restart`, `performance_anomaly`; metric → `metrics_sample` | `http` / `tcp` / `process` checks, `rolling-baseline` | none |

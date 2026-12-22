@@ -286,6 +286,12 @@ system.
 * Bound: `buffer_max_mb`. When an insert would exceed it, the lowest-severity
   events are evicted first, oldest first within a severity. Evictions are
   counted (`dropped_events`) and a `buffer_overflow` agent event is recorded.
+* A batch that the buffer refuses (disk full, locked) is kept and repeated with
+  growing delays for about two minutes while the collectors wait. What is then
+  given up is counted in `dropped_events` and reported as `events_lost`.
+* A buffer file that SQLite reports as damaged is renamed to
+  `buffer.db.corrupt-<time>` (the newest two are kept), a new one is started and
+  a `buffer_corrupt` event is recorded.
 
 ### Server side: `SendEvents` (`grpc/link.rs`, `ingest/mod.rs`)
 
@@ -356,12 +362,19 @@ The server streams `UpdateChunk`s of 256 KiB starting at `offset`.
   Keys and signatures are standard base64 (`crates/ilios-pki/src/signing.rs`;
   plugins use the tag `ILIOS-PLUGIN-V1`). A failing artifact is deleted, an
   `update_rejected` agent event is recorded, and the same artifact is not
-  downloaded again.
-* `binary`: atomic replacement of the executable, then exit code 75 so the
+  downloaded again for a day. After other failures the delay per version and
+  hash grows from 5 minutes to a day, across restarts of the agent.
+* `binary`: the new file must start and print the announced version; then
+  atomic replacement of the executable and exit code 75 so the
   service manager restarts the agent (Windows: the running exe is moved aside).
+  The previous executable is kept until the server has answered a `Hello` of the
+  new version, and restored when that does not work out
+  (`crates/ilios-agent/src/rollback.rs`; event `update_rolled_back`).
 * `deb` / `rpm` / `msi`: only with `allow_package_updates = true` in
   `agent.toml`; the privileged helper copies the package into its own folder,
-  verifies the copy against its own pinned key and installs it. Without the flag, health reports that a manual installation is required.
+  verifies the copy against its own pinned key and starts the installer outside its
+  own service (`crates/ilios-agent/src/installer.rs`; events `update_installed`,
+  `update_failed`). Without the flag, health reports that a manual installation is required.
 
 Status (`docs/status/agent-core.md`): verification and rejection are
 verified; binary apply is verified against a temporary target only; package
@@ -376,9 +389,15 @@ privileged collector helper (`ilios-agent helper`), which has no network
 access and no identity material. They talk over local IPC (`crates/ilios-agent/src/ipc/`):
 
 * Framing: 4-byte big-endian length, then one UTF-8 JSON document
-  (`ToHelper`: `Hello`, `Configure`, `Probe`, `InstallPackage`, `Stop`;
-  `FromHelper`: `Hello`, `Capabilities`, `Events`, `Health`, `InstallResult`,
-  `Error`). Frames over 16 MiB are refused and the connection is dropped.
+  (`ToHelper`: `Hello`, `Configure`, `Probe`, `InstallPackage`, `Ack`,
+  `Contact`, `Stop`; `FromHelper`: `Hello`, `Capabilities`, `Events`, `Health`,
+  `InstallResult`, `Error`, `Restart`). Frames over 16 MiB are refused and the
+  connection is dropped. Both processes run the same executable; a different
+  `IPC_VERSION` (now 3) ends the session.
+* Each `Events` batch has a number. The main process sends `Ack` once the batch
+  is in its buffer; the helper keeps unconfirmed batches in memory and sends them
+  again to the next session. After `Stop` the helper stops its modules, delivers
+  what is left, waits up to 5 s for the acknowledgements and closes the session.
 * Linux: Unix domain socket, mode `0600`, owned by the agent account when the
   helper runs as root. The peer uid of each connection (`SO_PEERCRED`) must be
   root, the helper's uid or the agent account's uid. The main process accepts
@@ -386,7 +405,8 @@ access and no identity material. They talk over local IPC (`crates/ilios-agent/s
 * Windows: named pipe created with `FILE_FLAG_FIRST_PIPE_INSTANCE`, remote
   clients rejected, a protected DACL (`D:P`) granting access only to
   LocalSystem, the agent account and the helper's own account. The client's
-  token user SID is checked against the same set.
+  token user SID is checked against the same set. The main process accepts only a
+  pipe whose owner is LocalSystem, Administrators or its own account.
 
 Running the helper as LocalSystem / a Windows service has not been verified
 (it needs Administrator). See [SECURITY.md](../security/SECURITY.md).

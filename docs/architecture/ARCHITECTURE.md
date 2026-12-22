@@ -261,8 +261,9 @@ CRL/OCSP; revocation is the server-side serial lookup.
   helper* (root / LocalSystem; no identity material) that runs only the
   collectors that need elevation and streams events to the main process over
   a local IPC channel (length-delimited JSON frames, 16 MiB cap; Unix domain
-  socket 0600 + `SO_PEERCRED` uid check / Windows named pipe with a DACL and a
-  client SID check). Helper placement is derived from the manifests' free-text
+  socket 0600 + `SO_PEERCRED` uid check / Windows named pipe with a DACL, a
+  client SID check and an owner check). The helper keeps event batches until the
+  main process confirms that they are in the buffer. Helper placement is derived from the manifests' free-text
   permissions; `helper_modules` in `agent.toml` adds modules. `single` mode
   runs everything in one process. `AgentHello.privilege_separated` reports the
   active mode.
@@ -271,7 +272,8 @@ CRL/OCSP; revocation is the server-side serial lookup.
   `ilios-agent` (`NT SERVICE\ilios-agent`) + `ilios-agent-helper` (LocalSystem).
   The Windows service setup has not been verified (needs Administrator).
 * Binary updates are applied by atomic replacement and exit code 75, which
-  the service manager turns into a restart. Package updates (deb/rpm/msi) run
+  the service manager turns into a restart; the previous executable comes back
+  when the new version does not work (`rollback.rs`). Package updates (deb/rpm/msi) run
   through the helper only with `update.allow_package_updates = true`. The helper
   verifies its own copy against its own pinned key, both in `<state_dir>-helper`.
 
