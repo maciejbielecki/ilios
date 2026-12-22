@@ -34,10 +34,13 @@ export function computersOf(agents: readonly Agent[]): Computer[] {
 }
 export const groupComputers = computersOf;
 
-/** Computers that have an active identity (the hosts that count), and how many of them are reporting. */
-export function computerCounts(agents: readonly Agent[]): { total: number; reporting: number } {
+/** Not reporting, and that is fine: somebody marked the computer as often switched off. */
+const isAway = (a: Agent) => !a.online && a.often_off === true;
+
+/** Computers that have an active identity (the hosts that count), how many report, and how many are off as usual. */
+export function computerCounts(agents: readonly Agent[]): { total: number; reporting: number; away: number } {
   const hosts = computersOf(agents).filter((c) => c.current.status === 'active');
-  return { total: hosts.length, reporting: hosts.filter((c) => c.current.online).length };
+  return { total: hosts.length, reporting: hosts.filter((c) => c.current.online).length, away: hosts.filter((c) => isAway(c.current)).length };
 }
 
 /** One agent per host that counts (the current identity of each computer with an active identity). */
@@ -75,15 +78,17 @@ export interface AgentsOverview {
   tone: 'ok' | 'warn' | 'bad' | 'neutral';
   reporting: number;
   total: number;
+  away: number;
 }
 
 /** "1 of 2 agents is reporting. DESKTOP-1 has been silent for 3 hours." Retired identities are not counted. */
 export function agentsOverview(agents: readonly Agent[], now: number = Date.now()): AgentsOverview {
   const computers = computersOf(agents).filter((c) => c.current.status === 'active');
   const total = computers.length;
-  if (total === 0) return { sentence: 'No active agent yet.', tone: 'neutral', reporting: 0, total: 0 };
-  const silent = computers.filter((c) => !c.current.online);
-  const reporting = total - silent.length;
+  if (total === 0) return { sentence: 'No active agent yet.', tone: 'neutral', reporting: 0, total: 0, away: 0 };
+  const reporting = computers.filter((c) => c.current.online).length;
+  const away = computers.filter((c) => isAway(c.current)).length;
+  const silent = computers.filter((c) => !c.current.online && !isAway(c.current));
   const parts = [`${nOfM(reporting, total, 'agent', 'reporting')}.`];
   for (const c of silent.slice(0, 2)) {
     const name = c.current.name || c.current.hostname;
@@ -91,5 +96,7 @@ export function agentsOverview(agents: readonly Agent[], now: number = Date.now(
     parts.push(d ? `${name} has been silent for ${d}.` : `${name} has never reported.`);
   }
   if (silent.length > 2) parts.push(`${silent.length - 2} more are silent.`);
-  return { sentence: parts.join(' '), tone: reporting === total ? 'ok' : reporting === 0 ? 'bad' : 'warn', reporting, total };
+  if (away === 1) parts.push('1 computer that is often switched off is not connected now.');
+  if (away > 1) parts.push(`${away} computers that are often switched off are not connected now.`);
+  return { sentence: parts.join(' '), tone: silent.length === 0 ? 'ok' : reporting === 0 ? 'bad' : 'warn', reporting, total, away };
 }

@@ -14,7 +14,7 @@ import type {
   SoftwarePackage,
 } from '../../api/types';
 import { useAuth } from '../../auth/AuthContext';
-import { BoolBadge, CapabilityBadge, HealthBadge, OnlineBadge, OsBadge, Time } from '../../components/badges';
+import { BoolBadge, CapabilityBadge, HealthBadge, OftenOffBadge, OnlineBadge, OsBadge, Time } from '../../components/badges';
 import { MetricChart } from '../../components/charts';
 import { DataTable } from '../../components/DataTable';
 import { ErrorDetail } from '../../components/ErrorDetail';
@@ -45,6 +45,7 @@ import {
 import { formatBytes, formatDuration, formatNumber, humanize } from '../../lib/format';
 import { useUrlState } from '../../lib/urlState';
 import { capabilityRows, type CapRow } from './capabilities';
+import { OftenOffOffer, OftenOffSwitch } from './OftenOff';
 import { useKnownTab } from './useKnownTab';
 import { agentSentence, collectsGraph } from './collects';
 import { Summary } from '../../components/Summary';
@@ -67,7 +68,7 @@ function certificateOf(a: Agent): AgentCertificate | null {
   return certs[0] ?? a.certificates?.[0] ?? null;
 }
 
-function OverviewTab({ a, modules, healthMap }: { a: Agent; modules: ModuleReport[]; healthMap: Record<string, ModuleReport['health']> }) {
+function OverviewTab({ a, modules, healthMap, canWrite }: { canWrite: boolean; a: Agent; modules: ModuleReport[]; healthMap: Record<string, ModuleReport['health']> }) {
   const h = a.host_info ?? {};
   const hl = a.health ?? {};
   const cert = certificateOf(a);
@@ -140,6 +141,11 @@ function OverviewTab({ a, modules, healthMap }: { a: Agent; modules: ModuleRepor
               ['Last event', <Time value={a.last_event_at} />],
             ]}
           />
+          {canWrite && a.status !== 'revoked' ? (
+            <div style={{ marginTop: 12 }}>
+              <OftenOffSwitch agent={a} />
+            </div>
+          ) : null}
         </Panel>
       <Panel title="Certificate" className="col-12 col-2xl-4">
         {cert ? (
@@ -697,6 +703,7 @@ export default function AgentDetailPage() {
               subtitle={
                 <span className="row">
                   <OnlineBadge online={a.online} status={a.status} />
+                  {a.often_off ? <OftenOffBadge /> : null}
                   <span className="mono">{a.hostname}</span>
                   <span>·</span>
                   <span>{[a.os_name, a.os_version].filter(Boolean).join(' ')}</span>
@@ -727,6 +734,7 @@ export default function AgentDetailPage() {
               const sm = agentSentence(a, modules, healthMap);
               return <Summary tone={sm.tone}>{sm.text}</Summary>;
             })()}
+            {can('agents:write') ? <OftenOffOffer agent={a} /> : null}
             {a.status === 'revoked' ? (
               <div className="banner banner-error">This agent's identity has been revoked. It can no longer connect.</div>
             ) : a.status === 'disabled' ? (
@@ -751,7 +759,7 @@ export default function AgentDetailPage() {
               value={tab}
               onValueChange={(v) => setF({ tab: v })}
               tabs={[
-                { value: 'overview', label: 'Overview', content: <OverviewTab a={a} modules={modules} healthMap={healthMap} /> },
+                { value: 'overview', label: 'Overview', content: <OverviewTab a={a} modules={modules} healthMap={healthMap} canWrite={can('agents:write')} /> },
                 { value: 'capabilities', label: 'Capabilities', content: <CapabilitiesTab modules={modules} /> },
                 { value: 'modules', label: `Modules (${modules.length})`, content: <ModulesTab modules={modules} healthMap={healthMap} agentId={a.id} /> },
                 { value: 'metrics', label: 'Metrics', content: <MetricsTab agentId={a.id} /> },

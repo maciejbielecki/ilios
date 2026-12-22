@@ -7,7 +7,7 @@ import { CircleCheck, CircleDashed, CircleSlash, CircleX, MinusCircle } from 'lu
 import type { CapabilityStatus, HealthState, IncidentStatus, OsFamily } from '../api/types';
 import { formatDateTime, formatRelative, humanize, isoString } from '../lib/format';
 import { normalizeSeverity, SEVERITY_CODE, SEVERITY_LABEL, severityRank } from '../lib/severity';
-import { cx } from './ui';
+import { Badge, cx } from './ui';
 
 export function SeverityBadge({ value, compact }: { value: unknown; compact?: boolean }) {
   const s = normalizeSeverity(value);
@@ -61,6 +61,15 @@ export function OnlineBadge({ online, status }: { online: boolean; status?: stri
   if (status === 'revoked') return <span className="state-dot dot-bad">Revoked</span>;
   if (status === 'disabled') return <span className="state-dot dot-muted">Disabled</span>;
   return <span className={cx('state-dot', online ? 'dot-good' : 'dot-off')}>{online ? 'Online' : 'Offline'}</span>;
+}
+
+/** Marks a computer nobody is notified about when it goes offline. */
+export function OftenOffBadge() {
+  return (
+    <Badge tone="muted" title="Marked as often switched off: no notification is sent when it goes offline or comes back.">
+      Often off
+    </Badge>
+  );
 }
 
 const INCIDENT_STATUS_TONE: Record<string, string> = {

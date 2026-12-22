@@ -279,6 +279,8 @@ export interface Agent {
   agent_version: string;
   status: AgentStatus;
   online: boolean;
+  /** A computer that is often switched off: nobody is notified when it goes offline or comes back. */
+  often_off?: boolean;
   privilege_level: PrivilegeLevel | string;
   privilege_separated: boolean;
   config_version: number;

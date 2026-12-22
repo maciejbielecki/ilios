@@ -124,8 +124,9 @@ export default function OverviewPage() {
           <QueryState query={overview} skeletonRows={3}>
             {(o) => {
               // computers, as everywhere on this page (the server's aggregate counts agent identities)
-              const hc = hostCounts(facts) ?? { total: 0, online: 0, offline: 0, windows: 0, linux: 0 };
+              const hc = hostCounts(facts) ?? { total: 0, online: 0, offline: 0, away: 0, windows: 0, linux: 0 };
               const offline = hc.offline;
+              const missing = hc.offline - hc.away;
               const topCategory = Object.entries(o.events?.by_category ?? {}).sort((a, b) => b[1] - a[1])[0];
               const win = facts.agents ? undefined : osCount(o.agents?.by_os?.windows);
               const lin = facts.agents ? undefined : osCount(o.agents?.by_os?.linux);
@@ -135,7 +136,7 @@ export default function OverviewPage() {
                   <Stat
                     label="Agents online"
                     to={offline > 0 ? `/agents?online=false${f.system_id ? `&system_id=${encodeURIComponent(f.system_id)}` : ''}` : '/agents'}
-                    tone={offline > 0 ? (hc.online === 0 ? 'bad' : 'warn') : hc.total > 0 ? 'good' : 'default'}
+                    tone={missing > 0 ? (hc.online === 0 ? 'bad' : 'warn') : hc.total > 0 ? 'good' : 'default'}
                     value={
                       <>
                         {formatNumber(hc.online)}
@@ -144,7 +145,7 @@ export default function OverviewPage() {
                     }
                     hint={
                       <>
-                        <span>{offline > 0 ? `${formatNumber(offline)} not reporting` : hc.total > 0 ? 'all reporting' : 'none enrolled yet'}</span>
+                        <span>{missing > 0 ? `${formatNumber(missing)} not reporting` : offline > 0 ? 'the others are often switched off' : hc.total > 0 ? 'all reporting' : 'none enrolled yet'}</span>
                         <span className="row" style={{ gap: 4 }}>
                           <OsBadge os="windows" /> <span className="mono">{win ? osOnline(win) : hc.windows}</span>
                         </span>

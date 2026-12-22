@@ -3,7 +3,7 @@
 import { Link } from 'react-router';
 import { useApiQuery } from '../../api/hooks';
 import type { Agent } from '../../api/types';
-import { OnlineBadge, Time } from '../../components/badges';
+import { OftenOffBadge, OnlineBadge, Time } from '../../components/badges';
 import { FlowDiagram } from '../../components/FlowDiagram';
 import { QueryState } from '../../components/QueryState';
 import { agentSentence, collectsGraph } from './collects';
@@ -22,6 +22,7 @@ export function AgentPreview({ id }: { id: string }) {
             <p style={{ margin: 0, maxWidth: 'var(--measure, 68ch)' }}>{sm.text}</p>
             <div className="row small">
               <OnlineBadge online={a.online} status={a.status} />
+              {a.often_off ? <OftenOffBadge /> : null}
               <span>
                 last seen <Time value={a.last_seen_at} />
               </span>

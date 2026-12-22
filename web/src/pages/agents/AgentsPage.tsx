@@ -5,7 +5,7 @@ import { asItems, totalOf } from '../../api/client';
 import { useApiQuery } from '../../api/hooks';
 import type { Agent, ListResponse } from '../../api/types';
 import { useAuth } from '../../auth/AuthContext';
-import { OnlineBadge, OsBadge, Time } from '../../components/badges';
+import { OftenOffBadge, OnlineBadge, OsBadge, Time } from '../../components/badges';
 import { selectionColumn, useSelection } from '../../components/Bulk';
 import { DataTable, Pager, type Column } from '../../components/DataTable';
 import { OsSelect, SystemSelect } from '../../components/filters';
@@ -49,7 +49,7 @@ export const AGENT_NAME_MIN = 200;
 
 function AgentsPane({ rows }: { rows: readonly Agent[] }) {
   const o = agentsOverview(rows);
-  const silent = o.total - o.reporting;
+  const silent = o.total - o.reporting - o.away;
   return (
     <div className="stack">
       <p style={{ margin: 0, maxWidth: 'var(--measure, 68ch)' }}>Select an agent to see what it collects, when it last reported and the way to its page.</p>
@@ -57,6 +57,7 @@ function AgentsPane({ rows }: { rows: readonly Agent[] }) {
         <dt>Computers</dt><dd>{o.total}</dd>
         <dt>Reporting</dt><dd>{o.reporting}</dd>
         <dt>Silent</dt><dd style={silent > 0 ? { color: 'var(--warn)' } : undefined}>{silent}</dd>
+        {o.away > 0 ? <><dt>Often off, not connected</dt><dd>{o.away}</dd></> : null}
       </dl>
       <p className="small muted" style={{ margin: 0 }}>{o.sentence}</p>
     </div>
@@ -191,6 +192,7 @@ export default function AgentsPage() {
                     cell: (a) => (
                       <div style={{ minWidth: 0 }}>
                         <strong className="truncate">{a.name || a.hostname}</strong>
+                        {a.often_off ? <OftenOffBadge /> : null}
                         {a.name && a.hostname && a.name !== a.hostname ? <span className="mono faint small truncate">{a.hostname}</span> : null}
                       </div>
                     ),

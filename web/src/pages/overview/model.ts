@@ -89,6 +89,8 @@ export interface HostCounts {
   total: number;
   online: number;
   offline: number;
+  /** How many of the offline ones are marked as often switched off: they need nobody's attention. */
+  away: number;
   windows: number;
   linux: number;
 }
@@ -102,12 +104,12 @@ export function hostCounts(f: Pick<OverviewFacts, 'agents' | 'overview' | 'syste
     const list = f.systemId ? f.agents.filter((a) => a.system_id === f.systemId) : f.agents;
     const c = computerCounts(list);
     const cur = hostAgents(list);
-    return { total: c.total, online: c.reporting, offline: c.total - c.reporting, windows: cur.filter((a) => a.os_family === 'windows').length, linux: cur.filter((a) => a.os_family === 'linux').length };
+    return { total: c.total, online: c.reporting, offline: c.total - c.reporting, away: c.away, windows: cur.filter((a) => a.os_family === 'windows').length, linux: cur.filter((a) => a.os_family === 'linux').length };
   }
   const a = f.overview?.agents;
   if (!a) return null;
   const os = (v: unknown) => (typeof v === 'number' ? v : ((v as { total?: number } | undefined)?.total ?? 0));
-  return { total: a.total ?? 0, online: a.online ?? 0, offline: a.offline ?? 0, windows: os(a.by_os?.windows), linux: os(a.by_os?.linux) };
+  return { total: a.total ?? 0, online: a.online ?? 0, offline: a.offline ?? 0, away: 0, windows: os(a.by_os?.windows), linux: os(a.by_os?.linux) };
 }
 
 /** The most severe level with a non-zero count, or null. */
@@ -154,9 +156,9 @@ export function buildPipeline(f: OverviewFacts): PipelineModel {
   } else {
     const off = hc.offline;
     hosts = stage('hosts', {
-      tone: off === 0 ? 'ok' : hc.online === 0 ? 'bad' : 'warn',
+      tone: off === hc.away ? 'ok' : hc.online === 0 ? 'bad' : 'warn',
       value: `${formatNumber(hc.online)} / ${formatNumber(hc.total)}`,
-      sublabel: off === 0 ? 'all agents reporting' : `${formatNumber(off)} not reporting`,
+      sublabel: off === 0 ? 'all agents reporting' : off === hc.away ? 'the others are often switched off' : `${formatNumber(off - hc.away)} not reporting`,
       to: a.agents ? (off > 0 ? `/agents?online=false${f.systemId ? `&system_id=${encodeURIComponent(f.systemId)}` : ''}` : '/agents') : undefined,
     });
   }
@@ -323,8 +325,9 @@ const MAX_PROBLEMS = 2;
 export function buildSummary(f: OverviewFacts): SummaryModel | null {
   const o = f.overview;
   if (!o) return null;
-  const hc = hostCounts(f) ?? { total: 0, online: 0, offline: 0, windows: 0, linux: 0 };
-  const { total, online, offline } = hc;
+  const hc = hostCounts(f) ?? { total: 0, online: 0, offline: 0, away: 0, windows: 0, linux: 0 };
+  const { total, online } = hc;
+  const offline = hc.offline - hc.away;
   const open = o.incidents?.open ?? 0;
   const u = f.unassignedSevere;
 
@@ -407,10 +410,15 @@ export function buildSummary(f: OverviewFacts): SummaryModel | null {
   };
 }
 
+function unexpectedlyOffline(f: OverviewFacts): number {
+  const hc = hostCounts(f);
+  return hc ? hc.offline - hc.away : 0;
+}
+
 /** Attention rows the sentence does not already say. */
 export function remainingAttention(f: OverviewFacts, covered: readonly string[]): AttentionRow[] {
   return buildAttentionRows({
-    agentsOffline: hostCounts(f)?.offline ?? 0,
+    agentsOffline: unexpectedlyOffline(f),
     systemId: f.systemId,
     unassignedSevere: f.unassignedSevere ?? undefined,
     approvals: f.approvals ?? undefined,
