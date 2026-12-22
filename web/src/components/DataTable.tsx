@@ -107,6 +107,20 @@ function CellBox<T>({ col, children, th, hug, grow }: { col: Column<T>; children
   );
 }
 
+const INTERACTIVE = 'a[href], button, input, select, textarea, label, summary, [role="button"], [role="switch"], [role="checkbox"], [contenteditable="true"]';
+
+/**
+ * True when an event of a clickable row belongs to a control inside it (a link, a button, a checkbox), or came
+ * through a React portal (a dialog opened from a cell). The row must not act on those as well.
+ */
+export function fromNestedControl(e: { target: EventTarget; currentTarget: HTMLElement }): boolean {
+  const target = e.target;
+  if (!(target instanceof Element) || target === e.currentTarget) return false;
+  if (!e.currentTarget.contains(target)) return true;
+  const control = target.closest(INTERACTIVE);
+  return control !== null && control !== e.currentTarget && e.currentTarget.contains(control);
+}
+
 /** On hover: if the text of a capped cell is cut, show all of it as the tooltip. */
 function titleIfCut(e: React.MouseEvent<HTMLTableCellElement>) {
   const td = e.currentTarget;
@@ -205,6 +219,9 @@ export function DataTable<T>({
   }
 
   function onRowKey(e: KeyboardEvent<HTMLTableRowElement>, row: T) {
+    // Enter on a link inside the row follows the link, Space on a switch flips it: neither opens the row.
+    // The arrows still move between rows from a link or a button, but not out of a field or a dialog.
+    if (fromNestedControl(e) && (e.key === 'Enter' || e.key === ' ' || !e.currentTarget.contains(e.target as Node) || (e.target as Element).matches('input, select, textarea'))) return;
     if ((e.key === 'Enter' || e.key === ' ') && onRowClick) {
       e.preventDefault();
       onRowClick(row);
@@ -273,7 +290,7 @@ export function DataTable<T>({
                 key={k}
                 className={cx(onRowClick && 'clickable', activeKey === k && 'active', rowClassName?.(row))}
                 tabIndex={onRowClick ? 0 : undefined}
-                onClick={onRowClick ? () => onRowClick(row) : undefined}
+                onClick={onRowClick ? (e) => (fromNestedControl(e) ? undefined : onRowClick(row)) : undefined}
                 onKeyDown={(e) => onRowKey(e, row)}
               >
                 {columns.map((c) => (

@@ -171,3 +171,20 @@ describe('IncidentsPage (live payloads)', () => {
     expect(screen.queryByRole('button', { name: 'Clear filters' })).not.toBeInTheDocument();
   });
 });
+
+describe('links inside an incident row', () => {
+  afterEach(() => vi.unstubAllGlobals());
+
+  it.each(['click', 'Enter'])('the host link opens the computer, not the incident (%s)', async (how) => {
+    mockServer(routes, { role: 'admin' });
+    const { router } = renderPage(<IncidentsPage />, { url: '/incidents', routePath: '/incidents' });
+    const table = await screen.findByRole('table', { name: 'Incidents' });
+    const link = within(table).getAllByRole('link').find((l) => l.getAttribute('href')?.startsWith('/agents/'))!;
+    if (how === 'click') await userEvent.click(link);
+    else {
+      link.focus();
+      await userEvent.keyboard('{Enter}');
+    }
+    expect(router.state.location.pathname).toBe(link.getAttribute('href'));
+  });
+});

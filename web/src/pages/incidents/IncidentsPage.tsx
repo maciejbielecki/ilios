@@ -179,10 +179,10 @@ export default function IncidentsPage() {
             title={i.title}
             style={{ color: 'var(--text)', fontWeight: 500 }}
             onClick={(e) => {
-              if (!docked) return;
-              // docked: a click opens the pane; a modified click still opens the page (and stays out of the row's handler)
-              if (e.ctrlKey || e.metaKey || e.shiftKey) e.stopPropagation();
-              else e.preventDefault();
+              // docked: a click opens the pane; a modified click still opens the page
+              if (!docked || e.ctrlKey || e.metaKey || e.shiftKey) return;
+              e.preventDefault();
+              setOpen(i.id);
             }}
           >
             {i.title}
