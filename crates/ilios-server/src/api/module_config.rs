@@ -165,7 +165,7 @@ struct ScopeQuery {
     module_id: Option<String>,
 }
 
-fn parse_scope(field: &str, s: Option<&str>) -> ApiResult<Option<Scope>> {
+pub(super) fn parse_scope(field: &str, s: Option<&str>) -> ApiResult<Option<Scope>> {
     match s.filter(|s| !s.is_empty()) {
         None => Ok(None),
         Some(v) => Scope::parse(v).map(Some).ok_or_else(|| ApiError::validation(field, "scope_type must be global, system or agent")),
@@ -206,7 +206,7 @@ async fn list_configs(
 }
 
 /// Check that a scope target exists; returns the normalized scope id.
-async fn check_scope(conn: &mut PgConnection, scope: Scope, scope_id: Option<Uuid>) -> ApiResult<Option<Uuid>> {
+pub(super) async fn check_scope(conn: &mut PgConnection, scope: Scope, scope_id: Option<Uuid>) -> ApiResult<Option<Uuid>> {
     match (scope, scope_id) {
         (Scope::Global, None) => Ok(None),
         (Scope::Global, Some(_)) => Err(ApiError::validation("scope_id", "scope_id must be null for the global scope")),

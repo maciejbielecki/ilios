@@ -531,3 +531,100 @@ async fn new_builds_are_staged_when_the_setting_says_so() {
     assert_eq!(up["rollout"], json!(null));
     srv.stop().await;
 }
+
+// ---------------------------------------------------------------- collection profiles
+
+#[tokio::test]
+async fn a_profile_shows_its_changes_and_yields_to_individual_settings() {
+    let Some(srv) = TestServer::start().await else { return };
+    let admin = srv.admin().await;
+    let mut a = enroll(&srv, &admin, None, "a").await;
+    let b = enroll(&srv, &admin, None, "b").await;
+    let other = if OS == "windows" { "linux" } else { "windows" };
+    let own = format!("{OS}.process");
+    let module = |id: &str, on: bool, settings: Value| {
+        json!({ "manifest": { "id": id, "name": id, "version": "0.1.0", "description": "", "kind": "agent",
+                              "enabled_by_default": on, "default_settings": settings }, "enabled": on })
+    };
+    let modules = json!([
+        module(&own, true, json!({})),
+        module("agent.metrics", true, json!({ "interval_secs": 60, "processes": true })),
+        module("agent.secrets", false, json!({})),
+    ]);
+    sql(&srv, &format!("UPDATE agents SET modules = '{modules}'")).await;
+    let config = async |a: &mut Agent| -> Value {
+        let c = a.link.get_config(ilios_proto::v1::GetConfigRequest { current_version: 0 }).await.unwrap().into_inner();
+        serde_json::from_slice(&c.config_json).unwrap()
+    };
+    let untouched = config(&mut a).await;
+    assert_eq!(untouched["modules"], json!({}), "without a profile everything stays as it was");
+
+    let (s, l) = admin.get("/collection-profiles").await;
+    assert_eq!(s, StatusCode::OK);
+    let ids: Vec<&str> = l["items"].as_array().unwrap().iter().map(|p| p["id"].as_str().unwrap()).collect();
+    assert_eq!(ids, ["workstation", "server", "minimal"]);
+
+    // somebody set the metrics interval of everybody
+    let body = json!({ "scope_type": "global", "module_id": "agent.metrics", "enabled": true, "settings": { "interval_secs": 30 } });
+    let (s, r) = admin.put("/module-configs", body).await;
+    assert_eq!(s, StatusCode::OK, "{r}");
+    let version = config(&mut a).await["version"].as_i64().unwrap();
+    let minimal = json!({ "scope_type": "system", "scope_id": a.system_id, "profile": "minimal" });
+    let (s, d) = admin.post("/collection-profiles/diff", minimal.clone()).await;
+    assert_eq!((s, d["agents_affected"].clone(), d["agents_changed"].clone()), (StatusCode::OK, json!(1), json!(1)), "{d}");
+    assert_eq!(
+        d["changes"],
+        json!([
+            { "module_id": "agent.metrics", "field": "processes", "from": true, "to": false, "os": [OS], "agents": 1 },
+            { "module_id": own, "field": "enabled", "from": true, "to": false, "os": [OS], "agents": 1 },
+        ])
+    );
+    assert_eq!(
+        d["kept"],
+        json!([{ "module_id": "agent.metrics", "field": "interval_secs", "value": 30, "profile_value": 300, "agents": 1 }])
+    );
+    assert_eq!(config(&mut a).await["version"], json!(version), "looking changes nothing");
+
+    let viewer = srv.user(&admin, "vera", "viewer").await;
+    assert_eq!(viewer.put("/collection-profiles/assignments", minimal.clone()).await.0, StatusCode::FORBIDDEN);
+    let (s, applied) = admin.put("/collection-profiles/assignments", minimal.clone()).await;
+    assert_eq!((s, applied["changes"].clone()), (StatusCode::OK, d["changes"].clone()), "{applied}");
+    let c = config(&mut a).await;
+    assert!(c["version"].as_i64().unwrap() > version);
+    assert_eq!(c["modules"][&own]["enabled"], json!(false));
+    assert_eq!(c["modules"]["agent.metrics"]["settings"], json!({ "interval_secs": 30, "processes": false }));
+    let (_, shown) = admin.get(&format!("/agents/{}/config", a.id)).await;
+    assert_eq!(shown["profile"], json!({ "scope_type": "system", "id": "minimal", "version": 1 }));
+    assert_eq!((shown["source_scope"][&own].clone(), shown["source_scope"]["agent.metrics"].clone()), (json!("profile"), json!("global")));
+    let (_, shown) = admin.get(&format!("/agents/{}/config", b.id)).await;
+    assert_eq!(shown["profile"], json!({ "id": "custom" }));
+
+    // the more specific profile counts, as a whole
+    let server = json!({ "scope_type": "agent", "scope_id": a.id, "profile": "server" });
+    let (_, d) = admin.put("/collection-profiles/assignments", server).await;
+    let changed: Vec<&str> = d["changes"].as_array().unwrap().iter().map(|c| c["field"].as_str().unwrap()).collect();
+    assert_eq!(changed, ["buffer_max_mb", "processes", "enabled", "enabled"], "{d}");
+    let (_, d) = admin.post("/collection-profiles/diff", minimal).await;
+    assert_eq!((d["agents_with_own_profile"].clone(), d["changes"].clone()), (json!(1), json!([])), "{d}");
+    let (_, l) = admin.get("/collection-profiles/assignments").await;
+    assert_eq!(l["items"].as_array().unwrap().len(), 2, "{l}");
+    assert_eq!((l["items"][1]["scope_name"].clone(), l["items"][1]["newer_version"].clone()), (json!("a"), json!(null)));
+
+    // back to custom
+    for (t, id) in [("agent", a.id), ("system", a.system_id)] {
+        let (s, _) = admin.put("/collection-profiles/assignments", json!({ "scope_type": t, "scope_id": id, "profile": "custom" })).await;
+        assert_eq!(s, StatusCode::OK);
+    }
+    assert_eq!(config(&mut a).await["modules"], json!({ "agent.metrics": { "enabled": true, "settings": { "interval_secs": 30 } } }));
+    for (bad, field) in [
+        (json!({ "scope_type": "global", "profile": "huge" }), "profile"),
+        (json!({ "scope_type": "agent", "profile": "server" }), "scope_id"),
+        (json!({ "scope_type": other, "profile": "server" }), "scope_type"),
+    ] {
+        let (s, r) = admin.put("/collection-profiles/assignments", bad).await;
+        assert_eq!(s, StatusCode::UNPROCESSABLE_ENTITY);
+        assert!(r["error"]["details"]["fields"][field].is_string(), "{r}");
+    }
+    assert!(audit_actions(&srv).await.contains(&"collection_profile.apply".to_string()));
+    srv.stop().await;
+}

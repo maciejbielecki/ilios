@@ -2,6 +2,7 @@
 
 pub mod config;
 pub mod module_health;
+pub mod profiles;
 pub mod registry;
 
 use std::collections::HashSet;

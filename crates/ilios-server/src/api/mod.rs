@@ -10,6 +10,7 @@ use axum::routing::get;
 
 use crate::state::AppState;
 
+pub mod collection_profiles;
 pub mod common;
 
 pub mod agent_updates;
@@ -59,6 +60,7 @@ pub fn router() -> Router<AppState> {
         .merge(systems::router())
         .merge(agents::router())
         .merge(rollouts::router())
+        .merge(collection_profiles::router())
         .merge(enrollment::router())
         .merge(module_config::router())
         .merge(events::router())
