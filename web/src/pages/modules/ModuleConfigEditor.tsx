@@ -29,6 +29,8 @@ import { validateSchema, withDefaults } from '../../lib/schema';
 import { CAP_STATUSES, catalogManifest, EMPTY_SCHEMA, type Finding, reportFindings } from './health';
 import { effectiveEnabled, levelState, levelText, scopeLabel, scopeName } from './levels';
 import { explainReason, type Reason, sentenceCase, subjectOf } from './reasons';
+import { t, tid, tn, tServer } from '../../i18n';
+import { T } from '../../i18n/T';
 
 interface FindingGroup {
   key: string;
@@ -46,14 +48,14 @@ interface FindingGroup {
  * brackets (the OS error detail) and without case or end punctuation. Equal after this = the same root cause.
  */
 export function normalizeReason(short: string): string {
-  let t = short.trim();
-  for (let prev = ''; prev !== t; ) {
-    prev = t;
-    t = t.replace(/\s*\([^()]*\)/g, '');
+  let txt = short.trim();
+  for (let prev = ''; prev !== txt; ) {
+    prev = txt;
+    txt = txt.replace(/\s*\([^()]*\)/g, '');
   }
-  const m = /^[^:]{1,60}:\s+(\S.{7,})$/.exec(t);
-  if (m) t = m[1] as string;
-  return t.toLowerCase().replace(/\s+/g, ' ').replace(/[\s.;:,!—-]+$/, '');
+  const m = /^[^:]{1,60}:\s+(\S.{7,})$/.exec(txt);
+  if (m) txt = m[1] as string;
+  return txt.toLowerCase().replace(/\s+/g, ' ').replace(/[\s.;:,!—-]+$/, '');
 }
 
 /** The findings of every reporting agent, merged by root cause: the same normalised reason or the same fix command. */
@@ -98,38 +100,36 @@ function ModuleFindings({ moduleId, agents, scrollTo, onScrolled }: { moduleId: 
   if (!shown) return null;
   return (
     <div id="module-findings" ref={ref} className="module-findings" tabIndex={-1}>
-      <div className="section-title">What needs attention</div>
+      <div className="section-title">{t('What needs attention')}</div>
       <ul className="stack-sm finding-list">
         {groups.map((g) => {
           const x = g.explained;
-          const hosts = g.hosts.length > 4 ? `${g.hosts.slice(0, 4).join(', ')} and ${g.hosts.length - 4} more` : g.hosts.join(', ');
+          const hosts = g.hosts.length > 4 ? t('{names} and {n} more', { names: g.hosts.slice(0, 4).join(', '), n: g.hosts.length - 4 }) : g.hosts.join(', ');
           return (
             <li key={g.key} className="finding">
               <details className="finding-details">
                 <summary className="finding-summary">
-                  <Badge tone={g.impact === 'problem' ? 'warn' : 'muted'}>{g.impact === 'problem' ? 'Needs attention' : 'Limited'}</Badge>{' '}
+                  <Badge tone={g.impact === 'problem' ? 'warn' : 'muted'}>{g.impact === 'problem' ? t('Needs attention') : t('Limited')}</Badge>{' '}
                   <span>{sentenceCase(x.short)}</span>
                   <span className="small faint">
-                    {' '}
-                    · {g.capabilities.length === 1 ? 'affects 1 capability' : `affects ${g.capabilities.length} capabilities`} · on {hosts}
-                    {x.action || x.command ? ' · how to fix' : ''}
+                    {' '}· {tn(g.capabilities.length, 'affects {n} capability', 'affects {n} capabilities')} · {t('on {hosts}', { hosts })}{x.action || x.command ? <> · {t('how to fix')}</> : null}
                   </span>
                 </summary>
                 <div className="stack-sm finding-body">
-                  <span className="small faint">On {hosts}</span>
+                  <span className="small faint">{t('On {hosts}', { hosts })}</span>
                   <div>{x.sentence}</div>
-                  {x.action ? <div className="small muted">What to do: {x.action}</div> : null}
+                  {x.action ? <div className="small muted">{t('What to do: {action}', { action: x.action })}</div> : null}
                   {g.commands.map((cmd) => (
                     <div className="finding-command" key={cmd}>
-                      <div className="small faint">Run this on the host:</div>
+                      <div className="small faint">{t('Run this on the host:')}</div>
                       <CodeBlock copy maxHeight={160}>{cmd}</CodeBlock>
                     </div>
                   ))}
-                  <div className="small faint">Capabilities affected:</div>
+                  <div className="small faint">{t('Capabilities affected:')}</div>
                   <div className="mono small faint finding-caps">{g.capabilities.join(', ')}</div>
                   {x.full !== x.short ? (
                     <details className="small">
-                      <summary className="faint" style={{ cursor: 'pointer' }}>Message from the agent</summary>
+                      <summary className="faint" style={{ cursor: 'pointer' }}>{t('Message from the agent')}</summary>
                       <div className="mono small finding-raw">{x.full}</div>
                     </details>
                   ) : null}
@@ -145,7 +145,7 @@ function ModuleFindings({ moduleId, agents, scrollTo, onScrolled }: { moduleId: 
 
 /** The module switch names its state and who it applies to: "Turned off for all agents", "Turned on for web-01". */
 export function switchLabel(enabled: boolean, audience: string): string {
-  return `${enabled ? 'Turned on' : 'Turned off'} for ${audience}`;
+  return enabled ? t('Turned on for {audience}', { audience }) : t('Turned off for {audience}', { audience });
 }
 
 /**
@@ -157,10 +157,10 @@ export function dependencyLines(moduleId: string, off: { enabled: boolean; audie
   const feeds = categoriesOfModule(moduleId);
   if (feeds.length === 0) return { feeds, warning: null };
   const what = feeds.slice(0, 3).map(categoryLabel).join(', ');
-  if (!off.enabled) return { feeds, warning: `Turned off for ${off.audience}: detection rules that read ${what} cannot fire there unless another data source supplies them.` };
+  if (!off.enabled) return { feeds, warning: t('Turned off for {audience}: detection rules that read {what} cannot fire there unless another data source supplies them.', { audience: off.audience, what }) };
   if (problemHosts.length) {
-    const shown = problemHosts.length > 3 ? `${problemHosts.slice(0, 3).join(', ')} and ${problemHosts.length - 3} more` : problemHosts.join(', ');
-    return { feeds, warning: `Not working on ${shown}: detection rules that read ${what} may not fire there.` };
+    const shown = problemHosts.length > 3 ? t('{names} and {n} more', { names: problemHosts.slice(0, 3).join(', '), n: problemHosts.length - 3 }) : problemHosts.join(', ');
+    return { feeds, warning: t('Not working on {hosts}: detection rules that read {what} may not fire there.', { hosts: shown, what }) };
   }
   return { feeds, warning: null };
 }
@@ -171,16 +171,20 @@ function ModuleDependents({ moduleId, enabled, audience, agents, agentId }: { mo
   if (feeds.length === 0) return null;
   return (
     <div className="stack-sm">
-      <div className="section-title">What depends on this</div>
+      <div className="section-title">{t('What depends on this')}</div>
       <p className="dep-note">
-        Feeds{' '}
-        {feeds.map((c, i) => (
-          <span key={c}>
-            {i > 0 ? ', ' : ''}
-            {CATEGORY_PAGE[c] ? <Link to={`${CATEGORY_PAGE[c]}?module=${encodeURIComponent(moduleId)}${agentId ? `&agent=${encodeURIComponent(agentId)}` : ''}`}>{categoryLabel(c)}</Link> : categoryLabel(c)}
-          </span>
-        ))}
-        , which detection rules read. <Link to="/rules">Open the rules</Link>.
+        <T
+          text="Feeds {kinds}, which detection rules read. <a>Open the rules</a>."
+          values={{
+            kinds: feeds.map((c, i) => (
+              <span key={c}>
+                {i > 0 ? ', ' : ''}
+                {CATEGORY_PAGE[c] ? <Link to={`${CATEGORY_PAGE[c]}?module=${encodeURIComponent(moduleId)}${agentId ? `&agent=${encodeURIComponent(agentId)}` : ''}`}>{categoryLabel(c)}</Link> : categoryLabel(c)}
+              </span>
+            )),
+          }}
+          tags={{ a: (c) => <Link to="/rules">{c}</Link> }}
+        />
       </p>
       {warning ? (
         <div className="banner banner-warn" role="status">
@@ -252,13 +256,13 @@ export function ModuleConfigEditor({
       }),
     {
       invalidate: ['/module-configs', '/agents', '/module-catalog'],
-      onSuccess: () => toast.success(`Configuration of ${m.name} saved`, 'Affected agents pick it up with their next heartbeat.'),
+      onSuccess: () => toast.success(t('Configuration of {name} saved', { name: m.name }), t('Affected agents pick it up with their next heartbeat.')),
     },
   );
   const del = useApiMutation((id: string) => api.del(`/module-configs/${id}`), {
     invalidate: ['/module-configs', '/agents'],
-    onSuccess: () => toast.success('Now using inherited settings', 'The value from the broader level applies again.'),
-    onError: (e) => toast.error('Could not switch to inherited settings', e.message),
+    onSuccess: () => toast.success(t('Now using inherited settings'), t('The value from the broader level applies again.')),
+    onError: (e) => toast.error(t('Could not switch to inherited settings'), tServer(e.message)),
   });
 
   const serverErrors: Record<string, string> = {};
@@ -290,7 +294,7 @@ export function ModuleConfigEditor({
             </div>
           </div>
           <div className="row">
-            {m.platforms.length ? m.platforms.map((p) => <OsBadge key={p} os={p} />) : <Badge tone="neutral">Cross-platform</Badge>}
+            {m.platforms.length ? m.platforms.map((p) => <OsBadge key={p} os={p} />) : <Badge tone="neutral">{t('Cross-platform')}</Badge>}
           </div>
         </div>
         {m.description ? <p className="muted">{m.description}</p> : null}
@@ -301,20 +305,24 @@ export function ModuleConfigEditor({
 
       {needsScopeId ? (
         <div className="banner banner-info" role="status">
-          Choose {scopeType === 'system' ? 'a system' : 'an agent'} to see and change its settings.
+          {scopeType === 'system' ? t('Choose a system to see and change its settings.') : t('Choose an agent to see and change its settings.')}
         </div>
       ) : null}
-      {needsScopeId ? null : <div className="section-title">Where this module is customised</div>}
+      {needsScopeId ? null : <div className="section-title">{t('Where this module is customised')}</div>}
       {needsScopeId ? null : <QueryState query={allQ} compact skeletonRows={2}>
         {() => (
           <div className="stack-sm">
             {overrides.length === 0 ? (
-              <span className="muted small">Built-in defaults are in use everywhere ({m.enabled_by_default ? 'turned on' : 'turned off'} by default).</span>
+              <span className="muted small">{m.enabled_by_default ? t('Built-in defaults are in use everywhere (turned on by default).') : t('Built-in defaults are in use everywhere (turned off by default).')}</span>
             ) : (
               <ul className="stack-sm" style={{ margin: 0, paddingLeft: 18 }}>
                 {overrides.map((o) => (
                   <li key={o.id} className="small">
-                    <strong>{scopeLabel(o.scope_type, o.scope_id, systems, agents)}</strong> — {o.enabled ? 'turned on' : 'turned off'}, updated <Time value={o.updated_at} />
+                    {o.enabled ? (
+                      <T text="{level} — turned on, updated {time}" values={{ level: <strong>{scopeLabel(o.scope_type, o.scope_id, systems, agents)}</strong>, time: <Time value={o.updated_at} /> }} />
+                    ) : (
+                      <T text="{level} — turned off, updated {time}" values={{ level: <strong>{scopeLabel(o.scope_type, o.scope_id, systems, agents)}</strong>, time: <Time value={o.updated_at} /> }} />
+                    )}
                   </li>
                 ))}
               </ul>
@@ -324,12 +332,12 @@ export function ModuleConfigEditor({
                 <ErrorPanel error={effQ.error} compact />
               ) : effectiveSource ? (
                 <span className="small">
-                  This agent currently uses the settings of: <Badge tone="accent">{effectiveSource === 'global' ? 'All agents' : humanize(effectiveSource)}</Badge>
+                  {t('This agent currently uses the settings of:')}{' '}<Badge tone="accent">{effectiveSource === 'global' ? t('All agents') : tid(`scope.${effectiveSource}`, humanize(effectiveSource))}</Badge>
                 </span>
               ) : null
             ) : null}
             <span className="small">
-              At this level:{' '}
+              {t('At this level:')}{' '}
               <Badge tone={level.kind === 'custom' ? 'accent' : 'muted'} title={levelWording.title}>{levelWording.label}</Badge>
             </span>
           </div>
@@ -352,36 +360,36 @@ export function ModuleConfigEditor({
                 <ConfirmButton
                   variant="ghost"
                   icon={<Trash2 size={14} />}
-                  title="Use inherited settings?"
-                  message={<>The settings of <span className="mono">{m.id}</span> made for {audience} are removed. The broader level (or the built-in default) applies again.</>}
-                  confirmLabel="Use inherited settings"
+                  title={t('Use inherited settings?')}
+                  message={<T text="The settings of {module} made for {audience} are removed. The broader level (or the built-in default) applies again." values={{ module: <span className="mono">{m.id}</span>, audience }} />}
+                  confirmLabel={t('Use inherited settings')}
                   onConfirm={() => del.mutateAsync(here.id)}
                 >
-                  Use inherited settings
+                  {t('Use inherited settings')}
                 </ConfirmButton>
               ) : null}
               <Button variant="ghost" onClick={() => setState(initial())}>
-                Reset
+                {t('Reset')}
               </Button>
               <Button type="submit" variant="primary" icon={<Save size={14} />} loading={save.isPending}>
-                {here ? 'Save changes' : `Customise for ${audience}`}
+                {here ? t('Save changes') : t('Customise for {audience}', { audience })}
               </Button>
             </div>
           ) : (
-            <p className="small muted">You can look at these settings but not change them (requires the modules:write permission).</p>
+            <p className="small muted">{t('You can look at these settings but not change them (requires the modules:write permission).')}</p>
           )}
         </form>
       )}
 
-      <div className="section-title">What agents report for this module</div>
+      <div className="section-title">{t('What agents report for this module')}</div>
       <CapabilityTable entry={entry} scopeNote={scopeNote} />
       {m.permissions.length ? (
-        <KeyValue items={[['Required privileges', <span className="mono small">{m.permissions.join(', ')}</span>]]} />
+        <KeyValue items={[[t('Required privileges'), <span className="mono small">{m.permissions.join(', ')}</span>]]} />
       ) : null}
       {m.docs ? (
         <details>
           <summary className="section-title" style={{ cursor: 'pointer' }}>
-            Documentation
+            {t('Documentation')}
           </summary>
           <Markdown source={m.docs} />
         </details>
@@ -396,14 +404,14 @@ function CapabilityTable({ entry, scopeNote }: { entry: ModuleCatalogEntry; scop
   for (const os of ['windows', 'linux'] as OsFamily[]) {
     for (const [cap, counts] of Object.entries(sum[os] ?? {})) rows.push({ os, cap, counts: counts ?? {} });
   }
-  if (rows.length === 0) return <p className="muted small">No capability reports yet.</p>;
+  if (rows.length === 0) return <p className="muted small">{t('No capability reports yet.')}</p>;
   return (
     <div className="table-wrap">
       <table className="table dense cap-report">
         <thead>
           <tr>
-            <th>Capability</th>
-            <th>Agents reporting</th>
+            <th>{t('Capability')}</th>
+            <th>{t('Agents reporting')}</th>
           </tr>
         </thead>
         <tbody>
@@ -416,7 +424,7 @@ function CapabilityTable({ entry, scopeNote }: { entry: ModuleCatalogEntry; scop
               <td>
                 <div className="cap-counts">
                   {CAP_STATUSES.filter((s) => r.counts[s]).map((s) => (
-                    <span key={s} className="cap-count" title={`${r.counts[s]} ${r.counts[s] === 1 ? 'agent reports' : 'agents report'} this as ${humanize(s).toLowerCase()}`}>
+                    <span key={s} className="cap-count" title={tn(r.counts[s], '{n} agent reports this as {status}', '{n} agents report this as {status}', { status: humanize(s).toLowerCase() })}>
                       <CapabilityBadge status={s} />
                       <span className="mono">{r.counts[s]}</span>
                     </span>
@@ -429,7 +437,7 @@ function CapabilityTable({ entry, scopeNote }: { entry: ModuleCatalogEntry; scop
         </tbody>
       </table>
       <p className="field-hint">
-        {scopeNote ?? 'Number of agents reporting each status.'} How each host does it, and why, is on that agent’s page.
+        {scopeNote ?? t('Number of agents reporting each status.')} {t('How each host does it, and why, is on that agent’s page.')}
       </p>
     </div>
   );

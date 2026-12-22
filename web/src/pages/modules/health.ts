@@ -12,22 +12,23 @@ import type {
   OsFamily,
   SystemRecord,
 } from '../../api/types';
-import { cellState, type CoverageColumn, type CoverageRow } from './coverage';
-import { liveAgents } from './dataSources';
+import { cellState, type CoverageColumn, type CoverageRow, HEALTH_TEXT } from './coverage';
+import { liveAgents, moduleName } from './dataSources';
 import { shortId } from '../../lib/format';
 import { effectiveEnabled } from './levels';
 import { capabilityImpact, capabilityName, ELEVATION_HINT, explainReason, wantsElevation } from './reasons';
+import { listOr, t, tn, tServer } from '../../i18n';
 
 export const EMPTY_SCHEMA: JsonSchema = { type: 'object', properties: {} };
 export const CAP_STATUSES: CapabilityStatus[] = ['supported', 'limited', 'unavailable', 'not_implemented'];
-/** Normalize catalog entries (nested `manifest` or flat). */
+/** Normalize catalog entries (nested `manifest` or flat); name and description are in the language of the console. */
 export function catalogManifest(e: ModuleCatalogEntry): ModuleManifest {
   const m = e.manifest;
   return {
     id: m?.id ?? e.id ?? '',
-    name: m?.name ?? e.name ?? m?.id ?? e.id ?? '',
+    name: moduleName(m?.id ?? e.id ?? '', m?.name ?? e.name),
     version: m?.version ?? e.version ?? '',
-    description: m?.description ?? e.description ?? '',
+    description: tServer(m?.description ?? e.description ?? ''),
     kind: m?.kind ?? e.kind ?? 'agent',
     platforms: m?.platforms ?? e.platforms ?? [],
     dependencies: m?.dependencies ?? [],
@@ -59,7 +60,9 @@ export interface HealthContext {
   scoped?: { agents: number; reports: ModuleReport[] };
 }
 
-const agentsText = (n: number) => `${n} ${n === 1 ? 'agent' : 'agents'}`;
+const attentionText = (n: number) => tn(n, 'Needs attention on {n} agent', 'Needs attention on {n} agents');
+const worksText = (working: number, total: number) => tn(total, 'Works on {working} of {n} agent', 'Works on {working} of {n} agents', { working });
+
 /** One thing a module's report says is not as it should be. */
 export interface Finding {
   impact: 'problem' | 'limit';
@@ -94,7 +97,7 @@ export function reportFindings(r: ModuleReport): Finding[] {
   }
   const st = r.health?.state;
   if (st === 'failed' || st === 'degraded') {
-    const detail = r.health?.detail || `Module reported state ${st}`;
+    const detail = r.health?.detail || (st === 'failed' ? t('Module reported state failed') : t('Module reported state degraded'));
     const working = caps.some((c) => c.status === 'supported' || c.status === 'limited');
     const covered = out.some((f) => f.impact === 'limit' && f.elevate);
     for (const part of st === 'failed' ? [detail] : detail.split(/\s+\|\s+/)) {
@@ -113,10 +116,10 @@ function findingSentence(f: Finding): string {
 
 function scopedHealth(scoped: NonNullable<HealthContext['scoped']>): CatalogHealth {
   const { agents, reports } = scoped;
-  if (agents === 0) return { tone: 'muted', text: 'No agents here' };
-  if (reports.length === 0) return { tone: 'muted', text: 'Not reported by these agents' };
+  if (agents === 0) return { tone: 'muted', text: t('No agents here') };
+  if (reports.length === 0) return { tone: 'muted', text: t('Not reported by these agents') };
   const on = reports.filter((r) => r.enabled);
-  if (on.length === 0) return { tone: 'muted', text: 'Turned off', detail: 'Switched off on these agents' };
+  if (on.length === 0) return { tone: 'muted', text: HEALTH_TEXT.off, detail: t('Switched off on these agents') };
   let working = 0;
   let problemAgents = 0;
   let sawWorking = false;
@@ -136,7 +139,7 @@ function scopedHealth(scoped: NonNullable<HealthContext['scoped']>): CatalogHeal
   }
   const problems = issues.filter((i) => i.impact === 'problem');
   if (!sawWorking && problems.length === 0) {
-    return { tone: 'muted', text: 'Not available on this OS', detail: firstReason ? explainReason(firstReason).short : undefined };
+    return { tone: 'muted', text: HEALTH_TEXT.na, detail: firstReason ? explainReason(firstReason).short : undefined };
   }
   const fixable = (list: Finding[]) => list.some((i) => {
     const x = explainReason(i.reason);
@@ -146,18 +149,18 @@ function scopedHealth(scoped: NonNullable<HealthContext['scoped']>): CatalogHeal
     const shown = problems.find((i) => i.reason);
     return {
       tone: 'warn',
-      text: `Needs attention on ${agentsText(problemAgents)}`,
-      detail: shown ? findingSentence(shown) : 'See the agent’s page for details.',
+      text: attentionText(problemAgents),
+      detail: shown ? findingSentence(shown) : t('See the agent’s page for details.'),
       ...(fixable(issues) ? { fix: true } : {}),
     };
   }
   if (issues.length) {
     // the limit an administrator can lift comes first, so the hint belongs to the reason shown
     const shown = issues.find((i) => i.elevate && i.reason) ?? issues.find((i) => i.reason);
-    const why = shown ? findingSentence(shown) : `Without limits on ${working} of ${agentsText(on.length)}`;
-    return { tone: 'muted', text: 'Works, with limits', detail: shown?.elevate ? `${why.replace(/[.!?]$/, '')} · ${ELEVATION_HINT}` : why, ...(fixable(issues) ? { fix: true } : {}) };
+    const why = shown ? findingSentence(shown) : tn(on.length, 'Without limits on {working} of {n} agent', 'Without limits on {working} of {n} agents', { working });
+    return { tone: 'muted', text: HEALTH_TEXT.limited, detail: shown?.elevate ? `${why.replace(/[.!?]$/, '')} · ${ELEVATION_HINT}` : why, ...(fixable(issues) ? { fix: true } : {}) };
   }
-  return { tone: 'good', text: `Works on ${working} of ${agentsText(on.length)}` };
+  return { tone: 'good', text: worksText(working, on.length) };
 }
 
 /** The server's verdict counts for the OSes in view, added up; null when the catalog entry carries none. */
@@ -178,17 +181,17 @@ function healthCounts(e: ModuleCatalogEntry, os: OsFamily | ''): ModuleHealthCou
  * wording as `scopedHealth`, with the number of agents in place of the reason the counts cannot carry.
  */
 export function countedHealth(c: ModuleHealthCounts): CatalogHealth {
-  if (c.agents === 0) return { tone: 'muted', text: 'No reports yet' };
+  if (c.agents === 0) return { tone: 'muted', text: t('No reports yet') };
   const on = c.agents - c.off;
-  if (on === 0) return { tone: 'muted', text: 'Turned off', detail: 'Switched off on these agents' };
-  const hint = 'Select a system or an agent for the reason';
-  const limits = c.limited > 0 ? `Works with limits on ${agentsText(c.limited)}` : '';
-  const na = c.not_available > 0 ? `Not available on ${agentsText(c.not_available)}` : '';
+  if (on === 0) return { tone: 'muted', text: HEALTH_TEXT.off, detail: t('Switched off on these agents') };
+  const hint = t('Select a system or an agent for the reason');
+  const limits = c.limited > 0 ? tn(c.limited, 'Works with limits on {n} agent', 'Works with limits on {n} agents') : '';
+  const na = c.not_available > 0 ? tn(c.not_available, 'Not available on {n} agent', 'Not available on {n} agents') : '';
   const joined = (parts: string[]) => parts.filter(Boolean).join(' · ');
-  if (c.needs_attention > 0) return { tone: 'warn', text: `Needs attention on ${agentsText(c.needs_attention)}`, detail: joined([limits, hint]) };
-  if (c.not_available === on) return { tone: 'muted', text: 'Not available on this OS' };
-  if (c.limited + c.not_available > 0) return { tone: 'muted', text: 'Works, with limits', detail: joined([limits, na, hint]) };
-  return { tone: 'good', text: `Works on ${c.working} of ${agentsText(on)}` };
+  if (c.needs_attention > 0) return { tone: 'warn', text: attentionText(c.needs_attention), detail: joined([limits, hint]) };
+  if (c.not_available === on) return { tone: 'muted', text: HEALTH_TEXT.na };
+  if (c.limited + c.not_available > 0) return { tone: 'muted', text: HEALTH_TEXT.limited, detail: joined([limits, na, hint]) };
+  return { tone: 'good', text: worksText(c.working, on) };
 }
 
 /**
@@ -213,7 +216,7 @@ export function countedHealth(c: ModuleHealthCounts): CatalogHealth {
  */
 export function catalogHealth(e: ModuleCatalogEntry, os: OsFamily | '' = '', ctx: HealthContext = {}): CatalogHealth {
   if (ctx.enabled === false) {
-    return { tone: 'muted', text: 'Turned off', detail: ctx.onElsewhere ? `Turned on for ${ctx.onElsewhere} narrower ${ctx.onElsewhere === 1 ? 'level' : 'levels'}` : undefined };
+    return { tone: 'muted', text: HEALTH_TEXT.off, detail: ctx.onElsewhere ? tn(ctx.onElsewhere, 'Turned on for {n} narrower level', 'Turned on for {n} narrower levels') : undefined };
   }
   if (ctx.scoped) return scopedHealth(ctx.scoped);
   const counted = healthCounts(e, os);
@@ -242,36 +245,36 @@ export function catalogHealth(e: ModuleCatalogEntry, os: OsFamily | '' = '', ctx
     }
     stats.push({ os: name, agents, limited, broken, notImpl, available });
   }
-  if (stats.length === 0) return { tone: 'muted', text: 'No reports yet' };
+  if (stats.length === 0) return { tone: 'muted', text: t('No reports yet') };
   const total = stats.reduce((n, x) => n + x.agents, 0);
   const live = stats.filter((x) => x.available);
   const naNames = stats.filter((x) => !x.available).map((x) => OS_NAME[x.os] ?? x.os);
   if (live.length === 0) {
-    return { tone: 'muted', text: os || stats.length === 1 ? 'Not available on this OS' : `Not available on ${naNames.join(' or ')}` };
+    return { tone: 'muted', text: os || stats.length === 1 ? HEALTH_TEXT.na : t('Not available on {systems}', { systems: listOr(naNames) }) };
   }
   const limited = live.reduce((n, x) => n + x.limited, 0);
   const broken = live.reduce((n, x) => n + x.broken, 0);
   const affected = live.reduce((n, x) => n + Math.min(x.agents, Math.max(x.limited, x.broken)), 0);
   const working = live.reduce((n, x) => n + x.agents, 0) - affected;
-  const na = naNames.length ? `Not available on ${naNames.join(' or ')}` : undefined;
+  const na = naNames.length ? t('Not available on {systems}', { systems: listOr(naNames) }) : undefined;
   const joined = (parts: (string | undefined | false)[]) => parts.filter(Boolean).join(' · ') || undefined;
   // The counts say nothing about why: "unavailable" is often by design (no load average on Windows), so it is
   // never orange here. Choose one agent (or system) above to see the reasons and a real warning, if there is one.
   if (broken > 0) {
     return {
       tone: 'muted',
-      text: `Some capabilities unavailable on ${agentsText(broken)}`,
-      detail: joined([working > 0 && `Works on ${working} of ${agentsText(total)}`, 'Details are available per system or agent', na]),
+      text: tn(broken, 'Some capabilities unavailable on {n} agent', 'Some capabilities unavailable on {n} agents'),
+      detail: joined([working > 0 && worksText(working, total), t('Details are available per system or agent'), na]),
     };
   }
   if (limited > 0) {
     return {
       tone: 'muted',
-      text: 'Works, with limits',
-      detail: joined([`Reduced method on ${agentsText(limited)}; select an agent for the reason`, na]),
+      text: HEALTH_TEXT.limited,
+      detail: joined([tn(limited, 'Reduced method on {n} agent; select an agent for the reason', 'Reduced method on {n} agents; select an agent for the reason'), na]),
     };
   }
-  return { tone: 'good', text: `Works on ${working} of ${agentsText(total)}`, detail: na };
+  return { tone: 'good', text: worksText(working, total), detail: na };
 }
 
 /**
@@ -323,13 +326,13 @@ export function buildCoverage(
     for (const c of columns) {
       const os = c.os as OsFamily;
       if (m.platforms.length > 0 && !m.platforms.includes(os)) {
-        cells[c.key] = { state: 'na', text: 'Not available on this OS' };
+        cells[c.key] = { state: 'na', text: HEALTH_TEXT.na };
         continue;
       }
       if (c.kind === 'host') {
         const list = reports.get(c.key as string);
         if (!list) {
-          cells[c.key] = { state: 'unknown', text: 'No report yet' };
+          cells[c.key] = { state: 'unknown', text: t('No report yet') };
           continue;
         }
         const eff = effectiveEnabled(m.id, 'agent', c.agentId ?? null, configs, hosts, m.enabled_by_default);

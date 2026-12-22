@@ -22,6 +22,8 @@ import { ModuleConfigEditor } from './ModuleConfigEditor';
 import { LAYER_NOTE, ScopeBar } from './ScopeBar';
 import { buildCoverage, catalogHealth, catalogManifest, entryForAgents, type HealthContext, HOST_COLUMNS_MAX } from './health';
 import { effectiveEnabled, levelState, levelText, scopeName } from './levels';
+import { t, tc, tid } from '../../i18n';
+import { T } from '../../i18n/T';
 
 /** Up to this many agents the module health is built from each agent's own report; above it, from the catalog's `health_summary`. */
 const DETAIL_AGENTS_MAX = 25;
@@ -37,13 +39,13 @@ function CapSummary({ entry, os, ctx, onShowFix }: { entry: ModuleCatalogEntry; 
         <button
           type="button"
           className="cap-health-fix"
-          aria-label={`Show how to fix ${catalogManifest(entry).name}`}
+          aria-label={t('Show how to fix {name}', { name: catalogManifest(entry).name })}
           onClick={(e) => {
             e.stopPropagation();
             onShowFix(moduleId);
           }}
         >
-          Show how to fix
+          {t('Show how to fix')}
         </button>
       ) : null}
     </div>
@@ -135,7 +137,7 @@ export function AgentModulesTab({ canWrite }: { canWrite: boolean }) {
   const cols: Column<ModuleCatalogEntry>[] = [
     {
       id: 'name',
-      header: 'Module',
+      header: t('Module'),
       cell: (e) => {
         const m = catalogManifest(e);
         return (
@@ -147,44 +149,44 @@ export function AgentModulesTab({ canWrite }: { canWrite: boolean }) {
       },
       sortValue: (e) => catalogManifest(e).id,
     },
-    { id: 'version', header: 'Version', cell: (e) => <span className="mono">{catalogManifest(e).version}</span>, hideBelow: 'xl' },
-    { id: 'kind', header: 'Kind', cell: (e) => humanize(catalogManifest(e).kind), hideBelow: 'xl' },
+    { id: 'version', header: t('Version'), cell: (e) => <span className="mono">{catalogManifest(e).version}</span>, hideBelow: 'xl' },
+    { id: 'kind', header: t('Kind'), cell: (e) => tid(`moduleKind.${catalogManifest(e).kind}`, humanize(catalogManifest(e).kind)), hideBelow: 'xl' },
     {
       id: 'platforms',
       header: 'OS',
       cell: (e) => {
         const p = catalogManifest(e).platforms;
-        return p.length ? <span className="row" style={{ gap: 4 }}>{p.map((o) => <OsBadge key={o} os={o} />)}</span> : <Badge tone="neutral">Any</Badge>;
+        return p.length ? <span className="row" style={{ gap: 4 }}>{p.map((o) => <OsBadge key={o} os={o} />)}</span> : <Badge tone="neutral">{tc('operating system', 'Any')}</Badge>;
       },
     },
     {
       id: 'agents',
-      header: 'Agents',
+      header: t('Agents'),
       cell: (e) => (scopeActive && scopedPending ? <span className="faint">…</span> : <span className="mono">{formatNumber(viewEntry(e).agents_reporting)}</span>),
       align: 'right',
       sortValue: (e) => viewEntry(e).agents_reporting ?? 0,
     },
     {
       id: 'caps',
-      header: scopeType === 'global' || !scopeId ? 'Works on hosts' : 'Works on these hosts',
+      header: scopeType === 'global' || !scopeId ? t('Works on hosts') : t('Works on these hosts'),
       cell: (e) => {
         const ctx = healthCtx(e);
-        return ctx === 'pending' ? <span className="faint small">Checking…</span> : <CapSummary entry={e} os={(u.os as OsFamily | '') || ''} ctx={ctx} onShowFix={showFix} />;
+        return ctx === 'pending' ? <span className="faint small">{t('Checking…')}</span> : <CapSummary entry={e} os={(u.os as OsFamily | '') || ''} ctx={ctx} onShowFix={showFix} />;
       },
       hideBelow: 'sm',
     },
     {
       id: 'feeds',
-      header: 'Feeds',
+      header: t('Feeds'),
       hideBelow: '2xl',
       cell: (e) => {
         const cats = categoriesOfModule(catalogManifest(e).id);
-        return cats.length ? <span className="small">{cats.slice(0, 3).map(categoryLabel).join(', ')}{cats.length > 3 ? ` and ${cats.length - 3} more` : ''}</span> : <span className="faint small">—</span>;
+        return cats.length ? <span className="small">{cats.length > 3 ? t('{names} and {n} more', { names: cats.slice(0, 3).map(categoryLabel).join(', '), n: cats.length - 3 }) : cats.map(categoryLabel).join(', ')}</span> : <span className="faint small">—</span>;
       },
     },
     {
       id: 'scope',
-      header: 'At this level',
+      header: t('At this level'),
       cell: (e) => {
         if (scopeType !== 'global' && !scopeId) return <span className="faint small">—</span>;
         const st = levelState(catalogManifest(e).id, scopeType, scopeId, allConfigs, agents, systems);
@@ -211,14 +213,14 @@ export function AgentModulesTab({ canWrite }: { canWrite: boolean }) {
           <Summary tone={covSummary.tone}>{covSummary.sentence}</Summary>
         ) : agQ.isSuccess ? (
           <Summary tone="neutral">
-            No host is reporting yet, so there is nothing to show coverage for. <Link to="/agents/enroll">Add computer</Link>.
+            <T text="No host is reporting yet, so there is nothing to show coverage for. <a>Add computer</a>." tags={{ a: (c) => <Link to="/agents/enroll">{c}</Link> }} />
           </Summary>
         ) : null}
       </InSummarySlot>
       <Panel>
         <div className="stack-sm">
           <div className="row-between">
-            <ScopeBar scopeType={scopeType} scopeId={u.scope_id} onChange={(t, id) => setU({ scope_type: t, scope_id: id })} />
+            <ScopeBar scopeType={scopeType} scopeId={u.scope_id} onChange={(scope, id) => setU({ scope_type: scope, scope_id: id })} />
             <div style={{ flex: '0 0 auto', minWidth: 140 }}>
               <OsSelect value={u.os} onChange={(v) => setU({ os: v })} />
             </div>
@@ -229,20 +231,20 @@ export function AgentModulesTab({ canWrite }: { canWrite: boolean }) {
       <div className="mod-layout">
         <div className={`stack mod-main${coverage.columns.length > 0 ? ' has-map' : ''}`}>
         {coverage.columns.length > 0 ? (
-          <Panel title="What is collected where">
+          <Panel title={t('What is collected where')}>
             <CoverageMap rows={coverage.rows} columns={coverage.columns} onOpen={openCell} activeModule={u.module || null} activeColumn={activeCol} />
             {coverage.columns[0]?.kind === 'os' ? (
               <p className="dep-note" style={{ marginTop: 8 }}>
-                With more than {HOST_COLUMNS_MAX} hosts the map shows one column per operating system, from the server’s counts. Choose a system or an agent above to see single hosts.
+                {t('With more than {max} hosts the map shows one column per operating system, from the server’s counts. Choose a system or an agent above to see single hosts.', { max: HOST_COLUMNS_MAX })}
               </p>
             ) : null}
           </Panel>
         ) : null}
-        <Panel title="Agent module catalog" flush>
+        <Panel title={t('Agent module catalog')} flush>
           <QueryState
             query={catQ}
             isEmpty={(d) => asItems(d).length === 0}
-            empty={<EmptyState title="No agent modules known yet">The catalog is built from the module reports of enrolled agents.</EmptyState>}
+            empty={<EmptyState title={t('No agent modules known yet')}>{t('The catalog is built from the module reports of enrolled agents.')}</EmptyState>}
           >
             {(d) => (
               <DataTable
@@ -256,11 +258,11 @@ export function AgentModulesTab({ canWrite }: { canWrite: boolean }) {
           </QueryState>
         </Panel>
         </div>
-        <Panel title="Configuration" className="mod-detail">
+        <Panel title={t('Configuration')} className="mod-detail">
           {selected ? (
             <ModuleConfigEditor
               entry={viewEntry(selected)}
-              scopeNote={scopeActive ? `Number of agents of ${scopeName(scopeType, scopeId, systems, agents)} reporting each status.` : undefined}
+              scopeNote={scopeActive ? t('Number of agents of {level} reporting each status.', { level: scopeName(scopeType, scopeId, systems, agents) }) : undefined}
               scopeType={scopeType}
               scopeId={scopeId}
               canWrite={canWrite}
@@ -273,7 +275,7 @@ export function AgentModulesTab({ canWrite }: { canWrite: boolean }) {
           ) : catQ.isPending ? (
             <Skeleton rows={4} />
           ) : (
-            <p className="muted">Select a module to view and edit its configuration at the chosen scope.</p>
+            <p className="muted">{t('Select a module to view and edit its configuration at the chosen scope.')}</p>
           )}
         </Panel>
       </div>

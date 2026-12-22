@@ -41,8 +41,8 @@ describe('agentsOverview', () => {
     expect(o).toMatchObject({ reporting: 1, total: 2, tone: 'warn' });
   });
   it('handles all reporting, none, and an empty fleet', () => {
-    expect(agentsOverview([a({})], NOW)).toMatchObject({ sentence: '1 of 1 agent is reporting.', tone: 'ok' });
-    expect(agentsOverview([a({ online: false, last_seen_at: null })], NOW).sentence).toBe('0 of 1 agent is reporting. DESKTOP-1 has never reported.');
+    expect(agentsOverview([a({})], NOW)).toMatchObject({ sentence: 'DESKTOP-1 is reporting.', tone: 'ok' });
+    expect(agentsOverview([a({ online: false, last_seen_at: null })], NOW).sentence).toBe('DESKTOP-1 has never reported.');
     expect(agentsOverview([], NOW).tone).toBe('neutral');
   });
   it('does not worry about a computer that is often switched off', () => {
