@@ -464,7 +464,7 @@ async fn reports_are_deleted_by_their_author() {
     srv.stop().await;
 }
 
-async fn cli(srv: &TestServer, args: &[&str]) -> (i32, String) {
+pub async fn cli(srv: &TestServer, args: &[&str]) -> (i32, String) {
     let cfg = crate::common::test_config(&srv.db.url, srv.dir.path());
     let path = srv.dir.path().join("cli.toml");
     std::fs::write(&path, toml::to_string(&cfg).unwrap()).unwrap();

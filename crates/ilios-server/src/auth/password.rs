@@ -79,11 +79,16 @@ pub async fn hash(password: &str) -> anyhow::Result<String> {
     in_slot(slots(), move || hash_blocking(&pw)).await?.map_err(|e| anyhow::anyhow!("password hashing failed: {e}"))
 }
 
+/// In `users.password_hash`: the account has no password (it logs in through
+/// a provider). Not a hash, so nothing matches it.
+pub const NO_PASSWORD: &str = "!";
+
 /// Async wrapper around [`verify_blocking`]. With `phc = None` a dummy hash is
-/// verified so that unknown users take as long as known ones.
+/// verified so that unknown users take as long as known ones; the same goes
+/// for accounts without a password.
 pub async fn verify(password: &str, phc: Option<String>) -> bool {
     let pw = Zeroizing::new(password.to_string());
-    in_slot(slots(), move || match phc {
+    in_slot(slots(), move || match phc.filter(|p| p != NO_PASSWORD) {
         Some(p) => verify_blocking(&pw, &p),
         None => {
             // same cost as a real verification, never succeeds
@@ -151,5 +156,6 @@ mod tests {
     #[tokio::test]
     async fn dummy_never_verifies() {
         assert!(!verify("anything", None).await);
+        assert!(!verify(NO_PASSWORD, Some(NO_PASSWORD.into())).await);
     }
 }

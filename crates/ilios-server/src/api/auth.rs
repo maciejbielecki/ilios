@@ -22,7 +22,9 @@ use crate::auth::alerts::{self, SelfAlert};
 use crate::auth::clientip::ClientIp;
 use crate::auth::ratelimit::Class;
 use crate::auth::unknown::UnknownNames;
-use crate::auth::{Audited, AuthContext, AuthVia, CSRF_HEADER, SESSION_COOKIE, cookie_value, mfa, password, session, tokens};
+use crate::auth::webauthn::AssertionCredential;
+use crate::auth::webauthn::challenge::Purpose;
+use crate::auth::{Audited, AuthContext, AuthVia, CSRF_HEADER, SESSION_COOKIE, cookie_value, mfa, passkeys, password, session, tokens};
 use crate::crypto::sha256;
 use crate::error::{ApiError, ApiResult, Json, Path};
 use crate::state::AppState;
@@ -43,17 +45,18 @@ pub fn router() -> Router<AppState> {
         .route("/auth/tokens", get(list_tokens).post(create_token))
         .route("/auth/tokens/{id}", delete(revoke_token))
         .route("/auth/ws-ticket", post(ws_ticket))
+        .route("/auth/methods", get(methods))
 }
 
-fn client_ip(ip: &Option<Extension<ClientIp>>) -> Option<String> {
+pub(super) fn client_ip(ip: &Option<Extension<ClientIp>>) -> Option<String> {
     ip.as_ref().map(|Extension(c)| c.0.to_string())
 }
 
-fn user_agent(h: &HeaderMap) -> Option<String> {
+pub(super) fn user_agent(h: &HeaderMap) -> Option<String> {
     h.get(header::USER_AGENT).and_then(|v| v.to_str().ok()).map(|s| s.chars().take(512).collect())
 }
 
-fn strict_limit(st: &AppState, ip: &Option<Extension<ClientIp>>) -> ApiResult<()> {
+pub(super) fn strict_limit(st: &AppState, ip: &Option<Extension<ClientIp>>) -> ApiResult<()> {
     if let Some(Extension(c)) = ip {
         st.rate.check(Class::Auth, c.0).map_err(ApiError::rate_limited)?;
     }
@@ -127,6 +130,18 @@ async fn register_failure(st: &AppState, user_id: Uuid, ip: Option<&str>) -> Api
         alerts::raise(st, SelfAlert::AccountLocked { username, role, ip: ip.map(str::to_string) });
     }
     Ok(locked)
+}
+
+/// Whether the administrator wants this linked account to use the provider.
+/// Without a working configuration the password is good enough again.
+async fn sso_only(st: &AppState, user_id: Uuid) -> Result<bool, sqlx::Error> {
+    sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM oidc_provider p JOIN oidc_identities i ON i.issuer = p.issuer
+                        WHERE i.user_id = $1 AND p.enabled AND NOT p.password_for_linked)",
+    )
+    .bind(user_id)
+    .fetch_one(&st.db)
+    .await
 }
 
 fn unknown_names(st: &AppState) -> Arc<UnknownNames> {
@@ -227,6 +242,11 @@ async fn login(
         audit::record_best_effort(&st.db, &audit_fail(Outcome::Denied, Some(user_id), "account disabled")).await;
         return Err(ApiError::new(StatusCode::FORBIDDEN, "account_disabled", "this account is disabled"));
     }
+    let role: String = row.try_get("role")?;
+    if role != "admin" && sso_only(&st, user_id).await? {
+        audit::record_best_effort(&st.db, &audit_fail(Outcome::Denied, Some(user_id), "password login is off for linked accounts")).await;
+        return Err(ApiError::new(StatusCode::FORBIDDEN, "sso_required", "this account logs in through the login provider"));
+    }
     let username: String = row.try_get("username")?;
     let mfa_enabled: bool = row.try_get("mfa_enabled")?;
     let mut tx = st.db.begin().await?;
@@ -258,7 +278,7 @@ async fn login(
     tx.commit().await?;
     let cookie = session::cookie(&s.token, s.expires_at, st.http_tls);
     let body = match user {
-        None => json!({ "mfa_required": true }),
+        None => json!({ "mfa_required": true, "methods": passkeys::second_factors(&st, user_id).await? }),
         Some(u) => {
             let role: Role = u.role.parse().map_err(ApiError::internal)?;
             json!({
@@ -279,11 +299,74 @@ struct CodeBody {
     code: String,
 }
 
+/// One of the two.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct VerifyBody {
+    /// TOTP or recovery code.
+    code: Option<String>,
+    passkey: Option<AssertionCredential>,
+}
+
+/// Finish a login whose second factor (or passkey) was accepted: a new
+/// session, never the pending one (no fixation).
+pub(super) async fn complete_login(
+    st: &AppState,
+    user: &UserRow,
+    pending: Option<Uuid>,
+    ip: Option<String>,
+    ua: Option<String>,
+    details: Value,
+) -> ApiResult<Response> {
+    let mut tx = st.db.begin().await?;
+    if let Some(id) = pending {
+        sqlx::query("UPDATE sessions SET revoked_at = now() WHERE id = $1").bind(id).execute(&mut *tx).await?;
+    }
+    let s = session::create(&mut tx, st, user.id, true, ip.as_deref(), ua.as_deref()).await?;
+    sqlx::query("UPDATE users SET failed_logins = 0, last_login_at = now() WHERE id = $1").bind(user.id).execute(&mut *tx).await?;
+    audit::append(
+        &mut tx,
+        &AuditEntry::new("auth.login")
+            .actor(ActorType::User, Some(user.id.to_string()), user.username.clone())
+            .target("session", s.id)
+            .ip(ip)
+            .details(details),
+    )
+    .await?;
+    tx.commit().await?;
+    let role: Role = user.role.parse().map_err(ApiError::internal)?;
+    let body = json!({
+        "mfa_required": false,
+        "user": user.to_json(),
+        "permissions": perms_json(role.permissions()),
+        "csrf_token": s.csrf_token,
+        "mfa_enrollment_required": mfa_enrollment_required(st, &user.role, user.mfa_enabled),
+    });
+    Ok(with_cookie(axum::Json(body).into_response(), session::cookie(&s.token, s.expires_at, st.http_tls)))
+}
+
+/// How one can log in here, for the login page.
+async fn methods(State(st): State<AppState>, headers: HeaderMap) -> ApiResult<impl IntoResponse> {
+    let sso: Option<String> = sqlx::query_scalar("SELECT name FROM oidc_provider WHERE enabled").fetch_optional(&st.db).await?;
+    // after a login at the provider the page has nothing else to learn this from
+    let pending = match cookie_value(&headers, SESSION_COOKIE) {
+        Some(token) => match session::pending(&st, &token).await? {
+            Some((_, user_id)) => passkeys::second_factors(&st, user_id).await?,
+            None => Vec::new(),
+        },
+        None => Vec::new(),
+    };
+    Ok(axum::Json(json!({
+        "password": true, "passkey": passkeys::in_use(&st).await?, "sso": sso.map(|name| json!({ "name": name })),
+        "pending_second_factors": pending,
+    })))
+}
+
 async fn mfa_verify(
     State(st): State<AppState>,
     ip: Option<Extension<ClientIp>>,
     headers: HeaderMap,
-    Json(b): Json<CodeBody>,
+    Json(b): Json<VerifyBody>,
 ) -> ApiResult<Response> {
     strict_limit(&st, &ip)?;
     let ip_s = client_ip(&ip);
@@ -297,7 +380,29 @@ async fn mfa_verify(
         sqlx::query("UPDATE sessions SET revoked_at = now() WHERE id = $1").bind(pending_id).execute(&st.db).await?;
         return Err(ApiError::new(StatusCode::LOCKED, "account_locked", "the account is locked or disabled"));
     }
-    let method = check_second_factor(&st, user_id, &b.code).await?;
+    if let Some(c) = &b.passkey {
+        return match passkeys::authenticate(&st, Purpose::SecondFactor, pending_id.as_bytes(), Some(user_id), c, ip_s.as_deref()).await? {
+            Ok(p) => {
+                let details = json!({ "mfa": "passkey", "passkey": p.name });
+                complete_login(&st, &user, Some(pending_id), ip_s, user_agent(&headers), details).await
+            }
+            // not counted towards the lockout: a passkey cannot be guessed
+            Err(r) => {
+                audit::record_best_effort(
+                    &st.db,
+                    &AuditEntry::new("auth.mfa_verify")
+                        .actor(ActorType::User, Some(user_id.to_string()), user.username.clone())
+                        .outcome(Outcome::Failure)
+                        .ip(ip_s)
+                        .details(json!({ "method": "passkey", "reason": r.reason })),
+                )
+                .await;
+                Err(r.error())
+            }
+        };
+    }
+    let code = b.code.as_deref().ok_or_else(|| ApiError::validation("code", "a verification code or a passkey is required"))?;
+    let method = check_second_factor(&st, user_id, code).await?;
     let Some(method) = method else {
         let locked = register_failure(&st, user_id, ip_s.as_deref()).await?;
         if locked {
@@ -314,29 +419,7 @@ async fn mfa_verify(
         .await;
         return Err(ApiError::new(StatusCode::UNAUTHORIZED, "invalid_code", "invalid verification code"));
     };
-    let mut tx = st.db.begin().await?;
-    // new token for the authenticated session (no fixation of the pending one)
-    sqlx::query("UPDATE sessions SET revoked_at = now() WHERE id = $1").bind(pending_id).execute(&mut *tx).await?;
-    let s = session::create(&mut tx, &st, user_id, true, ip_s.as_deref(), user_agent(&headers).as_deref()).await?;
-    sqlx::query("UPDATE users SET failed_logins = 0, last_login_at = now() WHERE id = $1").bind(user_id).execute(&mut *tx).await?;
-    audit::append(
-        &mut tx,
-        &AuditEntry::new("auth.login")
-            .actor(ActorType::User, Some(user_id.to_string()), user.username.clone())
-            .target("session", s.id)
-            .ip(ip_s)
-            .details(json!({ "mfa": method })),
-    )
-    .await?;
-    tx.commit().await?;
-    let role: Role = user.role.parse().map_err(ApiError::internal)?;
-    let body = json!({
-        "user": user.to_json(),
-        "permissions": perms_json(role.permissions()),
-        "csrf_token": s.csrf_token,
-        "mfa_enrollment_required": false,
-    });
-    Ok(with_cookie(axum::Json(body).into_response(), session::cookie(&s.token, s.expires_at, st.http_tls)))
+    complete_login(&st, &user, Some(pending_id), ip_s, user_agent(&headers), json!({ "mfa": method })).await
 }
 
 async fn logout(State(st): State<AppState>, ip: Option<Extension<ClientIp>>, headers: HeaderMap) -> ApiResult<Response> {
@@ -376,16 +459,21 @@ async fn logout(State(st): State<AppState>, ip: Option<Extension<ClientIp>>, hea
 
 async fn me(ctx: AuthContext, State(st): State<AppState>) -> ApiResult<impl IntoResponse> {
     let u: UserRow = sqlx::query_as(sqlf!("SELECT {USER_COLUMNS} FROM users WHERE id = $1")).bind(ctx.user_id).fetch_one(&st.db).await?;
-    let (csrf, confirmed_until) = match &ctx.via {
-        AuthVia::Session { csrf_token, confirmed_until, .. } => (Some(csrf_token.clone()), *confirmed_until),
-        AuthVia::ApiToken { .. } => (None, None),
+    let (csrf, confirmed_until, provider_mfa) = match &ctx.via {
+        AuthVia::Session { csrf_token, confirmed_until, provider_mfa, .. } => (Some(csrf_token.clone()), *confirmed_until, *provider_mfa),
+        AuthVia::ApiToken { .. } => (None, None, false),
     };
+    let link: Option<String> =
+        sqlx::query_scalar("SELECT label FROM oidc_identities WHERE user_id = $1").bind(ctx.user_id).fetch_optional(&st.db).await?;
     Ok(axum::Json(json!({
         "user": u.to_json(),
         "permissions": perms_json(&ctx.permissions),
         "csrf_token": csrf,
         "mfa_enabled": u.mfa_enabled,
-        "mfa_enrollment_required": mfa_enrollment_required(&st, &u.role, u.mfa_enabled),
+        "second_factors": passkeys::second_factors(&st, ctx.user_id).await?,
+        "mfa_enrollment_required": mfa_enrollment_required(&st, &u.role, u.mfa_enabled || provider_mfa),
+        "has_password": has_password(&st, ctx.user_id).await?,
+        "sso": { "linked": link.is_some(), "account": link },
         "confirmed_until": confirmed_until,
         "auth_method": if ctx.is_session() { "session" } else { "api_token" },
     })))
@@ -394,9 +482,12 @@ async fn me(ctx: AuthContext, State(st): State<AppState>) -> ApiResult<impl Into
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct ConfirmBody {
-    password: String,
-    /// TOTP or recovery code; required when the account has MFA.
+    password: Option<String>,
+    /// TOTP or recovery code; required next to the password when the account has MFA.
     code: Option<String>,
+    /// Instead of the code, and instead of the password too when the
+    /// authenticator checked a PIN, fingerprint or face.
+    passkey: Option<AssertionCredential>,
 }
 
 /// Prove again who is sitting there: [`AuthContext::require_confirmed`]
@@ -410,30 +501,79 @@ async fn confirm(
     ctx.require_session()?;
     let session_id = ctx.session_id().ok_or_else(|| ApiError::unauthenticated("not logged in"))?;
     strict_limit(&st, &ip)?;
-    let code = b.code.as_deref().map(str::trim).filter(|c| !c.is_empty());
-    if ctx.mfa_enabled && code.is_none() {
-        return Err(ApiError::validation("code", "the verification code of your authenticator app is required"));
+    let mut factor = None;
+    if let Some(c) = &b.passkey {
+        match passkeys::authenticate(&st, Purpose::Confirm, session_id.as_bytes(), Some(ctx.user_id), c, ctx.ip.as_deref()).await? {
+            Ok(p) => factor = Some(p),
+            Err(r) => {
+                let details = json!({ "method": "passkey", "reason": r.reason });
+                audit::record(&st.db, &ctx.audit("auth.confirm").outcome(Outcome::Failure).details(details)).await?;
+                return Err(r.error());
+            }
+        }
     }
-    if !check_identity(&st, &ctx, &b.password, code).await? {
-        audit::record(&st.db, &ctx.audit("auth.confirm").outcome(Outcome::Failure)).await?;
-        register_session_failure(&st, &ctx).await?;
-        return Err(ApiError::new(StatusCode::UNAUTHORIZED, "invalid_credentials", "password or verification code is wrong"));
+    let code = b.code.as_deref().map(str::trim).filter(|c| !c.is_empty());
+    if !factor.as_ref().is_some_and(|p| p.user_verified) {
+        if b.password.is_none() && !sso_fresh(&st, session_id).await? {
+            return Err(if has_password(&st, ctx.user_id).await? {
+                ApiError::validation("password", "the password is required")
+            } else {
+                ApiError::conflict("sso_confirm_required", "log in at the login provider again (POST /api/v1/auth/oidc/confirm/start)")
+            });
+        }
+        if ctx.mfa_enabled && code.is_none() && factor.is_none() {
+            return Err(ApiError::validation("code", "the verification code of your authenticator app or a passkey is required"));
+        }
+        let password_ok = match &b.password {
+            Some(pw) => own_password(&st, &ctx, pw).await?,
+            None => true, // a fresh login at the provider stands in for it
+        };
+        let ok = password_ok && (factor.is_some() || second_factor_ok(&st, &ctx, code).await?);
+        if !ok {
+            audit::record(&st.db, &ctx.audit("auth.confirm").outcome(Outcome::Failure)).await?;
+            register_session_failure(&st, &ctx).await?;
+            return Err(ApiError::new(StatusCode::UNAUTHORIZED, "invalid_credentials", "password or verification code is wrong"));
+        }
     }
     let mut tx = st.db.begin().await?;
     let until = session::confirm(&mut tx, session_id).await?;
     sqlx::query("UPDATE users SET failed_logins = 0 WHERE id = $1").bind(ctx.user_id).execute(&mut *tx).await?;
-    audit::append(&mut tx, &ctx.audit("auth.confirm").target("session", session_id)).await?;
+    let details = factor.map_or(Value::Null, |p| json!({ "method": "passkey", "passkey": p.name }));
+    audit::append(&mut tx, &ctx.audit("auth.confirm").target("session", session_id).details(details)).await?;
     tx.commit().await?;
     Ok(axum::Json(json!({ "ok": true, "confirmed_until": until })))
+}
+
+async fn own_password(st: &AppState, ctx: &AuthContext, pw: &str) -> ApiResult<bool> {
+    let hash: String = sqlx::query_scalar("SELECT password_hash FROM users WHERE id = $1").bind(ctx.user_id).fetch_one(&st.db).await?;
+    Ok(password::verify(pw, Some(hash)).await)
 }
 
 /// The caller's own password and, with MFA, a second factor. The code is
 /// looked at only when the password is right.
 async fn check_identity(st: &AppState, ctx: &AuthContext, pw: &str, code: Option<&str>) -> ApiResult<bool> {
-    let hash: String = sqlx::query_scalar("SELECT password_hash FROM users WHERE id = $1").bind(ctx.user_id).fetch_one(&st.db).await?;
-    if !password::verify(pw, Some(hash)).await {
-        return Ok(false);
-    }
+    Ok(own_password(st, ctx, pw).await? && second_factor_ok(st, ctx, code).await?)
+}
+
+/// False for an account that only logs in through the provider.
+async fn has_password(st: &AppState, user_id: Uuid) -> Result<bool, sqlx::Error> {
+    sqlx::query_scalar("SELECT password_hash <> $2 FROM users WHERE id = $1")
+        .bind(user_id)
+        .bind(password::NO_PASSWORD)
+        .fetch_one(&st.db)
+        .await
+}
+
+/// Whether the user of this session has just logged in at the provider again.
+async fn sso_fresh(st: &AppState, session_id: Uuid) -> Result<bool, sqlx::Error> {
+    sqlx::query_scalar("SELECT COALESCE(sso_fresh_until > now(), false) FROM sessions WHERE id = $1")
+        .bind(session_id)
+        .fetch_one(&st.db)
+        .await
+}
+
+/// True without MFA.
+async fn second_factor_ok(st: &AppState, ctx: &AuthContext, code: Option<&str>) -> ApiResult<bool> {
     if !ctx.mfa_enabled {
         return Ok(true);
     }
@@ -446,7 +586,8 @@ async fn check_identity(st: &AppState, ctx: &AuthContext, pw: &str, code: Option
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct PasswordBody {
-    current_password: String,
+    /// Not needed by an account that has no password yet.
+    current_password: Option<String>,
     new_password: String,
     /// Ids of the caller's API tokens that go on working; all others are revoked.
     #[serde(default)]
@@ -461,8 +602,12 @@ async fn change_password(
 ) -> ApiResult<impl IntoResponse> {
     ctx.require_session()?;
     strict_limit(&st, &ip)?;
-    let hash: String = sqlx::query_scalar("SELECT password_hash FROM users WHERE id = $1").bind(ctx.user_id).fetch_one(&st.db).await?;
-    if !password::verify(&b.current_password, Some(hash)).await {
+    let current = b.current_password.as_deref().unwrap_or_default();
+    if !has_password(&st, ctx.user_id).await? {
+        ctx.require_confirmed()?;
+    } else if b.current_password.is_none() {
+        return Err(ApiError::validation("current_password", "the current password is required"));
+    } else if !own_password(&st, &ctx, current).await? {
         audit::record(
             &st.db,
             &ctx.audit("auth.password_change").outcome(Outcome::Failure).details(json!({ "reason": "wrong current password" })),
@@ -472,7 +617,7 @@ async fn change_password(
         return Err(ApiError::new(StatusCode::UNAUTHORIZED, "invalid_credentials", "the current password is wrong"));
     }
     password::check_policy(&b.new_password, &ctx.username).map_err(|m| ApiError::validation("new_password", m))?;
-    if b.new_password == b.current_password {
+    if b.new_password == current {
         return Err(ApiError::validation("new_password", "the new password must differ from the current one"));
     }
     let known: Vec<Uuid> = sqlx::query_scalar("SELECT id FROM api_tokens WHERE user_id = $1 AND revoked_at IS NULL AND id = ANY($2)")
@@ -502,17 +647,23 @@ async fn change_password(
         })),
     )
     .await?;
+    let left = passkeys::count(&mut tx, ctx.user_id).await?;
     tx.commit().await?;
     Ok(axum::Json(json!({
-        "ok": true, "other_sessions_revoked": revoked, "api_tokens_revoked": tokens_revoked, "api_tokens_kept": known.len(),
+        "ok": true, "other_sessions_revoked": revoked, "api_tokens_revoked": tokens_revoked, "api_tokens_kept": known.len(), "passkeys": left,
     })))
 }
 
 async fn mfa_setup(ctx: AuthContext, State(st): State<AppState>) -> ApiResult<impl IntoResponse> {
     ctx.require_session()?;
-    let enabled: bool = sqlx::query_scalar("SELECT mfa_enabled FROM users WHERE id = $1").bind(ctx.user_id).fetch_one(&st.db).await?;
+    if !has_password(&st, ctx.user_id).await? {
+        // there the code will be what confirms a session
+        ctx.require_confirmed()?;
+    }
+    let enabled: bool =
+        sqlx::query_scalar("SELECT mfa_secret_enc IS NOT NULL FROM users WHERE id = $1").bind(ctx.user_id).fetch_one(&st.db).await?;
     if enabled {
-        return Err(ApiError::conflict("mfa_already_enabled", "MFA is already enabled; disable it first"));
+        return Err(ApiError::conflict("mfa_already_enabled", "an authenticator app is already set up; disable it first"));
     }
     let secret = mfa::generate_secret();
     let enc = st.secrets.seal_str("users", "mfa_pending_secret_enc", &ctx.user_id.to_string(), &secret)?;
@@ -530,10 +681,12 @@ async fn mfa_setup(ctx: AuthContext, State(st): State<AppState>) -> ApiResult<im
 
 async fn mfa_enable(ctx: AuthContext, State(st): State<AppState>, Json(b): Json<CodeBody>) -> ApiResult<impl IntoResponse> {
     ctx.require_session()?;
-    let row =
-        sqlx::query("SELECT mfa_enabled, mfa_pending_secret_enc FROM users WHERE id = $1").bind(ctx.user_id).fetch_one(&st.db).await?;
-    if row.try_get::<bool, _>("mfa_enabled")? {
-        return Err(ApiError::conflict("mfa_already_enabled", "MFA is already enabled"));
+    let row = sqlx::query("SELECT mfa_secret_enc IS NOT NULL AS has_app, mfa_pending_secret_enc FROM users WHERE id = $1")
+        .bind(ctx.user_id)
+        .fetch_one(&st.db)
+        .await?;
+    if row.try_get::<bool, _>("has_app")? {
+        return Err(ApiError::conflict("mfa_already_enabled", "an authenticator app is already set up"));
     }
     let enc: Option<Vec<u8>> = row.try_get("mfa_pending_secret_enc")?;
     let enc = enc.ok_or_else(|| ApiError::conflict("mfa_setup_required", "call /auth/mfa/setup first"))?;
@@ -563,7 +716,8 @@ async fn mfa_enable(ctx: AuthContext, State(st): State<AppState>, Json(b): Json<
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct MfaDisableBody {
-    password: String,
+    /// Not for an account without one: that needs a confirmed session.
+    password: Option<String>,
     code: String,
 }
 
@@ -575,23 +729,34 @@ async fn mfa_disable(
 ) -> ApiResult<impl IntoResponse> {
     ctx.require_session()?;
     strict_limit(&st, &ip)?;
+    if ctx.mfa_enabled && !passkeys::has_app(&st.db, ctx.user_id).await? {
+        return Err(ApiError::conflict("no_authenticator_app", "no authenticator app is set up; passkeys are removed one by one"));
+    }
     // with MFA off there is no code to check: nothing to disable, same answer as a wrong code
-    if !ctx.mfa_enabled || !check_identity(&st, &ctx, &b.password, Some(&b.code)).await? {
+    let ok = match &b.password {
+        _ if !ctx.mfa_enabled => false,
+        Some(pw) => check_identity(&st, &ctx, pw, Some(&b.code)).await?,
+        None if has_password(&st, ctx.user_id).await? => return Err(ApiError::validation("password", "the password is required")),
+        None => {
+            ctx.require_confirmed()?;
+            second_factor_ok(&st, &ctx, Some(&b.code)).await?
+        }
+    };
+    if !ok {
         audit::record(&st.db, &ctx.audit("auth.mfa_disable").outcome(Outcome::Failure)).await?;
         register_session_failure(&st, &ctx).await?;
         return Err(ApiError::new(StatusCode::UNAUTHORIZED, "invalid_credentials", "password or verification code is wrong"));
     }
     let mut tx = st.db.begin().await?;
-    sqlx::query(
-        "UPDATE users SET mfa_enabled = false, mfa_secret_enc = NULL, mfa_pending_secret_enc = NULL, mfa_recovery_hashes = '{}', updated_at = now()
-         WHERE id = $1",
-    )
-    .bind(ctx.user_id)
-    .execute(&mut *tx)
-    .await?;
-    audit::append(&mut tx, &ctx.audit("auth.mfa_disable").target("user", ctx.user_id)).await?;
+    sqlx::query("UPDATE users SET mfa_secret_enc = NULL, mfa_pending_secret_enc = NULL WHERE id = $1")
+        .bind(ctx.user_id)
+        .execute(&mut *tx)
+        .await?;
+    let mfa_enabled = passkeys::factor_removed(&mut tx, ctx.user_id).await?;
+    let details = json!({ "mfa_enabled": mfa_enabled });
+    audit::append(&mut tx, &ctx.audit("auth.mfa_disable").target("user", ctx.user_id).details(details)).await?;
     tx.commit().await?;
-    Ok(axum::Json(json!({ "ok": true })))
+    Ok(axum::Json(json!({ "ok": true, "mfa_enabled": mfa_enabled })))
 }
 
 async fn list_sessions(ctx: AuthContext, State(st): State<AppState>) -> ApiResult<impl IntoResponse> {
@@ -618,7 +783,7 @@ async fn list_sessions(ctx: AuthContext, State(st): State<AppState>) -> ApiResul
 }
 
 /// Full (unpaginated) list in the shared `{items,total,limit,offset}` envelope.
-fn list_envelope(items: Vec<Value>) -> Value {
+pub(super) fn list_envelope(items: Vec<Value>) -> Value {
     let n = items.len();
     json!({ "items": items, "total": n, "limit": n, "offset": 0 })
 }

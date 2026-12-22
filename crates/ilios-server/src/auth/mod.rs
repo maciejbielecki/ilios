@@ -8,18 +8,21 @@
 //!   `async fn h(auth: Authorized<perm::UsersManage>, ...)`. It derefs to
 //!   [`AuthContext`].
 //!
-//! Sub-modules: passwords, sessions, API tokens, TOTP MFA, rate limiting,
+//! Sub-modules: passwords, sessions, API tokens, TOTP MFA, passkeys, OpenID Connect, rate limiting,
 //! client IP resolution, failed logins of unknown names, alerts about attacks
 //! on ILIOS itself.
 
 pub mod alerts;
 pub mod clientip;
 pub mod mfa;
+pub mod oidc;
+pub mod passkeys;
 pub mod password;
 pub mod ratelimit;
 pub mod session;
 pub mod tokens;
 pub mod unknown;
+pub mod webauthn;
 
 use std::marker::PhantomData;
 use std::ops::Deref;
@@ -51,6 +54,8 @@ pub enum AuthVia {
         csrf_token: String,
         /// The user proved who they are recently, valid until then.
         confirmed_until: Option<DateTime<Utc>>,
+        /// The login provider vouches for a second factor.
+        provider_mfa: bool,
     },
     ApiToken {
         token_id: Uuid,
@@ -115,7 +120,7 @@ impl AuthContext {
         self.require_session()?;
         match &self.via {
             AuthVia::Session { confirmed_until: Some(_), .. } => Ok(()),
-            _ => Err(ApiError::new(StatusCode::FORBIDDEN, "reauth_required", "confirm your password first (POST /api/v1/auth/confirm)")
+            _ => Err(ApiError::new(StatusCode::FORBIDDEN, "reauth_required", "confirm that it is you first (POST /api/v1/auth/confirm)")
                 .with_details(json!({ "code_required": self.mfa_enabled }))),
         }
     }
@@ -195,7 +200,16 @@ fn allowed_when_restricted(path: &str, mfa_enrollment: bool) -> bool {
     if base.contains(&p) {
         return true;
     }
-    mfa_enrollment && (p == "/api/v1/auth/mfa/setup" || p == "/api/v1/auth/mfa/enable")
+    // adding a passkey needs a recent confirmation, so that must be possible too
+    let enrollment = [
+        "/api/v1/auth/mfa/setup",
+        "/api/v1/auth/mfa/enable",
+        "/api/v1/auth/passkeys",
+        "/api/v1/auth/passkeys/register/options",
+        "/api/v1/auth/confirm",
+        "/api/v1/auth/oidc/confirm/start",
+    ];
+    mfa_enrollment && enrollment.contains(&p)
 }
 
 impl FromRequestParts<AppState> for AuthContext {
@@ -271,13 +285,14 @@ impl FromRequestParts<AppState> for AuthContext {
             }
             if s.role == Role::Admin
                 && !s.mfa_enabled
+                && !s.provider_mfa
                 && state.settings.get_bool("security.require_mfa_for_admins")
                 && !allowed_when_restricted(&full_path(parts), true)
             {
                 return Err(ApiError::new(
                     StatusCode::FORBIDDEN,
                     "mfa_enrollment_required",
-                    "administrators must enable MFA first (POST /api/v1/auth/mfa/setup, then /auth/mfa/enable)",
+                    "administrators must set up a second factor first: an authenticator app (POST /api/v1/auth/mfa/setup, then /auth/mfa/enable) or a passkey",
                 ));
             }
             AuthContext {
@@ -285,7 +300,12 @@ impl FromRequestParts<AppState> for AuthContext {
                 username: s.username,
                 role: s.role,
                 permissions: s.role.permissions().to_vec(),
-                via: AuthVia::Session { session_id: s.session_id, csrf_token: s.csrf_token, confirmed_until: s.confirmed_until },
+                via: AuthVia::Session {
+                    session_id: s.session_id,
+                    csrf_token: s.csrf_token,
+                    confirmed_until: s.confirmed_until,
+                    provider_mfa: s.provider_mfa,
+                },
                 mfa_enabled: s.mfa_enabled,
                 ip: ip.clone(),
                 user_agent: user_agent.clone(),
@@ -403,6 +423,7 @@ mod tests {
         assert!(allowed_when_restricted("/api/v1/auth/password", false));
         assert!(!allowed_when_restricted("/api/v1/auth/mfa/setup", false));
         assert!(allowed_when_restricted("/api/v1/auth/mfa/setup", true));
+        assert!(allowed_when_restricted("/api/v1/auth/passkeys", true) && !allowed_when_restricted("/api/v1/auth/passkeys", false));
         assert!(!allowed_when_restricted("/api/v1/users", true));
     }
 }

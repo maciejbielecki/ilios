@@ -5,7 +5,7 @@ use std::net::IpAddr;
 use std::time::Duration;
 
 use reqwest::header::HeaderMap;
-use url::Url;
+pub use url::Url;
 
 use crate::error::{DeliveryFailure, NotifyError, Redactor, snippet};
 
@@ -290,6 +290,34 @@ pub async fn ping(url: &Url) -> Result<(), NotifyError> {
     let opts = ChannelOptions { retry: RetryPolicy::none(), ..ChannelOptions::default() };
     let http = HttpTransport::new(&opts, Redactor::default(), None)?;
     http.send(url, |c| c.get(url.clone()), classify_status).await.map(|_| ()).map_err(|f| f.error)
+}
+
+/// Form fields and the `Authorization` header of a POST.
+pub type FormPost<'a> = (&'a [(&'a str, &'a str)], Option<&'a str>);
+
+/// One request to a service an administrator configured (login provider): GET,
+/// or POST of a form. Returns status and body (at most 64 KiB). Link-local and
+/// metadata addresses are refused, redirects are not followed. The errors
+/// contain neither the URL nor the form.
+pub async fn exchange(url: &Url, ca_pem: Option<&str>, form: Option<FormPost<'_>>) -> Result<(u16, String), NotifyError> {
+    let opts = ChannelOptions { timeout: Duration::from_secs(10), retry: RetryPolicy::none(), ..ChannelOptions::default() };
+    let http = HttpTransport::new(&opts, Redactor::default(), ca_pem)?;
+    let build = |c: &reqwest::Client| {
+        let r = match form {
+            None => c.get(url.clone()),
+            Some((fields, authorization)) => {
+                let mut body = url::form_urlencoded::Serializer::new(String::new());
+                body.extend_pairs(fields);
+                let r = c.post(url.clone()).header("content-type", "application/x-www-form-urlencoded").body(body.finish());
+                match authorization {
+                    Some(a) => r.header("authorization", a),
+                    None => r,
+                }
+            }
+        };
+        r.header("accept", "application/json")
+    };
+    http.send(url, build, |_| Ok(())).await.map(|(r, _)| (r.status, r.body)).map_err(|f| f.error)
 }
 
 /// Map a transport-level reqwest error (never includes the URL).
