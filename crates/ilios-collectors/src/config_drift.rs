@@ -11,6 +11,7 @@
 //! baseline.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -23,6 +24,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 use similar::{ChangeTag, TextDiff};
 
+use crate::protected;
 use crate::secrets::redact_secrets;
 use crate::util::{self, GlobFilter};
 use crate::watch::{self, Debouncer, FsWatcher};
@@ -116,6 +118,9 @@ pub struct Snap {
     /// Redacted text (absent for binary or oversized files).
     #[serde(default)]
     pub text: Option<String>,
+    /// The text is absent because the file holds secrets ([`crate::protected`]).
+    #[serde(default)]
+    pub withheld: bool,
 }
 
 #[derive(Debug, Default, Serialize, Deserialize)]
@@ -123,6 +128,9 @@ struct State {
     revision: Option<u64>,
     baseline: BTreeMap<String, Snap>,
     last: BTreeMap<String, Snap>,
+    /// Watched paths at the last run (absent in states written before 0.2).
+    #[serde(default)]
+    roots: Option<BTreeSet<String>>,
 }
 
 /// Line-level difference summary.
@@ -187,19 +195,28 @@ impl Engine {
         };
         if md.len() > self.cfg.max_file_size_bytes {
             return match util::sha256_file(path) {
-                Ok(h) => Some(Snap { sha256: h, size: md.len(), text: None }),
+                Ok(h) => Some(Snap { sha256: h, size: md.len(), text: None, withheld: false }),
                 Err(e) => {
                     self.errors.insert(util::path_key(path), e.to_string());
                     None
                 }
             };
         }
-        match std::fs::read(path) {
-            Ok(data) => {
+        let read = protected::open(path).and_then(|(mut f, why)| {
+            let mut data = Vec::new();
+            f.read_to_end(&mut data)?;
+            Ok((data, why))
+        });
+        match read {
+            Ok((data, why)) => {
                 let sha256 = util::sha256_hex(&data);
-                let text =
-                    if data[..data.len().min(8192)].contains(&0) { None } else { Some(redact_secrets(&String::from_utf8_lossy(&data))) };
-                Some(Snap { sha256, size: data.len() as u64, text })
+                let size = data.len() as u64;
+                if data[..data.len().min(8192)].contains(&0) {
+                    return Some(Snap { sha256, size, text: None, withheld: why.is_some() });
+                }
+                let text = String::from_utf8_lossy(&data);
+                let withheld = why.is_some() || protected::secret_text(&text).is_some();
+                Some(Snap { sha256, size, text: (!withheld).then(|| redact_secrets(&text)), withheld })
             }
             Err(e) => {
                 self.errors.insert(util::path_key(path), e.to_string());
@@ -244,6 +261,27 @@ impl Engine {
 
     fn in_scope(&self, p: &Path) -> bool {
         self.roots.iter().any(|r| util::is_under(p, r)) && self.filter.allows(p)
+    }
+
+    /// Paths added to the settings since the last run: their files become part
+    /// of the baseline as they are. Nothing changed on the host, so nothing is
+    /// reported, and in particular not the whole content as a "new file".
+    fn adopt_new_roots(&mut self, current: &BTreeMap<String, Snap>) {
+        let now: BTreeSet<String> = self.roots.iter().map(|r| util::path_key(r)).collect();
+        if let Some(before) = self.state.roots.replace(now.clone()) {
+            let known = |p: &Path| before.iter().any(|r| util::is_under(p, Path::new(r)));
+            for (k, s) in current.iter().filter(|(k, _)| !known(Path::new(k.as_str()))) {
+                if !self.state.last.contains_key(k) && !self.state.baseline.contains_key(k) {
+                    self.state.baseline.insert(k.clone(), s.clone());
+                    self.state.last.insert(k.clone(), s.clone());
+                }
+            }
+            if before != now
+                && let Err(e) = self.persist()
+            {
+                self.errors.insert(STATE_FILE.into(), e.to_string());
+            }
+        }
     }
 
     /// Accept `current` as the baseline when the revision changed or on the
@@ -357,6 +395,7 @@ impl Engine {
                     ev = ev.field("config.diff", d).field("config.diff_truncated", s.truncated);
                 }
             }
+            None if old.is_some_and(|s| s.withheld) || new.is_some_and(|s| s.withheld) => ev = ev.field("config.content_withheld", true),
             None => ev = ev.field("config.binary_or_large", true),
         }
         ev
@@ -505,6 +544,7 @@ impl Collector for ConfigDriftCollector {
                 _ = watch::sleep_until_opt(next_scan) => {
                     let (e, evs) = blocking(engine, |e| {
                         let current = e.collect();
+                        e.adopt_new_roots(&current);
                         if let Some(ev) = e.maybe_accept(&current) {
                             return vec![ev];
                         }
@@ -604,7 +644,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let cfg = DriftSettings { paths: vec![util::path_key(dir.path())], ..Default::default() };
         let mut e = Engine::new(cfg, dir.path().join("state")).unwrap();
-        let snap = |t: &str| Snap { sha256: util::sha256_hex(t.as_bytes()), size: t.len() as u64, text: Some(t.into()) };
+        let snap = |t: &str| Snap { sha256: util::sha256_hex(t.as_bytes()), size: t.len() as u64, text: Some(t.into()), withheld: false };
         let mut cur = BTreeMap::new();
         cur.insert("f".to_string(), snap("x=1\n"));
         assert!(e.maybe_accept(&cur).is_some());

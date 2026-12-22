@@ -126,6 +126,31 @@ fn merge_semantics() {
     assert_eq!(m, json!({"bot_token": "1:new", "chat_id": "1"}));
     // Masked value with nothing stored is an error.
     assert!(merge_secrets("telegram", &json!({}), &json!({"bot_token": MASK})).is_err());
+    // a stored secret does not move to another server
+    for (kind, old, dest, secret, elsewhere) in [
+        ("gotify", json!({"server_url": "https://g.example", "app_token": "T"}), "server_url", "app_token", "https://evil.example"),
+        (
+            "matrix",
+            json!({"homeserver_url": "https://m.example", "room_id": "!r", "access_token": "T"}),
+            "homeserver_url",
+            "access_token",
+            "https://evil.example",
+        ),
+        ("ntfy", json!({"topic": "t", "access_token": "T"}), "server_url", "access_token", "https://evil.example"),
+        ("telegram", json!({"chat_id": "1", "bot_token": "T"}), "api_base_url", "bot_token", "https://evil.example"),
+        ("slack", json!({"mode": "bot", "bot_token": "T"}), "api_base_url", "bot_token", "https://evil.example"),
+        ("smtp", json!({"host": "mail.example", "password": "T"}), "host", "password", "evil.example"),
+        ("webhook", json!({"url": "https://w.example/a", "secret": "T"}), "url", "secret", "https://evil.example"),
+        ("webhook", json!({"url": "https://w.example/a", "headers": {"X": "T"}}), "url", "headers", "https://evil.example"),
+    ] {
+        assert!(merge_secrets(kind, &old, &json!({dest: elsewhere})).is_err(), "{kind}");
+        assert!(merge_secrets(kind, &old, &json!({dest: elsewhere, secret: MASK})).is_err(), "{kind}");
+        let new = if secret == "headers" { json!({"X": "N"}) } else { json!("N") };
+        assert!(merge_secrets(kind, &old, &json!({dest: elsewhere, secret: new})).is_ok(), "{kind}");
+        assert!(merge_secrets(kind, &old, &json!({dest: elsewhere, secret: null})).is_ok(), "{kind}");
+    }
+    let old = json!({"url": "https://w.example/a", "secret": "T"});
+    assert_eq!(merge_secrets("webhook", &old, &json!({"url": "https://w.example/b"})).unwrap()["secret"], "T", "same server");
     // Secret maps merge per entry.
     let old = json!({"url": "https://h/", "headers": {"Authorization": "Bearer a", "X-Old": "o"}});
     let patch = json!({"headers": {"Authorization": MASK, "X-New": "n"}});

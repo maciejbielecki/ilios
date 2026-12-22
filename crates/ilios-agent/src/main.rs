@@ -63,6 +63,10 @@ enum Cmd {
         #[arg(long)]
         settings: Option<PathBuf>,
     },
+    /// Let the privileged helper accept updates signed with the key of the
+    /// server this agent is enrolled with (as administrator, after enrolling
+    /// with another server).
+    PinUpdateKey,
     /// Manage the system service(s).
     Service {
         #[arg(value_parser = ["install", "uninstall", "start", "stop"])]
@@ -198,7 +202,9 @@ fn enroll_command(cfg: &AgentConfig, a: EnrollArgs) -> Result<i32> {
             ca_file: a.ca_file,
         },
     };
-    let params = EnrollParams { source, name: a.name, force: a.force, state_dir: cfg.state_dir.clone() };
+    let admin = ilios_agent::platform::privilege() == ilios_core::PrivilegeLevel::Full;
+    let helper_dir = admin.then(|| cfg.helper_dir());
+    let params = EnrollParams { source, name: a.name, force: a.force, state_dir: cfg.state_dir.clone(), helper_dir };
     let ident = runtime()?.block_on(enroll::enroll(&params))?;
     println!("enrolled: agent {} in system {}", ident.agent_id, ident.system_id);
     println!("server:   {}", ident.server_url);
@@ -217,7 +223,11 @@ fn record_outcome(error_file: &std::path::Path, headline: &str, advice: &str, re
         Err(e) => {
             let text = format!("{headline}\r\n\r\nReason: {e:#}\r\n\r\nNothing was installed. {advice}\r\n");
             let _ = error_file.parent().map(std::fs::create_dir_all);
-            let _ = std::fs::write(error_file, text);
+            // Replace, never write through, whatever is there: other users may create files in this folder.
+            let _ = std::fs::remove_file(error_file);
+            if let Ok(mut f) = std::fs::OpenOptions::new().write(true).create_new(true).open(error_file) {
+                let _ = std::io::Write::write_all(&mut f, text.as_bytes());
+            }
         }
     }
 }
@@ -251,7 +261,17 @@ fn real_main(cli: Cli) -> Result<i32> {
         );
         return Ok(0);
     }
-    let (mut cfg, cfg_path) = AgentConfig::load(cli.config.as_deref())?;
+    let (mut cfg, cfg_path) = match AgentConfig::load(cli.config.as_deref()) {
+        Ok(c) => c,
+        Err(e) => {
+            // An installer cannot show this command's output.
+            if let Cmd::Enroll(EnrollArgs { error_file: Some(f), .. }) | Cmd::InstallerStart { error_file: Some(f) } = &cli.cmd {
+                let advice = "Correct the cause and run the installer again.";
+                record_outcome(f, "ILIOS agent setup cannot use the existing configuration.", advice, &Err(anyhow!("{e:#}")));
+            }
+            return Err(e);
+        }
+    };
     match cli.cmd {
         Cmd::Version => unreachable!("handled above"),
         Cmd::Run { service, privilege_mode } => {
@@ -288,6 +308,15 @@ fn real_main(cli: Cli) -> Result<i32> {
                 );
             }
             result
+        }
+        Cmd::PinUpdateKey => {
+            if ilios_agent::platform::privilege() != ilios_core::PrivilegeLevel::Full {
+                bail!("run this command as root / Administrator");
+            }
+            let ident = Identity::load(&cfg.state_dir)?;
+            let id = ilios_agent::trust::pin_key(&cfg.helper_dir(), &ident.update_public_key)?;
+            println!("updates are now accepted from {} (key {id})", ident.server_url);
+            Ok(0)
         }
         Cmd::Status { json } => status(&cfg, &cfg_path, json),
         Cmd::Modules { json } => {
@@ -545,7 +574,9 @@ async fn collect(cfg: &AgentConfig, module: &str, seconds: u64, settings: Option
         .unwrap_or_default();
     let salt = ilios_agent::privacy::load_or_create_salt(&cfg.state_dir.join("privacy.salt")).unwrap_or([0u8; 32]);
     let filter = ilios_agent::privacy::PrivacyFilter::new(policy.clone(), salt);
-    let tmp_state = std::env::temp_dir().join(format!("ilios-collect-{}", std::process::id()));
+    // Usually run as root: the name must not be predictable (/tmp is shared).
+    let tmp_state = std::env::temp_dir().join(format!("ilios-collect-{}", uuid::Uuid::new_v4()));
+    ilios_agent::trust::prepare(&tmp_state)?;
     let (tx, mut rx) = tokio::sync::mpsc::channel(4096);
     let health = HealthHandle::new();
     let cancel = CancellationToken::new();
@@ -559,7 +590,6 @@ async fn collect(cfg: &AgentConfig, module: &str, seconds: u64, settings: Option
         privilege,
         state_dir: tmp_state.clone(),
     };
-    std::fs::create_dir_all(&tmp_state).ok();
     let task = tokio::spawn(async move { c.run(ctx).await });
     let deadline = tokio::time::sleep(Duration::from_secs(seconds));
     tokio::pin!(deadline);

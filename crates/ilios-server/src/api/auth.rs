@@ -122,6 +122,17 @@ async fn register_failure(st: &AppState, user_id: Uuid) -> ApiResult<bool> {
     Ok(locked)
 }
 
+/// [`register_failure`] for a wrong password or code typed inside a session
+/// (somebody may be trying to take the account over from an unlocked screen):
+/// at the limit the account is locked and all its sessions end.
+async fn register_session_failure(st: &AppState, user_id: Uuid) -> ApiResult<()> {
+    if register_failure(st, user_id).await? {
+        let mut conn = st.db.acquire().await?;
+        session::revoke_all(&mut conn, user_id, None).await?;
+    }
+    Ok(())
+}
+
 fn with_cookie(mut resp: Response, cookie: axum::http::HeaderValue) -> Response {
     resp.headers_mut().append(header::SET_COOKIE, cookie);
     resp.extensions_mut().insert(Audited);
@@ -191,7 +202,13 @@ async fn login(
     let username: String = row.try_get("username")?;
     let mfa_enabled: bool = row.try_get("mfa_enabled")?;
     let mut tx = st.db.begin().await?;
-    sqlx::query("UPDATE users SET failed_logins = 0, locked_until = NULL WHERE id = $1").bind(user_id).execute(&mut *tx).await?;
+    // With MFA the login is not complete yet: the counter goes on, or whoever knows the
+    // password could reset it before every few guesses of the code.
+    sqlx::query("UPDATE users SET failed_logins = CASE WHEN $2 THEN failed_logins ELSE 0 END, locked_until = NULL WHERE id = $1")
+        .bind(user_id)
+        .bind(mfa_enabled)
+        .execute(&mut *tx)
+        .await?;
     let s = session::create(&mut tx, &st, user_id, !mfa_enabled, ip_s.as_deref(), ua.as_deref()).await?;
     if !mfa_enabled {
         sqlx::query("UPDATE users SET last_login_at = now() WHERE id = $1").bind(user_id).execute(&mut *tx).await?;
@@ -367,6 +384,7 @@ async fn change_password(
             &ctx.audit("auth.password_change").outcome(Outcome::Failure).details(json!({ "reason": "wrong current password" })),
         )
         .await?;
+        register_session_failure(&st, ctx.user_id).await?;
         return Err(ApiError::new(StatusCode::UNAUTHORIZED, "invalid_credentials", "the current password is wrong"));
     }
     password::check_policy(&b.new_password, &ctx.username).map_err(|m| ApiError::validation("new_password", m))?;
@@ -464,6 +482,7 @@ async fn mfa_disable(
     let code_ok = pw_ok && check_second_factor(&st, ctx.user_id, &b.code).await?.is_some();
     if !code_ok {
         audit::record(&st.db, &ctx.audit("auth.mfa_disable").outcome(Outcome::Failure)).await?;
+        register_session_failure(&st, ctx.user_id).await?;
         return Err(ApiError::new(StatusCode::UNAUTHORIZED, "invalid_credentials", "password or verification code is wrong"));
     }
     let mut tx = st.db.begin().await?;

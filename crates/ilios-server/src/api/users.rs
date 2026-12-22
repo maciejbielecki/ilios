@@ -16,7 +16,7 @@ use uuid::Uuid;
 
 use super::common::{PageParams, Paginated, bounded, like_escape};
 use crate::audit;
-use crate::auth::{Authorized, password, perm, session};
+use crate::auth::{Authorized, password, perm, session, tokens};
 use crate::error::{ApiError, ApiResult, Json, Path, Query};
 use crate::state::AppState;
 
@@ -176,6 +176,7 @@ async fn create(
 ) -> ApiResult<impl IntoResponse> {
     let username = validate_username(&b.username)?;
     let role = parse_role(&b.role)?;
+    auth.require_covers(role)?;
     let email = b.email.as_deref().map(validate_email).transpose()?.flatten();
     let display = bounded("display_name", b.display_name.as_deref().unwrap_or(""), 128)?;
     password::check_policy(&b.password, &username).map_err(|m| ApiError::validation("password", m))?;
@@ -232,6 +233,10 @@ async fn update(
     let mut tx = st.db.begin().await?;
     let cur = load(&mut tx, id).await?;
     let role = b.role.as_deref().map(parse_role).transpose()?;
+    auth.require_covers(parse_role(&cur.role)?)?;
+    if let Some(r) = role {
+        auth.require_covers(r)?;
+    }
     let demote = cur.role == "admin" && role.is_some_and(|r| r != Role::Admin);
     let disable = cur.role == "admin" && b.disabled == Some(true) && !cur.disabled;
     if (demote || disable) && other_active_admins(&mut tx, id).await? == 0 {
@@ -275,6 +280,7 @@ async fn update(
     .await?;
     if b.disabled == Some(true) {
         session::revoke_all(&mut tx, id, None).await?;
+        tokens::revoke_all(&mut tx, id).await?;
     }
     audit::append(&mut tx, &auth.audit("user.update").target("user", id).details(Value::Object(changes))).await?;
     tx.commit().await?;
@@ -284,6 +290,7 @@ async fn update(
 async fn remove(auth: Authorized<perm::UsersManage>, State(st): State<AppState>, Path(id): Path<Uuid>) -> ApiResult<impl IntoResponse> {
     let mut tx = st.db.begin().await?;
     let cur = load(&mut tx, id).await?;
+    auth.require_covers(parse_role(&cur.role)?)?;
     if cur.role == "admin" && !cur.disabled && other_active_admins(&mut tx, id).await? == 0 {
         return Err(ApiError::conflict("last_admin", "the last active administrator cannot be deleted"));
     }
@@ -308,6 +315,7 @@ async fn reset_password(
     let mut conn = st.db.acquire().await?;
     let cur = load(&mut conn, id).await?;
     drop(conn);
+    auth.require_covers(parse_role(&cur.role)?)?;
     password::check_policy(&b.new_password, &cur.username).map_err(|m| ApiError::validation("new_password", m))?;
     let hash = password::hash(&b.new_password).await?;
     let mut tx = st.db.begin().await?;
@@ -321,14 +329,18 @@ async fn reset_password(
     .execute(&mut *tx)
     .await?;
     let revoked = session::revoke_all(&mut tx, id, auth.session_id().filter(|_| id == auth.user_id)).await?;
-    audit::append(&mut tx, &auth.audit("user.reset_password").target("user", id).details(json!({ "sessions_revoked": revoked }))).await?;
+    // A reset is what one does with a stolen account: tokens made by the thief must go too.
+    let tokens = tokens::revoke_all(&mut tx, id).await?;
+    let revoked_json = json!({ "sessions_revoked": revoked, "api_tokens_revoked": tokens });
+    audit::append(&mut tx, &auth.audit("user.reset_password").target("user", id).details(revoked_json)).await?;
     tx.commit().await?;
-    Ok(axum::Json(json!({ "ok": true, "sessions_revoked": revoked })))
+    Ok(axum::Json(json!({ "ok": true, "sessions_revoked": revoked, "api_tokens_revoked": tokens })))
 }
 
 async fn reset_mfa(auth: Authorized<perm::UsersManage>, State(st): State<AppState>, Path(id): Path<Uuid>) -> ApiResult<impl IntoResponse> {
     let mut tx = st.db.begin().await?;
-    load(&mut tx, id).await?;
+    let cur = load(&mut tx, id).await?;
+    auth.require_covers(parse_role(&cur.role)?)?;
     sqlx::query(
         "UPDATE users SET mfa_enabled = false, mfa_secret_enc = NULL, mfa_pending_secret_enc = NULL,
                 mfa_recovery_hashes = '{}', updated_at = now() WHERE id = $1",

@@ -99,6 +99,45 @@ pub fn verify_digest(public_b64: &str, ctx: Context, sha256: &[u8; 32], signatur
     UnparsedPublicKey::new(&ED25519, &pk[..]).verify(&signed_message(ctx, sha256), &sig).map_err(|_| Error::BadSignature)
 }
 
+/// What an update signature vouches for besides the bytes. Signing the
+/// digest alone lets an old, correctly signed build be offered again as a
+/// "new" one.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UpdateInfo<'a> {
+    /// Version of the build.
+    pub version: &'a str,
+    /// `windows` or `linux`.
+    pub os: &'a str,
+    /// `x86_64` or `aarch64`.
+    pub arch: &'a str,
+    /// `binary`, `deb`, `rpm` or `msi`.
+    pub package: &'a str,
+}
+
+/// `"ILIOS-UPDATE-V2" || 0x00 || sha256 || (len_be32 || utf8)*` over
+/// version, os, arch, package.
+fn update_message(info: &UpdateInfo<'_>, sha256: &[u8; 32]) -> Vec<u8> {
+    let mut m = b"ILIOS-UPDATE-V2\0".to_vec();
+    m.extend_from_slice(sha256);
+    for f in [info.version, info.os, info.arch, info.package] {
+        m.extend_from_slice(&(f.len() as u32).to_be_bytes());
+        m.extend_from_slice(f.as_bytes());
+    }
+    m
+}
+
+/// Signs an update artifact together with its [`UpdateInfo`].
+pub fn sign_update(secret_b64: &str, info: &UpdateInfo<'_>, sha256: &[u8; 32]) -> Result<String> {
+    Ok(STANDARD.encode(keypair(secret_b64)?.sign(&update_message(info, sha256)).as_ref()))
+}
+
+/// Verifies a signature made by [`sign_update`].
+pub fn verify_update(public_b64: &str, info: &UpdateInfo<'_>, sha256: &[u8; 32], signature_b64: &str) -> Result<()> {
+    let pk = decode_fixed::<32>(public_b64, "public key")?;
+    let sig = STANDARD.decode(signature_b64.trim()).map_err(|_| Error::BadSignature)?;
+    UnparsedPublicKey::new(&ED25519, &pk[..]).verify(&update_message(info, sha256), &sig).map_err(|_| Error::BadSignature)
+}
+
 /// Streams `r` through SHA-256 (64 KiB buffer); for large artifacts.
 pub fn sha256_reader(mut r: impl Read) -> io::Result<[u8; 32]> {
     let mut hasher = Sha256::new();
@@ -169,6 +208,27 @@ mod tests {
         assert!(sign_digest("short", Context::AgentUpdate, &d).is_err());
         assert!(sign_digest(&STANDARD.encode([1u8; 31]), Context::AgentUpdate, &d).is_err());
         assert!(public_from_secret("").is_err());
+    }
+
+    #[test]
+    fn update_signature_covers_the_metadata() {
+        let (sk, pk) = generate_keypair();
+        let d = digest(b"build");
+        let i = UpdateInfo { version: "1.2.3", os: "linux", arch: "x86_64", package: "deb" };
+        let sig = sign_update(&sk, &i, &d).unwrap();
+        verify_update(&pk, &i, &d, &sig).unwrap();
+        for other in [
+            UpdateInfo { version: "9.9.9", ..i.clone() },
+            UpdateInfo { os: "windows", ..i.clone() },
+            UpdateInfo { arch: "aarch64", ..i.clone() },
+            UpdateInfo { package: "binary", ..i.clone() },
+            UpdateInfo { version: "1.2.3linux", os: "", ..i.clone() },
+        ] {
+            assert!(verify_update(&pk, &other, &d, &sig).is_err(), "{other:?}");
+        }
+        assert!(verify_update(&pk, &i, &digest(b"other"), &sig).is_err());
+        let v1 = sign_digest(&sk, Context::AgentUpdate, &d).unwrap();
+        assert!(verify_update(&pk, &i, &d, &v1).is_err(), "a V1 signature does not cover the version");
     }
 
     #[test]

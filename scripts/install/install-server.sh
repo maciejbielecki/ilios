@@ -17,7 +17,8 @@
 #
 # Options:
 #   --from DIR             release tree (default: the directory above this script)
-#   --db-url URL           database URL to write into server.toml
+#   --db-url URL           database URL to write into server.toml (or set ILIOS_DATABASE__URL,
+#                          which other local users cannot read, unlike a command line)
 #   --create-local-db      create role + database in the local PostgreSQL (needs `runuser -u postgres psql`)
 #   --db-name NAME         database name for --create-local-db (default: ilios)
 #   --db-user NAME         role name for --create-local-db (default: ilios)
@@ -102,17 +103,19 @@ if [ "$CREATE_DB" = 1 ]; then
   [ -z "$DB_URL" ] || die "--create-local-db and --db-url are mutually exclusive"
   command -v psql >/dev/null || die "psql not found (install the PostgreSQL server first)"
   PSQL=(runuser -u postgres -- psql -X -v ON_ERROR_STOP=1 -q)
+  # through stdin: a command line is readable by every local user
+  set_password() { printf '%s ROLE "%s" WITH LOGIN PASSWORD '"'%s'"';\n' "$1" "$DB_USER" "$DB_PW" | "${PSQL[@]}" -f -; }
   DB_PW="$(head -c 24 /dev/urandom | od -An -tx1 | tr -d ' \n')"
   if [ "$("${PSQL[@]}" -tAc "SELECT 1 FROM pg_roles WHERE rolname = '$DB_USER'")" = 1 ]; then
     if [ -f /etc/ilios/server.toml ]; then
       step "role $DB_USER exists and server.toml exists: keeping both"
       DB_PW=""
     else
-      "${PSQL[@]}" -c "ALTER ROLE \"$DB_USER\" WITH LOGIN PASSWORD '$DB_PW'"
+      set_password ALTER
       step "role $DB_USER existed: password reset"
     fi
   else
-    "${PSQL[@]}" -c "CREATE ROLE \"$DB_USER\" WITH LOGIN PASSWORD '$DB_PW'"
+    set_password CREATE
     step "created PostgreSQL role $DB_USER"
   fi
   if [ "$("${PSQL[@]}" -tAc "SELECT 1 FROM pg_database WHERE datname = '$DB_NAME'")" != 1 ]; then
@@ -124,6 +127,7 @@ fi
 
 # 4. configuration (never overwritten)
 if [ ! -f /etc/ilios/server.toml ]; then
+  [ -n "$DB_URL" ] || DB_URL="${ILIOS_DATABASE__URL:-}"
   [ -n "$DB_URL" ] || die "no /etc/ilios/server.toml yet: pass --db-url URL or --create-local-db"
   hn=""; for h in "${HOSTNAMES[@]}"; do hn="$hn\"$h\", "; done; hn="[${hn%, }]"
   primary="${HOSTNAMES[${#HOSTNAMES[@]}-1]}"

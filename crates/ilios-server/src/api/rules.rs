@@ -99,6 +99,26 @@ fn parse_rule(yaml: &str) -> Result<Rule, Vec<Diagnostic>> {
     Ok(rule)
 }
 
+/// [`parse_rule`] off the async threads, and only two at a time: compiling and
+/// testing a rule takes CPU and memory, and everyone who may read rules may ask.
+async fn check_rule(yaml: String) -> ApiResult<Result<Rule, Vec<Diagnostic>>> {
+    check_rule_with(yaml, parse_rule).await
+}
+
+async fn check_rule_with(
+    yaml: String,
+    check: impl FnOnce(&str) -> Result<Rule, Vec<Diagnostic>> + Send + 'static,
+) -> ApiResult<Result<Rule, Vec<Diagnostic>>> {
+    static SLOTS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(2);
+    let slot = SLOTS.acquire().await.map_err(ApiError::internal)?;
+    tokio::task::spawn_blocking(move || {
+        let _slot = slot;
+        check(&yaml)
+    })
+    .await
+    .map_err(ApiError::internal)
+}
+
 async fn reload(st: &AppState) {
     if let Err(e) = rule_store::reload_rules(st).await {
         tracing::error!("reloading rules failed: {e:#}");
@@ -184,7 +204,7 @@ struct YamlBody {
 }
 
 async fn create(auth: Authorized<perm::RulesWrite>, State(st): State<AppState>, Json(b): Json<YamlBody>) -> ApiResult<impl IntoResponse> {
-    let rule = parse_rule(&b.yaml).map_err(|d| diagnostics_error(&d))?;
+    let rule = check_rule(b.yaml.clone()).await?.map_err(|d| diagnostics_error(&d))?;
     let c = RuleColumns::of(&rule);
     let mut tx = st.db.begin().await?;
     let inserted: Option<String> = sqlx::query_scalar(
@@ -225,7 +245,7 @@ async fn replace(
     Path(id): Path<String>,
     Json(b): Json<YamlBody>,
 ) -> ApiResult<impl IntoResponse> {
-    let rule = parse_rule(&b.yaml).map_err(|d| diagnostics_error(&d))?;
+    let rule = check_rule(b.yaml.clone()).await?.map_err(|d| diagnostics_error(&d))?;
     if rule.id != id {
         return Err(ApiError::validation("yaml", format!("the rule id {:?} does not match the path id {id:?}", rule.id)));
     }
@@ -349,7 +369,7 @@ async fn reset(auth: Authorized<perm::RulesWrite>, State(st): State<AppState>, P
 /// (saving a rule does: `rule.create` / `rule.update`).
 async fn validate(auth: Authorized<perm::RulesRead>, Json(b): Json<YamlBody>) -> ApiResult<impl IntoResponse> {
     auth.mark_audited();
-    Ok(axum::Json(match parse_rule(&b.yaml) {
+    Ok(axum::Json(match check_rule(b.yaml).await? {
         Ok(r) => json!({ "valid": true, "rule": r, "errors": [] }),
         Err(d) => json!({ "valid": false, "rule": null, "errors": d.iter().map(diag_json).collect::<Vec<_>>() }),
     }))
@@ -371,7 +391,7 @@ struct TestBody {
 /// Dry-run a rule against stored events (never writes anything).
 async fn test(_a: Authorized<perm::RulesRead>, State(st): State<AppState>, Json(b): Json<TestBody>) -> ApiResult<impl IntoResponse> {
     let rule = match (&b.yaml, &b.rule_id) {
-        (Some(y), _) => ilios_detect::validate(y).map_err(|d| diagnostics_error(&d))?,
+        (Some(y), _) => check_rule_with(y.clone(), ilios_detect::validate).await?.map_err(|d| diagnostics_error(&d))?,
         (None, Some(id)) => {
             let def: Option<Value> =
                 sqlx::query_scalar("SELECT definition FROM detection_rules WHERE id = $1").bind(id).fetch_optional(&st.db).await?;

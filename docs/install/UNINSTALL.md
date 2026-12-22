@@ -23,10 +23,10 @@ certificate even if the host keeps a copy of its identity.
 
 | Installed with | Remove, keep config and identity | Remove everything |
 |---|---|---|
-| `.deb` | `sudo apt remove ilios-agent` | `sudo apt purge ilios-agent` (removes `/var/lib/ilios-agent`, the `ilios-agent` user and group) |
-| `.rpm` | `sudo dnf remove ilios-agent` | the RPM scripts do not delete data: remove `/var/lib/ilios-agent`, a leftover `/etc/ilios/agent.toml*` and the `ilios-agent` user by hand |
-| `install-agent.sh` | `sudo ./install/uninstall-agent.sh` | `sudo ./install/uninstall-agent.sh --purge` (also `/etc/ilios/agent.toml`, `/var/lib/ilios-agent`, user `ilios-agent`) |
-| by hand | `sudo ilios-agent service uninstall` then `sudo rm /usr/bin/ilios-agent` | additionally remove `/etc/ilios/agent.toml`, `/var/lib/ilios-agent`, user `ilios-agent` |
+| `.deb` | `sudo apt remove ilios-agent` | `sudo apt purge ilios-agent` (removes `/var/lib/ilios-agent`, `/var/lib/ilios-agent-helper`, the `ilios-agent` user and group) |
+| `.rpm` | `sudo dnf remove ilios-agent` | the RPM scripts do not delete data: remove `/var/lib/ilios-agent`, `/var/lib/ilios-agent-helper`, a leftover `/etc/ilios/agent.toml*` and the `ilios-agent` user by hand |
+| `install-agent.sh` | `sudo ./install/uninstall-agent.sh` | `sudo ./install/uninstall-agent.sh --purge` (also `/etc/ilios/agent.toml`, `/var/lib/ilios-agent`, `/var/lib/ilios-agent-helper`, user `ilios-agent`) |
+| by hand | `sudo ilios-agent service uninstall` then `sudo rm /usr/bin/ilios-agent` | additionally remove `/etc/ilios/agent.toml`, `/var/lib/ilios-agent`, `/var/lib/ilios-agent-helper`, user `ilios-agent` |
 
 `uninstall-agent.sh` refuses to run on package-managed installs.
 

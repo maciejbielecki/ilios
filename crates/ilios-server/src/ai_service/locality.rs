@@ -59,15 +59,7 @@ pub fn is_hosted_default(kind: ProviderKind, effective_base_url: &str) -> bool {
 
 /// Host and port of an `http(s)` URL (IPv6 without brackets).
 fn host_port(url: &str) -> Result<(String, u16), String> {
-    let uri: axum::http::Uri = url.parse().map_err(|_| format!("cannot parse the base URL {url:?}"))?;
-    let default_port = match uri.scheme_str() {
-        Some("http") => 80,
-        Some("https") => 443,
-        _ => return Err("the base URL must use http or https".into()),
-    };
-    let host = uri.host().filter(|h| !h.is_empty()).ok_or_else(|| "the base URL has no host".to_string())?;
-    let host = host.trim_start_matches('[').trim_end_matches(']').to_string();
-    Ok((host, uri.port_u16().unwrap_or(default_port)))
+    ilios_ai::url_host_port(url).ok_or_else(|| "the base URL must be an http or https URL with a host".to_string())
 }
 
 /// Check that a provider of `kind` at `effective_base_url` is local.

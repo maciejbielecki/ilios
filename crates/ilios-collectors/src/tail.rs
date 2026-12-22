@@ -164,7 +164,7 @@ impl Tailer {
     }
 
     fn open(&mut self) -> std::io::Result<bool> {
-        let f = match File::open(&self.path) {
+        let f = match crate::protected::open_log(&self.path) {
             Ok(f) => f,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(false),
             Err(e) => return Err(e),

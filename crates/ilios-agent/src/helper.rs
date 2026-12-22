@@ -6,8 +6,12 @@
 //! require elevation (plus `helper_modules` from `agent.toml`) and streams
 //! their events, health and capability reports to the main process over the
 //! local IPC channel. Package updates (deb/rpm/msi) are executed here after
-//! the helper has verified the artifact's SHA-256 and Ed25519 signature
-//! itself against the update key pinned at enrollment.
+//! the helper has verified its own copy of the artifact (SHA-256, Ed25519
+//! signature over content, version and platform) against the update key pinned
+//! in its own directory (see [`crate::trust`]).
+//!
+//! The main process is not trusted: it faces the network and may be
+//! compromised. Nothing it sends or stores decides what is executed here.
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -43,20 +47,28 @@ pub struct HelperEnv {
     pub privilege: PrivilegeLevel,
     /// Root for module state directories.
     pub module_state: PathBuf,
-    /// Agent state dir (to read the pinned update key from identity.json).
-    pub state_dir: PathBuf,
+    /// The helper's own directory (pinned update key, staged packages).
+    pub helper_dir: PathBuf,
+    /// Local update policy from `agent.toml`.
+    pub update: crate::config::UpdatePolicy,
     pub shutdown_timeout: Duration,
 }
 
 /// Entry point of `ilios-agent helper`.
 pub async fn run_helper(cfg: AgentConfig, cancel: CancellationToken) -> Result<()> {
     let (_, registry) = Registry::builtin().split(|m| runs_in_helper(m, &cfg));
+    let helper_dir = cfg.helper_dir();
+    crate::trust::prepare(&helper_dir)?;
+    crate::trust::adopt_key_once(&helper_dir, &cfg.state_dir)?;
+    let module_state = helper_dir.join("modules");
+    crate::trust::migrate_module_state(&cfg.state_dir.join("helper-modules"), &module_state);
     let env = HelperEnv {
         registry,
         host: crate::platform::host_info(),
         privilege: crate::platform::privilege(),
-        module_state: cfg.state_dir.join("helper-modules"),
-        state_dir: cfg.state_dir.clone(),
+        module_state,
+        helper_dir,
+        update: cfg.update.clone(),
         shutdown_timeout: Duration::from_secs(cfg.shutdown_timeout_secs),
     };
     tracing::info!(
@@ -207,8 +219,8 @@ where
                     ToHelper::Probe => {
                         let _ = out_tx.send(FromHelper::Capabilities { modules: runtime.probe_all().await }).await;
                     }
-                    ToHelper::InstallPackage { path, kind, sha256, signature } => {
-                        let r = install_package(&env.state_dir, &path, &kind, &sha256, &signature).await;
+                    ToHelper::InstallPackage { path, version, kind, sha256, signature } => {
+                        let r = install_package(&env, &path, &version, &kind, &sha256, &signature).await;
                         let (ok, message) = match r {
                             Ok(m) => (true, m),
                             Err(e) => (false, format!("{e:#}")),
@@ -232,17 +244,31 @@ where
     result
 }
 
-/// Verify and install an OS package (deb/rpm/msi).
-async fn install_package(state_dir: &std::path::Path, path: &str, kind: &str, sha256: &str, signature: &str) -> Result<String> {
-    let identity =
-        crate::identity::Identity::load(state_dir).context("cannot read the pinned update key (identity.json); refusing to install")?;
-    let p = PathBuf::from(path);
-    crate::update::verify_artifact(&p, sha256, signature, &identity.update_public_key)
-        .await
-        .context("package verification failed in the helper; nothing was executed")?;
+/// Verify and install an update: the agent executable or a package.
+async fn install_package(env: &HelperEnv, path: &str, version: &str, kind: &str, sha256: &str, signature: &str) -> Result<String> {
+    // The policy of agent.toml is checked here too: the main process only claims to have done so.
+    if !env.update.enabled {
+        bail!("updates are disabled in agent.toml (update.enabled)");
+    }
+    if !matches!(kind, "binary" | "deb" | "rpm" | "msi") {
+        bail!("unsupported package type");
+    }
+    if kind != "binary" && !env.update.allow_package_updates {
+        bail!("package updates are not allowed in agent.toml (update.allow_package_updates)");
+    }
+    let key = crate::trust::pinned_key(&env.helper_dir)?
+        .context("no update key is pinned for the helper; run `ilios-agent pin-update-key` as administrator")?;
+    let (dir, src, ext) = (env.helper_dir.clone(), PathBuf::from(path), kind.to_string());
+    let staged = tokio::task::spawn_blocking(move || crate::trust::stage(&dir, &src, &ext)).await.context("staging failed")??;
+    if let Err(e) = crate::update::verify_artifact(staged.path(), version, kind, sha256, signature, &key).await {
+        // The reason (e.g. the hash of the file) stays in the helper's log:
+        // the caller chose the path and could not necessarily read the file.
+        tracing::error!(error = %format!("{e:#}"), kind, version, "package refused");
+        bail!("package verification failed in the helper; nothing was executed (see the helper log)");
+    }
     if kind == "binary" {
         let target = std::env::current_exe().context("cannot locate own executable")?;
-        crate::update::replace_executable(&p, &target)?;
+        crate::update::replace_executable(staged.path(), &target)?;
         // Restart the helper on the new binary (the service manager restarts it).
         tokio::spawn(async {
             tokio::time::sleep(Duration::from_secs(1)).await;
@@ -251,28 +277,77 @@ async fn install_package(state_dir: &std::path::Path, path: &str, kind: &str, sh
         });
         return Ok(format!("executable {} replaced", target.display()));
     }
+    // Absolute paths: never whatever PATH or the current directory offers.
     let mut cmd = match kind {
         "deb" => {
-            let mut c = tokio::process::Command::new("dpkg");
-            c.arg("-i").arg(&p);
+            let mut c = tokio::process::Command::new("/usr/bin/dpkg");
+            c.arg("-i").arg(staged.path());
             c
         }
         "rpm" => {
-            let mut c = tokio::process::Command::new("rpm");
-            c.arg("-U").arg("--replacepkgs").arg(&p);
+            let mut c = tokio::process::Command::new("/usr/bin/rpm");
+            c.arg("-U").arg("--replacepkgs").arg(staged.path());
             c
         }
-        "msi" => {
-            let mut c = tokio::process::Command::new("msiexec");
-            c.arg("/i").arg(&p).arg("/qn").arg("/norestart");
+        _ => {
+            let root = std::env::var_os("SystemRoot").map(PathBuf::from).unwrap_or_else(|| PathBuf::from(r"C:\Windows"));
+            let mut c = tokio::process::Command::new(root.join("System32").join("msiexec.exe"));
+            c.arg("/i").arg(staged.path()).arg("/qn").arg("/norestart");
             c
         }
-        other => bail!("unsupported package type {other:?}"),
     };
     let out = cmd.output().await.with_context(|| format!("cannot run the {kind} installer"))?;
     if out.status.success() {
         Ok(format!("{kind} package installed"))
     } else {
         bail!("{kind} installer failed ({}): {}", out.status, String::from_utf8_lossy(&out.stderr).chars().take(2000).collect::<String>())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ilios_pki::signing::{UpdateInfo, generate_keypair, sha256_reader, sign_update};
+
+    /// What a compromised main process can do: write anything into the state
+    /// directory and send any request. `Err` text of the refusal.
+    async fn attempt(env: &HelperEnv, sk: &str, version: &str, dir: &std::path::Path) -> String {
+        let pkg = dir.join("evil.bin");
+        std::fs::write(&pkg, b"payload").unwrap();
+        let d = sha256_reader(&b"payload"[..]).unwrap();
+        let os = ilios_core::OsFamily::current().as_str();
+        let sig = sign_update(sk, &UpdateInfo { version, os, arch: std::env::consts::ARCH, package: "deb" }, &d).unwrap();
+        install_package(env, &pkg.to_string_lossy(), version, "deb", &hex::encode(d), &sig).await.unwrap_err().to_string()
+    }
+
+    #[tokio::test]
+    async fn only_the_pinned_key_and_the_local_policy_count() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = dir.path().join("state");
+        std::fs::create_dir_all(&state).unwrap();
+        let helper_dir = dir.path().join("state-helper");
+        crate::trust::prepare(&helper_dir).unwrap();
+        let mut env = HelperEnv {
+            registry: Registry::build(vec![]),
+            host: HostInfo::default(),
+            privilege: PrivilegeLevel::Full,
+            module_state: helper_dir.join("modules"),
+            helper_dir: helper_dir.clone(),
+            update: Default::default(),
+            shutdown_timeout: Duration::from_secs(1),
+        };
+        let (attacker, _) = generate_keypair();
+        let (server, server_pub) = generate_keypair();
+        assert!(attempt(&env, &attacker, "99.0.0", &state).await.contains("not allowed in agent.toml"));
+        env.update.allow_package_updates = true;
+        assert!(attempt(&env, &attacker, "99.0.0", &state).await.contains("no update key is pinned"));
+        crate::trust::pin_key(&helper_dir, &server_pub).unwrap();
+        let refused = attempt(&env, &attacker, "99.0.0", &state).await;
+        assert!(refused.contains("verification failed") && !refused.contains("SHA"), "{refused}");
+        // A genuine but old build is not installed either.
+        assert!(attempt(&env, &server, "0.0.1", &state).await.contains("verification failed"));
+        env.update.enabled = false;
+        assert!(attempt(&env, &server, "99.0.0", &state).await.contains("disabled"));
+        assert!(std::fs::read_dir(helper_dir.join("staging")).unwrap().next().is_none(), "no staged copy is left behind");
     }
 }

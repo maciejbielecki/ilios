@@ -71,6 +71,21 @@ impl AuthContext {
         if self.has(p) { Ok(()) } else { Err(forbidden(p)) }
     }
 
+    /// `Err(403)` unless the caller holds every permission of `role`: an API
+    /// token limited to `users:manage` must not create, or take over, an
+    /// account that can do more than the token itself.
+    pub fn require_covers(&self, role: Role) -> Result<(), ApiError> {
+        match role.permissions().iter().find(|p| !self.has(**p)) {
+            None => Ok(()),
+            Some(p) => Err(ApiError::new(
+                StatusCode::FORBIDDEN,
+                "forbidden",
+                format!("an account with the role {role} can do more than this API token allows; log in to manage it"),
+            )
+            .with_details(json!({ "required": p.as_str() }))),
+        }
+    }
+
     pub fn session_id(&self) -> Option<Uuid> {
         match &self.via {
             AuthVia::Session { session_id, .. } => Some(*session_id),
@@ -195,6 +210,21 @@ impl FromRequestParts<AppState> for AuthContext {
             let t = tokens::authenticate(state, token)
                 .await?
                 .ok_or_else(|| ApiError::unauthenticated("invalid, expired or revoked API token"))?;
+            // A token is no way around what its owner has to do first.
+            if t.must_change_password {
+                return Err(ApiError::new(
+                    StatusCode::FORBIDDEN,
+                    "password_change_required",
+                    "the owner of this API token must change the password first",
+                ));
+            }
+            if t.role == Role::Admin && !t.mfa_enabled && state.settings.get_bool("security.require_mfa_for_admins") {
+                return Err(ApiError::new(
+                    StatusCode::FORBIDDEN,
+                    "mfa_enrollment_required",
+                    "the owner of this API token is an administrator and must enable MFA first",
+                ));
+            }
             AuthContext {
                 user_id: t.user_id,
                 username: t.username,

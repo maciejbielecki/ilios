@@ -45,7 +45,10 @@ impl PrivacyFilter {
     pub fn new(policy: PrivacyPolicy, salt: [u8; 32]) -> PrivacyFilter {
         let mut patterns = Vec::new();
         let mut invalid = Vec::new();
-        for p in &policy.redact_patterns {
+        // The built-in patterns always apply: the policy comes from the server and may add
+        // patterns, but must not be able to make this host send credentials.
+        let builtin = ilios_core::agent::default_redactions();
+        for p in policy.redact_patterns.iter().chain(builtin.iter().filter(|b| !policy.redact_patterns.contains(b))) {
             let src = if p.starts_with("(?i)") { p.clone() } else { format!("(?i){p}") };
             match regex::RegexBuilder::new(&src).size_limit(1 << 20).build() {
                 Ok(r) => patterns.push(r),
@@ -252,6 +255,12 @@ mod tests {
         // case-insensitive even without (?i)
         let f = PrivacyFilter::new(PrivacyPolicy { redact_patterns: vec!["secret".into()], ..Default::default() }, [0; 32]);
         assert_eq!(f.scrub("SeCrEt here"), "[REDACTED] here");
+    }
+
+    #[test]
+    fn builtin_patterns_cannot_be_switched_off() {
+        let f = PrivacyFilter::new(PrivacyPolicy { redact_patterns: Vec::new(), ..Default::default() }, [0; 32]);
+        assert_eq!(f.scrub("password=hunter2"), "[REDACTED]");
     }
 
     #[test]

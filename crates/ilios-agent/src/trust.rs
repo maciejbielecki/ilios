@@ -1,0 +1,241 @@
+//! What the privileged helper trusts, kept where the unprivileged agent
+//! cannot write.
+//!
+//! The state directory belongs to the agent account, so nothing in it may
+//! decide what root / LocalSystem executes. The helper has its own directory
+//! ([`crate::config::AgentConfig::helper_dir`], administrators only):
+//!
+//! ```text
+//! <helper dir>/update.pub   update public key, pinned
+//! <helper dir>/modules/     state of the modules running in the helper
+//! <helper dir>/staging/     the helper's own copy of a package while it is
+//!                           verified and installed
+//! ```
+//!
+//! The key is pinned by an enrollment that runs with administrator rights
+//! (Windows), or by the helper when it starts for the first time after the
+//! enrollment, before it accepts connections (Linux enrolls as the agent
+//! account; also the upgrade path from versions without this file). From then
+//! on `identity.json` cannot change it: after enrolling with another server
+//! an administrator confirms the new key with `ilios-agent pin-update-key`.
+
+use std::io::{Read as _, Write as _};
+use std::path::{Path, PathBuf};
+
+use anyhow::{Context, Result, anyhow, bail};
+use ilios_pki::secure_fs;
+
+use crate::identity::Identity;
+
+const KEY_FILE: &str = "update.pub";
+
+/// Create the helper's directory; refuses one prepared by somebody else.
+pub fn prepare(helper_dir: &Path) -> Result<()> {
+    secure_fs::create_admin_dir(helper_dir).with_context(|| format!("the helper directory {} cannot be trusted", helper_dir.display()))
+}
+
+/// The pinned update key, if any.
+pub fn pinned_key(helper_dir: &Path) -> Result<Option<String>> {
+    match std::fs::read_to_string(helper_dir.join(KEY_FILE)) {
+        Ok(k) => Ok(Some(k.trim().to_string())),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e).context("cannot read the pinned update key"),
+    }
+}
+
+/// Pin `key` (replacing a previous one). Administrators only.
+pub fn pin_key(helper_dir: &Path, key: &str) -> Result<String> {
+    let id = ilios_pki::signing::key_id(key).map_err(|e| anyhow!("invalid update public key: {e}"))?;
+    prepare(helper_dir)?;
+    secure_fs::write_private_file(&helper_dir.join(KEY_FILE), key.trim().as_bytes()).context("cannot store the update key")?;
+    Ok(id)
+}
+
+/// Helper start: adopt the enrolled key when none is pinned yet; report a
+/// key that differs from the pinned one.
+pub fn adopt_key_once(helper_dir: &Path, state_dir: &Path) -> Result<()> {
+    let enrolled = Identity::load(state_dir).ok().map(|i| i.update_public_key);
+    match (pinned_key(helper_dir)?, enrolled) {
+        (None, Some(k)) => {
+            let id = pin_key(helper_dir, &k)?;
+            tracing::info!(key_id = %id, "update key pinned for the privileged helper");
+        }
+        (Some(p), Some(k)) if p != k.trim() => tracing::warn!(
+            "identity.json names another update key than the one pinned for the helper; updates are refused until an \
+             administrator runs `ilios-agent pin-update-key`"
+        ),
+        _ => {}
+    }
+    Ok(())
+}
+
+/// Take over the module state that earlier versions kept inside the agent's
+/// state directory, so that baselines survive the upgrade.
+pub fn migrate_module_state(old: &Path, new: &Path) {
+    if new.exists() || std::fs::symlink_metadata(old).is_err() {
+        return;
+    }
+    if let Err(e) = migrate(old, new) {
+        tracing::warn!(error = %e, "previous helper module state was not taken over; modules start with a new baseline");
+        let _ = std::fs::remove_dir_all(new);
+    }
+}
+
+#[cfg(unix)]
+fn migrate(old: &Path, new: &Path) -> std::io::Result<()> {
+    use std::os::unix::fs::MetadataExt as _;
+    // Move first, then look: once it is here the agent account cannot swap it.
+    std::fs::rename(old, new)?;
+    let m = std::fs::symlink_metadata(new)?;
+    if !m.is_dir() || m.uid() != std::fs::metadata("/proc/self")?.uid() {
+        // remove_dir_all below does not follow links, but fails on one.
+        let _ = std::fs::remove_file(new);
+        return Err(std::io::Error::other("it does not belong to the helper"));
+    }
+    Ok(())
+}
+
+#[cfg(not(unix))]
+fn migrate(old: &Path, new: &Path) -> std::io::Result<()> {
+    // Moving would keep the agent account's rights on the files: copy them.
+    std::fs::create_dir_all(new)?;
+    for e in std::fs::read_dir(old)? {
+        let e = e?;
+        let t = e.file_type()?;
+        if t.is_dir() {
+            migrate(&e.path(), &new.join(e.file_name()))?;
+        } else if t.is_file() {
+            std::fs::copy(e.path(), new.join(e.file_name()))?;
+        }
+    }
+    Ok(())
+}
+
+/// The helper's private copy of a package, deleted on drop. Verification and
+/// installation both use it, so the file cannot change in between.
+pub struct Staged(PathBuf);
+
+impl Staged {
+    pub fn path(&self) -> &Path {
+        &self.0
+    }
+}
+
+impl Drop for Staged {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
+    }
+}
+
+/// Copy the package at `src` (an untrusted path) into the helper's directory.
+pub fn stage(helper_dir: &Path, src: &Path, extension: &str) -> Result<Staged> {
+    let dir = helper_dir.join("staging");
+    // Leftovers of an interrupted installation.
+    let _ = std::fs::remove_dir_all(&dir);
+    prepare(&dir)?;
+    let mut opts = std::fs::OpenOptions::new();
+    opts.read(true);
+    #[cfg(target_os = "linux")]
+    {
+        use std::os::unix::fs::OpenOptionsExt as _;
+        // O_NOFOLLOW, and O_NONBLOCK so that a FIFO cannot block the helper.
+        opts.custom_flags(0o400_000 | 0o4_000);
+    }
+    let from = opts.open(src).map_err(|_| anyhow!("cannot open the package"))?;
+    if !from.metadata().is_ok_and(|m| m.is_file()) {
+        bail!("the package is not a regular file");
+    }
+    let staged = Staged(dir.join(format!("package.{extension}")));
+    let mut to = std::fs::OpenOptions::new().write(true).create_new(true).open(&staged.0).context("cannot stage the package")?;
+    let n = std::io::copy(&mut from.take(crate::update::MAX_ARTIFACT_BYTES + 1), &mut to).context("cannot stage the package")?;
+    if n > crate::update::MAX_ARTIFACT_BYTES {
+        bail!("the package is too large");
+    }
+    to.flush()?;
+    to.sync_all()?;
+    Ok(staged)
+}
+
+/// See [`secure_fs::check_privileged_config`].
+pub fn check_config(path: &Path, default_location: bool) -> Result<()> {
+    secure_fs::check_privileged_config(path, default_location).map_err(|e| anyhow!("{e}"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn key_is_pinned_once() {
+        let d = tempfile::tempdir().unwrap();
+        let (state, helper) = (d.path().join("state"), d.path().join("state-helper"));
+        std::fs::create_dir_all(&state).unwrap();
+        prepare(&helper).unwrap();
+        adopt_key_once(&helper, &state).unwrap();
+        assert_eq!(pinned_key(&helper).unwrap(), None, "not enrolled yet");
+        let (_, k1) = ilios_pki::signing::generate_keypair();
+        let (_, k2) = ilios_pki::signing::generate_keypair();
+        let write = |k: &str| {
+            let now = chrono::Utc::now();
+            let i = Identity {
+                agent_id: uuid::Uuid::new_v4(),
+                system_id: uuid::Uuid::new_v4(),
+                server_url: "https://h:1".into(),
+                update_public_key: k.into(),
+                ca_fingerprint: "00".into(),
+                enrolled_at: now,
+                cert_not_before: now,
+                cert_not_after: now,
+                agent_name: None,
+            };
+            std::fs::write(state.join("identity.json"), serde_json::to_vec(&i).unwrap()).unwrap();
+        };
+        write(&k1);
+        adopt_key_once(&helper, &state).unwrap();
+        write(&k2);
+        adopt_key_once(&helper, &state).unwrap();
+        assert_eq!(pinned_key(&helper).unwrap(), Some(k1), "identity.json cannot replace the pinned key");
+        pin_key(&helper, &k2).unwrap();
+        assert_eq!(pinned_key(&helper).unwrap(), Some(k2));
+        assert!(pin_key(&helper, "junk").is_err());
+    }
+
+    #[test]
+    fn staged_copy_is_independent_and_removed() {
+        let d = tempfile::tempdir().unwrap();
+        let src = d.path().join("p.deb");
+        std::fs::write(&src, b"one").unwrap();
+        let s = stage(d.path(), &src, "deb").unwrap();
+        std::fs::write(&src, b"two").unwrap();
+        assert_eq!(std::fs::read(s.path()).unwrap(), b"one");
+        let p = s.path().to_path_buf();
+        drop(s);
+        assert!(!p.exists());
+        assert!(stage(d.path(), d.path(), "deb").is_err(), "a directory");
+        #[cfg(unix)]
+        {
+            let link = d.path().join("l.deb");
+            std::os::unix::fs::symlink(&src, &link).unwrap();
+            assert!(stage(d.path(), &link, "deb").is_err(), "a link");
+        }
+    }
+
+    #[test]
+    fn module_state_is_taken_over() {
+        let d = tempfile::tempdir().unwrap();
+        let (old, new) = (d.path().join("old"), d.path().join("new"));
+        std::fs::create_dir_all(old.join("agent.fim")).unwrap();
+        std::fs::write(old.join("agent.fim/s.json"), b"1").unwrap();
+        migrate_module_state(&old, &new);
+        assert_eq!(std::fs::read(new.join("agent.fim/s.json")).unwrap(), b"1");
+        #[cfg(unix)]
+        {
+            let (planted, target, dst) = (d.path().join("planted"), d.path().join("elsewhere"), d.path().join("dst"));
+            std::fs::create_dir(&target).unwrap();
+            std::fs::write(target.join("keep"), b"k").unwrap();
+            std::os::unix::fs::symlink(&target, &planted).unwrap();
+            migrate_module_state(&planted, &dst);
+            assert!(std::fs::symlink_metadata(&dst).is_err() && target.join("keep").exists(), "a planted link is dropped");
+        }
+    }
+}

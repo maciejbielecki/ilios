@@ -16,7 +16,8 @@ prevent it. Several residual risks below follow from that.
 |---|---|---|
 | Master key | `ILIOS_MASTER_KEY` or `<data_dir>/master.key` | Decrypts every secret at rest, including the CA and update-signing keys. |
 | Agent CA private key | `pki_authorities.private_enc` (sealed) | Issues agent client certificates and the server certificate. |
-| Update-signing key (Ed25519) | `pki_authorities.private_enc` (sealed) | Agents install any binary signed with it. |
+| Update-signing key (Ed25519) | `pki_authorities.private_enc` (sealed) | Agents install any newer binary signed with it. |
+| Pinned update key of an agent | `<state_dir>-helper/update.pub`, writable by root / Administrators only | Decides whose updates the privileged helper installs. |
 | Server TLS key | `<data_dir>/tls/server.key.enc` (sealed) | Impersonating the server towards agents and browsers. |
 | Agent identities | `agent.key` / `agent.crt` in the agent state directory; `agent_certificates` | Authenticate telemetry to the server. |
 | Telemetry and events | agent `buffer.db`; server `events`, `metric_samples`, `software_inventory` | Sensitive host data (command lines, users, IPs, paths); also the evidence base for detection. |
@@ -86,11 +87,12 @@ D denial of service, E elevation of privilege.
 | S | Agent impersonation | mTLS against the agent CA; identity only from the verified certificate; serial + fingerprint lookup (`grpc/link.rs`) | An attacker who copies `agent.key` from a host impersonates that agent until it is revoked or the certificate expires. |
 | T | Spoofed ids in events | `agent_id`, `system_id`, `os`, `host` overwritten from the agent record (`ingest/mod.rs`) | An agent can still send arbitrary event *content* for its own system (any module, category, action). |
 | T | Timestamp games | Future timestamps clamped and tagged; events older than retention rejected | Back-dated events inside the retention window are accepted and can confuse ordering. |
-| T | Malicious update | SHA-256 + Ed25519 with key pinned at enrollment, context tag, rejected artifacts deleted (`ilios-agent/src/update.rs`) | Uploading and deleting updates needs `updates:manage`, held only by `admin` and not obtainable through token scopes (`api/agent_updates.rs`, `ilios-core/src/rbac.rs`). Whoever holds the database and the master key can still sign updates; see 4.11. |
+| T | Malicious update | SHA-256 + Ed25519 over digest, version, OS, architecture and package type, key pinned at enrollment, older versions refused, rejected artifacts deleted (`ilios-agent/src/update.rs`) | Uploading and deleting updates needs `updates:manage`, held only by `admin` and not obtainable through token scopes (`api/agent_updates.rs`, `ilios-core/src/rbac.rs`). Whoever holds the database and the master key can still sign updates; see 4.11. |
 | R | Agent denies sending | Events stored with the authenticated agent id; enroll and renew audited | — |
 | I | Traffic interception | TLS 1.2/1.3, mutual authentication | — |
 | D | Flooding by an agent | Batch limit (`ingest.max_batch_events`), event size limit, bounded pipeline queue with shedding (server-pipeline.md) | A compromised agent can still fill storage within those limits; shed batches are stored but not evaluated by detection. |
-| D | Revocation lag | Serial lookup on every call, 30 s identity cache, invalidated on revoke/disable | No CRL/OCSP. The previous certificate stays valid after renewal until it expires. |
+| D | Revocation lag | Serial lookup on every call, 30 s identity cache, invalidated on revoke/disable. A renewal revokes every older certificate except the one that asked for it | No CRL/OCSP. The certificate used for the renewal stays valid until the next renewal or its expiry. |
+| T | One agent poisons shared data | Module schemas and defaults come from the majority of the agents; settings are accepted when any reported schema accepts them (`api/module_config.rs`) | An attacker with more agents than there are honest ones reporting a module can still choose what the catalog shows. |
 | E | CSR asks for CA or server rights | Subject and extensions ignored; only the public key used | — |
 
 ### 4.3 Agent main ⇄ helper (IPC)
@@ -99,7 +101,7 @@ D denial of service, E elevation of privilege.
 |---|---|---|---|
 | S | Another local user poses as main or helper | Linux: socket 0600 + `SO_PEERCRED` uid check both ways. Windows: protected DACL, `first_pipe_instance`, remote clients rejected, client SID check (`ipc/transport.rs`) | Windows two-account setup (LocalSystem helper, `NT SERVICE\ilios-agent` main) not verified; main may log `sid=unverifiable` for the helper. |
 | T | Forged events from the helper | Only an authorised peer can connect | Events from the helper are trusted by main. |
-| E | Compromised main escalates through the helper | Helper accepts a fixed command set; `InstallPackage` is re-verified against the pinned update key | The helper reads the pinned key from `identity.json` in the state directory that the main account owns, and installs from a path main supplies. A compromised main process could replace that key and have the helper install its own package as root/LocalSystem. The `allow_package_updates` flag is checked in main only. (Code reading; not tested.) |
+| E | Compromised main escalates through the helper | Fixed command set. Packages are copied to a folder only the helper can write and verified there, against a key only root / Administrator can change; version, OS and package type are part of the signature; `allow_package_updates` is enforced in the helper; its state files are written without following links (`helper.rs`, `trust.rs`) | The key is adopted from the main account once, at the first start of the helper (Linux, upgrades); see section 5, item 10. |
 | D | Oversized frames | 16 MiB frame cap, cancel-safe reader | Killing the helper stops privileged collectors; main reports `module_failed`. |
 
 ### 4.4 Collectors ⇄ monitored OS
@@ -108,7 +110,7 @@ D denial of service, E elevation of privilege.
 |---|---|---|---|
 | S/T | Root / Administrator forges or suppresses telemetry | None possible on the host itself. Absence and `agent-stopped-not-restarted` rules notice a silent agent; agent self-events `agent_stop`, `module_failed` | Full control of that host's telemetry. |
 | T | Attacker-controlled text in logs/paths | Normalization; data treated as untrusted downstream (detection, AI) | Detection rules can be evaded by attackers who know them. |
-| I | Collection of secrets | Privacy stage (redaction, cmdline/raw switches, salted user pseudonyms); secret scanner emits fingerprints only; shadow hashes never stored | Redaction is regex-based. |
+| I | Collection of secrets | Files that hold credentials (shadow, private keys, `.pgpass`, cloud credentials, ILIOS' own keys …) are never tailed and their content never leaves the host, whatever the module settings say (`ilios-collectors/src/protected.rs`); built-in redaction always applies and a policy can only add to it; secret scanner emits fingerprints only; shadow hashes never stored | The list is by name, extension and content markers: a secret in a file with an ordinary name can be read by whoever holds `modules:write`. Redaction is regex-based. |
 | D | Short-lived activity missed | Real-time sources where implemented (inotify, ReadDirectoryChangesW, netlink proc connector, event log) | Polling collectors (network, services, scheduled tasks, security config, …) miss changes that revert between polls. `windows.etw` is not implemented. |
 | D | Collector crash | Per-module supervision with panic isolation (`runtime.rs`) | Isolation verified in dev/test builds only (see section 5). |
 
@@ -119,7 +121,7 @@ D denial of service, E elevation of privilege.
 | T | SQL injection | Bound parameters everywhere; `sqlf!` only for structure | — |
 | T | Tampering with rows | Keyed audit chain (HMAC-SHA256 with a key derived from the master key, never stored in the database) detects edits, deletions in the middle and a chain recomputed without the key (`audit.rs`) | Tail truncation undetected. Whoever holds the master key can recompute the chain. Restoring a pre-upgrade database under a data directory that already holds `audit-chain.keyed` needs that file removed (see SECURITY.md §7). Role, status and settings columns are not integrity-protected. |
 | I | Reading backups | Secrets sealed with the master key and bound to their row (AAD) | Telemetry, incidents, AI results, the audit log and masked channel configs are plaintext. Recovery codes are unsalted SHA-256 of about 50-bit values. |
-| I | Eavesdropping on the DB link | sqlx built with rustls/ring | TLS to PostgreSQL is not verified; the default URL uses `127.0.0.1`. |
+| I | Eavesdropping on the DB link | sqlx built with rustls/ring | Setup connects to a database on another computer only encrypted and writes `sslmode=require`; the server warns at start about a remote database without it. `require` does not check the certificate (use `verify-full`). Not verified against a real remote server; the default URL uses `127.0.0.1`. |
 
 ### 4.6 Server ⇄ LLM provider
 
@@ -129,13 +131,14 @@ D denial of service, E elevation of privilege.
 | T | Prompt injection via telemetry | Fixed system part, random 128-bit boundary, neutralization and character stripping, injection heuristic, strict JSON validation | Heuristics reduce, not remove, the risk; a model can still be steered within the allowed output schema. |
 | T | Malicious model output | Strict schema, one repair retry then `invalid_output`, confidence bounded ±0.15, never changes status, remediation proposals only within policy, approval always required | Wrong but well-formed advice is possible; it is labelled as AI and advisory. |
 | E | Model gets capabilities | No tools / function calling / shell / SQL / network | — |
-| I | API key leakage | Keys sealed, never in URLs/logs/errors, redirects not followed | Adapters were verified against mocks only. |
+| I | API key leakage | Keys sealed, never in URLs/logs/errors, redirects not followed. A stored key stays with its server: changing scheme, host or port needs the key again, and `models_url` must be on the same server | Adapters were verified against mocks only. |
 
 ### 4.7 Server ⇄ notification services
 
 | | Threat | Implemented mitigation | Residual risk |
 |---|---|---|---|
 | I | Secrets in errors/logs | Redaction in every error and receipt | — |
+| I | Stored channel secret sent to another server | Changing the server of a channel needs its secrets again (`ilios_notify::merge_secrets`) | — |
 | E/I | SSRF via channel URLs | Only http/https, no credentials in URL, redirects not followed | The server always allows private destinations; `allow_private_addresses = false` exists only in the library and is not exposed by the server. An `integrations:write` user can make the server send requests to internal addresses. With the library policy, DNS rebinding would remain. |
 | S/T | Forged webhooks at the receiver | HMAC-SHA256 `X-Ilios-Signature` + `X-Ilios-Timestamp` | Replay protection depends on the receiver. |
 | I | SMTP downgrade | STARTTLS mandatory when configured; insecure AUTH needs `allow_insecure_auth` | — |
@@ -156,13 +159,15 @@ D denial of service, E elevation of privilege.
 | | Threat | Implemented mitigation | Residual risk |
 |---|---|---|---|
 | E | Local access bypasses the API | `admin create-user` / `reset-password` audit as `system`/`cli`; key files owner-only; systemd unit runs as `ilios` with hardening | Anyone who can read the config and the master key, or run as the service account, controls the platform. |
+| E | A local user plants the configuration before the installation (Windows) | Installers and services refuse a configuration file or folder at the default location that other accounts own or can write (`secure_fs::check_privileged_config`, `Assert-AdminOwned`) | Installation as Administrator not run end to end. |
+| I | Passwords on command lines | Database scripts pass them through standard input or `PGPASSWORD` | `--db-url` with a password is visible while the command runs; use `ILIOS_DATABASE__URL`. |
 | I | Key files readable | `secure_fs` owner-only files (Unix 0600, Windows protected DACL) | Permissions of an existing `master.key` are not re-checked at load. |
 
 ### 4.10 Malicious insider by role
 
 | Role | Can do (by permission) | Notable abuse potential |
 |---|---|---|
-| `viewer` | Read dashboards, systems, agents, events, incidents, rules, AI, integrations (masked), modules, reports, remediation | Reads all telemetry, including command lines if collected. |
+| `viewer` | Read dashboards, systems, agents, events, incidents, rules, AI, integrations (masked), modules (secret settings masked), reports except `compliance_audit`, remediation | Reads all telemetry, including command lines if collected. |
 | `analyst` | Viewer + edit incidents, request AI analysis, write reports, propose remediation | Close or mark incidents false positive; trigger AI analyses that send (policy-filtered) data to configured providers. |
 | `operator` | Analyst + write systems, agents, enrollment, rules, AI providers and the non-egress AI policy, integrations, modules | Install and enable plugins signed by an already trusted signer. Add LLM providers and route tasks to them; mark a provider local only if its address is inside the network (no `trusted_endpoint`, no change of local-only mode or of the external/local data policies, which need `ai:egress`). Disable or edit detection rules and suppressions. Point notification channels at internal addresses. Cannot upload agent updates (`updates:manage`) or approve remediation. |
 | `admin` | Everything, including `users:manage`, `settings:write`, `pki:manage`, `remediation:approve`, `updates:manage`, `ai:egress`, `audit:read` | Everything an operator can, plus agent updates (code execution on agents with `update.enabled = true`), trusted signers, AI egress decisions, remediation policies and approvals, users and roles. Approving one's own remediation proposal is refused while `remediation.require_distinct_approver` is on (default), but an administrator can turn it off or create a second account; both are audited. Cannot rewrite the audit chain through the API. |
@@ -171,12 +176,17 @@ D denial of service, E elevation of privilege.
 
 1. An administrator (`updates:manage`) uploads a build with `version`, `os`,
    `arch` and `package` (`binary`, `msi`, `deb`, `rpm`).
-2. The server computes its SHA-256 and signs `"ILIOS-UPDATE-V1" || 0x00 ||
-   digest` with the Ed25519 update-signing key (`ilios-pki/src/signing.rs`).
+2. The server computes its SHA-256 and signs `"ILIOS-UPDATE-V2"` over digest,
+   version, OS, architecture and package type (and `"ILIOS-UPDATE-V1" || 0x00 ||
+   digest` for agents of earlier versions) with the Ed25519 update-signing key (`ilios-pki/src/signing.rs`).
    The private key is stored in `pki_authorities` (purpose `update_signing`),
    sealed with the master key (`ILIOS_MASTER_KEY` or `<data_dir>/master.key`).
-3. Agents receive the public key at enrollment (`identity.json`) and verify
-   the digest and signature before installing (`ilios-agent/src/update.rs`).
+3. Agents receive the public key at enrollment and verify the digest and
+   signature before installing (`ilios-agent/src/update.rs`). The privileged
+   helper uses its own copy, `<state_dir>-helper/update.pub`, which the main
+   process cannot change, and works on its own copy of the package. It refuses
+   an older version. Only root / Administrator can replace the key
+   (`ilios-agent pin-update-key`).
 4. The update is offered at once to every enabled agent with the same `os`
    and `arch` (and package type) whose version is lower; there is no staged
    rollout (`grpc/link.rs`).
@@ -243,8 +253,8 @@ Each item states the risk plainly and what an operator can do about it.
 
 5. **No CRL/OCSP.** Revocation is a serial lookup on the ILIOS server only.
    Browsers and other TLS clients cannot learn that a certificate was
-   revoked; the previous agent certificate stays valid after renewal until it
-   expires.
+   revoked. After a renewal the certificate that asked for it stays valid until
+   the next renewal or its expiry; all older ones are revoked.
    *Operator:* revoke agents promptly; shorten `agents.certificate_days` if
    needed.
 
@@ -277,15 +287,16 @@ Each item states the risk plainly and what an operator can do about it.
    *Operator:* check `ilios-agent modules` output for where each module runs;
    use `helper_modules` deliberately.
 
-10. **Helper trusts files owned by the unprivileged main account.** In
-    separated mode the helper re-verifies packages against the update key in
-    `identity.json` inside a state directory the main account can write, and
-    `allow_package_updates` is enforced only in main. A compromised main
-    process could therefore obtain root/LocalSystem code execution. (Found by
-    code reading, not tested.)
-    *Operator:* treat the agent account as security-relevant; keep
-    `allow_package_updates = false`; note that binary updates also go through
-    the helper when main cannot write its executable.
+10. **Helper and main process: mitigated, residual risk remains.** The helper
+    no longer trusts anything the main account can write: the update key, the
+    staged package and the state of its modules live in `<state_dir>-helper`,
+    and it enforces `update.enabled` and `allow_package_updates` itself. On
+    Windows an enrollment run as Administrator pins the key. On Linux, and after
+    an upgrade from an earlier version, the helper takes it over from
+    `identity.json` once, at its first start. An agent account that is already
+    compromised at that moment could supply its own key.
+    *Operator:* on a host you do not trust, run `ilios-agent pin-update-key`
+    after a fresh enrollment; it pins the key of that enrollment.
 
 11. **Agent updates: mitigated, residual risk remains.** Upload and delete
     need `updates:manage` (admin only, not grantable through token scopes);
@@ -381,3 +392,27 @@ Each item states the risk plainly and what an operator can do about it.
 24. **Reverse-proxy mode weakens browser protections.** With
     `http.tls = "off"` there is no HSTS and no `Secure` cookie flag.
     *Operator:* prefer `internal` or `files`; otherwise add both at the proxy.
+
+25. **Attacks on ILIOS itself are recorded, not alerted.** Failed logins,
+    lockouts, denied requests and configuration changes are in the audit log;
+    they do not create incidents. The rules `agent-tamper-command` and
+    `ilios-secret-access` notice commands against the agent and the key files
+    on monitored hosts, and only what a command line shows.
+    *Operator:* enroll the ILIOS server host as an agent; review the audit log.
+
+26. **A locked account answers 423, an unknown name 401.** After enough failed
+    attempts this tells an attacker that the account exists.
+    *Operator:* do not rely on user names being secret; use MFA.
+
+27. **`agent.healthcheck` can be pointed at internal addresses** by whoever
+    holds `modules:write`, and its result says whether a pattern matched.
+    *Operator:* give the `operator` role only to people who may see the
+    networks of the monitored hosts.
+
+28. **Detection rules read command lines.** `kill -9 <pid>` of the agent and
+    PowerShell with split strings are not recognised from the command line
+    (`tests/attack_coverage.rs` lists the checked commands and these gaps).
+    *Operator:* turn on script block logging; watch `agent_offline`.
+
+29. **Accepted advisories in dependencies** are listed with reasons in
+    `deny.toml`; the CI job `advisories` fails on every new one.

@@ -93,6 +93,7 @@ function GenerateDialog({ open, onOpenChange, initialKind = 'security_overview' 
   const navigate = useNavigate();
   const { can } = useAuth();
   const [f, setF] = useState({ kind: initialKind, title: '', incident_id: '', system_id: '', range: '7d', use_ai: false, audience: '' });
+  const kinds = useReportKinds();
   const canIncidents = can('incidents:read');
   const incidents = useApiQuery<ListResponse<IncidentSummary>>(open && f.kind === 'incident' && canIncidents ? '/incidents' : null, {
     limit: 200,
@@ -142,7 +143,7 @@ function GenerateDialog({ open, onOpenChange, initialKind = 'security_overview' 
             id="rep-kind"
             value={f.kind}
             onChange={(e) => setF({ ...f, kind: e.target.value as ReportKind })}
-            options={REPORT_KINDS.map((k) => ({ value: k, label: REPORT_KIND_LABEL[k] }))}
+            options={kinds.map((k) => ({ value: k, label: REPORT_KIND_LABEL[k] }))}
           />
         </Field>
         <Field label="Title" htmlFor="rep-title" hint="Optional; the server picks a title otherwise." error={fe.title}>
@@ -186,14 +187,21 @@ function GenerateDialog({ open, onOpenChange, initialKind = 'security_overview' 
   );
 }
 
+/** The compliance report holds accounts and audit figures: the server gives it only to those who may read the audit log. */
+function useReportKinds(): ReportKind[] {
+  const { can } = useAuth();
+  return REPORT_KINDS.filter((k) => k !== 'compliance_audit' || can('audit:read'));
+}
+
 /** Beside the list on very wide screens: the report kinds, each one click from the generate dialog. */
 function GeneratePane({ canWrite, onPick }: { canWrite: boolean; onPick: (k: ReportKind) => void }) {
+  const kinds = useReportKinds();
   return (
     <div className="stack">
       <h2 className="pane-title">Generate a report</h2>
       <p className="muted small prose">Pick a kind to start. You choose the system or incident and the period in the next step.</p>
       <ul className="report-kinds">
-        {REPORT_KINDS.map((k) => (
+        {kinds.map((k) => (
           <li key={k}>
             <strong>{REPORT_KIND_LABEL[k]}</strong>
             <span className="muted small">{KIND_HINT[k]}</span>
@@ -226,6 +234,7 @@ export default function ReportsPage() {
     onError: (e) => toast.error('Delete failed', errorMessage(e)),
   });
   const canWrite = can('reports:write');
+  const kinds = useReportKinds();
   const columns: Column<Report>[] = [
     { id: 'title', header: 'Title', grow: true, sortValue: (r) => r.title, cell: (r) => <span className="truncate">{r.title}</span> },
     { id: 'kind', header: 'Kind', width: 150, sortValue: (r) => r.kind, cell: (r) => REPORT_KIND_LABEL[r.kind] ?? humanize(r.kind) },
@@ -312,7 +321,7 @@ export default function ReportsPage() {
               value={kind}
               onChange={(e) => setKind(e.target.value)}
               placeholder="All kinds"
-              options={REPORT_KINDS.map((k) => ({ value: k, label: REPORT_KIND_LABEL[k] }))}
+              options={kinds.map((k) => ({ value: k, label: REPORT_KIND_LABEL[k] }))}
             />
           </Toolbar>
         </div>

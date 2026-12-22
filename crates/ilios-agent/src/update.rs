@@ -3,8 +3,9 @@
 //! Download is resumable into `<state>/updates/<artifact>.part`; the file is
 //! only promoted after the full size arrived. Before anything is applied the
 //! artifact's SHA-256 must equal the announced digest **and** the Ed25519
-//! signature (context `ILIOS-UPDATE-V1`) must verify against the update key
-//! pinned at enrollment. A failing artifact is deleted and the failure
+//! signature (context `ILIOS-UPDATE-V2`, which also covers version, platform
+//! and package type) must verify against the update key pinned at enrollment,
+//! and the version must be newer than the running one. A failing artifact is deleted and the failure
 //! reported; nothing unverified is ever executed.
 //!
 //! Apply paths:
@@ -21,7 +22,7 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, anyhow, bail};
 use futures::StreamExt;
-use ilios_pki::signing::{self, Context as SignCtx};
+use ilios_pki::signing;
 use ilios_proto::AgentLinkClient;
 use ilios_proto::v1::{UpdateCheckRequest, UpdateCheckResponse, UpdateDownloadRequest};
 use tokio::io::AsyncWriteExt;
@@ -30,9 +31,23 @@ use tonic::transport::Channel;
 /// Largest artifact accepted (512 MiB).
 pub const MAX_ARTIFACT_BYTES: u64 = 512 * 1024 * 1024;
 
-/// Verify an artifact file: SHA-256 == `sha256_hex` and the signature
-/// verifies against `public_key_b64`.
-pub async fn verify_artifact(path: &Path, sha256_hex: &str, signature_b64: &str, public_key_b64: &str) -> Result<()> {
+/// Verify an artifact file: SHA-256 == `sha256_hex`, the signature verifies
+/// against `public_key_b64` for exactly this version and package on this
+/// platform, and the version is newer than the running agent.
+pub async fn verify_artifact(
+    path: &Path,
+    version: &str,
+    package: &str,
+    sha256_hex: &str,
+    signature_b64: &str,
+    public_key_b64: &str,
+) -> Result<()> {
+    if signature_b64.is_empty() {
+        bail!("the server sent no signature that covers the version (upgrade the ILIOS server first)");
+    }
+    if ilios_core::version::compare_versions(version, crate::VERSION) != std::cmp::Ordering::Greater {
+        bail!("version {version} is not newer than the running {}; downgrades are refused", crate::VERSION);
+    }
     let p = path.to_path_buf();
     let digest = tokio::task::spawn_blocking(move || -> Result<[u8; 32]> {
         let f = std::fs::File::open(&p).with_context(|| format!("cannot open {}", p.display()))?;
@@ -44,7 +59,8 @@ pub async fn verify_artifact(path: &Path, sha256_hex: &str, signature_b64: &str,
     if !ilios_pki::constant_time_eq(hex::encode(digest).as_bytes(), expected.as_bytes()) {
         bail!("SHA-256 mismatch: artifact is {}, announced {expected}", hex::encode(digest));
     }
-    signing::verify_digest(public_key_b64, SignCtx::AgentUpdate, &digest, signature_b64)
+    let info = signing::UpdateInfo { version, os: ilios_core::OsFamily::current().as_str(), arch: std::env::consts::ARCH, package };
+    signing::verify_update(public_key_b64, &info, &digest, signature_b64)
         .map_err(|e| anyhow!("Ed25519 signature check against the pinned update key failed: {e}"))?;
     Ok(())
 }
@@ -163,25 +179,35 @@ mod tests {
     use super::*;
 
     #[tokio::test]
-    async fn verification_rejects_tampering_and_wrong_keys() {
+    async fn verification_rejects_tampering_wrong_keys_and_downgrades() {
         let dir = tempfile::tempdir().unwrap();
         let f = dir.path().join("a.bin");
         std::fs::write(&f, b"new agent build").unwrap();
         let digest = signing::sha256_reader(&b"new agent build"[..]).unwrap();
-        let (sk, pk) = signing::generate_keypair();
-        let sig = signing::sign_digest(&sk, SignCtx::AgentUpdate, &digest).unwrap();
         let hexd = hex::encode(digest);
-        verify_artifact(&f, &hexd, &sig, &pk).await.unwrap();
+        let (sk, pk) = signing::generate_keypair();
+        let os = ilios_core::OsFamily::current().as_str();
+        let sign = |version: &str, package: &str| {
+            signing::sign_update(&sk, &signing::UpdateInfo { version, os, arch: std::env::consts::ARCH, package }, &digest).unwrap()
+        };
+        let sig = sign("99.0.0", "binary");
+        verify_artifact(&f, "99.0.0", "binary", &hexd, &sig, &pk).await.unwrap();
         // tampered content
         std::fs::write(&f, b"new agent buil!").unwrap();
-        assert!(verify_artifact(&f, &hexd, &sig, &pk).await.unwrap_err().to_string().contains("SHA-256"));
+        assert!(verify_artifact(&f, "99.0.0", "binary", &hexd, &sig, &pk).await.unwrap_err().to_string().contains("SHA-256"));
         std::fs::write(&f, b"new agent build").unwrap();
-        // wrong key
+        // wrong key, or a signature that does not cover the version
         let (_, pk2) = signing::generate_keypair();
-        assert!(verify_artifact(&f, &hexd, &sig, &pk2).await.unwrap_err().to_string().contains("signature"));
-        // signature for another context
-        let sig_plugin = signing::sign_digest(&sk, SignCtx::PluginPackage, &digest).unwrap();
-        assert!(verify_artifact(&f, &hexd, &sig_plugin, &pk).await.is_err());
+        assert!(verify_artifact(&f, "99.0.0", "binary", &hexd, &sig, &pk2).await.unwrap_err().to_string().contains("signature"));
+        let v1 = signing::sign_digest(&sk, signing::Context::AgentUpdate, &digest).unwrap();
+        assert!(verify_artifact(&f, "99.0.0", "binary", &hexd, &v1, &pk).await.is_err());
+        assert!(verify_artifact(&f, "99.0.0", "binary", &hexd, "", &pk).await.unwrap_err().to_string().contains("no signature"));
+        // an old signed build: neither under its own version nor under a new one, nor as another package
+        let old = sign("0.0.1", "binary");
+        assert!(verify_artifact(&f, "0.0.1", "binary", &hexd, &old, &pk).await.unwrap_err().to_string().contains("downgrades"));
+        assert!(verify_artifact(&f, "99.0.0", "binary", &hexd, &old, &pk).await.unwrap_err().to_string().contains("signature"));
+        assert!(verify_artifact(&f, crate::VERSION, "binary", &hexd, &sign(crate::VERSION, "binary"), &pk).await.is_err());
+        assert!(verify_artifact(&f, "99.0.0", "deb", &hexd, &sig, &pk).await.unwrap_err().to_string().contains("signature"));
     }
 
     #[test]

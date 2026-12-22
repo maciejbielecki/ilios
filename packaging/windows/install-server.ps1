@@ -64,6 +64,21 @@ function Set-PrivateAcl([string] $Path, [switch] $Container) {
     if ($LASTEXITCODE -ne 0) { throw "icacls $Path failed" }
 }
 
+# %ProgramData% lets every user create folders: refuse one that somebody prepared before this installation.
+function Assert-AdminOwned([string[]] $Paths) {
+    foreach ($p in $Paths) {
+        if (-not (Test-Path -LiteralPath $p)) { continue }
+        $item = Get-Item -LiteralPath $p -Force
+        if ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) { throw "$p is a link or junction: remove it and run this script again" }
+        $owner = (Get-Acl -LiteralPath $p).GetOwner([Security.Principal.SecurityIdentifier]).Value
+        $ok = @("S-1-5-18", "S-1-5-32-544", "S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464", [Security.Principal.WindowsIdentity]::GetCurrent().User.Value)
+        if ($ok -notcontains $owner) {
+            throw "$p belongs to $owner, not to Administrators: an ordinary user may have prepared it. Move it away and run this script again; or check its content and take it over with: icacls `"$p`" /setowner *S-1-5-32-544 /T"
+        }
+    }
+}
+Assert-AdminOwned (Split-Path $cfgDir), $cfgDir, $cfg, $dataDir, $logDir
+
 # 1. program files
 $svc = Get-Service ilios-server -ErrorAction SilentlyContinue
 if ($svc -and $svc.Status -ne "Stopped" -and $PSCmdlet.ShouldProcess("ilios-server", "stop service for the file update")) {
@@ -80,6 +95,9 @@ if ($PSCmdlet.ShouldProcess($InstallDir, "copy ilios-server.exe and web\")) {
 if ($PSCmdlet.ShouldProcess($cfgDir, "create (with data\ and logs\) with ACL SYSTEM + Administrators (full), inheritance removed")) {
     New-Item -ItemType Directory -Force $dataDir, $logDir | Out-Null
     Set-PrivateAcl $cfgDir -Container
+    foreach ($p in $cfgDir, $cfg) {
+        if (Test-Path $p) { $null = & icacls.exe $p /setowner "*S-1-5-32-544"; if ($LASTEXITCODE -ne 0) { throw "icacls $p failed" } }
+    }
 }
 
 # 3. server.toml (never overwritten)

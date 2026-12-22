@@ -82,10 +82,28 @@ if ($PSCmdlet.ShouldProcess($InstallDir, "copy ilios-agent.exe")) {
     Copy-Item -Force $srcExe $exe
 }
 
+
+# %ProgramData% lets every user create folders: refuse one that somebody prepared before this installation.
+function Assert-AdminOwned([string[]] $Paths) {
+    foreach ($p in $Paths) {
+        if (-not (Test-Path -LiteralPath $p)) { continue }
+        $item = Get-Item -LiteralPath $p -Force
+        if ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) { throw "$p is a link or junction: remove it and run this script again" }
+        $owner = (Get-Acl -LiteralPath $p).GetOwner([Security.Principal.SecurityIdentifier]).Value
+        $ok = @("S-1-5-18", "S-1-5-32-544", "S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464", [Security.Principal.WindowsIdentity]::GetCurrent().User.Value)
+        if ($ok -notcontains $owner) {
+            throw "$p belongs to $owner, not to Administrators: an ordinary user may have prepared it. Move it away and run this script again; or check its content and take it over with: icacls `"$p`" /setowner *S-1-5-32-544 /T"
+        }
+    }
+}
+
 # 2. config folder + agent.toml
+Assert-AdminOwned (Split-Path $agentDir), $agentDir, $cfg, $stateDir, $logDir
 if ($PSCmdlet.ShouldProcess($agentDir, "create; ACL SYSTEM + Administrators full (inheritance removed); write agent.toml if missing")) {
     New-Item -ItemType Directory -Force $agentDir, $logDir | Out-Null
     Invoke-Icacls @($agentDir, "/inheritance:r", "/grant:r", "*S-1-5-18:(OI)(CI)F", "/grant:r", "*S-1-5-32-544:(OI)(CI)F")
+    Invoke-Icacls @($agentDir, "/setowner", "*S-1-5-32-544")
+    if (Test-Path $cfg) { Invoke-Icacls @($cfg, "/setowner", "*S-1-5-32-544") }
     if (-not (Test-Path $cfg)) {
         if (-not (Test-Path $srcCfg)) { throw "$srcCfg not found (run from the release folder or pass -From)" }
         $text = Get-Content -Raw $srcCfg

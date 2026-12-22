@@ -218,7 +218,7 @@ cat > "$R/DEBIAN/postrm" <<'EOF'
 set -e
 [ -d /run/systemd/system ] && systemctl daemon-reload >/dev/null 2>&1 || true
 if [ "$1" = purge ]; then
-  rm -rf /var/lib/ilios-agent /run/ilios-agent
+  rm -rf /var/lib/ilios-agent /var/lib/ilios-agent-helper /run/ilios-agent
   rmdir /etc/ilios 2>/dev/null || true
   getent passwd ilios-agent >/dev/null && userdel ilios-agent || true
   getent group ilios-agent >/dev/null && groupdel ilios-agent 2>/dev/null || true

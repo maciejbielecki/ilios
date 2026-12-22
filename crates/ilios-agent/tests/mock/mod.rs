@@ -217,11 +217,17 @@ impl Mock {
     pub fn set_update(&self, version: &str, bytes: &[u8], tamper: bool, wrong_key: bool) {
         let digest = ilios_pki::signing::sha256_reader(bytes).unwrap();
         let secret = if wrong_key { ilios_pki::signing::generate_keypair().0.to_string() } else { self.update_secret.clone() };
-        let sig = ilios_pki::signing::sign_digest(&secret, ilios_pki::signing::Context::AgentUpdate, &digest).unwrap();
         let mut served = bytes.to_vec();
         if tamper {
             served[0] ^= 0xff;
         }
+        let info = ilios_pki::signing::UpdateInfo {
+            version,
+            os: ilios_core::OsFamily::current().as_str(),
+            arch: std::env::consts::ARCH,
+            package: "binary",
+        };
+        let sig = ilios_pki::signing::sign_update(&secret, &info, &digest).unwrap();
         self.st().update = Some(Artifact { version: version.into(), bytes: served, sha256: hex::encode(digest), signature: sig });
     }
 }
@@ -420,7 +426,8 @@ impl AgentLink for Svc {
                 artifact_id: format!("art-{}", a.version),
                 size_bytes: a.bytes.len() as u64,
                 sha256: a.sha256.clone(),
-                signature: a.signature.clone(),
+                signature: String::new(),
+                signature_v2: a.signature.clone(),
                 file_name: "ilios-agent".into(),
                 release_notes: String::new(),
             },

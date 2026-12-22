@@ -343,8 +343,11 @@ The server streams `UpdateChunk`s of 256 KiB starting at `offset`.
   data than `size_bytes` discards the partial file. The file is promoted only
   when complete.
 * Before anything is applied the artifact's SHA-256 must equal `sha256`, **and**
-  the Ed25519 `signature` must verify against the `update_public_key` pinned at
-  enrollment. The signed message is
+  the Ed25519 signature must verify against the `update_public_key` pinned at
+  enrollment. `signature_v2` (tag `ILIOS-UPDATE-V2`) covers the digest, version,
+  OS, architecture and package type; an agent that knows it accepts nothing else
+  and refuses versions older than its own. `signature`, for agents of earlier
+  versions, signs
 
   ```text
   "ILIOS-UPDATE-V1" || 0x00 || sha256(artifact)   (48 bytes)
@@ -357,8 +360,8 @@ The server streams `UpdateChunk`s of 256 KiB starting at `offset`.
 * `binary`: atomic replacement of the executable, then exit code 75 so the
   service manager restarts the agent (Windows: the running exe is moved aside).
 * `deb` / `rpm` / `msi`: only with `allow_package_updates = true` in
-  `agent.toml`; the privileged helper installs the package after re-verifying
-  it. Without the flag, health reports that a manual installation is required.
+  `agent.toml`; the privileged helper copies the package into its own folder,
+  verifies the copy against its own pinned key and installs it. Without the flag, health reports that a manual installation is required.
 
 Status (`docs/status/agent-core.md`): verification and rejection are
 verified; binary apply is verified against a temporary target only; package

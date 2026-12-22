@@ -373,17 +373,33 @@ fn mask_value(v: &mut Value) {
     }
 }
 
+/// The field that says which server the secrets of a kind are sent to.
+fn destination_field(kind: &str) -> Option<&'static str> {
+    match kind {
+        "gotify" | "ntfy" => Some("server_url"),
+        "matrix" => Some("homeserver_url"),
+        "slack" | "telegram" => Some("api_base_url"),
+        "smtp" => Some("host"),
+        "webhook" => Some("url"),
+        // the URL is the secret itself
+        _ => None,
+    }
+}
+
 /// Merge a PATCH `config` into the stored full configuration.
 ///
 /// Shallow merge: keys present in `patch` replace stored values, `null`
 /// removes a key, omitted keys are kept. For secret fields the value
 /// [`MASK`] means "keep the stored value"; for secret maps (webhook headers)
 /// this applies per entry. A masked value with nothing stored to keep is an
-/// error. The result is **not** validated; call [`validate_config`] next.
+/// error, and so is a stored secret kept while the destination server changes:
+/// it would be sent to an address its owner never chose. The result is
+/// **not** validated; call [`validate_config`] next.
 pub fn merge_secrets(kind: &str, old_full: &Value, patch: &Value) -> Result<Value, NotifyError> {
     let spec = spec_for(kind)?;
     let patch_obj = patch.as_object().ok_or_else(|| NotifyError::InvalidConfig("config patch must be a JSON object".into()))?;
-    let mut out = old_full.as_object().cloned().unwrap_or_default();
+    let old = old_full.as_object().cloned().unwrap_or_default();
+    let mut out = old.clone();
     for (k, v) in patch_obj {
         let secret = spec.field(k).is_some_and(|f| f.secret);
         if v.is_null() {
@@ -418,6 +434,34 @@ pub fn merge_secrets(kind: &str, old_full: &Value, patch: &Value) -> Result<Valu
             }
             other => {
                 out.insert(k.clone(), other.clone());
+            }
+        }
+    }
+    if let Some(dest) = destination_field(kind) {
+        let server = |c: &Map<String, Value>| {
+            let v = c.get(dest).and_then(Value::as_str).filter(|s| !s.trim().is_empty()).map(str::to_string);
+            let v = v.or_else(|| spec.field(dest).and_then(|f| f.default.as_ref()).and_then(Value::as_str).map(str::to_string));
+            v.map(|s| match url::Url::parse(s.trim()) {
+                Ok(u) if u.has_host() => u.origin().ascii_serialization(),
+                _ => s.trim().to_ascii_lowercase(),
+            })
+        };
+        if !old.is_empty() && server(&old) != server(&out) {
+            for f in spec.fields.iter().filter(|f| f.secret) {
+                let supplied = |v: &Value| match v {
+                    Value::Object(m) => m.values().all(|h| h.as_str() != Some(MASK)),
+                    v => v.as_str() != Some(MASK),
+                };
+                let stored = |v: &Value| match v {
+                    Value::Object(m) => !m.is_empty(),
+                    v => v.as_str().is_some_and(|s| !s.is_empty()),
+                };
+                if old.get(f.name).is_some_and(stored) && !patch_obj.get(f.name).is_some_and(supplied) {
+                    return Err(NotifyError::InvalidConfig(format!(
+                        "{dest} changes to another server: enter {} again (a stored secret is never sent to a new address)",
+                        f.name
+                    )));
+                }
             }
         }
     }

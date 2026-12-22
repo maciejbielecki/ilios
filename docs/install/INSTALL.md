@@ -255,7 +255,10 @@ tar xzf ilios-<version>-linux-x86_64.tar.gz
 cd ilios-<version>-linux-x86_64
 sudo ./install/install-server.sh --create-local-db --hostname ilios.example.org
 #   or, with an existing database:
-sudo ./install/install-server.sh --db-url 'postgres://ilios:SECRET@db.example.org:5432/ilios' --hostname ilios.example.org
+# a command line is visible to other users, an environment variable is not
+read -rs ILIOS_DATABASE__URL   # postgres://ilios:SECRET@db.example.org:5432/ilios?sslmode=require
+export ILIOS_DATABASE__URL
+sudo --preserve-env=ILIOS_DATABASE__URL ./install/install-server.sh --hostname ilios.example.org
 ```
 
 Options (`install-server.sh --help`): `--from DIR`, `--db-url URL`,
@@ -774,6 +777,7 @@ in releases).
 |---|---|---|---|
 | `server_url` | from `identity.json` | `ILIOS_AGENT_SERVER_URL` | gRPC URL of the server; normally taken from the enrollment bundle. Set only to override. |
 | `state_dir` | `/var/lib/ilios-agent`, `%ProgramData%\ILIOS\agent\state` | `ILIOS_AGENT_STATE_DIR` | Identity (`agent.key`, `agent.crt`, `ca.crt`, `identity.json`), `buffer.db`, `config.json`, `privacy.salt`, `status.json`, `modules/`, `updates/`. |
+| `helper_state_dir` | `<state_dir>-helper` | `ILIOS_AGENT_HELPER_STATE_DIR` | Folder of the privileged helper: pinned update key (`update.pub`), staged packages, state of its modules. Must be writable by root / Administrators only. |
 | `log_level` | `info` | `ILIOS_AGENT_LOG_LEVEL` | `error`…`trace` or a tracing filter. `ILIOS_AGENT_LOG` also sets the filter. |
 | `log_format` | `text` | `ILIOS_AGENT_LOG_FORMAT` | `text` or `json`. |
 | `privilege_mode` | `single` | `ILIOS_AGENT_PRIVILEGE_MODE` | `single` (one process) or `separated` (unprivileged main + privileged helper). The installed services always start the main process with `--privilege-mode separated`. |

@@ -38,8 +38,9 @@
     EnrollAgent          otherwise: enroll, or keep an existing identity, or fail when there is neither
     EnrollAgentFromFile  the same for ENROLL_BUNDLE_FILE
     StartAgent           start both services when enrolled, wait until they run
-  The wizard's bundle is written by WriteIniValues to agent\enroll.ini (the folder is SYSTEM +
-  Administrators only) and deleted by the agent. It is never on a command line and the property is
+  The wizard's bundle is written by WriteIniValues to %ProgramFiles%\ILIOS\agent-setup\enroll.ini
+  (SYSTEM + Administrators only, and below a folder that ordinary users cannot create beforehand, as
+  they could below %ProgramData%) and deleted by the agent. It is never on a command line and the property is
   hidden from the installer log.
 -->
 <Wix xmlns="http://wixtoolset.org/schemas/v4/wxs"
@@ -90,6 +91,17 @@
           <ServiceControl Id="StopRemoveHelper" Name="ilios-agent-helper" Stop="both" Remove="uninstall" Wait="yes" />
         </Component>
 
+        <!-- The wizard's bundle, for the EnrollAgent action (which deletes the file). -->
+        <Directory Id="AgentSetupDir" Name="agent-setup">
+          <Component Id="EnrollAnswers" Bitness="always64">
+            <CreateFolder>
+              <PermissionEx Sddl="D:PAI(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)" />
+            </CreateFolder>
+            <RegistryValue Root="HKLM" Key="SOFTWARE\ILIOS\Agent" Name="EnrolledByInstaller" Type="integer" Value="1" KeyPath="yes" />
+            <IniFile Id="EnrollBundle" Action="addLine" Directory="AgentSetupDir" Name="enroll.ini" Section="enroll" Key="bundle" Value="[ENROLL_BUNDLE]" />
+          </Component>
+        </Directory>
+
         <Component Id="AgentLicense" Bitness="always64">
           <File Id="AgentLicenseFile" Name="LICENSE-ilios-agent.txt" Source="$(var.LicenseFile)" KeyPath="yes" />
         </Component>
@@ -109,18 +121,17 @@
     <StandardDirectory Id="CommonAppDataFolder">
       <Directory Id="IliosData" Name="ILIOS">
         <Directory Id="AgentDataDir" Name="agent">
-          <Component Id="AgentConfig" NeverOverwrite="yes" Permanent="yes" Bitness="always64">
+          <!-- On its own: Windows Installer skips the whole AgentConfig component, its folder
+               permissions included, when agent.toml exists already. -->
+          <Component Id="AgentConfigFolder" Permanent="yes" Bitness="always64" Guid="5C4C1E5E-3E0B-4F0E-9E25-6B1C4A7D2E03">
             <CreateFolder>
               <PermissionEx Sddl="D:PAI(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)" />
             </CreateFolder>
+          </Component>
+          <Component Id="AgentConfig" NeverOverwrite="yes" Permanent="yes" Bitness="always64">
             <File Id="AgentToml" Name="agent.toml" Source="$(var.AgentToml)" KeyPath="yes">
               <PermissionEx Sddl="D:PAI(A;;FA;;;SY)(A;;FA;;;BA)(A;;FR;;;$(var.ServiceSid))" />
             </File>
-          </Component>
-          <!-- The wizard's bundle, for the EnrollAgent action (which deletes the file). -->
-          <Component Id="EnrollAnswers" Bitness="always64">
-            <RegistryValue Root="HKLM" Key="SOFTWARE\ILIOS\Agent" Name="EnrolledByInstaller" Type="integer" Value="1" KeyPath="yes" />
-            <IniFile Id="EnrollBundle" Action="addLine" Directory="AgentDataDir" Name="enroll.ini" Section="enroll" Key="bundle" Value="[ENROLL_BUNDLE]" />
           </Component>
           <Directory Id="AgentStateDir" Name="state">
             <Component Id="AgentStateFolder" Permanent="yes" Bitness="always64" Guid="5C4C1E5E-3E0B-4F0E-9E25-6B1C4A7D2E01">
@@ -145,6 +156,7 @@
       <ComponentRef Id="AgentLicense" />
       <ComponentRef Id="AgentNotices" />
       <ComponentRef Id="AgentLicenses" />
+      <ComponentRef Id="AgentConfigFolder" />
       <ComponentRef Id="AgentConfig" />
       <ComponentRef Id="AgentStateFolder" />
       <ComponentRef Id="AgentLogFolder" />
@@ -156,17 +168,20 @@
          With the wizard (UILevel 4 or 5) EnrollAgent always runs, so "no bundle and not enrolled" is
          an error instead of an agent that silently does nothing. -->
     <CustomAction Id="EnrollAgentReplace" FileRef="AgentExeFile" Execute="deferred" Impersonate="no" Return="check"
-                  ExeCommand="enroll --force --installer-answers &quot;[AgentDataDir]enroll.ini&quot; --error-file &quot;[IliosData]setup-error.txt&quot;" />
+                  ExeCommand="enroll --force --installer-answers &quot;[AgentSetupDir]enroll.ini&quot; --error-file &quot;[IliosData]setup-error.txt&quot;" />
     <CustomAction Id="EnrollAgent" FileRef="AgentExeFile" Execute="deferred" Impersonate="no" Return="check"
-                  ExeCommand="enroll --keep-existing --installer-answers &quot;[AgentDataDir]enroll.ini&quot; --error-file &quot;[IliosData]setup-error.txt&quot;" />
+                  ExeCommand="enroll --keep-existing --installer-answers &quot;[AgentSetupDir]enroll.ini&quot; --error-file &quot;[IliosData]setup-error.txt&quot;" />
     <CustomAction Id="EnrollAgentFromFile" FileRef="AgentExeFile" Execute="deferred" Impersonate="no" Return="check"
                   ExeCommand="enroll --keep-existing --bundle-file &quot;[ENROLL_BUNDLE_FILE]&quot; --error-file &quot;[IliosData]setup-error.txt&quot;" />
     <CustomAction Id="StartAgent" FileRef="AgentExeFile" Execute="deferred" Impersonate="no" Return="check"
                   ExeCommand="installer-start --error-file &quot;[IliosData]setup-error.txt&quot;" />
+    <!-- A bundle counts only when installing (NOT Installed; an upgrade installs a new product).
+         Every user may start a repair of an installed package, and could otherwise connect this
+         computer's agent to a server of their own. -->
     <InstallExecuteSequence>
-      <Custom Action="EnrollAgentReplace" After="InstallServices" Condition="NOT REMOVE AND UILevel &gt;= 4 AND ENROLL_BUNDLE" />
-      <Custom Action="EnrollAgent" After="EnrollAgentReplace" Condition="NOT REMOVE AND ((UILevel &lt; 4 AND ENROLL_BUNDLE) OR (UILevel &gt;= 4 AND NOT ENROLL_BUNDLE AND NOT ENROLL_BUNDLE_FILE))" />
-      <Custom Action="EnrollAgentFromFile" After="EnrollAgent" Condition="NOT REMOVE AND ENROLL_BUNDLE_FILE AND NOT ENROLL_BUNDLE" />
+      <Custom Action="EnrollAgentReplace" After="InstallServices" Condition="NOT Installed AND UILevel &gt;= 4 AND ENROLL_BUNDLE" />
+      <Custom Action="EnrollAgent" After="EnrollAgentReplace" Condition="NOT Installed AND ((UILevel &lt; 4 AND ENROLL_BUNDLE) OR (UILevel &gt;= 4 AND NOT ENROLL_BUNDLE AND NOT ENROLL_BUNDLE_FILE))" />
+      <Custom Action="EnrollAgentFromFile" After="EnrollAgent" Condition="NOT Installed AND ENROLL_BUNDLE_FILE AND NOT ENROLL_BUNDLE" />
       <Custom Action="StartAgent" After="EnrollAgentFromFile" Condition="NOT REMOVE" />
     </InstallExecuteSequence>
   </Package>

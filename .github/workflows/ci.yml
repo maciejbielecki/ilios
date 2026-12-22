@@ -37,11 +37,12 @@ jobs:
       # Tests create and drop their own ilios_test_<random> databases through this admin URL.
       ILIOS_TEST_DATABASE_URL: postgres://ilios:ilios_ci@127.0.0.1:5432/postgres
     steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
         with:
+          toolchain: stable
           components: rustfmt, clippy
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
       - name: rustfmt
         run: cargo fmt --all --check
       - name: clippy
@@ -50,7 +51,7 @@ jobs:
         run: cargo test --workspace --locked --no-fail-fast
       - name: dependency policy (rustls + ring only)
         run: bash scripts/build/check-deps.sh
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: 24
           cache: npm
@@ -71,7 +72,7 @@ jobs:
       run:
         shell: pwsh
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - name: Rust stable-x86_64-pc-windows-gnu (rustup is preinstalled on the runner)
         run: |
           rustup toolchain install stable-x86_64-pc-windows-gnu --profile minimal -c rustfmt -c clippy
@@ -87,7 +88,7 @@ jobs:
             }
           }
       - run: gcc --version
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
       - name: PostgreSQL (preinstalled on the runner, service disabled by default)
         run: |
           $svc = Get-Service -Name "postgresql*" | Select-Object -First 1
@@ -108,9 +109,11 @@ jobs:
     name: Rust check (windows-latest, x86_64-pc-windows-msvc)
     runs-on: windows-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+        with:
+          toolchain: stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
       - name: cargo check (all targets)
         run: cargo check --workspace --all-targets --locked
 
@@ -122,8 +125,8 @@ jobs:
       run:
         working-directory: web
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: 24
           cache: npm
@@ -134,12 +137,26 @@ jobs:
       - run: npm test
       - run: npm run build
 
+  # ------------------------------------------------------------------ Known vulnerabilities in dependencies
+  advisories:
+    name: Dependencies (known vulnerabilities, sources)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - name: Rust crates (RustSec; accepted advisories with reasons in deny.toml)
+        uses: EmbarkStudios/cargo-deny-action@bb119f768ea239e765aeaef5769558d4f21213aa # v2
+        with:
+          command: check advisories sources
+      - name: npm packages shipped in the web UI
+        run: npm audit --omit=dev --audit-level=moderate
+        working-directory: web
+
   # ------------------------------------------------------------------ Docker image (+ Compose smoke test)
   docker:
     name: Docker image + Compose smoke test
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - name: Compose files are valid
         env:
           POSTGRES_PASSWORD: validation-only
@@ -154,7 +171,7 @@ jobs:
     name: Packaging scripts (syntax)
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - name: shell syntax
         run: for f in scripts/build/*.sh scripts/install/*.sh scripts/ops/*.sh packaging/*/*.sh deploy/docker/*.sh; do bash -n "$f"; done
       - name: PowerShell syntax

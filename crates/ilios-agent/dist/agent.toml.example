@@ -14,6 +14,10 @@
 # Linux default: /var/lib/ilios-agent   Windows default: %ProgramData%\ILIOS\agent\state
 # state_dir = "/var/lib/ilios-agent"
 
+# Directory of the privileged helper: pinned update key, staged packages, state
+# of its modules. Must not be writable by agent_user. Default: <state_dir>-helper
+# helper_state_dir = "/var/lib/ilios-agent-helper"
+
 # error | warn | info | debug | trace (or a tracing filter such as "info,ilios_agent=debug")
 log_level = "info"
 # text | json

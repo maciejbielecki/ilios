@@ -14,13 +14,44 @@ use crate::state::AppState;
 /// Migrations embedded at compile time (`crates/ilios-server/migrations`).
 pub static MIGRATOR: Migrator = sqlx::migrate!("./migrations");
 
+/// Longest time one statement may run: a costly search must not keep a
+/// connection of the pool busy for hours. Migrations are exempt.
+const STATEMENT_TIMEOUT: &str = "SET statement_timeout = '120s'";
+
+/// True for a database on another computer whose URL does not insist on TLS
+/// (the default, `prefer`, falls back to plain text when the server, or
+/// somebody in between, offers no TLS).
+pub fn unencrypted_remote(opts: &PgConnectOptions) -> bool {
+    use sqlx::postgres::PgSslMode::{Require, VerifyCa, VerifyFull};
+    let local = opts.get_socket().is_some() || is_local_host(opts.get_host());
+    !local && !matches!(opts.get_ssl_mode(), Require | VerifyCa | VerifyFull)
+}
+
+/// Loopback names and addresses, and directories of a Unix socket.
+pub fn is_local_host(host: &str) -> bool {
+    let h = host.trim_start_matches('[').trim_end_matches(']');
+    h.eq_ignore_ascii_case("localhost") || h.starts_with('/') || h.parse::<std::net::IpAddr>().is_ok_and(|ip| ip.is_loopback())
+}
+
 /// Connect a pool. The error never contains the password.
 pub async fn connect(cfg: &DatabaseSection) -> anyhow::Result<PgPool> {
     let opts: PgConnectOptions = cfg.url.parse().map_err(|_| anyhow::anyhow!("database.url is not a valid PostgreSQL URL"))?;
     let opts = opts.application_name("ilios-server");
+    if unencrypted_remote(&opts) {
+        tracing::warn!(
+            host = opts.get_host(),
+            "the connection to the database on another computer may be unencrypted; add ?sslmode=require (or verify-full with sslrootcert) to database.url"
+        );
+    }
     let pool = PgPoolOptions::new()
         .max_connections(cfg.max_connections)
         .acquire_timeout(Duration::from_secs(cfg.connect_timeout_secs.max(1)))
+        .after_connect(|conn, _| {
+            Box::pin(async move {
+                sqlx::query(STATEMENT_TIMEOUT).execute(conn).await?;
+                Ok(())
+            })
+        })
         .connect_with(opts)
         .await
         .map_err(|e| anyhow::anyhow!("cannot connect to the database at {}: {e}", crate::config::mask_url_password(&cfg.url)))?;
@@ -29,8 +60,12 @@ pub async fn connect(cfg: &DatabaseSection) -> anyhow::Result<PgPool> {
 
 /// Apply pending migrations.
 pub async fn migrate(pool: &PgPool) -> anyhow::Result<()> {
-    MIGRATOR.run(pool).await.map_err(|e| anyhow::anyhow!("database migration failed: {e}"))?;
-    Ok(())
+    let mut conn = pool.acquire().await?;
+    sqlx::query("SET statement_timeout = 0").execute(&mut *conn).await?;
+    let done = MIGRATOR.run(&mut *conn).await.map_err(|e| anyhow::anyhow!("database migration failed: {e}"));
+    // not back into the pool without its limit
+    drop(conn.detach());
+    done
 }
 
 /// True when every embedded migration has been applied successfully.

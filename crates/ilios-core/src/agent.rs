@@ -40,7 +40,8 @@ fn default_max_len() -> usize {
     8192
 }
 
-fn default_redactions() -> Vec<String> {
+/// The built-in redaction patterns. Agents always apply them; a policy can only add to them.
+pub fn default_redactions() -> Vec<String> {
     vec![
         // key=value / --flag value style secrets
         r#"(?i)(password|passwd|pwd|secret|token|api[_-]?key|access[_-]?key|authorization)(\s*[=:]\s*|\s+)("[^"]*"|'[^']*'|\S+)"#

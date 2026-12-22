@@ -325,6 +325,28 @@ async fn locality_rules(
     Ok((trusted, reset))
 }
 
+/// A stored key or header must not follow the provider to another address:
+/// whoever may edit a provider could otherwise read what an administrator
+/// entered. Changing the address needs the secrets again (or removes them).
+fn secrets_stay_put(old: &ProviderConfig, new: &ProviderConfig, b: &ProviderBody) -> ApiResult<()> {
+    if old.origin() == new.origin() && old.settings.get("api_key_header") == new.settings.get("api_key_header") {
+        return Ok(());
+    }
+    if old.key().is_some() && b.api_key.is_none() {
+        return Err(ApiError::validation(
+            "api_key",
+            "the address of the provider changes: enter the API key again, or remove the stored one (it is never sent to a new address)",
+        ));
+    }
+    if !old.extra_headers.is_empty() && b.extra_headers.is_none() {
+        return Err(ApiError::validation(
+            "extra_headers",
+            "the address of the provider changes: enter the extra headers again, or remove the stored ones (they are never sent to a new address)",
+        ));
+    }
+    Ok(())
+}
+
 /// Error text of a provider error without the `Debug` of the configuration.
 fn provider_err(e: &ilios_ai::LlmError) -> String {
     e.to_string().chars().take(1000).collect()
@@ -419,6 +441,7 @@ async fn update_provider(
     let old_cfg = row.config.clone();
     let mut cfg = row.config;
     apply_body(&mut cfg, &b)?;
+    secrets_stay_put(&old_cfg, &cfg, &b)?;
     let (trusted, reset) = locality_rules(&auth, &cfg, Some((&old_cfg, row.trusted_endpoint)), &b).await?;
     let sealed = seal(&st, id, &cfg)?;
     let mut tx = st.db.begin().await?;

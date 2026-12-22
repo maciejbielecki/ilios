@@ -60,6 +60,10 @@ Options: `--config` (default `/etc/ilios/server.toml`), `--out DIR`,
 `--db-url URL`, `--data-dir DIR`, `--pg-dump "CMD"` (a different client,
 e.g. `/usr/lib/postgresql/18/bin/pg_dump`, or a container command such as
 `docker exec -i ilios-db-1 pg_dump`; the URL is then resolved inside it).
+The password in the URL is handed to the PostgreSQL tools in `PGPASSWORD`, not
+on their command line. A wrapper given with `--pg-dump` must pass that variable
+on (`docker exec` is handled; `sudo` needs `--preserve-env=PGPASSWORD`).
+
 The database URL is taken from `--db-url`, `$ILIOS_DATABASE__URL`,
 `/etc/ilios/server.env`, then `[database] url`; the data directory from
 `--data-dir`, `$ILIOS_SERVER__DATA_DIR`, `[server] data_dir`, then

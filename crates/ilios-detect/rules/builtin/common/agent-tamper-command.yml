@@ -24,12 +24,14 @@ detect:
   match:
     category: process
     action: process_start
-    process.cmdline|regex: '\b((systemctl|service)\s+(stop|disable|mask|kill)\s+ilios|sc(\.exe)?\s+(stop|delete|config)\s+"?ilios|taskkill(\.exe)?\s.*ilios|(pkill|killall)\s+(-\S+\s+)*ilios|stop-service\s+.*ilios|remove-service\s+.*ilios|(apt(-get)?|yum|dnf|zypper)\s+(remove|purge|erase)\s+(-\S+\s+)*ilios|rm\s+-r?f?\s+/(opt|usr/(local/)?bin|etc)/ilios)'
+    process.cmdline|regex: '\b(systemctl\s+(-\S+\s+)*(stop|disable|mask|kill)\s+(-\S+\s+)*ilios|service\s+ilios\S*\s+stop|net1?(\.exe)?\s+stop\s+"?ilios|sc(\.exe)?\s+(stop|delete|config)\s+"?ilios|taskkill(\.exe)?\s.*ilios|(pkill|killall)\s+(-\S+\s+)*ilios|stop-service\s+.*ilios|remove-service\s+.*ilios|(apt(-get)?|yum|dnf|zypper)\s+(remove|purge|erase)\s+(-\S+\s+)*ilios|rm\s+-r?f?\s+/(opt|usr/(local/)?bin|etc)/ilios)'
 tests:
   - name: linux and windows stop commands
-    expect: 3
+    expect: 5
     events:
       - {category: process, action: process_start, process: {name: systemctl, cmdline: "systemctl stop ilios-agent"}}
+      - {category: process, action: process_start, process: {name: systemctl, cmdline: "systemctl --now disable ilios-agent"}}
+      - {os: windows, category: process, action: process_start, process: {name: net.exe, cmdline: "net stop ilios-agent"}}
       - {os: windows, category: process, action: process_start, process: {name: sc.exe, cmdline: "sc.exe stop ilios-agent"}}
       - {os: windows, category: process, action: process_start, process: {name: taskkill.exe, cmdline: "taskkill /F /IM ilios-agent.exe"}}
   - name: status queries

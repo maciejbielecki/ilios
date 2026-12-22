@@ -168,7 +168,7 @@ pub struct RuleTest {
 /// with its 1-based source line.
 pub fn validate(yaml_src: &str) -> Result<Rule, Vec<Diagnostic>> {
     let root = yaml::parse(yaml_src)?;
-    let mut p = RuleParser { d: Diags::default() };
+    let mut p = RuleParser { d: Diags::default(), regexes: 0, test_events: 0, test_bytes: 0 };
     let rule = p.rule(&root);
     if !p.d.is_empty() {
         return Err(p.d.into_sorted());
@@ -216,8 +216,17 @@ const TOP_KEYS: &[&str] = &[
     "tests",
 ];
 
+/// Regular expressions in one rule, at most: each may take megabytes when compiled.
+const MAX_REGEXES: usize = 64;
+/// Limits of the events the embedded tests of one rule expand to.
+const MAX_TEST_EVENTS: usize = 50_000;
+const MAX_TEST_BYTES: usize = 32 * 1024 * 1024;
+
 struct RuleParser {
     d: Diags,
+    regexes: usize,
+    test_events: usize,
+    test_bytes: usize,
 }
 
 fn get<'a>(m: &'a [(Node, Node)], key: &str) -> Option<&'a Node> {
@@ -741,6 +750,13 @@ impl RuleParser {
             }
         };
         let op = op.unwrap_or(if is_list { Op::In } else { Op::Equals });
+        if op == Op::Regex {
+            self.regexes += values.len();
+            if self.regexes > MAX_REGEXES {
+                self.err(k, format!("more than {MAX_REGEXES} regular expressions in one rule"));
+                return None;
+            }
+        }
         let p = Predicate { field, transform, op, values, case_sensitive: cs };
         if let Err(e) = p.compile() {
             self.err(k, format!("{key}: {e}"));
@@ -757,7 +773,6 @@ impl RuleParser {
             return Vec::new();
         };
         let mut out = Vec::new();
-        let mut total = 0usize;
         for (ti, it) in items.iter().enumerate() {
             let Some(m) = self.map(it, "a test case") else { continue };
             self.check_keys(m, &["name", "expect", "events"], "test case");
@@ -781,18 +796,17 @@ impl RuleParser {
             let mut prev: Option<DateTime<Utc>> = None;
             for (ei, e) in evs.iter().enumerate() {
                 let expanded = self.test_event(e, rule_id, ti, ei, os, &mut prev);
-                total += expanded.len();
                 events.extend(expanded);
-            }
-            if total > 50_000 {
-                self.err(n, "tests expand to more than 50000 events");
-                return out;
+                if self.test_events > MAX_TEST_EVENTS || self.test_bytes > MAX_TEST_BYTES {
+                    return Vec::new();
+                }
             }
             out.push(RuleTest { name, expect, events });
         }
         out
     }
 
+    // The size of the events is bounded before they are created (`test_bytes`).
     fn test_event(
         &mut self,
         n: &Node,
@@ -851,6 +865,14 @@ impl RuleParser {
         } else {
             prev.map(|p| p + Duration::seconds(1)).unwrap_or(base)
         };
+        // Checked before expanding: a few bytes of YAML may ask for gigabytes.
+        let size = serde_json::to_string(&obj).map(|s| s.len()).unwrap_or(0) + 256;
+        self.test_events = self.test_events.saturating_add(repeat as usize);
+        self.test_bytes = self.test_bytes.saturating_add(size.saturating_mul(repeat as usize));
+        if self.test_events > MAX_TEST_EVENTS || self.test_bytes > MAX_TEST_BYTES {
+            self.err(n, format!("tests expand to more than {MAX_TEST_EVENTS} events or {} MiB", MAX_TEST_BYTES >> 20));
+            return Vec::new();
+        }
         let mut out = Vec::new();
         for i in 0..repeat {
             let mut o = obj.clone();

@@ -490,8 +490,11 @@ newer version at its next heartbeat. Remove an update with `DELETE /agent-update
 
 Agent side (`crates/ilios-agent/src/update.rs`):
 
-- The download is resumable. The SHA-256 and the Ed25519 signature are checked against the update
-  key pinned at enrollment.
+- The download is resumable. The SHA-256 and the Ed25519 signature (which covers version, OS,
+  architecture and package type) are checked against the update key pinned at enrollment. The
+  privileged helper keeps its own copy of the key in `<state_dir>-helper`; after moving an agent to
+  another server run `ilios-agent pin-update-key` as root / Administrator.
+- A version older than the installed one is refused.
 - A rejected artifact is deleted, reported as an `update_rejected` event, and not downloaded again.
 - `binary` updates replace the executable atomically. The agent then exits with code 75 so the
   service manager restarts it.
@@ -544,6 +547,7 @@ Module ids differ per platform; `ilios-agent modules` lists the ones present on 
 |---|---|
 | `server_url` | set by `enroll` |
 | `state_dir` | `/var/lib/ilios-agent` / `%ProgramData%\ILIOS\agent\state` |
+| `helper_state_dir` | `<state_dir>-helper` (writable by root / Administrators only) |
 | `log_level` | `info` |
 | `log_format` | `text` (or `json`) |
 | `privilege_mode` | `single` (or `separated`) |
@@ -614,7 +618,7 @@ before events leave the host (`crates/ilios-agent/src/privacy.rs`).
 | `collect_cmdline` | `true` | `false` removes `process.cmdline`, `process.parent_cmdline` and `auth.command` |
 | `collect_raw` | `false` | keep the raw source record |
 | `collect_usernames` | `true` | `false` replaces `actor.user`, `process.user`, `auth.user`, `auth.target_user`, `file.owner` and `service.account` with `anon:<16 hex>` (salted SHA-256; the salt is per agent) |
-| `redact_patterns` | 3 built-in patterns (key=value secrets, credentials in URLs, Bearer tokens) | Regexes, case-insensitive, at most 100. Matches are replaced with `[REDACTED]` in the message, command lines, raw record and all string fields. |
+| `redact_patterns` | 3 built-in patterns (key=value secrets, credentials in URLs, Bearer tokens) | Added to the built-in patterns, which always apply. Regexes, case-insensitive, at most 100. Matches are replaced with `[REDACTED]` in the message, command lines, raw record and all string fields. |
 | `max_field_len` | 8192 | 64–1048576 |
 
 Example policy for one system:
@@ -1260,8 +1264,12 @@ with `ai:egress` (seen in a browser as an administrator; not checked as an opera
 - `response_text_pointer`;
 - optional `prompt_tokens_pointer` / `completion_tokens_pointer`;
 - `api_key_header` / `api_key_prefix`;
-- `models_url`, `models_pointer`, `model_id_field`;
+- `models_url` (on the same scheme, host and port as the base URL), `models_pointer`, `model_id_field`;
 - `test_model`.
+
+Changing the scheme, host or port of the base URL (or `api_key_header`) needs the API key and the
+extra headers again: a stored key is never sent to a server it was not entered for. The same holds
+for the secrets of notification channels.
 
 Other provider operations:
 
@@ -1514,7 +1522,7 @@ UI: **Reports** page and report view. API: `/reports` (`crates/ilios-server/src/
 | `incident` | `params.incident_id` | |
 | `system_summary` | `params.system_id` | 7 days |
 | `security_overview` | `params.system_id` optional | 7 days |
-| `compliance_audit` | | 30 days |
+| `compliance_audit` (needs `audit:read`, also to read it: it lists accounts and audit figures) | | 30 days |
 
 - The period is set with `params.range`, or `params.from` and `params.to`. It is limited to 366
   days.

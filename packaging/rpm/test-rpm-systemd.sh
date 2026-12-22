@@ -198,7 +198,7 @@ echo "kept on purpose by the packages (data, keys, accounts, modified config):"
 ls -d /var/lib/ilios /var/lib/ilios-agent /etc/ilios /etc/ilios/*.rpmsave 2>/dev/null | sed 's/^/  /' || true
 getent passwd ilios ilios-agent | sed 's/^/  user /' || true
 echo "removing them as an administrator would after a backup:"
-rm -rf /var/lib/ilios /var/lib/ilios-agent /etc/ilios
+rm -rf /var/lib/ilios /var/lib/ilios-agent /var/lib/ilios-agent-helper /etc/ilios
 userdel ilios 2>/dev/null || true; userdel ilios-agent 2>/dev/null || true
 groupdel ilios 2>/dev/null || true; groupdel ilios-agent 2>/dev/null || true
 runuser -u postgres -- psql -X -q -c 'DROP DATABASE IF EXISTS ilios WITH (FORCE)' -c 'DROP ROLE IF EXISTS ilios'

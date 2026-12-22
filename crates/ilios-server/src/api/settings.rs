@@ -38,6 +38,10 @@ async fn set(
     Path(key): Path<String>,
     Json(b): Json<SetBody>,
 ) -> ApiResult<impl IntoResponse> {
+    if key.starts_with("security.") || key.starts_with("remediation.") {
+        // who must use MFA, whether a second person has to approve: decided by a person, not by a script's token
+        auth.require_session()?;
+    }
     let mut tx = st.db.begin().await?;
     let (old, new) = st.settings.set(&mut tx, &key, &b.value, Some(auth.user_id)).await.map_err(|e| match e {
         SettingsError::Unknown(_) => ApiError::not_found("setting"),

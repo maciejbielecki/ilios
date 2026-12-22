@@ -38,7 +38,11 @@ The CSRF token is returned by `POST /auth/login`, `POST /auth/mfa/verify` and
 
 Account-security operations need an interactive session. API-token callers get
 **403 `session_required`** on `POST /auth/password`, `POST /auth/mfa/setup`,
-`POST /auth/mfa/enable`, `POST /auth/mfa/disable` and `POST /auth/tokens`.
+`POST /auth/mfa/enable`, `POST /auth/mfa/disable`, `POST /auth/tokens` and
+`PUT /settings/{key}` for `security.*` and `remediation.*`. A token also cannot
+manage an account whose role can do more than the token (403 `forbidden`), and is
+refused while its owner must change the password (`password_change_required`) or
+enable MFA (`mfa_enrollment_required`).
 
 MFA: after a password login with MFA enabled the cookie holds a *pending*
 session (5 minutes). Any route that needs authentication answers
@@ -89,6 +93,7 @@ Every handler error is a JSON envelope (`crates/ilios-server/src/error.rs`):
 | 500 | `internal_error` | logged server-side; `details.error_id` correlates with the log |
 | 501 | `not_implemented` | defined in `error.rs`; no current route returns it |
 | 503 | route-specific (`unavailable`, `ai_unavailable`, `queue_full`) | a background service is not running or is full |
+| 503 | `query_timeout` | a database query ran longer than 120 s; choose a shorter period or add filters |
 
 **Validation errors** are 422 `validation_failed` with
 `details.fields = {"<field>": "<message>"}`. This also covers query-string and
@@ -375,9 +380,9 @@ TOTP replay protection is per server process (in memory).
 | GET | `/users?q=&role=` | `q` matches username/email/display name | paginated `user` objects |
 | POST | `/users` | `{username, password, role, email?, display_name?, must_change_password?}` | 201 `user`; 409 `username_taken` |
 | GET | `/users/{id}` | — | `user` |
-| PATCH | `/users/{id}` | `{role?, email?, display_name?, disabled?, must_change_password?}` | `user`; disabling revokes the user's sessions. 409 `last_admin` (last active admin demoted or disabled) |
+| PATCH | `/users/{id}` | `{role?, email?, display_name?, disabled?, must_change_password?}` | `user`; disabling revokes the user's sessions and API tokens. 409 `last_admin` (last active admin demoted or disabled) |
 | DELETE | `/users/{id}` | — | 204; 409 `last_admin` |
-| POST | `/users/{id}/reset-password` | `{new_password}` | `{ok, sessions_revoked}`; clears lockout; sets `must_change_password` unless resetting oneself |
+| POST | `/users/{id}/reset-password` | `{new_password}` | `{ok, sessions_revoked, api_tokens_revoked}`; clears lockout; sets `must_change_password` unless resetting oneself |
 | POST | `/users/{id}/reset-mfa` | — | `{ok}` |
 
 ### Dashboard (`api/dashboard.rs`) — `dashboard:read`
@@ -435,7 +440,7 @@ Agent summary: `{id, system_id, system_name, name, hostname, os_family, os_name,
 An uploaded update is enabled at once and offered to every agent of that
 OS/architecture whose version is older (heartbeat `update_available`); there is
 no separate rollout switch. Agents verify the Ed25519 signature over the
-artifact's SHA-256 (context `ILIOS-UPDATE-V1`) with the server's update-signing
+artifact's SHA-256 together with version, OS, architecture and package type (context `ILIOS-UPDATE-V2`) with the server's update-signing
 public key received at enrollment; the private key is stored in the database
 sealed with the server master key. Whether an agent installs it is decided by
 the agent's own configuration (`binary` packages by default, OS packages only
@@ -446,8 +451,8 @@ with `allow_package_updates`).
 | Method | Path | Perm | Request | Response / errors |
 |---|---|---|---|---|
 | GET | `/module-catalog?os=` | `modules:read` | | `{items:[{manifest, agents_reporting, capability_summary:{os:{capability:{status:n}}}, health_summary:{os:{agents, off, working, limited, needs_attention, not_available}}}], total, limit, offset}` — built from the latest report of every non-revoked agent (with `os`, of that OS only). `health_summary` counts agents, not capabilities: every agent that reports the module is in exactly one class (see below) |
-| GET | `/module-configs?scope_type=&scope_id=&module_id=` | `modules:read` | | paginated `{id, scope_type, scope_id, module_id, enabled, settings, updated_by, updated_at}` |
-| PUT | `/module-configs` | `modules:write` | `{scope_type: global\|system\|agent, scope_id (null for global), module_id, enabled, settings?}` | upserted row + `validated`, `agents_affected`. Settings are merged over the module's `default_settings` and checked against its `config_schema` (422 `details.fields.settings`); a module unknown to the server is stored with `validated:false` |
+| GET | `/module-configs?scope_type=&scope_id=&module_id=` | `modules:read` | | secret-looking settings are `"********"` without `modules:write`; paginated `{id, scope_type, scope_id, module_id, enabled, settings, updated_by, updated_at}` |
+| PUT | `/module-configs` | `modules:write` | `{scope_type: global\|system\|agent, scope_id (null for global), module_id, enabled, settings?}` | upserted row + `validated`, `agents_affected`. Settings are merged over the module's `default_settings` and checked against its `config_schema` (422 `details.fields.settings`; when agents report different schemas, one that accepts them is enough); a module unknown to the server is stored with `validated:false` |
 | DELETE | `/module-configs/{id}` | `modules:write` | | 204 |
 | GET | `/agent-policies?scope_type=&scope_id=` | `modules:read` | | paginated `{id, scope_type, scope_id, policy, updated_by, updated_at}` |
 | PUT | `/agent-policies` | `modules:write` | `{scope_type, scope_id, policy}`; `policy` keys: `heartbeat_interval_secs` (5..3600), `batch_max_events` (1..10000), `batch_max_delay_ms` (100..600000), `buffer_max_mb` (16..65536), `privacy` | upserted row + `agents_affected` |
@@ -562,7 +567,7 @@ the layering, not tested).
 | GET | `/suppressions?enabled=&rule_id=&system_id=&agent_id=&q=` | `rules:read` | | paginated `{id, name, reason, enabled, rule_id, system_id, agent_id, conditions, expires_at, expired, hit_count, last_hit_at, created_by, created_at}` |
 | POST | `/suppressions` | `rules:write` | `{name, reason?, enabled?, rule_id?, system_id?, agent_id?, conditions? ({field: value}, ≤ 50), expires_at?}` — at least one scope or condition | 201 |
 | GET | `/suppressions/{id}` | `rules:read` | | suppression |
-| PATCH | `/suppressions/{id}` | `rules:write` | same fields; `null` clears `rule_id`/`system_id`/`agent_id`/`expires_at` | suppression |
+| PATCH | `/suppressions/{id}` | `rules:write` | same fields; `null` clears `rule_id`/`system_id`/`agent_id`/`expires_at` | suppression; 422 when nothing would limit it any more |
 | DELETE | `/suppressions/{id}` | `rules:write` | | 204 |
 | GET | `/threat-indicators?kind=&source=&enabled=&q=` | `rules:read` | | paginated `{id, kind, value, severity, source, description, enabled, expires_at, expired, hit_count, last_hit_at, created_by, created_at}` |
 | POST | `/threat-indicators` | `rules:write` | `{kind: ip\|cidr\|domain\|url\|sha256\|process_name\|file_path, value, severity?, source? (default "manual"), description?, expires_at?, enabled?}` | 201; 409 `already_exists` (kind+value+source) |
@@ -629,7 +634,7 @@ remote command channel to agents.
 | GET | `/ai/providers` | `ai:read` | | bare array of providers |
 | POST | `/ai/providers` | `ai:write` | `{name, kind, base_url?, api_key?, is_local?, trusted_endpoint? (needs ai:egress), enabled?, timeout_secs? (1..600), max_retries? (0..10), extra_headers? (≤ 20), settings? (object ≤ 16 KiB)}` | 201 provider; 409 `name_taken`; 422 `is_local` / `trusted_endpoint` (locality rules below); 403 `forbidden` with `details.required: "ai:egress"` |
 | GET | `/ai/providers/{id}` | `ai:read` | | `{id, name, kind, base_url, effective_base_url, is_local, trusted_endpoint, enabled, timeout_secs, max_retries, settings, has_api_key, has_extra_headers, extra_header_names, last_test_at, last_test_ok, last_test_detail, model_count, created_at, updated_at}` — secrets are never returned |
-| PATCH | `/ai/providers/{id}` | `ai:write` | same fields; `kind` cannot change. Omit `api_key` to keep it, `""` to remove it | provider; 409 `name_taken`; 422 / 403 as for POST |
+| PATCH | `/ai/providers/{id}` | `ai:write` | same fields; `kind` cannot change. Omit `api_key` to keep it, `""` to remove it | provider; 409 `name_taken`; 422 / 403 as for POST; 422 when `base_url` moves to another scheme, host or port (or `api_key_header` changes) and a stored `api_key` / `extra_headers` is not sent again |
 | DELETE | `/ai/providers/{id}` | `ai:write` | | 204 |
 | POST | `/ai/providers/{id}/test` | `ai:write` | | `{ok, detail, latency_ms, models_found, error_kind}`; 409 `local_only_mode` for a non-local provider in local-only mode |
 | POST | `/ai/providers/{id}/refresh-models` | `ai:write` | | `{found, added, marked_unavailable, models}`; 502 `provider_error`; 409 `local_only_mode` |
@@ -726,7 +731,7 @@ fields there also needs `ai:egress` (403 `forbidden`, `details.fields`). See
 | Method | Path | Perm | Request | Response / errors |
 |---|---|---|---|---|
 | GET | `/reports?kind=` | `reports:read` | | paginated `{id, kind, title, params, format:"markdown", ai_generated, ai_model, created_by, created_by_name, created_at, size}` |
-| POST | `/reports` | `reports:write` | `{kind: incident\|system_summary\|security_overview\|compliance_audit, title?, params:{incident_id?, system_id?, range?, from?, to?}, use_ai?, audience?}`; `incident` needs `params.incident_id`, `system_summary` needs `params.system_id`; period ≤ 366 days | 201 report + `content` (Markdown). Generated synchronously; the AI narrative (if allowed) is a separate, marked section |
+| POST | `/reports` | `reports:write` | `{kind: incident\|system_summary\|security_overview\|compliance_audit, title?, params:{incident_id?, system_id?, range?, from?, to?}, use_ai?, audience?}`; `incident` needs `params.incident_id`, `system_summary` needs `params.system_id`; `compliance_audit` needs `audit:read` (also for `GET`; the list leaves it out without it); period ≤ 366 days | 201 report + `content` (Markdown). Generated synchronously; the AI narrative (if allowed) is a separate, marked section |
 | GET | `/reports/{id}?download=1` | `reports:read` | | report + `content`; with `download=1\|true` the raw Markdown as an attachment (`text/markdown`) |
 | DELETE | `/reports/{id}` | `reports:write` | | 204 |
 

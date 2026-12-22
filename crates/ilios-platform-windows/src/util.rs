@@ -234,7 +234,9 @@ pub(crate) fn save_state<T: Serialize>(dir: &Path, name: &str, value: &T) -> std
 pub(crate) fn save_bytes(dir: &Path, name: &str, data: &[u8]) -> std::io::Result<()> {
     std::fs::create_dir_all(dir)?;
     let tmp: PathBuf = dir.join(format!("{name}.tmp"));
-    std::fs::write(&tmp, data)?;
+    // Never write through something that is already there (a planted link).
+    let _ = std::fs::remove_file(&tmp);
+    std::io::Write::write_all(&mut std::fs::OpenOptions::new().write(true).create_new(true).open(&tmp)?, data)?;
     std::fs::rename(&tmp, dir.join(name))
 }
 

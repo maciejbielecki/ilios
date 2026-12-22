@@ -177,6 +177,70 @@ pub fn validate_policy(policy: &Value) -> Result<(), String> {
     Ok(())
 }
 
+/// Shown instead of a secret in module settings.
+pub const MASKED: &str = "***";
+
+/// Copy of module `settings` for readers who may not edit them, and for the
+/// audit log: header values, secret-named strings and credentials in URLs are
+/// replaced by [`MASKED`].
+pub fn mask_secrets(settings: &Value) -> Value {
+    const WORDS: &[&str] =
+        &["password", "passwd", "pwd", "secret", "token", "apikey", "privatekey", "credential", "authorization", "cookie"];
+    const PLAIN_HEADERS: &[&str] = &["accept", "accept-language", "content-type", "host", "user-agent"];
+    let secret_name = |k: &str| {
+        let k: String = k.chars().filter(|c| c.is_ascii_alphanumeric()).collect::<String>().to_ascii_lowercase();
+        WORDS.iter().any(|w| k.contains(w))
+    };
+    let url = |s: &str| {
+        let Some((scheme, rest)) = s.split_once("://") else { return s.to_string() };
+        let (authority, tail) = rest.split_at(rest.find(['/', '?', '#']).unwrap_or(rest.len()));
+        let authority = match authority.rsplit_once('@') {
+            Some((_, host)) => format!("{MASKED}@{host}"),
+            None => authority.to_string(),
+        };
+        let tail = match tail.split_once('?') {
+            Some((path, query)) => {
+                let q: Vec<String> = query
+                    .split('&')
+                    .map(|kv| match kv.split_once('=') {
+                        Some((k, _)) if secret_name(k) || k.eq_ignore_ascii_case("key") || k.eq_ignore_ascii_case("sig") => {
+                            format!("{k}={MASKED}")
+                        }
+                        _ => kv.to_string(),
+                    })
+                    .collect();
+                format!("{path}?{}", q.join("&"))
+            }
+            None => tail.to_string(),
+        };
+        format!("{scheme}://{authority}{tail}")
+    };
+    match settings {
+        Value::Object(o) => Value::Object(
+            o.iter()
+                .map(|(k, v)| {
+                    let v = match v {
+                        Value::Object(h) if k.eq_ignore_ascii_case("headers") => Value::Object(
+                            h.iter()
+                                .map(|(n, v)| {
+                                    let plain = PLAIN_HEADERS.contains(&n.to_ascii_lowercase().as_str());
+                                    (n.clone(), if plain { v.clone() } else { Value::String(MASKED.into()) })
+                                })
+                                .collect(),
+                        ),
+                        Value::String(s) if !s.is_empty() && secret_name(k) => Value::String(MASKED.into()),
+                        v => mask_secrets(v),
+                    };
+                    (k.clone(), v)
+                })
+                .collect(),
+        ),
+        Value::Array(a) => Value::Array(a.iter().map(mask_secrets).collect()),
+        Value::String(s) => Value::String(url(s)),
+        v => v.clone(),
+    }
+}
+
 /// Bump `config_version` of exactly the agents a scope affects. Returns the
 /// number of agents bumped.
 pub async fn bump_for_scope(conn: &mut PgConnection, scope: Scope, scope_id: Option<Uuid>) -> Result<u64, sqlx::Error> {
@@ -213,6 +277,17 @@ pub fn validate_against_schema(schema: &Value, instance: &Value) -> Result<(), S
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn secrets_in_settings_are_masked() {
+        let s = json!({"checks": [{"name": "api", "url": "https://u:p@h/x?token=abc&page=2", "body_regex": "ok",
+            "headers": {"Authorization": "Bearer x", "X-Custom": "y", "Accept": "text/html"}, "password": "z", "timeout_ms": 5}]});
+        assert_eq!(
+            mask_secrets(&s),
+            json!({"checks": [{"name": "api", "url": "https://***@h/x?token=***&page=2", "body_regex": "ok",
+                "headers": {"Authorization": "***", "X-Custom": "***", "Accept": "text/html"}, "password": "***", "timeout_ms": 5}]})
+        );
+    }
     use serde_json::json;
 
     #[test]

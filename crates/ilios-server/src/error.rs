@@ -111,6 +111,14 @@ impl From<sqlx::Error> for ApiError {
                 Some("23503") => return ApiError::conflict("referenced", "the operation conflicts with a referenced resource"),
                 // check_violation
                 Some("23514") => return ApiError::validation("", "a value is outside the allowed range"),
+                // query_canceled: the statement timeout of the pool (`db::connect`)
+                Some("57014") => {
+                    return ApiError::new(
+                        StatusCode::SERVICE_UNAVAILABLE,
+                        "query_timeout",
+                        "the search took too long; choose a shorter period or add filters",
+                    );
+                }
                 _ => {}
             }
         }

@@ -199,6 +199,10 @@ message UpdateCheckResponse {
   string signature = 6;
   string file_name = 7;
   string release_notes = 8;
+  // Base64 Ed25519 signature that also covers version, os, arch and package
+  // (see ilios-pki::signing::sign_update). Agents that know this field
+  // require it; `signature` remains for older agents.
+  string signature_v2 = 9;
 }
 
 message RetireRequest {

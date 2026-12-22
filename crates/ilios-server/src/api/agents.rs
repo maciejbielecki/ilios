@@ -258,9 +258,12 @@ async fn remove(auth: Authorized<perm::AgentsWrite>, State(st): State<AppState>,
     Ok(StatusCode::NO_CONTENT)
 }
 
-async fn config(_a: Authorized<perm::AgentsRead>, State(st): State<AppState>, Path(id): Path<Uuid>) -> ApiResult<impl IntoResponse> {
+async fn config(auth: Authorized<perm::AgentsRead>, State(st): State<AppState>, Path(id): Path<Uuid>) -> ApiResult<impl IntoResponse> {
     let mut conn = st.db.acquire().await?;
-    let eff = crate::agents::config::effective(&mut conn, id).await?.ok_or_else(|| ApiError::not_found("agent"))?;
+    let mut eff = crate::agents::config::effective(&mut conn, id).await?.ok_or_else(|| ApiError::not_found("agent"))?;
+    if !auth.has(ilios_core::Permission::ModulesWrite) {
+        eff.config.modules.values_mut().for_each(|m| m.settings = crate::agents::config::mask_secrets(&m.settings));
+    }
     let sources: BTreeMap<String, &str> = eff.module_sources.iter().map(|(k, v)| (k.clone(), v.as_str())).collect();
     let applied: i64 = sqlx::query_scalar("SELECT applied_config_version FROM agents WHERE id = $1").bind(id).fetch_one(&mut *conn).await?;
     Ok(axum::Json(json!({

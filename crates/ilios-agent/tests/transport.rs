@@ -102,9 +102,15 @@ fn fast_config(m: &Mock, version: i64) {
 
 async fn enrolled(m: &Mock, dir: &Path, token: &str) -> Identity {
     m.add_token(token);
-    enroll(&EnrollParams { source: EnrollSource::Bundle(m.bundle(token)), name: Some("t".into()), force: false, state_dir: dir.into() })
-        .await
-        .unwrap()
+    enroll(&EnrollParams {
+        source: EnrollSource::Bundle(m.bundle(token)),
+        name: Some("t".into()),
+        force: false,
+        state_dir: dir.into(),
+        helper_dir: None,
+    })
+    .await
+    .unwrap()
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -118,22 +124,33 @@ async fn enrollment_pinning_and_errors() {
     m.add_token("t1");
     let bad = ilios_pki::EnrollmentBundle::new(m.url(), &other.fingerprint(), "t1").unwrap().encode();
     let err =
-        enroll(&EnrollParams { source: EnrollSource::Bundle(bad), name: None, force: false, state_dir: st.clone() }).await.unwrap_err();
+        enroll(&EnrollParams { source: EnrollSource::Bundle(bad), name: None, force: false, state_dir: st.clone(), helper_dir: None })
+            .await
+            .unwrap_err();
     let msg = format!("{err:#}");
     assert!(msg.contains("pinned ILIOS CA"), "{msg}");
     assert!(!Identity::exists(&st));
 
     // Name mismatch: certificate is for "localhost" only.
     let ip = EnrollSource::Manual { server: m.url_ip(), token: "t1".into(), ca_fingerprint: Some(m.ca.fingerprint()), ca_file: None };
-    let msg = format!("{:#}", enroll(&EnrollParams { source: ip, name: None, force: false, state_dir: st.clone() }).await.unwrap_err());
+    let msg = format!(
+        "{:#}",
+        enroll(&EnrollParams { source: ip, name: None, force: false, state_dir: st.clone(), helper_dir: None }).await.unwrap_err()
+    );
     assert!(msg.contains("not valid for this host name"), "{msg}");
 
     // Unknown token.
     let msg = format!(
         "{:#}",
-        enroll(&EnrollParams { source: EnrollSource::Bundle(m.bundle("nope")), name: None, force: false, state_dir: st.clone() })
-            .await
-            .unwrap_err()
+        enroll(&EnrollParams {
+            source: EnrollSource::Bundle(m.bundle("nope")),
+            name: None,
+            force: false,
+            state_dir: st.clone(),
+            helper_dir: None
+        })
+        .await
+        .unwrap_err()
     );
     assert!(msg.contains("unknown, expired or already used"), "{msg}");
 
@@ -141,7 +158,9 @@ async fn enrollment_pinning_and_errors() {
     let ca_file = dir.path().join("ca.pem");
     std::fs::write(&ca_file, m.ca.cert_pem()).unwrap();
     let src = EnrollSource::Manual { server: m.url(), token: "t1".into(), ca_fingerprint: None, ca_file: Some(ca_file) };
-    let ident = enroll(&EnrollParams { source: src, name: Some("agent-1".into()), force: false, state_dir: st.clone() }).await.unwrap();
+    let ident = enroll(&EnrollParams { source: src, name: Some("agent-1".into()), force: false, state_dir: st.clone(), helper_dir: None })
+        .await
+        .unwrap();
     assert_eq!(ident.ca_fingerprint, m.ca.fingerprint());
     assert_eq!(ident.update_public_key, m.update_public);
     assert!(m.st().agents.contains_key(&ident.agent_id));
@@ -153,14 +172,17 @@ async fn enrollment_pinning_and_errors() {
 
     // Refuses to overwrite without --force.
     m.add_token("t2");
-    let again = EnrollParams { source: EnrollSource::Bundle(m.bundle("t2")), name: None, force: false, state_dir: st.clone() };
+    let again =
+        EnrollParams { source: EnrollSource::Bundle(m.bundle("t2")), name: None, force: false, state_dir: st.clone(), helper_dir: None };
     assert!(format!("{:#}", enroll(&again).await.unwrap_err()).contains("--force"));
     // Used token with --force fails and keeps the old identity.
-    let used = EnrollParams { source: EnrollSource::Bundle(m.bundle("t1")), name: None, force: true, state_dir: st.clone() };
+    let used =
+        EnrollParams { source: EnrollSource::Bundle(m.bundle("t1")), name: None, force: true, state_dir: st.clone(), helper_dir: None };
     assert!(enroll(&used).await.is_err());
     assert_eq!(Identity::load(&st).unwrap().agent_id, ident.agent_id);
     // --force with a fresh token replaces it.
-    let forced = EnrollParams { source: EnrollSource::Bundle(m.bundle("t2")), name: None, force: true, state_dir: st.clone() };
+    let forced =
+        EnrollParams { source: EnrollSource::Bundle(m.bundle("t2")), name: None, force: true, state_dir: st.clone(), helper_dir: None };
     let new = enroll(&forced).await.unwrap();
     assert_ne!(new.agent_id, ident.agent_id);
     // ... and gives the old identity up on the server, naming its successor.
@@ -170,7 +192,8 @@ async fn enrollment_pinning_and_errors() {
     // An identity the server no longer accepts cannot retire itself; the enrollment still succeeds.
     m.st().agents.get_mut(&new.agent_id).unwrap().revoked = true;
     m.add_token("t3");
-    let third = EnrollParams { source: EnrollSource::Bundle(m.bundle("t3")), name: None, force: true, state_dir: st.clone() };
+    let third =
+        EnrollParams { source: EnrollSource::Bundle(m.bundle("t3")), name: None, force: true, state_dir: st.clone(), helper_dir: None };
     let newest = enroll(&third).await.unwrap();
     assert_ne!(newest.agent_id, new.agent_id);
     assert_eq!(m.st().retired.len(), 1, "a revoked identity retires nothing");

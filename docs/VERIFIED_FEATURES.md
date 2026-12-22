@@ -274,7 +274,7 @@ Source: [detect](status/detect.md).
 | Threat-intel matcher (ip, cidr, domain, url, sha256, process_name, file_path glob) | both | verified | `ti.rs` tests, 7 000-indicator throughput test |
 | Suppressions | both | verified | `suppress.rs` tests, `hostile_suppressions_never_panic` |
 | Vulnerabilities: OSV parsing, CVSS v3.x/v2, version compare generic/Debian/RPM, `match_packages` | both | verified | `vuln/*` tests |
-| Built-in rule pack: 56 rules (14 Windows, 14 Linux, 28 cross-platform) | both | verified | `tests/builtin_rules.rs` |
+| Built-in rule pack: 60 rules (14 Windows, 17 Linux, 29 cross-platform) | both | verified | `tests/builtin_rules.rs` |
 | Rule tests as data (`tests:` block), `test_rule`, `run_rule_tests` | both | verified | `every_rule_has_positive_and_negative_tests`, `every_rule_passes_its_tests` |
 | `detection_modules()` manifests `detect.rules`, `detect.behavior`, `detect.threat_intel`, `detect.vuln` | both | verified | `modules.rs` test |
 | No panics on arbitrary event JSON / rule YAML | both | verified | `tests/robustness.rs` (fixed-seed fuzzing) |

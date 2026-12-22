@@ -389,7 +389,9 @@ async fn run_update(shared: &Arc<Shared>, mut client: Client, update_key: &str) 
     shared.update_link(|l| l.update_status = Some(format!("downloading update {}", info.version)));
     let dir = shared.state_dir.join("updates");
     let path = crate::update::download(&mut client, &info, &dir).await?;
-    if let Err(e) = crate::update::verify_artifact(&path, &info.sha256, &info.signature, update_key).await {
+    if let Err(e) =
+        crate::update::verify_artifact(&path, &info.version, &policy.package, &info.sha256, &info.signature_v2, update_key).await
+    {
         let _ = std::fs::remove_file(&path);
         let msg = format!("update {} rejected and deleted: {e:#}", info.version);
         tracing::error!("{msg}");
@@ -411,7 +413,14 @@ async fn run_update(shared: &Arc<Shared>, mut client: Client, update_key: &str) 
             if crate::update::can_write(&target) {
                 crate::update::replace_executable(&path, &target)?;
             } else if let Some(h) = shared.helper.as_ref().filter(|h| h.connected()) {
-                h.install_package(path.display().to_string(), "binary".into(), info.sha256.clone(), info.signature.clone()).await?;
+                h.install_package(
+                    path.display().to_string(),
+                    info.version.clone(),
+                    "binary".into(),
+                    info.sha256.clone(),
+                    info.signature_v2.clone(),
+                )
+                .await?;
             } else {
                 bail!("cannot replace {} (no write access and no privileged helper)", target.display());
             }
@@ -425,7 +434,15 @@ async fn run_update(shared: &Arc<Shared>, mut client: Client, update_key: &str) 
             let Some(h) = shared.helper.as_ref().filter(|h| h.connected()) else {
                 bail!("{kind} updates are installed through the privileged helper, which is not connected");
             };
-            let r = h.install_package(path.display().to_string(), kind.into(), info.sha256.clone(), info.signature.clone()).await?;
+            let r = h
+                .install_package(
+                    path.display().to_string(),
+                    info.version.clone(),
+                    kind.into(),
+                    info.sha256.clone(),
+                    info.signature_v2.clone(),
+                )
+                .await?;
             shared.update_link(|l| l.update_status = Some(format!("update {}: {r}", info.version)));
         }
     }

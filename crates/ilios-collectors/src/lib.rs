@@ -26,6 +26,7 @@ pub mod healthcheck;
 pub mod logfile;
 pub mod logparse;
 pub mod metrics;
+pub mod protected;
 pub mod secrets;
 pub mod tail;
 pub mod util;
