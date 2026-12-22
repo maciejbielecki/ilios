@@ -29,13 +29,24 @@ function UploadDialog({ open, onOpenChange }: { open: boolean; onOpenChange: (o:
     },
     {
       invalidate: ['/agent-updates'],
-      onSuccess: () => {
+      onSuccess: (r) => {
+        // stays on screen: agents may already be installing it
+        if (r?.warning) return;
         toast.success('Agent build published', 'The server hashed and signed the package.');
         onOpenChange(false);
       },
     },
   );
   const fe = up.error?.fieldErrors() ?? {};
+  if (up.data?.warning) {
+    return (
+      <Modal open={open} onOpenChange={onOpenChange} title="Published, but check the version" footer={<Button onClick={() => onOpenChange(false)}>Close</Button>}>
+        <div className="banner banner-warn" role="alert">
+          The server could not read the version from this file. Make sure that it really is version {up.data.version}. If it is not, remove the build from the list now, because computers install it soon.
+        </div>
+      </Modal>
+    );
+  }
   return (
     <Modal
       open={open}

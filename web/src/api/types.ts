@@ -373,6 +373,8 @@ export interface AgentUpdate {
   enabled: boolean;
   published_by: Uuid | null;
   published_at: Timestamp;
+  /** only in the answer to an upload: the version could not be read from the file */
+  warning?: string;
 }
 
 // ---------------------------------------------------------------------------
@@ -1418,6 +1420,8 @@ export interface AuditVerifyResult {
   ok: boolean;
   entries: number;
   first_broken_id?: number | null;
+  /** whether the newest entries are there, compared with a mark the server keeps outside the database */
+  tail: 'ok' | 'truncated' | 'invalid_mark' | 'no_mark';
 }
 
 export interface SettingEntry {

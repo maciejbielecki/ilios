@@ -1,4 +1,5 @@
 import { useState } from 'react';
+import { Link } from 'react-router';
 import { KeyRound, Plus, ShieldOff, Trash2, UserPlus } from 'lucide-react';
 import { api, ApiError, asItems, errorMessage } from '../../api/client';
 import { useApiMutation, useApiQuery } from '../../api/hooks';
@@ -167,18 +168,24 @@ function EditUserDialog({ user, onClose, isSelf }: { user: User; onClose: () => 
 
         <hr className="divider" />
         <div className="section-title">Credentials</div>
-        <div className="row" style={{ alignItems: 'flex-end' }}>
-          <Field label="New password" htmlFor="eu-pw" hint="All of the user’s sessions are revoked.">
-            <Input id="eu-pw" type="password" autoComplete="new-password" value={newPw} onChange={(e) => setNewPw(e.target.value)} />
-          </Field>
-          <Button icon={<KeyRound size={14} />} disabled={!newPw} loading={resetPw.isPending} onClick={() => resetPw.mutate()}>
-            Reset password
-          </Button>
-        </div>
+        {isSelf ? (
+          <p className="muted small" style={{ margin: 0 }}>
+            You change your own password and two-factor authentication on your <Link to="/profile">profile page</Link>.
+          </p>
+        ) : (
+          <div className="row" style={{ alignItems: 'flex-end' }}>
+            <Field label="New password" htmlFor="eu-pw" hint="All of the user’s sessions are revoked.">
+              <Input id="eu-pw" type="password" autoComplete="new-password" value={newPw} onChange={(e) => setNewPw(e.target.value)} />
+            </Field>
+            <Button icon={<KeyRound size={14} />} disabled={!newPw} loading={resetPw.isPending} onClick={() => resetPw.mutate()}>
+              Reset password
+            </Button>
+          </div>
+        )}
         <div className="row">
           <ConfirmButton
             icon={<ShieldOff size={14} />}
-            disabled={!user.mfa_enabled}
+            disabled={isSelf || !user.mfa_enabled}
             title="Reset MFA"
             message={`Disable two-factor authentication for ${user.username}? They can sign in with the password alone until they enrol again.`}
             confirmLabel="Disable MFA"

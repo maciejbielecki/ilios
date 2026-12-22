@@ -32,6 +32,20 @@ describe('Agent updates', () => {
     await waitFor(() => expect(calls.some((c) => c.method === 'POST' && c.path === '/agent-updates')).toBe(true));
   });
 
+  it('keeps the warning on screen when the server could not read the version', async () => {
+    mockServer([
+      { path: '/agent-updates', body: updates },
+      { method: 'POST', path: '/agent-updates', status: 201, body: { ...updates.items[0], version: '9.9.9', warning: 'the version could not be read from this file' } },
+    ]);
+    renderPage(<AgentUpdatesTab />);
+    await userEvent.click(await screen.findByRole('button', { name: /Publish build/ }));
+    const dialog = await screen.findByRole('dialog');
+    await userEvent.type(within(dialog).getByLabelText(/^Version/), '9.9.9');
+    fireEvent.change(within(dialog).getByLabelText(/^File/), { target: { files: [new File(['x'], 'agent.deb')] } });
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Upload' }));
+    expect(await screen.findByRole('alert')).toHaveTextContent('Make sure that it really is version 9.9.9');
+  });
+
   it('admins (updates:manage) can publish and remove; the dialog says the build is offered at once', async () => {
     mockServer([{ path: '/agent-updates', body: updates }], { role: 'admin' });
     renderPage(<AgentUpdatesTab />);

@@ -201,10 +201,22 @@ export default function AuditPage() {
             <div className="banner banner-good" role="status">
               <ShieldCheck size={14} /> Hash chain intact — {formatCount(verify.data.entries, 'entry', 'entries')} verified.
             </div>
+          ) : verify.data.first_broken_id == null ? (
+            <div className="banner banner-error" role="alert">
+              {verify.data.tail === 'truncated' ? (
+                <>
+                  <strong>The newest entries are missing.</strong> They were deleted from the database, or an older backup was restored. After a restore, run <span className="mono">ilios-server admin accept-audit-tail</span> on the server.
+                </>
+              ) : (
+                <>
+                  <strong>The server’s mark of the newest entry is damaged.</strong> It is the file audit-chain.tail in the data directory. Find out who changed it before you trust the audit log again.
+                </>
+              )}
+            </div>
           ) : (
             <div className="banner banner-error" role="alert">
               <strong>Hash chain broken.</strong> {formatCount(verify.data.entries, 'entry', 'entries')} checked; first inconsistent entry:{' '}
-              <span className="mono">#{verify.data.first_broken_id ?? 'unknown'}</span>. The audit trail may have been altered.
+              <span className="mono">#{verify.data.first_broken_id}</span>. The audit trail may have been altered.
             </div>
           )
         ) : verify.isError ? (

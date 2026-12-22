@@ -78,12 +78,18 @@ try {
     Invoke-IliosPg -Tool $tool -Program pg_restore -Arguments @("--no-owner", "--no-acl", "--exit-on-error", "--single-transaction",
         "--no-password", "--dbname=$($db.Url)") -Password $db.Password -InFile (Join-Path $b "database.dump") | Out-Null
 
-    if ($DatabaseOnly) { Write-Host "==> database restored; data directory unchanged (-DatabaseOnly)"; return }
+    # The server keeps a mark of the newest audit entry outside the database. A restored database may end
+    # before it, which looks like deleted entries until somebody confirms the restore.
+    $acceptTail = "    BEFORE the first start confirm that the audit log ends earlier now (recorded in the audit log):`n" +
+        "    & `"$env:ProgramFiles\ILIOS\ilios-server.exe`" --config `"$Config`" admin accept-audit-tail"
+    if ($DatabaseOnly) { Write-Host "==> database restored; data directory unchanged (-DatabaseOnly)"; Write-Host $acceptTail; return }
     Write-Host "==> data directory $($p.DataDir)"
     New-Item -ItemType Directory -Force $p.DataDir | Out-Null
     Get-ChildItem -Force (Join-Path $b "data") | Copy-Item -Destination $p.DataDir -Recurse -Force
     Set-IliosPrivateAcl -Path $p.DataDir -Container -ExtraAccounts $DataDirAccount
-    Write-Host "==> restore complete. Start the server (Start-Service ilios-server) and check: & `"$env:ProgramFiles\ILIOS\ilios-server.exe`" --config `"$Config`" healthcheck --timeout-secs 30 (prints ready);"
+    Write-Host "==> restore complete."
+    Write-Host $acceptTail
+    Write-Host "    Then start the server (Start-Service ilios-server) and check: & `"$env:ProgramFiles\ILIOS\ilios-server.exe`" --config `"$Config`" healthcheck --timeout-secs 30 (prints ready);"
     Write-Host "    the CA fingerprint in the log / GET /api/v1/pki/ca must match the one from before."
 } finally {
     Remove-Item -Recurse -Force $work -ErrorAction SilentlyContinue

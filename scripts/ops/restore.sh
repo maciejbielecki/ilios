@@ -77,6 +77,13 @@ pg_cmd() {
 ENV_FILE="$(dirname "$CONFIG")/server.env"
 env_get() { [ -f "$ENV_FILE" ] && sed -n "s/^$1=//p" "$ENV_FILE" | tail -1 | sed 's/^"\(.*\)"$/\1/'; }
 
+# The server keeps a mark of the newest audit entry outside the database. A restored database may end
+# before it, which looks like deleted entries until somebody confirms the restore.
+accept_tail_hint() {
+  echo "    BEFORE the first start confirm that the audit log ends earlier now (recorded in the audit log):"
+  echo "    sudo -u $OWNER ilios-server --config $CONFIG admin accept-audit-tail"
+}
+
 if command -v systemctl >/dev/null && systemctl is-active --quiet ilios-server 2>/dev/null; then
   die "ilios-server is running: systemctl stop ilios-server"
 fi
@@ -124,6 +131,7 @@ $PG_RESTORE --no-owner --no-acl --exit-on-error --single-transaction --no-passwo
 
 if [ "$DB_ONLY" = 1 ]; then
   echo "==> database restored; data directory left unchanged (--database-only)"
+  accept_tail_hint
   exit 0
 fi
 echo "==> data directory $DATA_DIR"
@@ -135,5 +143,7 @@ fi
 chmod 0700 "$DATA_DIR"
 find "$DATA_DIR" -type d -exec chmod 0700 {} +
 find "$DATA_DIR" -type f -exec chmod 0600 {} +
-echo "==> restore complete. Start the server (systemctl start ilios-server) and check:"
+echo "==> restore complete."
+accept_tail_hint
+echo "    Then start the server (systemctl start ilios-server) and check:"
 echo "    sudo -u ilios ilios-server --config $CONFIG healthcheck --timeout-secs 30  (prints ready); the CA fingerprint in the log must match the old one."
