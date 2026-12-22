@@ -625,24 +625,32 @@ pub async fn housekeeping(state: &AppState) -> anyhow::Result<()> {
 /// Validate proposals inserted by other services as soon as they announce
 /// them on the bus.
 pub fn spawn_watcher(state: AppState) {
-    let mut rx = state.bus.subscribe();
-    tokio::spawn(async move {
-        loop {
-            match rx.recv().await {
-                Ok(DomainEvent::RemediationProposed { remediation_id, .. }) => {
-                    if state.db.is_closed() {
-                        break;
-                    }
-                    if let Err(e) = validate_pending(&state, remediation_id).await {
-                        tracing::warn!(%remediation_id, "validating a remediation proposal failed: {e:#}");
-                    }
-                }
-                Ok(_) => {}
-                Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {}
-                Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
-            }
-        }
+    let mut first = Some(state.bus.subscribe());
+    let tasks = state.tasks.clone();
+    tasks.spawn("remediation.watcher", move || {
+        let bus = first.take().unwrap_or_else(|| state.bus.subscribe());
+        watch_proposals(state.clone(), bus)
     });
+}
+
+async fn watch_proposals(state: AppState, mut bus: tokio::sync::broadcast::Receiver<DomainEvent>) {
+    use tokio::sync::broadcast::error::RecvError;
+    let stop = state.tasks.stop_token();
+    loop {
+        let ev = tokio::select! {
+            _ = stop.cancelled() => return,
+            ev = bus.recv() => ev,
+        };
+        match ev {
+            Ok(DomainEvent::RemediationProposed { remediation_id, .. }) => {
+                if let Err(e) = validate_pending(&state, remediation_id).await {
+                    tracing::warn!(%remediation_id, "validating a remediation proposal failed: {e:#}");
+                }
+            }
+            Ok(_) | Err(RecvError::Lagged(_)) => {}
+            Err(RecvError::Closed) => return,
+        }
+    }
 }
 
 /// Operator instructions for a manual action on `os` (`windows`/`linux`).

@@ -355,17 +355,19 @@ pub async fn start(state: AppState) -> anyhow::Result<()> {
         }
     }
 
-    tokio::spawn(async move {
-        loop {
-            tokio::select! {
-                _ = tokio::time::sleep(HEALTH_INTERVAL) => {}
-                _ = mgr.poke.notified() => {}
+    let tasks = state.tasks.clone();
+    tasks.spawn("plugins.health", move || {
+        let (state, mgr, stop) = (state.clone(), mgr.clone(), state.tasks.stop_token());
+        async move {
+            loop {
+                tokio::select! {
+                    _ = stop.cancelled() => return,
+                    _ = tokio::time::sleep(HEALTH_INTERVAL) => {}
+                    _ = mgr.poke.notified() => {}
+                }
+                mgr.sync_health(&state).await;
+                health::persist_builtin_health(&state).await;
             }
-            if state.db.is_closed() {
-                break;
-            }
-            mgr.sync_health(&state).await;
-            health::persist_builtin_health(&state).await;
         }
     });
     Ok(())

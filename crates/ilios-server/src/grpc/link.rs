@@ -42,7 +42,7 @@ pub async fn identify<T>(state: &AppState, req: &Request<T>) -> Result<(AgentIde
          FROM agent_certificates c JOIN agents a ON a.id = c.agent_id WHERE c.serial = $1",
     )
     .bind(&info.serial_hex)
-    .fetch_optional(&state.db)
+    .fetch_optional(&state.db_work)
     .await
     .map_err(internal)?
     .ok_or_else(|| Status::unauthenticated("unknown client certificate"))?;
@@ -123,7 +123,7 @@ async fn find_update(
     .bind(os.as_str())
     .bind(arch)
     .bind(package)
-    .fetch_all(&state.db)
+    .fetch_all(&state.db_work)
     .await?;
     let mut best: Option<(String, sqlx::postgres::PgRow)> = None;
     for r in rows {
@@ -182,7 +182,7 @@ impl ilios_proto::AgentLink for AgentLinkService {
         .bind(host_info)
         .bind(modules)
         .bind(peer.remote.to_string())
-        .fetch_one(&st.db)
+        .fetch_one(&st.db_work)
         .await
         .map_err(internal)?;
         let version: i64 = row.try_get("config_version").map_err(internal)?;
@@ -216,7 +216,7 @@ impl ilios_proto::AgentLink for AgentLinkService {
         .bind(health_json)
         .bind(health.applied_config_version)
         .bind(peer.remote.to_string())
-        .fetch_one(&st.db)
+        .fetch_one(&st.db_work)
         .await
         .map_err(internal)?;
         let version: i64 = row.try_get("config_version").map_err(internal)?;
@@ -261,7 +261,7 @@ impl ilios_proto::AgentLink for AgentLinkService {
     async fn get_config(&self, request: Request<GetConfigRequest>) -> Result<Response<ConfigResponse>, Status> {
         let st = &self.state;
         let (agent, _) = identify(st, &request).await?;
-        let mut conn = st.db.acquire().await.map_err(internal)?;
+        let mut conn = st.db_work.acquire().await.map_err(internal)?;
         let mut eff = crate::agents::config::effective(&mut conn, agent.agent_id)
             .await
             .map_err(internal)?
@@ -281,7 +281,7 @@ impl ilios_proto::AgentLink for AgentLinkService {
         let recent: i64 =
             sqlx::query_scalar("SELECT count(*) FROM agent_certificates WHERE agent_id = $1 AND issued_at > now() - interval '1 hour'")
                 .bind(agent.agent_id)
-                .fetch_one(&st.db)
+                .fetch_one(&st.db_work)
                 .await
                 .map_err(internal)?;
         if recent >= MAX_RENEWALS_PER_HOUR {
@@ -290,7 +290,7 @@ impl ilios_proto::AgentLink for AgentLinkService {
         let days = st.settings.get_i64("agents.certificate_days").clamp(1, 825) as u32;
         let cert =
             st.pki.issue_agent_cert(agent.agent_id, csr, days).map_err(|e| Status::invalid_argument(format!("csr_pem rejected: {e}")))?;
-        let mut tx = st.db.begin().await.map_err(internal)?;
+        let mut tx = st.db_work.begin().await.map_err(internal)?;
         sqlx::query("INSERT INTO agent_certificates (serial, agent_id, fingerprint, not_before, not_after) VALUES ($1, $2, $3, $4, $5)")
             .bind(&cert.serial_hex)
             .bind(agent.agent_id)
@@ -334,7 +334,7 @@ impl ilios_proto::AgentLink for AgentLinkService {
         if successor == agent.agent_id {
             return Err(Status::invalid_argument("an agent cannot replace itself"));
         }
-        let mut tx = st.db.begin().await.map_err(internal)?;
+        let mut tx = st.db_work.begin().await.map_err(internal)?;
         // The successor must be what the caller says: a working agent of the same system that enrolled just now.
         let successor_name: Option<String> = sqlx::query_scalar(
             "SELECT name FROM agents
@@ -419,7 +419,7 @@ impl ilios_proto::AgentLink for AgentLinkService {
         let id: Uuid = r.artifact_id.parse().map_err(|_| Status::invalid_argument("invalid artifact_id"))?;
         let row = sqlx::query("SELECT storage_path, size_bytes, os FROM agent_updates WHERE id = $1 AND enabled")
             .bind(id)
-            .fetch_optional(&st.db)
+            .fetch_optional(&st.db_work)
             .await
             .map_err(internal)?
             .ok_or_else(|| Status::not_found("update not found"))?;

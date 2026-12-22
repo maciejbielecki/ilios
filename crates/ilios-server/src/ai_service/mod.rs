@@ -443,41 +443,45 @@ pub async fn start(state: AppState) -> anyhow::Result<()> {
         }
     });
 
-    // bus subscriber
-    let mut bus = state.bus.subscribe();
+    // subscribed here: incidents created while the start goes on count as well
+    let mut first = Some(state.bus.subscribe());
     let st = state.clone();
-    tokio::spawn(async move {
-        loop {
-            match bus.recv().await {
-                Ok(ev) => {
-                    let incident = match ev {
-                        DomainEvent::IncidentCreated { incident_id } => Some(incident_id),
-                        DomainEvent::IncidentUpdated { incident_id, change: IncidentChange::Escalated } => Some(incident_id),
-                        _ => None,
-                    };
-                    if let Some(id) = incident {
-                        let (st, svc) = (st.clone(), svc.clone());
-                        tokio::spawn(async move {
-                            if let Err(e) = maybe_auto_analyze(&st, &svc, id).await {
-                                tracing::warn!(incident = %id, "automatic AI analysis not queued: {e:#}");
-                            }
-                        });
-                    }
-                }
-                Err(tokio::sync::broadcast::error::RecvError::Lagged(n)) => {
-                    tracing::warn!(
-                        missed = n,
-                        "AI service lagged behind the domain bus; some incidents were not considered for automatic analysis"
-                    );
-                }
-                Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
-            }
-            if st.db.is_closed() {
-                break;
-            }
-        }
+    state.tasks.spawn("ai.auto", move || {
+        let bus = first.take().unwrap_or_else(|| st.bus.subscribe());
+        auto_analysis(st.clone(), svc.clone(), bus)
     });
     Ok(())
+}
+
+/// Queue an analysis of new and escalated incidents.
+async fn auto_analysis(state: AppState, svc: Arc<AiService>, mut bus: tokio::sync::broadcast::Receiver<DomainEvent>) {
+    use tokio::sync::broadcast::error::RecvError;
+    let stop = state.tasks.stop_token();
+    loop {
+        let ev = tokio::select! {
+            _ = stop.cancelled() => return,
+            ev = bus.recv() => ev,
+        };
+        let id = match ev {
+            Ok(DomainEvent::IncidentCreated { incident_id })
+            | Ok(DomainEvent::IncidentUpdated { incident_id, change: IncidentChange::Escalated }) => incident_id,
+            Ok(_) => continue,
+            Err(RecvError::Lagged(n)) => {
+                tracing::warn!(
+                    missed = n,
+                    "AI service lagged behind the domain bus; some incidents were not considered for automatic analysis"
+                );
+                continue;
+            }
+            Err(RecvError::Closed) => return,
+        };
+        let (st, svc) = (state.clone(), svc.clone());
+        tokio::spawn(async move {
+            if let Err(e) = maybe_auto_analyze(&st, &svc, id).await {
+                tracing::warn!(incident = %id, "automatic AI analysis not queued: {e:#}");
+            }
+        });
+    }
 }
 
 /// The task used for automatic analysis: investigation when routed, else
