@@ -483,8 +483,8 @@ threshold:
   "back online" is sent only for an agent that was reported offline.
 - After a start or a database outage the agents first get `agents.offline_grace_secs` (at least the
   offline threshold) to send a heartbeat.
-- For a computer that is often switched off (a laptop), `PATCH /agents/{id}` with
-  `{"often_off": true}` turns these notifications off.
+- For a computer that is often switched off (a laptop), the switch **Often switched off** on the
+  agent's page (API: `PATCH /agents/{id}` with `{"often_off": true}`) turns these notifications off.
 
 Per-agent data is available on the agent detail page and through these endpoints:
 
@@ -1480,6 +1480,8 @@ Triggers (`crates/ilios-notify/src/model.rs`):
 
 `min_severity` ranks incidents and what follows from them. It does not apply to `agent_offline` and
 `system_health`: a policy that names them gets them. Use `system_ids` to follow only some computers.
+A policy with `categories` never sends messages about computers, and one with `system_ids` or
+`categories` never sends `system_health`; the policy dialog warns about both.
 
 `system_health` is sent when a component of the server itself (section 14) has needed attention for
 a minute, and when it has recovered.
@@ -1513,6 +1515,9 @@ address in use there with one click.
 
 `GET /notifications/deliveries` lists every outcome. Filters: `status`, `channel_id`,
 `incident_id`, `trigger`, `from`, `to`.
+
+UI: **Notifications → Delivery log**, which calls `queued` "Being sent" or, after a failed attempt,
+"Will be tried again".
 
 | Status | Meaning |
 |---|---|
@@ -1687,7 +1692,7 @@ Plan database capacity accordingly. Backups: [../install/BACKUP_RESTORE.md](../i
 Runtime settings are stored in the database and changed without a restart (unless noted):
 
 - UI: **Settings → General**. It shows the everyday settings; **Show expert settings** or a search
-  shows the rest.
+  shows the rest. `monitoring.*` is under **Settings → System status**.
 - API: `GET /settings`, `PUT /settings/{key}` with `{value}`.
 - The server refreshes its in-memory copy every 30 seconds.
 - An invalid value gives 422 on `value`.
@@ -1772,6 +1777,9 @@ authentication and without audit entries. Unmatched paths below `/health` or `/a
 | Modules page / `GET /modules` | `modules:read` | health of built-in modules, computed from live data (for example `notify.<kind>` is degraded when the latest delivery of an enabled channel failed) |
 | Dashboard | `dashboard:read` | overview counters |
 
+UI: **Settings → System status** shows the state of each component and what to do about a problem;
+the Overview names a component only while it needs attention.
+
 Use `/api/v1/health/ready` for load balancer and orchestration probes:
 
 ```bash
@@ -1809,8 +1817,8 @@ read the certificate file.
 - When events arrive faster than they are evaluated, they wait in the database and are caught up
   later. `/system/status` shows the backlog and reports it when the oldest event waits longer than
   10 minutes.
-- **External monitor:** ILIOS cannot report its own death. Set `monitoring.heartbeat_url` to an
-  address of a monitoring service that raises the alarm when requests stop ("dead man's switch").
+- **External monitor:** ILIOS cannot report its own death. Set `monitoring.heartbeat_url`
+  (**Settings → System status**) to an address of a monitoring service that raises the alarm when requests stop ("dead man's switch").
   The server requests it with GET every minute while no component has failed. This is outgoing
   traffic to a place you choose; the request carries no data. An address in the own network works
   as well.
