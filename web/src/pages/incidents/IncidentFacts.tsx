@@ -9,6 +9,7 @@ import { KeyValue, Mono, Tags } from '../../components/ui';
 import { formatNumber, humanize } from '../../lib/format';
 import { AgentLink, SystemLink } from './EntityRef';
 import { isMerged, TERMINAL_STATUSES } from './labels';
+import { t } from '../../i18n';
 
 export function IncidentFacts({ inc, cols = 3 }: { inc: Incident; cols?: 1 | 2 | 3 }) {
   const [showMore, setShowMore] = useState(false);
@@ -18,15 +19,15 @@ export function IncidentFacts({ inc, cols = 3 }: { inc: Incident; cols?: 1 | 2 |
 
   // what the operator reads first; empty facts are left out
   const facts: [ReactNode, ReactNode][] = [
-    ['System', <SystemLink id={inc.system_id} name={inc.system_name} />],
+    [t('System'), <SystemLink id={inc.system_id} name={inc.system_name} />],
     [
-      'Agent',
+      t('Agent'),
       inc.agent_id ? (
         <span className="row" style={{ gap: 8 }}>
           <AgentLink id={inc.agent_id} name={inc.agent_name} host={inc.host} />
           {agentEvents ? (
             <Link to={agentEvents} className="small">
-              Events
+              {t('Events')}
             </Link>
           ) : null}
         </span>
@@ -34,20 +35,20 @@ export function IncidentFacts({ inc, cols = 3 }: { inc: Incident; cols?: 1 | 2 |
     ],
     // the OS badge sits in front of the host name: one fact instead of two
     [
-      inc.host || !inc.os_family ? 'Host' : 'OS',
+      inc.host || !inc.os_family ? t('Host') : t('OS'),
       inc.host || inc.os_family ? (
         <span className="row" style={{ gap: 6, flexWrap: 'nowrap' }}>
           {inc.os_family ? <OsBadge os={inc.os_family} /> : null}
-          {inc.host ? agentEvents ? <Link to={agentEvents} title="Events of this agent"><Mono>{inc.host}</Mono></Link> : <Mono>{inc.host}</Mono> : null}
+          {inc.host ? agentEvents ? <Link to={agentEvents} title={t('Events of this agent')}><Mono>{inc.host}</Mono></Link> : <Mono>{inc.host}</Mono> : null}
         </span>
       ) : null,
     ],
     [
-      'Rule',
+      t('Rule'),
       inc.rule_id ? (
         inc.rule && inc.rule.name === null ? (
-          <span title="The rule no longer exists">
-            <Mono>{inc.rule_id}</Mono> <span className="faint small">(deleted)</span>
+          <span title={t('The rule no longer exists')}>
+            <Mono>{inc.rule_id}</Mono> <span className="faint small">{t('(deleted)')}</span>
           </span>
         ) : (
           <Link to={`/rules/${encodeURIComponent(inc.rule_id)}`}>{inc.rule?.name ?? inc.rule_id}</Link>
@@ -55,31 +56,31 @@ export function IncidentFacts({ inc, cols = 3 }: { inc: Incident; cols?: 1 | 2 |
       ) : null,
     ],
     ['MITRE ATT&CK', inc.mitre?.length ? <Tags tags={inc.mitre} /> : null],
-    ['Tags', inc.tags?.length ? <Tags tags={inc.tags} /> : null],
+    [t('Tags'), inc.tags?.length ? <Tags tags={inc.tags} /> : null],
   ];
-  if (inc.resolved_at) facts.push(['Resolved', <Time value={inc.resolved_at} absolute />]);
-  if (inc.closed_at) facts.push(['Closed', <Time value={inc.closed_at} absolute />]);
+  if (inc.resolved_at) facts.push([t('Resolved'), <Time value={inc.resolved_at} absolute />]);
+  if (inc.closed_at) facts.push([t('Closed'), <Time value={inc.closed_at} absolute />]);
   // a reopened incident keeps its old resolution text: say so, and mute it
   if (inc.resolution) {
-    facts.push(finished || merged ? ['Resolution', inc.resolution] : ['Previous resolution', <span className="muted prev-resolution">{inc.resolution}</span>]);
+    facts.push(finished || merged ? [t('Resolution'), inc.resolution] : [t('Previous resolution'), <span className="muted prev-resolution">{inc.resolution}</span>]);
   }
   const visibleFacts = facts.filter(([, v]) => v !== null);
   // rarely needed: behind "More details"
   const moreFacts: [ReactNode, ReactNode][] = [
-    ['Category', inc.category ? humanize(inc.category) : null],
-    ['Events / detections', <Mono>{`${formatNumber(inc.event_count)} / ${formatNumber(inc.detection_count)}`}</Mono>],
-    ['First event', <Time value={inc.first_event_at} absolute />],
-    ['Last event', <Time value={inc.last_event_at} absolute />],
-    ['Opened', <Time value={inc.created_at} absolute />],
-    ['Group key', inc.group_key ? <Mono>{inc.group_key}</Mono> : null],
-    ['Incident id', <Mono>{inc.id}</Mono>],
+    [t('Category'), inc.category ? humanize(inc.category) : null],
+    [t('Events / detections'), <Mono>{`${formatNumber(inc.event_count)} / ${formatNumber(inc.detection_count)}`}</Mono>],
+    [t('First event'), <Time value={inc.first_event_at} absolute />],
+    [t('Last event'), <Time value={inc.last_event_at} absolute />],
+    [t('Opened'), <Time value={inc.created_at} absolute />],
+    [t('Group key'), inc.group_key ? <Mono>{inc.group_key}</Mono> : null],
+    [t('Incident id'), <Mono>{inc.id}</Mono>],
   ];
   return (
     <>
       <KeyValue cols={cols} items={visibleFacts} />
       <div>
         <button type="button" className="link-button small" aria-expanded={showMore} onClick={() => setShowMore((o) => !o)}>
-          {showMore ? 'Fewer details' : 'More details'}
+          {showMore ? t('Fewer details') : t('More details')}
         </button>
         {showMore ? <KeyValue cols={cols} items={moreFacts} /> : null}
       </div>

@@ -11,8 +11,10 @@ import { useToast } from '../../components/Toasts';
 import { Button, Checkbox, Field, InlineError, Input, Modal, Select, Skeleton } from '../../components/ui';
 import { incidentRef } from '../../lib/format';
 import { narrowest, QUIET_PERIODS, quietBody, quietOptions, quietPreview, type QuietOptions, type QuietSelection } from './quietModel';
+import { t } from '../../i18n';
+import { T } from '../../i18n/T';
 
-const TITLE = 'Don’t alert me about this again';
+const TITLE = t('Don’t alert me about this again');
 
 export function QuietModal({ inc, onClose }: { inc: Incident; onClose: () => void }) {
   const { can } = useAuth();
@@ -23,9 +25,9 @@ export function QuietModal({ inc, onClose }: { inc: Incident; onClose: () => voi
 
   if (!allowed) {
     return (
-      <Modal open onOpenChange={(o) => !o && onClose()} title={TITLE} footer={<Button onClick={onClose}>Close</Button>}>
+      <Modal open onOpenChange={(o) => !o && onClose()} title={TITLE} footer={<Button onClick={onClose}>{t('Close')}</Button>}>
         <p style={{ margin: 0 }}>
-          Your role cannot hide alerts. A user with the role Operator or Administrator can do it: give them the number of this incident, {incidentRef(inc)}.
+          {t('Your role cannot hide alerts. A user with the role Operator or Administrator can do it: give them the number of this incident, {ref}.', { ref: incidentRef(inc) })}
         </p>
       </Modal>
     );
@@ -33,7 +35,7 @@ export function QuietModal({ inc, onClose }: { inc: Incident; onClose: () => voi
   const failed = events.error ?? detections.error;
   if (failed || !events.data || !detections.data) {
     return (
-      <Modal open onOpenChange={(o) => !o && onClose()} title={TITLE} footer={<Button onClick={onClose}>Close</Button>}>
+      <Modal open onOpenChange={(o) => !o && onClose()} title={TITLE} footer={<Button onClick={onClose}>{t('Close')}</Button>}>
         {failed ? <InlineError error={failed} /> : <Skeleton rows={5} />}
       </Modal>
     );
@@ -43,7 +45,7 @@ export function QuietModal({ inc, onClose }: { inc: Incident; onClose: () => voi
 
 function Part({ label, value, values, chosen, onChosen, onValue }: { label: string; value: string; values: { value: string; label: string }[]; chosen: boolean; onChosen: (v: boolean) => void; onValue: (v: string) => void }) {
   const none = values.length === 0;
-  let detail: ReactNode = <span className="muted small">The incident does not name one.</span>;
+  let detail: ReactNode = <span className="muted small">{t('The incident does not name one.')}</span>;
   if (values.length === 1) detail = <span className="small break">{values[0]!.label}</span>;
   if (values.length > 1) detail = <Select aria-label={label} value={value} disabled={!chosen} onChange={(e) => onValue(e.target.value)} options={values} />;
   return (
@@ -65,7 +67,7 @@ function QuietForm({ inc, options, onClose }: { inc: Incident; options: QuietOpt
   const save = useApiMutation(() => api.post<Suppression>('/suppressions', quietBody(inc, sel, days, note)), {
     invalidate: ['/suppressions', '/pipeline'],
     onSuccess: () => {
-      toast.success('You will not be alerted about this again', 'You can change or remove this under Detection Rules, Suppressions.');
+      toast.success(t('You will not be alerted about this again'), t('You can change or remove this under Detection Rules, Suppressions.'));
       onClose();
     },
   });
@@ -79,14 +81,14 @@ function QuietForm({ inc, options, onClose }: { inc: Incident; options: QuietOpt
       open
       onOpenChange={(o) => !o && onClose()}
       title={TITLE}
-      description="Choose what has to match. The more you tick, the less is hidden."
+      description={t('Choose what has to match. The more you tick, the less is hidden.')}
       footer={
         <>
           <Button variant="ghost" onClick={onClose}>
-            Not now
+            {t('Not now')}
           </Button>
           <Button variant="primary" loading={save.isPending} disabled={!preview} onClick={() => save.mutate()}>
-            Stop alerting
+            {t('Stop alerting')}
           </Button>
         </>
       }
@@ -94,7 +96,7 @@ function QuietForm({ inc, options, onClose }: { inc: Incident; options: QuietOpt
       <div className="stack">
         <div className="stack-sm">
           <Part
-            label="This program"
+            label={t('This program')}
             chosen={!!sel.program}
             value={(sel.program ?? last.program)?.value ?? ''}
             values={options.programs.map((p) => ({ value: p.value, label: p.value }))}
@@ -102,7 +104,7 @@ function QuietForm({ inc, options, onClose }: { inc: Incident; options: QuietOpt
             onValue={(v) => set('program', options.programs.find((p) => p.value === v) ?? null)}
           />
           <Part
-            label="This computer"
+            label={t('This computer')}
             chosen={!!sel.computer}
             value={(sel.computer ?? last.computer)?.id ?? ''}
             values={options.computers.map((c) => ({ value: c.id, label: c.name }))}
@@ -110,7 +112,7 @@ function QuietForm({ inc, options, onClose }: { inc: Incident; options: QuietOpt
             onValue={(v) => set('computer', options.computers.find((c) => c.id === v) ?? null)}
           />
           <Part
-            label="This rule"
+            label={t('This rule')}
             chosen={!!sel.rule}
             value={(sel.rule ?? last.rule)?.id ?? ''}
             values={options.rules.map((r) => ({ value: r.id, label: r.name }))}
@@ -118,14 +120,14 @@ function QuietForm({ inc, options, onClose }: { inc: Incident; options: QuietOpt
             onValue={(v) => set('rule', options.rules.find((r) => r.id === v) ?? null)}
           />
         </div>
-        <Field label="How long" htmlFor={`${id}-days`}>
+        <Field label={t('How long')} htmlFor={`${id}-days`}>
           <Select id={`${id}-days`} value={days} onChange={(e) => setDays(e.target.value)} options={QUIET_PERIODS} />
         </Field>
-        <Field label="Why (optional)" htmlFor={`${id}-note`} hint="For example: this is our backup program.">
+        <Field label={t('Why (optional)')} htmlFor={`${id}-note`} hint={t('For example: this is our backup program.')}>
           <Input id={`${id}-note`} value={note} maxLength={1500} onChange={(e) => setNote(e.target.value)} />
         </Field>
         <div className="resolve-effect" aria-live="polite" data-testid="quiet-preview">
-          {preview ? preview.text : 'Tick at least one box: without it nothing would be hidden.'}
+          {preview ? preview.text : t('Tick at least one box: without it nothing would be hidden.')}
         </div>
         {preview?.warning ? (
           <div className="banner banner-warn" role="alert">
@@ -133,8 +135,7 @@ function QuietForm({ inc, options, onClose }: { inc: Incident; options: QuietOpt
           </div>
         ) : null}
         <p className="muted small" style={{ margin: 0 }}>
-          ILIOS still records what it finds, marked as suppressed. This incident itself does not change. You can undo this at any time under{' '}
-          <Link to="/rules?tab=suppressions">Detection Rules, Suppressions</Link>.
+          <T text="ILIOS still records what it finds, marked as suppressed. This incident itself does not change. You can undo this at any time under <a>Detection Rules, Suppressions</a>." tags={{ a: (c) => <Link to="/rules?tab=suppressions">{c}</Link> }} />
         </p>
         {save.error ? <InlineError error={save.error} /> : null}
       </div>

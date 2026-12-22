@@ -17,6 +17,7 @@ import { Lifecycle } from '../../components/Lifecycle';
 import { Button } from '../../components/ui';
 import { buildLifecycle, type LifecycleModel } from './lifecycleModel';
 import { useIncidentTimeline } from './IncidentTimeline';
+import { t } from '../../i18n';
 
 export type LifecycleTarget = 'ai' | 'remediation';
 
@@ -65,32 +66,32 @@ export function IncidentLifecycle({ incident, onDecide, onEscalate, onGoTo, hide
         <div className="row lc-next-actions">
           {f.decide && writable && onDecide ? (
             <Button size="sm" variant="primary" onClick={onDecide}>
-              Record a decision…
+              {t('Record a decision…')}
             </Button>
           ) : null}
           {f.decide && writable && onEscalate ? (
             <Button size="sm" onClick={onEscalate}>
-              Not sure: mark for review…
+              {t('Not sure: mark for review…')}
             </Button>
           ) : null}
           {f.kind === 'approvals' && !hideApprovalsLink ? (
             <Link className="btn btn-sm btn-primary" to="/approvals">
-              Open approvals
+              {t('Open approvals')}
             </Link>
           ) : null}
           {f.kind === 'actions-failed' && onGoTo ? (
             <Button size="sm" onClick={() => onGoTo('remediation')}>
-              Show the actions
+              {t('Show the actions')}
             </Button>
           ) : null}
           {f.kind === 'ai-failed' && onGoTo ? (
             <Button size="sm" onClick={() => onGoTo('ai')}>
-              Go to AI analysis
+              {t('Go to AI analysis')}
             </Button>
           ) : null}
           {f.kind === 'decide' && onGoTo && can('ai:analyze') && incident.ai_status === 'none' ? (
             <Button size="sm" variant="ghost" onClick={() => onGoTo('ai')}>
-              Ask the AI first
+              {t('Ask the AI first')}
             </Button>
           ) : null}
         </div>
@@ -98,10 +99,10 @@ export function IncidentLifecycle({ incident, onDecide, onEscalate, onGoTo, hide
           <p key={a.kind} className="lc-also small">
             {a.text}{' '}
             {a.kind === 'approvals' ? (
-              hideApprovalsLink ? null : <Link to="/approvals">Open approvals</Link>
+              hideApprovalsLink ? null : <Link to="/approvals">{t('Open approvals')}</Link>
             ) : onGoTo ? (
               <button type="button" className="link-button" onClick={() => onGoTo('remediation')}>
-                Show the actions
+                {t('Show the actions')}
               </button>
             ) : null}
           </p>
@@ -114,7 +115,7 @@ export function IncidentLifecycle({ incident, onDecide, onEscalate, onGoTo, hide
     <>
       <Lifecycle
         className={className}
-        label="Incident progress"
+        label={t('Incident progress')}
         steps={model.steps.map((s) => ({ ...s, next: f && f.step === s.id ? next : undefined }))}
       />
       {model.closedNote && !f ? <p className="lc-closed small muted">{model.closedNote}</p> : null}
