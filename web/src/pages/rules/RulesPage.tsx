@@ -59,10 +59,10 @@ function PipelineStrip() {
         tone={s.queue.lag_ms_last > 5000 ? 'warn' : 'default'}
       />
       <Stat
-        label={<Term help="Events that were stored but skipped by the rules because the evaluation queue was full. They produce no detections; the number should stay at zero.">Events shed</Term>}
+        label={<Term help="Events that arrive faster than the rules can check them wait in the database and are checked later. These waited too long and were given up: they are stored and you can search them, but they produce no detections. The number should stay at zero.">Events never checked</Term>}
         value={formatNumber(shed)}
         tone={shed ? 'bad' : 'default'}
-        hint={shed ? 'stored but not evaluated (queue full)' : `queue limit ${formatNumber(s.queue.max_queue_events)}`}
+        hint={shed ? 'stored, but no rule has looked at them' : 'every event was or will be checked'}
       />
     </div>
   );

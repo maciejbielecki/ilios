@@ -2,15 +2,14 @@
 // that gets this answer waits here and is sent again after the confirmation; pages need no code of their own.
 
 import { useEffect, useRef, useState, type FormEvent } from 'react';
-import { api, errorMessage, setReauthHandler } from '../api/client';
-import { useAuth } from '../auth/AuthContext';
+import { api, ApiError, errorMessage, setReauthHandler } from '../api/client';
 import { Button, Field, Input, Modal } from './ui';
 
 export function ReauthDialog() {
-  const { me } = useAuth();
   const [open, setOpen] = useState(false);
   const [password, setPassword] = useState('');
   const [code, setCode] = useState('');
+  const [needsCode, setNeedsCode] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const answer = useRef<((confirmed: boolean) => void) | null>(null);
@@ -26,9 +25,10 @@ export function ReauthDialog() {
 
   useEffect(() => {
     setReauthHandler(
-      () =>
+      (refusal) =>
         new Promise<boolean>((resolve) => {
           answer.current = resolve;
+          setNeedsCode(refusal.details?.code_required === true);
           setOpen(true);
         }),
     );
@@ -46,9 +46,11 @@ export function ReauthDialog() {
     setBusy(true);
     setError(null);
     try {
-      await api.post('/auth/confirm', { password, code: code.trim() || undefined }, { skipAuthRedirect: true, skipReauth: true });
+      await api.post('/auth/confirm', { password, code: (needsCode && code.trim()) || undefined }, { skipAuthRedirect: true, skipReauth: true });
       finish(true);
     } catch (err) {
+      // two-step sign-in may have been turned on after the question was asked
+      if (err instanceof ApiError && err.fieldErrors().code) setNeedsCode(true);
       setError(errorMessage(err));
     } finally {
       setBusy(false);
@@ -66,7 +68,7 @@ export function ReauthDialog() {
           <Button variant="ghost" onClick={() => finish(false)}>
             Cancel
           </Button>
-          <Button variant="primary" type="submit" form="reauth-form" loading={busy} disabled={!password}>
+          <Button variant="primary" type="submit" form="reauth-form" loading={busy} disabled={!password || (needsCode && !code.trim())}>
             Confirm
           </Button>
         </>
@@ -76,7 +78,7 @@ export function ReauthDialog() {
         <Field label="Password" htmlFor="reauth-pass" required>
           <Input id="reauth-pass" type="password" autoComplete="current-password" value={password} onChange={(e) => setPassword(e.target.value)} autoFocus />
         </Field>
-        {me?.mfa_enabled ? (
+        {needsCode ? (
           <Field label="Code from your authenticator app" htmlFor="reauth-code" hint="A code works only once. If you have just signed in with it, wait for the next one. A recovery code works too.">
             <Input id="reauth-code" mono autoComplete="one-time-code" value={code} onChange={(e) => setCode(e.target.value)} />
           </Field>

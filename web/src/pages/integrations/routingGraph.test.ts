@@ -17,7 +17,7 @@ const edge = (g: ReturnType<typeof buildRoutingGraph>, from: string, to: string)
 describe('buildRoutingGraph', () => {
   it('with nothing configured still lists every trigger, all of them "nobody is told", and has no edges', () => {
     const g = buildRoutingGraph([], [], opts);
-    expect(g.nodes.filter((n) => n.column === 0)).toHaveLength(7);
+    expect(g.nodes.filter((n) => n.column === 0)).toHaveLength(8);
     expect(g.nodes.every((n) => n.column === 0 && n.sublabel === 'nobody is told')).toBe(true);
     expect(g.edges).toEqual([]);
     expect(g.hidden).toEqual({ policies: 0, channels: 0 });
@@ -149,7 +149,7 @@ describe('routingSummary', () => {
   });
 
   it('everything fine is ok; every kind of event is summed up', () => {
-    const all = pol({ id: 'p1', name: 'All', enabled: true, min_severity: 'info', channel_ids: ['c1'], triggers: ['incident_created', 'incident_escalated', 'incident_status_changed', 'incident_ai_analyzed', 'agent_offline', 'agent_online', 'remediation_pending'] });
+    const all = pol({ id: 'p1', name: 'All', enabled: true, min_severity: 'info', channel_ids: ['c1'], triggers: ['incident_created', 'incident_escalated', 'incident_status_changed', 'incident_ai_analyzed', 'agent_offline', 'agent_online', 'remediation_pending', 'system_health'] });
     const s = routingSummary([all], [ch({ id: 'c1', name: 'mail', last_delivery_status: 'sent' })]);
     expect(s).toEqual({ tone: 'ok', text: 'All sends every kind of event of any severity to mail.' });
   });
@@ -175,7 +175,12 @@ describe('trigger captions say only what applies', () => {
   it.each([
     ['incident_created', { min_severity: 'high' }, 'High and above, all systems'],
     ['remediation_pending', { min_severity: 'low' }, 'Low and above, all systems'],
-    ['agent_offline', { min_severity: 'high' }, 'systems of high and above criticality, all systems'],
+    // the minimum severity does not apply to these two
+    ['agent_offline', { min_severity: 'high' }, 'all systems'],
+    ['agent_offline', { min_severity: 'critical', system_ids: ['s1'] }, 'some systems only'],
+    ['agent_offline', { categories: ['malware'] }, 'never sent: the policy is limited to something else'],
+    ['system_health', { min_severity: 'critical' }, 'or works again'],
+    ['system_health', { system_ids: ['s1'] }, 'never sent: the policy is limited to something else'],
     ['agent_online', { min_severity: 'low' }, 'all systems'],
     ['agent_online', { min_severity: 'info', system_ids: ['s1'] }, 'some systems only'],
   ])('%s %j', (t, over, text) => {

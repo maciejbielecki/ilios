@@ -25,10 +25,10 @@ function Sensitive() {
   );
 }
 
-/** A server that wants the password first, answering 401 as strictly as it could. */
-function server(user?: Parameters<typeof mockServer>[1]) {
+/** A server that wants the password first; `codeRequired` is its word on whether a second factor is needed too. */
+function server({ codeRequired = false, mfa = false } = {}) {
   let confirmed = false;
-  const original = mockServer([], user);
+  const original = mockServer([], { mfa });
   const fetchMock = original.fetchMock.getMockImplementation()!;
   const seen: string[] = [];
   const json = (status: number, body: unknown) => new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } });
@@ -37,13 +37,14 @@ function server(user?: Parameters<typeof mockServer>[1]) {
     if (path === '/auth/confirm') {
       const body = JSON.parse(String(init?.body)) as { password: string; code?: string };
       seen.push(`confirm ${body.password}${body.code ? ` ${body.code}` : ''}`);
+      if (codeRequired && !body.code) return json(422, apiError('validation_failed', 'a code is required', { fields: { code: 'a code is required' } }));
       if (body.password !== 'right') return json(401, apiError('invalid_credentials', 'the password is wrong'));
       confirmed = true;
       return json(200, { ok: true, confirmed_until: '2026-01-31T12:10:00Z' });
     }
     if (path.startsWith('/users')) {
       seen.push(`${init?.method} ${path} ${confirmed}`);
-      return confirmed ? json(200, {}) : json(401, apiError('reauth_required', 'confirm your password'));
+      return confirmed ? json(200, {}) : json(403, apiError('reauth_required', 'confirm your password', { code_required: codeRequired }));
     }
     return fetchMock(input, init);
   });
@@ -70,14 +71,26 @@ describe('Confirm your password', () => {
   });
 
   it('sends the second factor in the field the server reads', async () => {
-    const seen = server({ role: 'admin', mfa: true });
+    const seen = server({ codeRequired: true });
     renderPage(<Sensitive />);
     await userEvent.click(await screen.findByRole('button', { name: 'Change users' }));
     await userEvent.type(await screen.findByLabelText(/^Password/), 'right');
+    expect(screen.getByRole('button', { name: 'Confirm' })).toBeDisabled();
     await userEvent.type(screen.getByLabelText(/^Code from your authenticator app/), ' 123456 ');
     await userEvent.click(screen.getByRole('button', { name: 'Confirm' }));
     expect(await screen.findByText('done')).toBeInTheDocument();
     expect(seen).toContain('confirm right 123456');
+  });
+
+  it('asks for the code only when the server says it needs one, whatever the account looks like here', async () => {
+    const seen = server({ codeRequired: false, mfa: true });
+    renderPage(<Sensitive />);
+    await userEvent.click(await screen.findByRole('button', { name: 'Change users' }));
+    await userEvent.type(await screen.findByLabelText(/^Password/), 'right');
+    expect(screen.queryByLabelText(/^Code from your authenticator app/)).not.toBeInTheDocument();
+    await userEvent.click(screen.getByRole('button', { name: 'Confirm' }));
+    expect(await screen.findByText('done')).toBeInTheDocument();
+    expect(seen).toContain('confirm right');
   });
 
   it('Cancel gives the page the original refusal and repeats nothing', async () => {

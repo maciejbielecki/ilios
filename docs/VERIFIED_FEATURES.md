@@ -478,9 +478,9 @@ Source: [frontend](status/frontend.md), [frontend-integration](status/frontend-i
 | Agents list/detail, enrollment | n/a (Windows) | implemented, not verified | typecheck/lint |
 | Incidents list + investigation view | n/a (Windows) | implemented, not verified | typecheck/lint |
 | Network / Processes / Files / Databases / Applications / Logs explorers | n/a (Windows) | implemented, not verified | typecheck/lint, `eventFields.test.ts` |
-| AI Center (status, policy, routes, analyses) | n/a (Windows) | implemented, not verified | typecheck/lint |
+| AI page (status, policy, routes, analyses) | n/a (Windows) | implemented, not verified | typecheck/lint |
 | LLM Providers (CRUD, test, model discovery, manual models) | n/a (Windows) | implemented, not verified | typecheck/lint |
-| Integrations (channels, test, policies, delivery log) | n/a (Windows) | implemented, not verified | typecheck/lint |
+| Notifications page (channels, test, policies, delivery log) | n/a (Windows) | implemented, not verified | typecheck/lint |
 | Modules (catalog, layered config, agent policies, server modules/plugins, upload, signers) | n/a (Windows) | implemented, not verified | typecheck/lint |
 | Detection Rules (list, YAML editor, validate, dry-run, suppressions, indicators, vulnerabilities) | n/a (Windows) | implemented, not verified | typecheck/lint |
 | Audit Logs (filters, detail, chain verify) | n/a (Windows) | implemented, not verified | typecheck/lint |

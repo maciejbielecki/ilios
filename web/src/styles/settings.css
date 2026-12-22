@@ -249,3 +249,15 @@ p.muted.small,
 .update-counts dt { font-size: var(--fs-sm); color: var(--text-2); }
 .update-counts dd { margin: 0; font-size: 1.4rem; font-variant-numeric: tabular-nums; }
 .update-names { margin: 0; padding-left: 18px; }
+
+/* The everyday settings of a section come first, the expert ones under this heading */
+.settings-expert-head { margin: 14px 0 0; padding-top: 12px; border-top: 1px solid var(--border-strong); font-size: var(--fs-sm); color: var(--text-2); }
+
+/* System status: one row per part of ILIOS */
+.status-list { list-style: none; margin: 0 0 12px; padding: 0; }
+.status-row { display: grid; grid-template-columns: 18px minmax(130px, 180px) minmax(0, 1fr); gap: 4px 12px; align-items: start; padding: 10px 0; border-bottom: 1px solid var(--border); }
+.status-row > .tone-glyph { margin-top: 2px; }
+.status-name { display: flex; flex-direction: column; }
+.status-text p { margin: 0; max-width: var(--measure, 68ch); overflow-wrap: anywhere; }
+.status-text .status-advice { margin-top: 4px; }
+@media (max-width: 640px) { .status-row { grid-template-columns: 18px minmax(0, 1fr); } .status-text { grid-column: 2; } }

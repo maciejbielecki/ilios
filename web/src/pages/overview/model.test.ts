@@ -134,6 +134,16 @@ describe('one definition of "host"', () => {
     expect(buildPipeline(f).nodes[0]).toMatchObject({ value: '1 / 1', tone: 'ok' });
     expect(buildSummary(f)!.text).toBe('Nothing needs you right now: 1 agent reporting, no open incidents.');
   });
+  it('does not ask for attention because a computer that is often switched off is off', () => {
+    const laptop = ag('l', { machine_id: 'm2', online: false, often_off: true });
+    const f = facts({ overview: quiet({ total: 2, online: 1 }), agents: [ag('a'), laptop] });
+    expect(hostCounts(f)).toMatchObject({ total: 2, online: 1, offline: 1, away: 1 });
+    expect(buildSummary(f)?.text).toContain('Nothing needs you right now');
+    expect(remainingAttention(f, [])).toEqual([]);
+    expect(buildPipeline(f).nodes[0]).toMatchObject({ tone: 'ok', sublabel: 'the others are often switched off' });
+    const other = facts({ overview: quiet({ total: 3, online: 1 }), agents: [ag('a'), laptop, ag('s', { machine_id: 'm3', online: false })] });
+    expect(buildSummary(other)?.text).toContain('1 of 3 agents is not reporting.');
+  });
   it('falls back to the server aggregate without the list', () => {
     expect(hostCounts({ ...f, agents: null })).toMatchObject({ total: 2, online: 0 });
   });

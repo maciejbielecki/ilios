@@ -14,9 +14,8 @@ import { Time } from '../../components/badges';
 import { FlowDiagram } from '../../components/FlowDiagram';
 import { Summary } from '../../components/Summary';
 import { useSystems } from '../../components/filters';
-import { humanize } from '../../lib/format';
 import { useElementWidth } from '../../lib/useElementWidth';
-import { activePoliciesByChannel, describeThrottle, policyScope, triggerLabel, useLastFailures } from './notify';
+import { activePoliciesByChannel, deliveryTone, deliveryWord, describeThrottle, policyScope, triggerLabel, useLastFailures } from './notify';
 import { buildRoutingGraph, channelState, channelStateWords, FLOW_COLUMNS, routingSummary, severityWords } from './routingGraph';
 
 /** Content width (px) from which the selected item / delivery log sits beside the picture. */
@@ -123,7 +122,7 @@ function RecentDeliveries() {
         <ul className="notif-recent" role="list">
           {rows.map((d) => (
             <li key={d.id}>
-              <Badge tone={d.status === 'sent' ? 'good' : d.status === 'failed' ? 'bad' : d.status === 'throttled' ? 'warn' : 'muted'}>{humanize(d.status)}</Badge>
+              <Badge tone={deliveryTone(d)}>{deliveryWord(d)}</Badge>
               <span className="notif-recent-what">
                 {triggerLabel(d.trigger)} <span className="muted">to</span> {d.channel_name || '—'}
               </span>

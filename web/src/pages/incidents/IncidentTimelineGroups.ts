@@ -103,6 +103,7 @@ export function remediationStateLabel(status: string, withdrawn = false): string
 
 const DELIVERY_WORDS: Record<string, string> = {
   sent: 'delivered',
+  queued: 'being sent',
   failed: 'could not be delivered',
   throttled: 'held back by the rate limit',
   deduplicated: 'skipped as a repeat',

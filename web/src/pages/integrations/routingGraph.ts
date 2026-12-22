@@ -7,7 +7,7 @@ import { NOTIFICATION_TRIGGERS, type NotificationChannel, type NotificationPolic
 import type { FlowEdge, FlowNode, Tone } from '../../components/FlowDiagram';
 import { joinNames } from '../../components/diagramShared';
 import { normalizeSeverity, severityRank, SEVERITY_LABEL } from '../../lib/severity';
-import { describeThrottle, policyScope, triggerLabel } from './notify';
+import { describeThrottle, neverSent, policyScope, triggerLabel } from './notify';
 
 /** How many policies / channels are drawn; the rest is said in words ("and 37 more"). */
 export const MAX_POLICIES = 14;
@@ -70,9 +70,9 @@ const LOWEST = ['info', 'low', 'medium', 'high', 'critical'];
 
 /**
  * What a trigger node says about severity. The server (ilios-notify policy.rs, notify_service/mod.rs) compares a
- * policy's minimum with: the incident's severity for incident triggers and remediation proposals; the system's
- * criticality for "agent went offline"; always Low for "agent came back online" (so a policy with a higher minimum
- * never fires for it).
+ * policy's minimum with the incident's severity for incident triggers and remediation proposals, and with Low for
+ * "agent came back online". It does not apply to "agent went offline" and to the state of ILIOS itself. `neverSent`
+ * says which policies name a trigger in vain.
  */
 export function triggerCaption(
   trigger: string,
@@ -82,17 +82,17 @@ export function triggerCaption(
   if (active.length === 0) {
     return { sublabel: listening.length ? 'only turned-off policies listen' : 'nobody is told', tone: listening.length ? 'off' : undefined, blocked: [] };
   }
+  if (trigger === 'agent_online' || trigger === 'agent_offline' || trigger === 'system_health') {
+    const blocked = active.filter((p) => neverSent(trigger, p) !== null);
+    const fires = active.filter((p) => !blocked.includes(p));
+    if (fires.length === 0) return { sublabel: active.every((p) => severityRank(p.min_severity) > 1) && trigger === 'agent_online' ? 'never sent: it is always Low and every policy needs more' : 'never sent: the policy is limited to something else', tone: 'warn', blocked };
+    if (trigger === 'system_health') return { sublabel: 'or works again', tone: undefined, blocked };
+    return { sublabel: fires.some((p) => (p.system_ids ?? []).length === 0) ? 'all systems' : 'some systems only', tone: undefined, blocked };
+  }
   const everywhere = active.some((p) => (p.system_ids ?? []).length === 0 && (p.categories ?? []).length === 0);
   const where = everywhere ? 'all systems' : 'some systems only';
-  if (trigger === 'agent_online') {
-    const fires = active.filter((p) => severityRank(p.min_severity) <= 1);
-    const blocked = active.filter((p) => severityRank(p.min_severity) > 1);
-    if (fires.length === 0) return { sublabel: 'never sent: it is always Low and every policy needs more', tone: 'warn', blocked };
-    return { sublabel: where, tone: undefined, blocked };
-  }
   const lowest = active.reduce((m, p) => Math.min(m, severityRank(p.min_severity)), 4);
   const words = severityWords(LOWEST[lowest]);
-  if (trigger === 'agent_offline') return { sublabel: `systems of ${words.toLowerCase()} criticality, ${where}`, tone: undefined, blocked: [] };
   return { sublabel: `${words}, ${where}`, tone: undefined, blocked: [] };
 }
 

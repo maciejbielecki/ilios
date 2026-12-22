@@ -38,7 +38,7 @@ describe('system sentences', () => {
   it('counts computers, not identities: one computer enrolled twice is one host', () => {
     const agents = [ag({ id: 'x', system_id: 's', machine_id: 'm', online: false, last_seen_at: '2026-12-20T10:00:00Z' }), ag({ id: 'y', system_id: 's', machine_id: 'm', online: true, last_seen_at: '2026-12-20T11:00:00Z' })];
     const by = countsBySystem(agents);
-    expect(by.get('s')).toEqual({ total: 1, reporting: 1 });
+    expect(by.get('s')).toEqual({ total: 1, reporting: 1, away: 0 });
     expect(systemSentence(sys({ agent_count: 2, online_count: 1 }), by).sentence).toBe('In Web shop, its host is reporting. No open incidents.');
   });
   it('the list', () => {

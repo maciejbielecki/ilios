@@ -67,7 +67,7 @@ export function collectsGraph(modules: readonly ModuleReport[], healthMap: Recor
 }
 
 /** One sentence on an agent's state: reporting or silent, and how many of its modules need a look. */
-export function agentSentence(a: { name: string; hostname: string; status: string; online: boolean; last_seen_at: string | null }, modules: readonly ModuleReport[], healthMap: Record<string, ModuleReport['health']> = {}, now: number = Date.now()): { tone: 'ok' | 'warn' | 'bad' | 'off'; text: string } {
+export function agentSentence(a: { name: string; hostname: string; status: string; online: boolean; often_off?: boolean; last_seen_at: string | null }, modules: readonly ModuleReport[], healthMap: Record<string, ModuleReport['health']> = {}, now: number = Date.now()): { tone: 'ok' | 'warn' | 'bad' | 'off'; text: string } {
   const name = a.name || a.hostname;
   if (a.status === 'revoked') return { tone: 'off', text: `${name}’s identity is revoked: it can no longer connect.` };
   if (a.status === 'disabled') return { tone: 'off', text: `${name} is disabled: it is blocked from connecting until you enable it.` };
@@ -79,6 +79,7 @@ export function agentSentence(a: { name: string; hostname: string; status: strin
     const t = a.last_seen_at ? Date.parse(a.last_seen_at) : NaN;
     const mins = Number.isNaN(t) ? null : Math.max(0, Math.floor((now - t) / 60_000));
     const ago = mins === null ? 'has never reported' : `has been silent for ${mins < 60 ? `${mins} minutes` : mins < 2880 ? `${Math.floor(mins / 60)} hours` : `${Math.floor(mins / 1440)} days`}`;
+    if (a.often_off) return { tone: 'off', text: `${name} ${ago}. That is nothing unusual: this computer is marked as often switched off. ${mods}` };
     return { tone: 'warn', text: `${name} ${ago}. Check that the computer is on and the agent service is running. ${mods}` };
   }
   return { tone: bad ? 'warn' : 'ok', text: `${name} is reporting. ${mods}` };

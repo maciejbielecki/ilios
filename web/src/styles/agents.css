@@ -317,3 +317,8 @@ tr.is-active .cov-row { color: var(--accent-text); }
 .enroll-progress { width: 100%; max-width: 480px; height: 10px; accent-color: var(--good); }
 .enroll-steps ol.enroll-how { display: grid; gap: 10px; }
 .enroll-steps .secret-box { max-height: 120px; overflow: auto; }
+.often-off-offer {
+  flex-wrap: wrap;
+  gap: 8px 12px;
+  color: var(--text-2);
+}

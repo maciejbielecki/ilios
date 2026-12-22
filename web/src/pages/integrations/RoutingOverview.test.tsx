@@ -37,7 +37,7 @@ describe('Notifications: the routing picture', () => {
     mockServer(routes(), { role: 'viewer' });
     renderPage(<IntegrationsPage />, { url: '/notifications' });
     // the sentence names what goes where and what is wrong
-    const sentence = await screen.findByText(/e2e all incidents sends every kind of event of Low severity and above to e2e webhook\./);
+    const sentence = await screen.findByText(/e2e all incidents sends 7 kinds of events of Low severity and above to e2e webhook\./);
     expect(sentence).toHaveTextContent('2 channels are not used by any active policy.');
     expect(screen.getByRole('group', { name: /Notification routing/ })).toBeInTheDocument();
     // the guide: the two sentences and a three-stage pipeline

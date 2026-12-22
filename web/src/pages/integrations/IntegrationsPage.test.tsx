@@ -249,16 +249,41 @@ describe('Notifications wording helpers', () => {
     expect(calls.some((c) => c.method === 'POST' && c.path === '/notifications/policies')).toBe(false);
   });
 
-  it('policy dialog: a new policy covers new and escalated incidents and offline computers, and explains the severity for the latter', async () => {
+  it('policy dialog: a new policy covers new and escalated incidents, offline computers and ILIOS itself, and says what each means', async () => {
     mockServer(routes(), { role: 'operator' });
     renderPage(<IntegrationsPage />, { url: '/notifications?tab=policies' });
     await userEvent.click(await screen.findByRole('button', { name: /New policy/ }));
     const dialog = await screen.findByRole('dialog', { name: 'New notification policy' });
     const ticked = within(dialog).getAllByRole('checkbox').filter((c) => (c as HTMLInputElement).checked).map((c) => c.closest('label')!.textContent);
-    expect(ticked).toEqual([triggerLabel('incident_created'), triggerLabel('incident_escalated'), triggerLabel('agent_offline')]);
-    expect(dialog).toHaveTextContent('uses the criticality of the system it belongs to');
+    expect(ticked).toEqual([triggerLabel('incident_created'), triggerLabel('incident_escalated'), triggerLabel('agent_offline'), 'ILIOS itself has a problem']);
+    expect(dialog).toHaveTextContent('You are told about every offline computer, whatever the minimum severity is.');
+    expect(dialog).toHaveTextContent('has had a problem for a minute, and when it works again');
     await userEvent.click(within(dialog).getByRole('checkbox', { name: triggerLabel('agent_offline') }));
-    expect(dialog).not.toHaveTextContent('uses the criticality of the system');
+    expect(dialog).not.toHaveTextContent('You are told about every offline computer');
+    // a limited policy names ILIOS itself in vain
+    expect(dialog).not.toHaveTextContent('are not sent by a policy that is limited');
+    await userEvent.type(within(dialog).getByLabelText(/^Incident categories/), 'malware{Enter}');
+    expect(dialog).toHaveTextContent('Messages about ILIOS itself are not sent by a policy that is limited to systems or incident categories.');
+  });
+
+  it('delivery log: a message on its way is not a failure, and says that ILIOS tries again by itself', async () => {
+    const base = (deliveriesJson as { items: Record<string, unknown>[] }).items[0];
+    const items = [
+      { ...base, id: 'd1', status: 'queued', attempts: 0, error: '', sent_at: null },
+      { ...base, id: 'd2', status: 'queued', attempts: 3, error: '[unreachable] service unreachable: connection refused', sent_at: null },
+    ];
+    const { calls } = mockServer(
+      routes().map((r) => (r.path === '/notifications/deliveries' ? { ...r, body: { items, total: 2, limit: 100, offset: 0 } } : r)),
+      { role: 'operator' },
+    );
+    renderPage(<IntegrationsPage />, { url: '/notifications?tab=deliveries' });
+    expect(await screen.findByText('Being sent')).toBeInTheDocument();
+    const retried = screen.getByText('Will be tried again').closest('tr')!;
+    expect(retried).toHaveTextContent('Attempts so far: 3');
+    expect(retried.querySelector('.error-detail')).toHaveClass('tone-warn');
+    expect(screen.getByText(/ILIOS repeats them by itself at growing intervals of up to 30 minutes/)).toBeInTheDocument();
+    await userEvent.selectOptions(screen.getByRole('combobox', { name: 'Status' }), 'Not sent yet');
+    await vi.waitFor(() => expect(calls.some((c) => c.path === '/notifications/deliveries' && c.query.get('status') === 'queued')).toBe(true));
   });
 
   it('policy dialog: shows typed categories humanised, with the id in the title', async () => {

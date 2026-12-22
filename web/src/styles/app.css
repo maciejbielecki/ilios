@@ -1335,6 +1335,7 @@ kbd,
   max-width: 560px;
   margin: 0;
 }
+.state-busy svg,
 .state-unavailable svg {
   color: var(--text-3);
 }
@@ -1360,13 +1361,15 @@ kbd,
   border: 1px solid var(--border);
   margin-bottom: 12px;
 }
-.base-url-notice {
+.base-url-notice,
+.status-banner {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   gap: 8px 12px;
 }
-.base-url-notice .grow { flex: 1 1 320px; }
+.base-url-notice .grow,
+.status-banner .grow { flex: 1 1 320px; }
 .banner-error {
   background: var(--bad-soft);
   color: var(--bad);

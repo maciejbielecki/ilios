@@ -9,7 +9,7 @@ import { OsBadge, SeverityBadge, Time } from '../../components/badges';
 import { DataTable, type Column } from '../../components/DataTable';
 import { AgentSelect, SystemSelect, useAgents } from '../../components/filters';
 import { CodeBlock } from '../../components/JsonView';
-import { QueryState } from '../../components/QueryState';
+import { ErrorPanel, QueryState } from '../../components/QueryState';
 import { AgentRef } from '../../components/refs';
 import { useToast } from '../../components/Toasts';
 import { Badge, Button, ConfirmButton, Field, InlineError, Input, KeyValue, PageHeader, Panel, Select, Stat, Switch, Tags, Term } from '../../components/ui';
@@ -484,7 +484,11 @@ export default function RuleEditorPage() {
                 <Input id="rt-limit" type="number" min={1} value={limit} onChange={(e) => setLimit(e.target.value)} style={{ width: 130 }} />
               </Field>
             </div>
-            {test.error && diagnosticsFromError(test.error).length === 0 ? <InlineError error={test.error} /> : null}
+            {test.error?.isBusy ? (
+              <ErrorPanel error={test.error} compact onRetry={() => test.mutate()} />
+            ) : test.error && diagnosticsFromError(test.error).length === 0 ? (
+              <InlineError error={test.error} />
+            ) : null}
             {res ? (
               <div className="stack-sm">
                 <p className="rule-test-sentence" role="status">

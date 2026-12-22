@@ -4,17 +4,17 @@
 // not rendered here (one place per setting); likewise the four-eyes approval rule,
 // which lives on the Remediation tab.
 
-import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { Fragment, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { Link } from 'react-router';
-import { RotateCcw, ShieldCheck, Sparkles } from 'lucide-react';
-import { api, errorMessage } from '../../api/client';
+import { Activity, RotateCcw, ShieldCheck, Sparkles } from 'lucide-react';
+import { api } from '../../api/client';
 import { useApiMutation, useApiQuery } from '../../api/hooks';
 import type { SettingEntry, SettingsResponse } from '../../api/types';
 import { useAuth } from '../../auth/AuthContext';
 import { QueryState } from '../../components/QueryState';
 import { useToast } from '../../components/Toasts';
 import { Badge, Button, Input, Panel, SearchInput, Select, Switch, Textarea, Toolbar } from '../../components/ui';
-import { sectionState } from './settingsText';
+import { sectionState, settingError } from './settingsText';
 import '../../styles/settings.css';
 
 /** `GET /settings` entry; the server also sends the value schema. */
@@ -62,19 +62,33 @@ const PREFIX_SECTION: Record<string, SectionId> = {
 
 const LABELS: Record<string, string> = {
   'agents.offline_after_secs': 'Mark an agent offline after',
+  'agents.offline_grace_secs': 'Wait after a server start before reporting offline agents',
   'agents.certificate_days': 'Agent certificate validity',
   'enrollment.default_expiry_hours': 'Install code lifetime',
   'retention.events_days': 'Keep events for',
   'retention.metrics_days': 'Keep metrics for',
+  'retention.closed_incidents_days': 'Keep closed incidents for',
+  'retention.detections_days': 'Keep detections without an incident for',
+  'retention.deliveries_days': 'Keep the notification delivery log for',
+  'retention.ai_analyses_days': 'Keep AI analyses of closed incidents for',
+  'retention.incident_timeline_days': 'Keep the history of closed incidents for',
+  'retention.software_versions_days': 'Keep software that is no longer installed for',
   'security.require_mfa_for_admins': 'Require two-step sign-in for administrators',
   'notifications.public_base_url': 'Web address used in notification links',
+  'notifications.retry_hours': 'Try to send a message again for',
+  'notifications.allow_private_addresses': 'Allow channels in your own network',
   'remediation.proposal_expiry_hours': 'Proposals expire after',
   'remediation.require_distinct_approver': 'Require a different approver (four-eyes rule)',
   'events.default_range_hours': 'Default event search window',
+  'events.search_indexes': 'Faster search in events of past days',
   'ingest.max_event_bytes': 'Largest accepted event',
   'ingest.max_future_skew_secs': 'Tolerated clock skew into the future',
   'ingest.max_batch_events': 'Largest accepted event batch',
-  'pipeline.max_queue_events': 'Detection backlog limit',
+  'pipeline.max_queue_events': 'Events waiting in memory: most at a time',
+  'pipeline.max_queue_mb': 'Events waiting in memory: largest size',
+  'pipeline.backlog_max_hours': 'Events waiting in the database: give up after',
+  'pipeline.backlog_max_events': 'Events waiting in the database: most at a time',
+  'pipeline.recurrence_notify_hours': 'Notify again about an open incident after a quiet time of',
   'pipeline.tick_secs': 'Detection clock interval',
   'pipeline.incident_max_linked_events': 'Events kept per incident',
   'pipeline.behavior_enabled': 'Behavioural analysis',
@@ -93,19 +107,33 @@ const LABELS: Record<string, string> = {
  */
 const HELP: Record<string, string> = {
   'agents.offline_after_secs': 'How long an agent may stay silent before it is shown as offline. 0 means three times the agent’s own check-in interval.',
+  'agents.offline_grace_secs': 'After the server starts, or after its database was away, agents get this much time to report before anybody is told that they are offline.',
   'agents.certificate_days': 'How long the certificate an agent receives stays valid. Agents renew it before it expires.',
   'enrollment.default_expiry_hours': 'How long a new install code can be used when you do not choose a lifetime yourself.',
   'retention.events_days': 'Events older than this are deleted automatically (whole days at a time).',
   'retention.metrics_days': 'Performance measurements older than this are deleted automatically.',
+  'retention.closed_incidents_days': 'Resolved, closed and false-positive incidents older than this are deleted with everything that belongs to them. 0 keeps them for good.',
+  'retention.detections_days': 'Detections that belong to no incident, for example hidden ones, are deleted after this time. 0 keeps them for good.',
+  'retention.deliveries_days': 'Entries of the delivery log on the Notifications page are deleted after this time. 0 keeps them for good.',
+  'retention.ai_analyses_days': 'AI analyses of incidents that are no longer open are deleted after this time; the incidents stay. 0 keeps them for good.',
+  'retention.incident_timeline_days': 'History entries of incidents that are no longer open are deleted after this time; the incidents stay. 0 keeps them for good.',
+  'retention.software_versions_days': 'A program or version that a computer no longer reports disappears from its software list after this time. 0 keeps it for good.',
   'security.require_mfa_for_admins': 'When on, administrators who have not set up two-step sign-in can only do that (and sign out) until they have.',
   'notifications.public_base_url': 'The address of this console as people reach it, for example https://ilios.example.org. Notifications use it to link to incidents. Leave empty to send messages without links.',
+  'notifications.retry_hours': 'When a channel does not accept a message, ILIOS tries again for this long, at growing intervals. With 0 it tries only a few times at once.',
+  'notifications.allow_private_addresses': 'On: channels may use a mail server, Gotify or ntfy in your own network. Turn it off when the people who edit channels must not reach internal services through this server.',
   'remediation.proposal_expiry_hours': 'A remediation proposal that nobody approves or rejects within this time expires.',
   'remediation.require_distinct_approver': 'When on, nobody can approve a remediation they proposed themselves.',
   'events.default_range_hours': 'How far back the event list looks when you have not chosen a start or end time.',
+  'events.search_indexes': 'Builds an index for the events of each day that has ended. Searches over several days become much faster and the database needs more disk space.',
   'ingest.max_event_bytes': 'Events bigger than this are rejected instead of stored.',
   'ingest.max_future_skew_secs': 'Events dated further ahead than this (for example from an agent with a wrong clock) get the time they arrived instead, and are marked as corrected.',
   'ingest.max_batch_events': 'The most events the server accepts from an agent in one delivery.',
-  'pipeline.max_queue_events': 'How many events may wait for rule checks. Beyond this, new events are still stored but not checked, so detection can miss them while the server is overloaded.',
+  'pipeline.max_queue_events': 'How many events may wait in memory for the rule checks. Any more wait in the database and are checked later, so nothing is missed.',
+  'pipeline.max_queue_mb': 'How much memory the events that wait for the rule checks may use. Any more wait in the database and are checked later.',
+  'pipeline.backlog_max_hours': 'Events that have waited in the database longer than this are no longer checked by the rules. They stay stored and searchable.',
+  'pipeline.backlog_max_events': 'When more events than this wait in the database, the oldest are no longer checked by the rules. They stay stored and searchable.',
+  'pipeline.recurrence_notify_hours': 'When an open incident has been quiet for this long and then happens again, a new notification is sent. 0 means never.',
   'pipeline.tick_secs': 'How often the detection engine runs its time-based checks, such as rules that fire when something stops happening.',
   'pipeline.incident_max_linked_events': 'The most events kept as evidence on a single incident.',
   'pipeline.behavior_enabled': 'Learns what is normal for each system and flags unusual activity. A change applies after the server restarts.',
@@ -153,6 +181,9 @@ export const AI_PAGE_KEYS: ReadonlySet<string> = new Set([
 /** The four-eyes rule is edited (with a confirmation) on the Remediation tab, so it is not rendered here. */
 export const REMEDIATION_TAB_KEYS: ReadonlySet<string> = new Set(['remediation.require_distinct_approver']);
 
+/** Edited beside the state they belong to, on the System status tab. */
+export const STATUS_TAB_KEYS: ReadonlySet<string> = new Set(['monitoring.heartbeat_url', 'monitoring.min_free_disk_mb']);
+
 /** What most installations look at. Every other key, also one this UI does not know, is an expert setting. */
 const EVERYDAY_KEYS: ReadonlySet<string> = new Set([
   'agents.offline_after_secs',
@@ -176,6 +207,7 @@ const UNITS: [RegExp, string][] = [
   [/_days?$/, 'days'],
   [/_hours?$/, 'hours'],
   [/_bytes$/, 'bytes'],
+  [/_mb$/, 'MB'],
 ];
 
 export function unitOf(key: string): string | null {
@@ -368,6 +400,21 @@ function AiPageCard() {
   );
 }
 
+function StatusCard() {
+  return (
+    <Panel>
+      <div className="row" style={{ gap: 12, alignItems: 'center' }}>
+        <Activity size={18} aria-hidden />
+        <div style={{ flex: 1 }}>
+          <strong>The external monitor and the free disk space are on the System status tab</strong>
+          <div className="small muted settings-prose">Who notices when ILIOS itself stops, and when to warn about a full disk, is set there.</div>
+        </div>
+        <Link to="/settings?tab=status" className="btn btn-secondary btn-sm">Open System status</Link>
+      </div>
+    </Panel>
+  );
+}
+
 function ApprovalRuleCard() {
   return (
     <Panel>
@@ -404,7 +451,7 @@ export function GeneralSettings({ onSection }: { onSection?: (id: SectionId) => 
             await api.put(`/settings/${encodeURIComponent(c.key)}`, { value: c.value });
             return { key: c.key, ok: true };
           } catch (e) {
-            return { key: c.key, ok: false, message: errorMessage(e) };
+            return { key: c.key, ok: false, message: settingError(e) };
           }
         }),
       ),
@@ -447,6 +494,7 @@ export function GeneralSettings({ onSection }: { onSection?: (id: SectionId) => 
     const by = new Map<SectionId, Item[]>();
     let aiCovered = false;
     let ruleCovered = false;
+    let statusCovered = false;
     for (const [key, entry] of Object.entries(q.data ?? {})) {
       if (AI_PAGE_KEYS.has(key)) {
         aiCovered = true;
@@ -456,14 +504,19 @@ export function GeneralSettings({ onSection }: { onSection?: (id: SectionId) => 
         ruleCovered = true;
         continue;
       }
+      if (STATUS_TAB_KEYS.has(key)) {
+        statusCovered = true;
+        continue;
+      }
       const kind = kindOf(entry);
       const sec = sectionOf(key);
       const list = by.get(sec) ?? [];
       list.push({ key, entry, kind, label: labelOf(key) });
       by.set(sec, list);
     }
-    for (const list of by.values()) list.sort((a, b) => a.label.localeCompare(b.label));
-    return { by, aiCovered, ruleCovered };
+    // everyday settings first, the expert ones below them
+    for (const list of by.values()) list.sort((a, b) => Number(isExpertSetting(a.key)) - Number(isExpertSetting(b.key)) || a.label.localeCompare(b.label));
+    return { by, aiCovered, ruleCovered, statusCovered };
   }, [q.data]);
 
   function onChange(key: string, kind: ValueKind, entry: Entry, value: Draft) {
@@ -556,7 +609,8 @@ export function GeneralSettings({ onSection }: { onSection?: (id: SectionId) => 
           const changedAway = away.filter((i) => JSON.stringify(i.entry.value) !== JSON.stringify(i.entry.default)).length;
           const showCard = grouped.aiCovered && (!needle || 'ai analysis settings are on the ai page'.includes(needle));
           const showRuleCard = grouped.ruleCovered && (!needle || 'the approval rule is on the remediation tab four-eyes'.includes(needle));
-          if (visible.length === 0 && !showCard && !showRuleCard) return <p className="muted">No setting matches “{filter}”.</p>;
+          const showStatusCard = grouped.statusCovered && (!needle || 'monitoring external monitor heartbeat free disk space system status'.includes(needle));
+          if (visible.length === 0 && !showCard && !showRuleCard && !showStatusCard) return <p className="muted">No setting matches “{filter}”.</p>;
           return (
             <>
               {visible.map((s) => {
@@ -574,8 +628,11 @@ export function GeneralSettings({ onSection }: { onSection?: (id: SectionId) => 
                       <p className="settings-state">{sectionState(s.id, (k) => q.data?.[k]?.value) ?? s.blurb}</p>
                       {isDirty && editedState(s.id, s.all) ? <p className="settings-after">After saving: {editedState(s.id, s.all)}</p> : null}
                       {sectionState(s.id, (k) => q.data?.[k]?.value) ? <p className="small muted" style={{ marginTop: 0 }}>{s.blurb}</p> : null}
-                      {s.shown.map((i) => (
-                        <SettingRow key={i.key} item={i} draft={drafts[i.key]} error={errors[i.key]} canWrite={canWrite} onChange={onChange} />
+                      {s.shown.map((i, n) => (
+                        <Fragment key={i.key}>
+                          {n > 0 && isExpertSetting(i.key) && !isExpertSetting(s.shown[n - 1]!.key) ? <h3 className="settings-expert-head">Expert settings</h3> : null}
+                          <SettingRow item={i} draft={drafts[i.key]} error={errors[i.key]} canWrite={canWrite} onChange={onChange} />
+                        </Fragment>
                       ))}
                       {canWrite ? (
                         <div className="settings-actions">
@@ -596,6 +653,7 @@ export function GeneralSettings({ onSection }: { onSection?: (id: SectionId) => 
                   Expert settings not shown: {away.length}. Changed from their defaults: {changedAway}. The defaults suit most installations.
                 </p>
               ) : null}
+              {showStatusCard ? <StatusCard /> : null}
               {showRuleCard ? <ApprovalRuleCard /> : null}
               {showCard ? <AiPageCard /> : null}
             </>
