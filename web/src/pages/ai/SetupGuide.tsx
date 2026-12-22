@@ -8,6 +8,7 @@ import { Button, InlineError, Panel } from '../../components/ui';
 import { SETUP_LABEL } from './aiFlow';
 import { policyBody } from './policyBody';
 import { setupSteps } from './routing';
+import { t } from '../../i18n';
 
 /**
  * Numbered checklist shown at the top of the analysis settings while AI
@@ -21,7 +22,7 @@ export function SetupGuide({ canWrite }: { canWrite: boolean }) {
   const policyQ = useApiQuery<AiPolicy>('/ai/policy');
   const enable = useApiMutation((p: AiPolicy) => api.put<AiPolicy>('/ai/policy', policyBody({ ...p, enabled: true }, false)), {
     invalidate: ['/ai/policy', '/ai/status'],
-    onSuccess: () => toast.success('AI analysis turned on'),
+    onSuccess: () => toast.success(t('AI analysis turned on')),
   });
 
   const status = statusQ.data;
@@ -43,25 +44,25 @@ export function SetupGuide({ canWrite }: { canWrite: boolean }) {
       case 'provider':
         return canWrite ? (
           <Link className="btn btn-primary btn-sm" to="/ai/providers">
-            Add a provider
+            {t('Add a provider')}
           </Link>
         ) : null;
       case 'model':
         return (
           <Link className="btn btn-secondary btn-sm" to="/ai/providers">
-            Open providers &amp; models
+            {t('Open providers & models')}
           </Link>
         );
       case 'routing':
         return (
           <Button size="sm" onClick={() => document.getElementById('ai-routes')?.scrollIntoView?.({ behavior: 'smooth' })}>
-            Go to task routing
+            {t('Go to task routing')}
           </Button>
         );
       default:
         return canWrite && policy ? (
           <Button size="sm" variant="primary" loading={enable.isPending} onClick={() => enable.mutate(policy)}>
-            Turn on AI analysis
+            {t('Turn on AI analysis')}
           </Button>
         ) : null;
     }
@@ -82,8 +83,8 @@ export function SetupGuide({ canWrite }: { canWrite: boolean }) {
   }));
 
   return (
-    <Panel title="Set up AI analysis" id="ai-setup">
-      <Lifecycle label="Steps to set up AI analysis" steps={lcSteps} />
+    <Panel title={t('Set up AI analysis')} id="ai-setup">
+      <Lifecycle label={t('Steps to set up AI analysis')} steps={lcSteps} />
       <InlineError error={enable.error} />
     </Panel>
   );

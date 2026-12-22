@@ -29,8 +29,9 @@ import { policyWords } from './aiFlow';
 import { AiHeader } from './AiHeader';
 import { EGRESS_POLICY_FIELDS, policyBody, type AiPolicyPatch } from './policyBody';
 import { RoutingPanel } from './RoutingPanel';
-import { routeBody } from './routing';
+import { routeBody, taskName } from './routing';
 import { SetupGuide } from './SetupGuide';
+import { t, tid } from '../../i18n';
 
 // ---------------------------------------------------------------------------
 // Status
@@ -43,54 +44,55 @@ function StatusPanel() {
       {(s) => (
         <div className="grid-stats">
           <Stat
-            label="AI analysis"
-            value={!s.service_running ? 'Not running' : s.enabled ? 'Enabled' : 'Disabled'}
+            label={t('AI analysis')}
+            value={!s.service_running ? t('Not running') : s.enabled ? t('Enabled') : t('Disabled')}
             tone={!s.service_running ? 'bad' : s.enabled ? 'good' : 'default'}
-            hint={s.local_only ? <Badge tone="accent">Local-only mode</Badge> : <span>External providers allowed</span>}
+            hint={s.local_only ? <Badge tone="accent">{t('Local-only mode')}</Badge> : <span>{t('External providers allowed')}</span>}
           />
           <Stat
-            label="Providers"
+            label={t('Providers')}
             value={formatNumber(s.providers?.total)}
             hint={
               <>
-                <span>{formatNumber(s.providers?.enabled)} enabled</span>
-                <span>{formatNumber(s.providers?.local)} local</span>
+                <span>{t('{enabled} enabled', { enabled: formatNumber(s.providers?.enabled) })}</span>
+                <span>{t('{local} local', { local: formatNumber(s.providers?.local) })}</span>
               </>
             }
           />
           <Stat
-            label={<Term help="Analysis tasks that have a working model assigned and can run right now.">Usable routes</Term>}
+            label={<Term help={t('Analysis tasks that have a working model assigned and can run right now.')}>{t('Usable routes')}</Term>}
             value={formatNumber(s.routes_configured)}
-            hint={s.routed_tasks.length ? s.routed_tasks.map(humanize).join(', ') : `none of ${AI_TASKS.length} tasks`}
+            hint={s.routed_tasks.length ? s.routed_tasks.map(taskName).join(', ') : t('none of {total} tasks', { total: AI_TASKS.length })}
             tone={s.enabled && s.routes_configured === 0 ? 'warn' : 'default'}
           />
           <Stat
-            label="Analyses (24h)"
+            label={t('Analyses (24h)')}
             value={formatNumber(s.analyses_24h?.ok)}
             tone={(s.analyses_24h?.error ?? 0) > 0 ? 'warn' : 'default'}
             hint={
               <>
-                <span>{formatNumber(s.analyses_24h?.error)} error</span>
-                <span>{formatNumber(s.analyses_24h?.blocked_by_policy)} blocked</span>
-                <span>{formatNumber(s.analyses_24h?.invalid_output)} invalid</span>
+                <span>{t('{error} error', { error: formatNumber(s.analyses_24h?.error) })}</span>
+                <span>{t('{blocked} blocked', { blocked: formatNumber(s.analyses_24h?.blocked_by_policy) })}</span>
+                <span>{t('{invalid} invalid', { invalid: formatNumber(s.analyses_24h?.invalid_output) })}</span>
               </>
             }
           />
           <Stat
-            label="Tokens (24h)"
+            label={t('Tokens (24h)')}
             value={formatNumber(s.tokens_24h)}
             hint={
               <span>
-                today {formatNumber(s.budget.used_today)}
-                {s.budget.daily_limit !== null ? ` of ${formatNumber(s.budget.daily_limit)} budget` : ' · no daily budget'}
+                {s.budget.daily_limit !== null
+                  ? t('today {used} of {limit} budget', { used: formatNumber(s.budget.used_today), limit: formatNumber(s.budget.daily_limit) })
+                  : t('today {used} · no daily budget', { used: formatNumber(s.budget.used_today) })}
               </span>
             }
             tone={s.budget.daily_limit !== null && (s.budget.used_today ?? 0) >= s.budget.daily_limit ? 'bad' : 'default'}
           />
           <Stat
-            label={<Term help="Incidents waiting for their automatic AI analysis; they are processed a few at a time.">Analysis queue</Term>}
+            label={<Term help={t('Incidents waiting for their automatic AI analysis; they are processed a few at a time.')}>{t('Analysis queue')}</Term>}
             value={formatNumber(s.queue.automatic_pending)}
-            hint={`capacity ${formatNumber(s.queue.capacity)} · ${formatNumber(s.queue.concurrency)} concurrent`}
+            hint={t('capacity {capacity} · {concurrency} concurrent', { capacity: formatNumber(s.queue.capacity), concurrency: formatNumber(s.queue.concurrency) })}
           />
         </div>
       )}
@@ -103,12 +105,12 @@ function StatusPanel() {
 // ---------------------------------------------------------------------------
 
 const DATA_FIELDS: { key: keyof AiDataPolicy; label: string }[] = [
-  { key: 'allow_cmdline', label: 'Command lines' },
-  { key: 'allow_usernames', label: 'User names' },
-  { key: 'allow_ips', label: 'IP addresses' },
-  { key: 'allow_hostnames', label: 'Host names' },
-  { key: 'allow_file_paths', label: 'File paths' },
-  { key: 'allow_raw', label: 'Raw records' },
+  { key: 'allow_cmdline', label: t('Command lines') },
+  { key: 'allow_usernames', label: t('User names') },
+  { key: 'allow_ips', label: t('IP addresses') },
+  { key: 'allow_hostnames', label: t('Host names') },
+  { key: 'allow_file_paths', label: t('File paths') },
+  { key: 'allow_raw', label: t('Raw records') },
 ];
 
 const EMPTY_DATA: AiDataPolicy = {
@@ -121,7 +123,7 @@ const EMPTY_DATA: AiDataPolicy = {
 };
 
 const SEV_OPTIONS = [
-  { value: '', label: 'Never' },
+  { value: '', label: t('Never') },
   ...SEVERITIES.map((s) => ({ value: s, label: `≥ ${SEVERITY_LABEL[s]}` })),
 ];
 
@@ -145,7 +147,7 @@ function PolicyEditor({ policy, canWrite, canEgress }: { policy: AiPolicy; canWr
 
   const save = useApiMutation((body: AiPolicy) => api.put<AiPolicy>('/ai/policy', policyBody(body, canEgress)), {
     invalidate: ['/ai/policy', '/ai/status', '/ai/routes', '/ai/providers'],
-    onSuccess: () => toast.success('AI policy saved'),
+    onSuccess: () => toast.success(t('AI policy saved')),
   });
   const dis = !canWrite;
   // local_only and the data-policy matrix need ai:egress (admin only)
@@ -163,7 +165,7 @@ function PolicyEditor({ policy, canWrite, canEgress }: { policy: AiPolicy; canWr
       ))}
       <div>
         <Button size="sm" aria-expanded={showForm} aria-controls="ai-policy-form" onClick={() => setEditing(!showForm)} disabled={dirty}>
-          {showForm ? 'Hide the form' : canWrite ? 'Change policy' : 'Show all policy settings'}
+          {showForm ? t('Hide the form') : canWrite ? t('Change policy') : t('Show all policy settings')}
         </Button>
       </div>
     </div>
@@ -183,28 +185,28 @@ function PolicyEditor({ policy, canWrite, canEgress }: { policy: AiPolicy; canWr
     >
       <div className="grid-2">
         <div className="stack-sm">
-          <Switch checked={!!p.enabled} disabled={dis} onChange={(v) => setP({ ...p, enabled: v })} label="AI analysis enabled" hint="When off, no incident data is sent to any model." />
+          <Switch checked={!!p.enabled} disabled={dis} onChange={(v) => setP({ ...p, enabled: v })} label={t('AI analysis enabled')} hint={t('When off, no incident data is sent to any model.')} />
           <Switch
             checked={!!p.local_only}
             disabled={egressDis}
             onChange={(v) => setP({ ...p, local_only: v })}
-            label="Local-only mode"
+            label={t('Local-only mode')}
             hint={
               canWrite && !canEgress
-                ? 'Every provider not marked as local is refused. Changing this is reserved for administrators (ai:egress).'
-                : 'Every provider not marked as local is refused, whatever the routing table says.'
+                ? t('Every provider not marked as local is refused. Changing this is reserved for administrators (ai:egress).')
+                : t('Every provider not marked as local is refused, whatever the routing table says.')
             }
           />
           <Switch
             checked={!!p.verify_with_different_model}
             disabled={dis}
             onChange={(v) => setP({ ...p, verify_with_different_model: v })}
-            label="Verify with a different model"
-            hint="The verification task must use a model other than the one that produced the verdict."
+            label={t('Verify with a different model')}
+            hint={t('The verification task must use a model other than the one that produced the verdict.')}
           />
         </div>
         <div className="form-grid">
-          <Field label="Auto-analyse incidents" htmlFor="pol-auto" hint="Minimum severity for automatic analysis." error={fe.auto_analyze_min_severity}>
+          <Field label={t('Auto-analyse incidents')} htmlFor="pol-auto" hint={t('Minimum severity for automatic analysis.')} error={fe.auto_analyze_min_severity}>
             <Select
               id="pol-auto"
               disabled={dis}
@@ -213,7 +215,7 @@ function PolicyEditor({ policy, canWrite, canEgress }: { policy: AiPolicy; canWr
               options={SEV_OPTIONS}
             />
           </Field>
-          <Field label="Verify verdicts" htmlFor="pol-verify" hint="Minimum severity for second-model verification." error={fe.verify_min_severity}>
+          <Field label={t('Verify verdicts')} htmlFor="pol-verify" hint={t('Minimum severity for second-model verification.')} error={fe.verify_min_severity}>
             <Select
               id="pol-verify"
               disabled={dis}
@@ -222,7 +224,7 @@ function PolicyEditor({ policy, canWrite, canEgress }: { policy: AiPolicy; canWr
               options={SEV_OPTIONS}
             />
           </Field>
-          <Field label="Max events per prompt" htmlFor="pol-max" hint="1–500" error={fe.max_events_per_prompt}>
+          <Field label={t('Max events per prompt')} htmlFor="pol-max" hint="1–500" error={fe.max_events_per_prompt}>
             <Input
               id="pol-max"
               mono
@@ -234,7 +236,7 @@ function PolicyEditor({ policy, canWrite, canEgress }: { policy: AiPolicy; canWr
               onChange={(e) => setP({ ...p, max_events_per_prompt: Number(e.target.value) })}
             />
           </Field>
-          <Field label="Daily token budget" htmlFor="pol-budget" hint="Prompt + completion tokens per UTC day. Empty or 0 = unlimited." error={fe.daily_token_budget}>
+          <Field label={t('Daily token budget')} htmlFor="pol-budget" hint={t('Prompt + completion tokens per UTC day. Empty or 0 = unlimited.')} error={fe.daily_token_budget}>
             <Input
               id="pol-budget"
               mono
@@ -248,23 +250,22 @@ function PolicyEditor({ policy, canWrite, canEgress }: { policy: AiPolicy; canWr
         </div>
       </div>
       <div>
-        <div className="section-title">Data policy — what may leave the server</div>
+        <div className="section-title">{t('Data policy — what may leave the server')}</div>
         <p className="small muted ai-prose" style={{ marginTop: 0 }}>
-          A field that is not allowed is replaced by a stand-in before a prompt is sent. External providers are third-party services; local ones run in your own network.
+          {t('A field that is not allowed is replaced by a stand-in before a prompt is sent. External providers are third-party services; local ones run in your own network.')}
         </p>
         {canWrite && !canEgress ? (
           <p className="small" role="note" style={{ marginTop: 0 }}>
-            Local-only mode and this data policy decide what may leave the server; changing them is reserved for administrators (ai:egress). The other
-            policy fields can still be saved.
+            {t('Local-only mode and this data policy decide what may leave the server; changing them is reserved for administrators (ai:egress). The other policy fields can still be saved.')}
           </p>
         ) : null}
         <div className="table-wrap" style={{ maxWidth: 560 }}>
         <table className="table dense">
           <thead>
             <tr>
-              <th>Data</th>
-              <th>External providers</th>
-              <th>Local providers</th>
+              <th>{t('Data')}</th>
+              <th>{t('External providers')}</th>
+              <th>{t('Local providers')}</th>
             </tr>
           </thead>
           <tbody>
@@ -277,7 +278,7 @@ function PolicyEditor({ policy, canWrite, canEgress }: { policy: AiPolicy; canWr
                       checked={!!p[cls][f.key]}
                       disabled={egressDis}
                       onChange={(v) => setP({ ...p, [cls]: { ...p[cls], [f.key]: v } })}
-                      label={<span className="sr-only">{`${f.label} to ${cls} providers`}</span>}
+                      label={<span className="sr-only">{cls === 'external' ? t('{label} to external providers', { label: f.label }) : t('{label} to local providers', { label: f.label })}</span>}
                     />
                   </td>
                 ))}
@@ -293,7 +294,7 @@ function PolicyEditor({ policy, canWrite, canEgress }: { policy: AiPolicy; canWr
       {canWrite ? (
         <div className="form-actions">
           <Button type="submit" variant="primary" icon={<Save size={14} />} disabled={!dirty} loading={save.isPending}>
-            Save policy
+            {t('Save policy')}
           </Button>
           <Button
             variant="ghost"
@@ -303,12 +304,12 @@ function PolicyEditor({ policy, canWrite, canEgress }: { policy: AiPolicy; canWr
               save.reset();
             }}
           >
-            Discard
+            {t('Discard')}
           </Button>
-          {dirty ? <Badge tone="warn">Unsaved changes</Badge> : null}
+          {dirty ? <Badge tone="warn">{t('Unsaved changes')}</Badge> : null}
         </div>
       ) : (
-        <p className="small muted">Read-only: changing the AI policy requires the ai:write permission.</p>
+        <p className="small muted">{t('Read-only: changing the AI policy requires the ai:write permission.')}</p>
       )}
     </form>
     </>
@@ -331,13 +332,13 @@ const ANALYSES_PAGE = 50;
 function AnalysisDetail({ id, onClose }: { id: string; onClose: () => void }) {
   const q = useApiQuery<AiAnalysisRecord>(`/ai/analyses/${id}`);
   return (
-    <Drawer open onOpenChange={(o) => !o && onClose()} title="AI analysis">
+    <Drawer open onOpenChange={(o) => !o && onClose()} title={t('AI analysis')}>
       <QueryState query={q}>
         {(a) => (
           <div className="stack">
-            <div className="banner banner-info">Advisory output: AI never changes incident status or approves actions.</div>
+            <div className="banner banner-info">{t('Advisory output: AI never changes incident status or approves actions.')}</div>
             {a.injection_suspected ? (
-              <div className="banner banner-warn">Prompt-injection markers were detected in the incident data sent to the model.</div>
+              <div className="banner banner-warn">{t('Prompt-injection markers were detected in the incident data sent to the model.')}</div>
             ) : null}
             {a.error ? (
               <div className="banner banner-error">
@@ -346,22 +347,22 @@ function AnalysisDetail({ id, onClose }: { id: string; onClose: () => void }) {
             ) : null}
             <KeyValue
               items={[
-                ['Status', <Badge tone={ANALYSIS_STATUS_TONE[a.status] ?? 'neutral'}>{humanize(a.status)}</Badge>],
-                ['Task', humanize(a.task)],
-                ['Incident', a.incident_id ? <Link className="mono" to={`/incidents/${a.incident_id}`}>{a.incident_id}</Link> : '—'],
-                ['Model', <span className="mono">{[a.provider_name, a.model].filter(Boolean).join(' / ') || '—'}</span>],
-                ['Trigger', a.automatic ? 'Automatic' : a.requested_by_name ? `On demand by ${a.requested_by_name}` : 'On demand'],
-                ['Verdict', a.verdict ? humanize(a.verdict) : '—'],
-                ['Severity', a.severity !== null ? <SeverityBadge value={a.severity} compact /> : '—'],
-                ['Confidence', formatConfidence(a.confidence)],
-                ['Tokens', `${formatNumber(a.prompt_tokens)} prompt / ${formatNumber(a.completion_tokens)} completion`],
-                ['Duration', a.duration_ms !== null ? `${formatNumber(a.duration_ms)} ms` : '—'],
-                ['Time', <Time value={a.created_at} />],
+                [t('Status'), <Badge tone={ANALYSIS_STATUS_TONE[a.status] ?? 'neutral'}>{tid(`analysis.${a.status}`, humanize(a.status))}</Badge>],
+                [t('Task'), taskName(a.task)],
+                [t('Incident'), a.incident_id ? <Link className="mono" to={`/incidents/${a.incident_id}`}>{a.incident_id}</Link> : '—'],
+                [t('Model'), <span className="mono">{[a.provider_name, a.model].filter(Boolean).join(' / ') || '—'}</span>],
+                [t('Trigger'), a.automatic ? t('Automatic') : a.requested_by_name ? t('On demand by {requestedByName}', { requestedByName: a.requested_by_name }) : t('On demand')],
+                [t('Verdict'), a.verdict ? humanize(a.verdict) : '—'],
+                [t('Severity'), a.severity !== null ? <SeverityBadge value={a.severity} compact /> : '—'],
+                [t('Confidence'), formatConfidence(a.confidence)],
+                [t('Tokens'), t('{promptTokens} prompt / {completionTokens} completion', { promptTokens: formatNumber(a.prompt_tokens), completionTokens: formatNumber(a.completion_tokens) })],
+                [t('Duration'), a.duration_ms !== null ? t('{durationMs} ms', { durationMs: formatNumber(a.duration_ms) }) : '—'],
+                [t('Time'), <Time value={a.created_at} />],
               ]}
             />
-            <div className="section-title">Result</div>
+            <div className="section-title">{t('Result')}</div>
             <JsonView value={a.result} />
-            <div className="section-title">Request metadata (redactions, attempts)</div>
+            <div className="section-title">{t('Request metadata (redactions, attempts)')}</div>
             <JsonView value={a.request_meta} />
           </div>
         )}
@@ -377,10 +378,10 @@ function AnalysesPanel() {
   const [open, setOpen] = useState<string | null>(null);
   const q = useApiQuery<Page<AiAnalysisRecord>>('/ai/analyses', { status, task, limit: ANALYSES_PAGE, offset });
   const cols: Column<AiAnalysisRecord>[] = [
-    { id: 'ts', header: 'Time', cell: (a) => <Time value={a.created_at} />, sortValue: (a) => a.created_at, width: 110 },
+    { id: 'ts', header: t('Time'), cell: (a) => <Time value={a.created_at} />, sortValue: (a) => a.created_at, width: 110 },
     {
       id: 'incident',
-      header: 'Incident',
+      header: t('Incident'),
       cell: (a) =>
         a.incident_id ? (
           <Link className="mono" to={`/incidents/${a.incident_id}`} onClick={(e) => e.stopPropagation()}>
@@ -390,17 +391,17 @@ function AnalysesPanel() {
           <span className="muted">—</span>
         ),
     },
-    { id: 'task', header: 'Task', cell: (a) => humanize(a.task), sortValue: (a) => a.task },
+    { id: 'task', header: t('Task'), cell: (a) => taskName(a.task), sortValue: (a) => a.task },
     {
       id: 'status',
-      header: 'Status',
+      header: t('Status'),
       cell: (a) => (
         <div style={{ minWidth: 0 }}>
           <span className="row" style={{ gap: 4, flexWrap: 'nowrap' }}>
-            <Badge tone={ANALYSIS_STATUS_TONE[a.status] ?? 'neutral'}>{humanize(a.status)}</Badge>
+            <Badge tone={ANALYSIS_STATUS_TONE[a.status] ?? 'neutral'}>{tid(`analysis.${a.status}`, humanize(a.status))}</Badge>
             {a.injection_suspected ? (
-              <Badge tone="warn" title="Prompt-injection markers detected in the input">
-                Injection?
+              <Badge tone="warn" title={t('Prompt-injection markers detected in the input')}>
+                {t('Injection?')}
               </Badge>
             ) : null}
           </span>
@@ -413,45 +414,45 @@ function AnalysesPanel() {
     },
     {
       id: 'trigger',
-      header: 'Trigger',
-      cell: (a) => (a.automatic ? <span className="muted">Automatic</span> : <span>{a.requested_by_name ?? 'On demand'}</span>),
+      header: t('Trigger'),
+      cell: (a) => (a.automatic ? <span className="muted">{t('Automatic')}</span> : <span>{a.requested_by_name ?? t('On demand')}</span>),
       hideBelow: 'md',
     },
-    { id: 'verdict', header: 'Verdict', cell: (a) => (a.verdict ? humanize(a.verdict) : <span className="muted">—</span>) },
-    { id: 'sev', header: 'Severity', cell: (a) => (a.severity !== null && a.severity !== undefined ? <SeverityBadge value={a.severity} compact /> : <span className="muted">—</span>), hideBelow: 'md' },
-    { id: 'conf', header: 'Confidence', cell: (a) => <span className="mono">{formatConfidence(a.confidence)}</span>, align: 'right', hideBelow: 'md' },
-    { id: 'model', header: 'Model', cell: (a) => <span className="mono small">{[a.provider_name, a.model].filter(Boolean).join(' / ') || '—'}</span>, hideBelow: 'md' },
+    { id: 'verdict', header: t('Verdict'), cell: (a) => (a.verdict ? humanize(a.verdict) : <span className="muted">—</span>) },
+    { id: 'sev', header: t('Severity'), cell: (a) => (a.severity !== null && a.severity !== undefined ? <SeverityBadge value={a.severity} compact /> : <span className="muted">—</span>), hideBelow: 'md' },
+    { id: 'conf', header: t('Confidence'), cell: (a) => <span className="mono">{formatConfidence(a.confidence)}</span>, align: 'right', hideBelow: 'md' },
+    { id: 'model', header: t('Model'), cell: (a) => <span className="mono small">{[a.provider_name, a.model].filter(Boolean).join(' / ') || '—'}</span>, hideBelow: 'md' },
     {
       id: 'tokens',
-      header: 'Tokens',
+      header: t('Tokens'),
       cell: (a) => <span className="mono">{formatNumber((a.prompt_tokens ?? 0) + (a.completion_tokens ?? 0))}</span>,
       align: 'right',
       hideBelow: 'sm',
     },
-    { id: 'dur', header: 'Duration', cell: (a) => <span className="mono">{a.duration_ms !== null && a.duration_ms !== undefined ? `${formatNumber(a.duration_ms)} ms` : '—'}</span>, align: 'right', hideBelow: 'sm' },
+    { id: 'dur', header: t('Duration'), cell: (a) => <span className="mono">{a.duration_ms !== null && a.duration_ms !== undefined ? t('{durationMs} ms', { durationMs: formatNumber(a.duration_ms) }) : '—'}</span>, align: 'right', hideBelow: 'sm' },
   ];
   return (
     <>
       <Toolbar>
         <Select
-          aria-label="Status"
+          aria-label={t('Status')}
           value={status}
           onChange={(e) => {
             setStatus(e.target.value);
             setOffset(0);
           }}
-          placeholder="Any status"
-          options={['ok', 'error', 'blocked_by_policy', 'invalid_output'].map((s) => ({ value: s, label: humanize(s) }))}
+          placeholder={t('Any status')}
+          options={['ok', 'error', 'blocked_by_policy', 'invalid_output'].map((s) => ({ value: s, label: tid(`analysis.${s}`, humanize(s)) }))}
         />
         <Select
-          aria-label="Task"
+          aria-label={t('Task')}
           value={task}
           onChange={(e) => {
             setTask(e.target.value);
             setOffset(0);
           }}
-          placeholder="Any task"
-          options={AI_TASKS.map((t) => ({ value: t, label: humanize(t) }))}
+          placeholder={t('Any task')}
+          options={AI_TASKS.map((txt) => ({ value: txt, label: taskName(txt) }))}
         />
       </Toolbar>
       <QueryState query={q}>
@@ -463,7 +464,7 @@ function AnalysesPanel() {
               rowKey={(a) => a.id}
               onRowClick={(a) => setOpen(a.id)}
               activeKey={open}
-              empty="No analyses match these filters."
+              empty={t('No analyses match these filters.')}
               defaultSort={{ key: 'ts', dir: 'desc' }}
             />
             <Pager total={d.total} limit={d.limit} offset={d.offset} onOffset={setOffset} />
@@ -487,16 +488,16 @@ export default function AiCenterPage() {
       <AiOverview part="picture" />
       <SetupGuide canWrite={canWrite} />
       <StatusPanel />
-      <Panel title="Policy" id="ai-policy">
+      <Panel title={t('Policy')} id="ai-policy">
         <QueryState query={policyQ}>{(p) => <PolicyEditor policy={p} canWrite={canWrite} canEgress={can('ai:egress')} />}</QueryState>
       </Panel>
-      <Panel title="Task routing" id="ai-routes" flush>
+      <Panel title={t('Task routing')} id="ai-routes" flush>
         <div style={{ padding: '10px 14px 0' }} className="small muted">
-          Each analysis task uses its primary model; fallbacks are tried in order when the primary fails or is unavailable. Changes are saved together.
+          {t('Each analysis task uses its primary model; fallbacks are tried in order when the primary fails or is unavailable. Changes are saved together.')}
         </div>
         <RoutingPanel canWrite={canWrite} localOnly={policyQ.data?.local_only ?? false} verifyDifferent={policyQ.data?.verify_with_different_model ?? false} />
       </Panel>
-      <Panel title="Recent analyses" id="ai-analyses">
+      <Panel title={t('Recent analyses')} id="ai-analyses">
         <AnalysesPanel />
       </Panel>
     </div>

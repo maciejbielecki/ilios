@@ -7,8 +7,9 @@ import type { ListResponse, LlmModel, LlmProvider, LlmRoute } from '../../api/ty
 import { QueryState } from '../../components/QueryState';
 import { useToast } from '../../components/Toasts';
 import { Badge, Button, Checkbox, IconButton, Input, Select, Switch, Term, cx } from '../../components/ui';
-import { humanize } from '../../lib/format';
-import { applyOneModel, dirtyRoutes, formatTemperature, modelLabel, parseTemperature, routeChanged, verificationConflicts } from './routing';
+import { applyOneModel, dirtyRoutes, formatTemperature, modelLabel, parseTemperature, routeChanged, taskName, taskWord, verificationConflicts } from './routing';
+import { t, tn } from '../../i18n';
+import { T } from '../../i18n/T';
 
 interface SaveOutcome {
   task: string;
@@ -29,7 +30,7 @@ function TemperatureInput({ task, value, disabled, onChange }: { task: string; v
   return (
     <>
       <Input
-        aria-label={`Temperature for ${task}`}
+        aria-label={t('Temperature for {task}', { task: taskWord(task) })}
         aria-invalid={error ? true : undefined}
         aria-describedby={error ? id : undefined}
         mono
@@ -87,23 +88,23 @@ function RouteRow({
     : !stored.enabled
       ? null
       : stored.model_id === null
-        ? 'No primary model'
+        ? t('No primary model')
         : localOnly && stored.is_local === false
-          ? 'Primary model is not local (local-only mode)'
+          ? t('Primary model is not local (local-only mode)')
           : primary && !primary.enabled
-            ? 'Primary model disabled'
+            ? t('Primary model disabled')
             : primary && providers.get(primary.provider_id)?.enabled === false
-              ? 'Provider disabled'
+              ? t('Provider disabled')
               : null;
   const options = models.map((m) => ({ value: m.id, label: modelLabel(m, providers) }));
   const nameOf = (id: string) => {
     const m = models.find((x) => x.id === id);
-    return m ? modelLabel(m, providers) : `unknown model ${id.slice(0, 8)}`;
+    return m ? modelLabel(m, providers) : t('unknown model {id}', { id: id.slice(0, 8) });
   };
   const dis = !canWrite;
   // The badge describes the saved route; while the row has unsaved edits say so.
-  const savedLabel = (text: string) => (dirty ? `Saved: ${text.charAt(0).toLowerCase()}${text.slice(1)}` : text);
-  const savedTitle = dirty ? 'The saved state of this task; your unsaved edits are not applied yet.' : undefined;
+  const savedLabel = (text: string) => (dirty ? t('Saved: {state}', { state: text.charAt(0).toLowerCase() + text.slice(1) }) : text);
+  const savedTitle = dirty ? t('The saved state of this task; your unsaved edits are not applied yet.') : undefined;
   const move = (i: number, d: -1 | 1) => {
     const arr = [...r.fallback_model_ids];
     const j = i + d;
@@ -115,44 +116,44 @@ function RouteRow({
   return (
     <tr className={cx('ai-route-row', dirty && !error && 'dirty', error && 'failed')}>
       <td>
-        <strong>{humanize(r.task)}</strong>
+        <strong>{taskName(r.task)}</strong>
         <div className="mono faint small">{r.task}</div>
         <div style={{ marginTop: 2 }}>
           {!stored.configured ? (
             <Badge tone="muted" title={savedTitle}>
-              {savedLabel('Not configured')}
+              {savedLabel(t('Not configured'))}
             </Badge>
           ) : stored.usable ? (
             <Badge tone="good" title={savedTitle}>
-              {savedLabel('Usable')}
+              {savedLabel(t('Usable'))}
             </Badge>
           ) : (
-            <Badge tone="warn" title={routeWarning ?? savedTitle ?? 'The AI router cannot serve this task with the current models and policy.'}>
-              {savedLabel(`Not usable${routeWarning ? `: ${routeWarning}` : ''}`)}
+            <Badge tone="warn" title={routeWarning ?? savedTitle ?? t('The AI router cannot serve this task with the current models and policy.')}>
+              {savedLabel(routeWarning ? t('Not usable: {reason}', { reason: routeWarning }) : t('Not usable'))}
             </Badge>
           )}
         </div>
         {conflict.length > 0 ? (
           <div className="ai-route-warning" role="alert">
-            Uses the same model as {conflict.map(humanize).join(', ')}, but the policy “Verify with a different model” requires a different one.
+            {t('Uses the same model as {tasks}, but the policy “Verify with a different model” requires a different one.', { tasks: conflict.map(taskName).join(', ') })}
           </div>
         ) : null}
         {error ? (
           <div className="ai-route-error" role="alert">
-            Not saved: {error}
+            {t('Not saved: {error}', { error })}
           </div>
         ) : null}
       </td>
       <td>
-        <Switch checked={r.enabled} disabled={dis} onChange={(v) => onChange({ ...r, enabled: v })} label={<span className="sr-only">Enable {r.task}</span>} />
+        <Switch checked={r.enabled} disabled={dis} onChange={(v) => onChange({ ...r, enabled: v })} label={<span className="sr-only">{t('Enable {task}', { task: taskWord(r.task) })}</span>} />
       </td>
       <td>
         <Select
-          aria-label={`Primary model for ${r.task}`}
+          aria-label={t('Primary model for {task}', { task: taskWord(r.task) })}
           disabled={dis}
           value={r.model_id ?? ''}
           onChange={(e) => onChange({ ...r, model_id: e.target.value || null })}
-          placeholder="(no model)"
+          placeholder={t('(no model)')}
           options={options}
         />
       </td>
@@ -164,13 +165,13 @@ function RouteRow({
                 <span className="small truncate grow">{nameOf(id)}</span>
                 {canWrite ? (
                   <>
-                    <IconButton label="Move up" disabled={i === 0} onClick={() => move(i, -1)}>
+                    <IconButton label={t('Move up')} disabled={i === 0} onClick={() => move(i, -1)}>
                       <ArrowUp size={12} />
                     </IconButton>
-                    <IconButton label="Move down" disabled={i === r.fallback_model_ids.length - 1} onClick={() => move(i, 1)}>
+                    <IconButton label={t('Move down')} disabled={i === r.fallback_model_ids.length - 1} onClick={() => move(i, 1)}>
                       <ArrowDown size={12} />
                     </IconButton>
-                    <IconButton label="Remove fallback" onClick={() => onChange({ ...r, fallback_model_ids: r.fallback_model_ids.filter((x) => x !== id) })}>
+                    <IconButton label={t('Remove fallback')} onClick={() => onChange({ ...r, fallback_model_ids: r.fallback_model_ids.filter((x) => x !== id) })}>
                       <X size={12} />
                     </IconButton>
                   </>
@@ -182,14 +183,14 @@ function RouteRow({
         {canWrite ? (
           <div className="row" style={{ flexWrap: 'nowrap', marginTop: 4 }}>
             <Select
-              aria-label={`Add fallback for ${r.task}`}
+              aria-label={t('Add fallback for {task}', { task: taskWord(r.task) })}
               value={addFb}
               onChange={(e) => setAddFb(e.target.value)}
-              placeholder="Add fallback…"
+              placeholder={t('Add fallback…')}
               options={options.filter((o) => o.value !== r.model_id && !r.fallback_model_ids.includes(o.value))}
             />
             <IconButton
-              label="Add fallback"
+              label={t('Add fallback')}
               disabled={!addFb}
               onClick={() => {
                 onChange({ ...r, fallback_model_ids: [...r.fallback_model_ids, addFb] });
@@ -208,7 +209,7 @@ function RouteRow({
       </td>
       <td>
         <Input
-          aria-label={`Max output tokens for ${r.task}`}
+          aria-label={t('Max output tokens for {task}', { task: taskWord(r.task) })}
           mono
           type="number"
           min={1}
@@ -260,10 +261,10 @@ export function RoutingPanel({ canWrite, localOnly, verifyDifferent = false }: {
       onSuccess: (outcomes) => {
         const failed = outcomes.filter((o) => o.error !== null);
         const okTasks = new Set(outcomes.filter((o) => o.error === null).map((o) => o.task));
-        setDrafts((d) => Object.fromEntries(Object.entries(d).filter(([t]) => !okTasks.has(t))));
+        setDrafts((d) => Object.fromEntries(Object.entries(d).filter(([txt]) => !okTasks.has(txt))));
         setErrors(Object.fromEntries(failed.map((o) => [o.task, o.error as string])));
-        if (failed.length === 0) toast.success(outcomes.length === 1 ? 'Routing saved' : `Routing saved for ${outcomes.length} tasks`);
-        else toast.error('Some routes were not saved', `Failed: ${failed.map((o) => humanize(o.task)).join(', ')}. The others were saved.`);
+        if (failed.length === 0) toast.success(outcomes.length === 1 ? t('Routing saved') : tn(outcomes.length, 'Routing saved for {n} task', 'Routing saved for {n} tasks'));
+        else toast.error(t('Some routes were not saved'), t('Failed: {tasks}. The others were saved.', { tasks: failed.map((o) => taskName(o.task)).join(', ') }));
       },
     },
   );
@@ -306,27 +307,27 @@ export function RoutingPanel({ canWrite, localOnly, verifyDifferent = false }: {
         <>
           {models.length === 0 && !modelsQ.isPending ? (
             <div className="banner banner-info">
-              No models are configured yet. Add a provider and its models under <Link to="/ai/providers">Providers &amp; models</Link>.
+              <T text="No models are configured yet. Add a provider and its models under <a>Providers & models</a>." tags={{ a: (c) => <Link to="/ai/providers">{c}</Link> }} />
             </div>
           ) : null}
           {canWrite && models.length > 0 ? (
             <div className="ai-routing-bar">
               <div className="ai-routing-bulk">
                 <Select
-                  aria-label="Model for all tasks"
+                  aria-label={t('Model for all tasks')}
                   value={allModel}
                   onChange={(e) => setAllModel(e.target.value)}
-                  placeholder="Use one model for all tasks…"
+                  placeholder={t('Use one model for all tasks…')}
                   options={models.map((m) => ({ value: m.id, label: modelLabel(m, providers) }))}
                 />
                 <Button size="sm" disabled={!allModel} onClick={applyAll}>
-                  Apply to all tasks
+                  {t('Apply to all tasks')}
                 </Button>
-                <Checkbox checked={alsoEnable} onChange={setAlsoEnable} label="Also turn on tasks that are currently off" />
+                <Checkbox checked={alsoEnable} onChange={setAlsoEnable} label={t('Also turn on tasks that are currently off')} />
               </div>
               {verifyDifferent ? (
                 <div className="small muted">
-                  Verification keeps its own model because the policy requires a different one.
+                  {t('Verification keeps its own model because the policy requires a different one.')}
                 </div>
               ) : null}
             </div>
@@ -343,14 +344,14 @@ export function RoutingPanel({ canWrite, localOnly, verifyDifferent = false }: {
               </colgroup>
               <thead>
                 <tr>
-                  <th>Task</th>
-                  <th>Enabled</th>
-                  <th>Model</th>
-                  <th>Fallbacks (in order)</th>
+                  <th>{t('Task')}</th>
+                  <th>{t('Enabled')}</th>
+                  <th>{t('Model')}</th>
+                  <th>{t('Fallbacks (in order)')}</th>
                   <th>
-                    <Term help="How varied the answers are. Lower is more predictable; 0 to 2.">Temperature</Term>
+                    <Term help={t('How varied the answers are. Lower is more predictable; 0 to 2.')}>{t('Temperature')}</Term>
                   </th>
-                  <th>Max output</th>
+                  <th>{t('Max output')}</th>
                 </tr>
               </thead>
               <tbody>
@@ -374,19 +375,19 @@ export function RoutingPanel({ canWrite, localOnly, verifyDifferent = false }: {
           {canWrite ? (
             <div className="ai-routing-footer">
               <Button variant="primary" icon={<Save size={14} />} disabled={dirty.length === 0} loading={save.isPending} onClick={() => save.mutate(dirty)}>
-                Save routing
+                {t('Save routing')}
               </Button>
               <Button variant="ghost" disabled={dirty.length === 0 && failedTasks.length === 0} onClick={discard}>
-                Discard
+                {t('Discard')}
               </Button>
               {dirty.length > 0 ? (
                 <Badge tone="warn">
-                  Unsaved changes ({dirty.length} {dirty.length === 1 ? 'task' : 'tasks'})
+                  {tn(dirty.length, 'Unsaved changes ({n} task)', 'Unsaved changes ({n} tasks)')}
                 </Badge>
               ) : null}
               {failedTasks.length > 0 ? (
                 <span className="small" style={{ color: 'var(--bad)' }} role="status">
-                  Not saved: {failedTasks.map(humanize).join(', ')}. The other changes were saved.
+                  {t('Not saved: {tasks}. The other changes were saved.', { tasks: failedTasks.map(taskName).join(', ') })}
                 </span>
               ) : null}
             </div>
