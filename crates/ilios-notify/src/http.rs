@@ -280,6 +280,14 @@ impl HttpTransport {
     }
 }
 
+/// GET `url` once and expect a 2xx answer (sign of life for an external
+/// monitor). The errors do not contain the URL, whose path is often a secret.
+pub async fn ping(url: &Url) -> Result<(), NotifyError> {
+    let opts = ChannelOptions { retry: RetryPolicy::none(), ..ChannelOptions::default() };
+    let http = HttpTransport::new(&opts, Redactor::default(), None)?;
+    http.send(url, |c| c.get(url.clone()), classify_status).await.map(|_| ()).map_err(|f| f.error)
+}
+
 /// Map a transport-level reqwest error (never includes the URL).
 pub(crate) fn map_reqwest_error(e: reqwest::Error) -> NotifyError {
     if e.is_timeout() {

@@ -4,8 +4,8 @@
 //! Both are pure in-memory state machines. Every method takes the current
 //! time explicitly, so they are deterministic and testable without sleeping;
 //! [`Clock`] lets the [`crate::Dispatcher`] use a manual clock in tests.
-//! State is lost on restart (documented limitation: after a restart at most
-//! one extra window of alerts may be delivered).
+//! Both can be serialized, so that a restart neither repeats a notification
+//! nor forgets a pending digest ([`crate::Dispatcher::export_state`]).
 
 use std::collections::{HashMap, VecDeque};
 use std::hash::Hash;
@@ -14,7 +14,7 @@ use std::time::Duration;
 
 use chrono::{DateTime, Utc};
 use ilios_core::Severity;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 use crate::model::{Field, Notification, Trigger};
 
@@ -59,12 +59,33 @@ impl Clock for ManualClock {
     }
 }
 
+/// Maps with structured keys as a list of pairs (JSON objects need text keys).
+mod pairs {
+    use std::collections::HashMap;
+    use std::hash::Hash;
+
+    use serde::{Deserialize, Deserializer, Serialize, Serializer};
+
+    pub fn serialize<K: Serialize, V: Serialize, S: Serializer>(m: &HashMap<K, V>, s: S) -> Result<S::Ok, S::Error> {
+        s.collect_seq(m)
+    }
+
+    pub fn deserialize<'de, K, V, D>(d: D) -> Result<HashMap<K, V>, D::Error>
+    where
+        K: Deserialize<'de> + Eq + Hash,
+        V: Deserialize<'de>,
+        D: Deserializer<'de>,
+    {
+        Ok(Vec::<(K, V)>::deserialize(d)?.into_iter().collect())
+    }
+}
+
 fn chrono_dur(d: Duration) -> chrono::Duration {
     chrono::Duration::from_std(d).unwrap_or(chrono::Duration::MAX)
 }
 
 /// Counts of suppressed alerts per severity.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct SeverityCounts([u32; 5]);
 
 impl SeverityCounts {
@@ -148,7 +169,7 @@ pub struct Admission<K> {
     pub digest: Option<Digest<K>>,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 struct Lane {
     sent: VecDeque<DateTime<Utc>>,
     suppressed: SeverityCounts,
@@ -183,8 +204,10 @@ pub struct ThrottleState {
 
 /// At most `max` deliveries per key per sliding `window`; excess alerts are
 /// counted and summarised in one [`Digest`] when the window reopens.
-#[derive(Debug)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(bound(serialize = "K: Serialize", deserialize = "K: Deserialize<'de> + Eq + Hash"))]
 pub struct Throttle<K> {
+    #[serde(with = "pairs")]
     lanes: HashMap<K, Lane>,
 }
 
@@ -305,7 +328,7 @@ impl DedupDecision {
 }
 
 /// Inspectable dedup entry.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DedupEntry {
     pub last_sent_at: DateTime<Utc>,
     pub severity: Severity,
@@ -314,8 +337,10 @@ pub struct DedupEntry {
 
 /// Suppresses repeats of the same key (e.g. channel + incident + trigger)
 /// within a window, unless the severity escalated.
-#[derive(Debug)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(bound(serialize = "K: Serialize", deserialize = "K: Deserialize<'de> + Eq + Hash"))]
 pub struct Deduper<K> {
+    #[serde(with = "pairs")]
     entries: HashMap<K, DedupEntry>,
 }
 
