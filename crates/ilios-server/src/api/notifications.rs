@@ -57,7 +57,8 @@ async fn channel_kinds(_a: Authorized<perm::IntegrationsRead>) -> impl IntoRespo
 const CHANNEL_SELECT: &str = "SELECT c.id, c.name, c.kind, c.enabled, c.config_public, c.last_test_at, c.last_test_ok, c.last_test_detail,
     c.created_at, c.updated_at,
     (SELECT max(ts) FROM notification_deliveries d WHERE d.channel_id = c.id AND d.status = 'sent') AS last_sent_at,
-    (SELECT d.status FROM notification_deliveries d WHERE d.channel_id = c.id AND d.status IN ('sent', 'failed')
+    (SELECT CASE d.status WHEN 'queued' THEN 'failed' ELSE d.status END FROM notification_deliveries d
+     WHERE d.channel_id = c.id AND (d.status IN ('sent', 'failed') OR (d.status = 'queued' AND d.attempts > 0))
      ORDER BY d.ts DESC LIMIT 1) AS last_status
     FROM notification_channels c";
 

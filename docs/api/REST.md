@@ -785,7 +785,7 @@ Real cloud providers were only tested against protocol-level mocks.
 | Method | Path | Perm | Request | Response / errors |
 |---|---|---|---|---|
 | GET | `/notifications/channel-kinds` | `integrations:read` | | bare array `[{kind, label, description, config_schema}]`; kinds `telegram, discord, slack, matrix, smtp, gotify, ntfy, webhook` |
-| GET | `/notifications/channels` | `integrations:read` | | bare array `{id, name, kind, enabled, config (secrets masked "********"), last_test_at, last_test_ok, last_test_detail, last_sent_at, last_delivery_status, created_at, ...}` |
+| GET | `/notifications/channels` | `integrations:read` | | bare array `{id, name, kind, enabled, config (secrets masked "********"), last_test_at, last_test_ok, last_test_detail, last_sent_at, last_delivery_status, created_at, ...}`; `last_delivery_status` = `sent\|failed\|null`, `failed` also while a message is being tried again |
 | POST | `/notifications/channels` | `integrations:write` | `{name, kind, enabled?, config (object ≤ 32 KiB)}` | 201 channel; 409 `name_taken` |
 | GET | `/notifications/channels/{id}` | `integrations:read` | | channel |
 | PATCH | `/notifications/channels/{id}` | `integrations:write` | `{name?, enabled?, config?}`; secret fields omitted, masked or `""` keep the stored value, `null` removes a field; `kind` cannot change | channel |
