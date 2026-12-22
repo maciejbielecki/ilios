@@ -93,6 +93,13 @@ be available (`-PgBin`, `-PgWslDistro` or `-PgDocker`, see
 Back up with `ops\backup.ps1`, then run the new MSI (major upgrade). The MSI
 starts the service at the end only if `server.toml` exists.
 
+From 0.1.2 on, an upgrade that fails is meant to put the previous version back
+(not yet tried with a real failure). The MSIs
+of 0.1.0 and 0.1.1 removed the previous version first and left the computer
+with none when a later step failed; the configuration and the agent's identity
+stay in `%ProgramData%\ILIOS` in both cases. Do not use the agent MSI of 0.1.1:
+its service does not start under its own account. Install 0.1.2 instead.
+
 ### Docker Compose (not verified)
 
 ```sh

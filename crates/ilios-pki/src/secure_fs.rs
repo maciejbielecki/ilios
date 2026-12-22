@@ -88,10 +88,11 @@ pub fn admin_controlled(path: &Path, control: Control) -> io::Result<Result<(), 
 ///
 /// `%ProgramData%` lets every user create folders, so `ILIOS\…` can exist,
 /// with a configuration in it, before ILIOS is installed. Checked for
-/// LocalSystem, and for elevated administrators at the default location.
+/// LocalSystem, and for elevated administrators at the default location. Not
+/// for the agent's own service account: it has no administrator rights to lose.
 pub fn check_privileged_config(path: &Path, default_location: bool) -> io::Result<()> {
     #[cfg(windows)]
-    if path.exists() && (imp::is_system() || (default_location && imp::is_elevated())) {
+    if path.exists() && (imp::is_system() || (default_location && imp::is_admin())) {
         let dir = path.parent().unwrap_or(path);
         let mut checks = vec![(path, Control::Exclusive), (dir, Control::Exclusive)];
         if let (true, Some(up)) = (default_location, dir.parent()) {
@@ -228,8 +229,8 @@ mod imp {
         ConvertStringSidToSidW, SDDL_REVISION_1, SE_FILE_OBJECT, SetNamedSecurityInfoW,
     };
     use windows_sys::Win32::Security::{
-        ACL, DACL_SECURITY_INFORMATION, GetFileSecurityW, GetSecurityDescriptorDacl, GetTokenInformation, OWNER_SECURITY_INFORMATION,
-        PROTECTED_DACL_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR, TOKEN_ELEVATION, TOKEN_QUERY, TOKEN_USER, TokenElevation, TokenUser,
+        ACL, CheckTokenMembership, DACL_SECURITY_INFORMATION, GetFileSecurityW, GetSecurityDescriptorDacl, GetTokenInformation,
+        OWNER_SECURITY_INFORMATION, PROTECTED_DACL_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR, TOKEN_QUERY, TOKEN_USER, TokenUser,
     };
     use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
 
@@ -383,19 +384,23 @@ mod imp {
         current_user_sid().is_ok_and(|s| s == "S-1-5-18")
     }
 
-    pub(super) fn is_elevated() -> bool {
-        let mut token: HANDLE = null_mut();
-        // SAFETY: GetCurrentProcess returns a pseudo handle; `token` is a valid out pointer.
-        if unsafe { OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token) } == 0 {
+    /// Whether this process acts with the rights of the Administrators group.
+    /// Not `TokenElevation`: Windows can call a service account elevated for a
+    /// privilege it holds, and such an account cannot even read the permissions
+    /// of an administrators-only folder. In the filtered token of an
+    /// administrator the group is deny-only, which does not count either.
+    pub(super) fn is_admin() -> bool {
+        let sddl_sid = wide_str("S-1-5-32-544");
+        let mut sid = null_mut();
+        // SAFETY: `sddl_sid` is NUL-terminated; `sid` is a valid out pointer.
+        if unsafe { ConvertStringSidToSidW(sddl_sid.as_ptr(), &mut sid) } == 0 {
             return false;
         }
-        let token = Handle(token);
-        let mut e = TOKEN_ELEVATION { TokenIsElevated: 0 };
-        let size = std::mem::size_of::<TOKEN_ELEVATION>() as u32;
-        let mut len = 0u32;
-        // SAFETY: the buffer is a TOKEN_ELEVATION of the size passed; `len` is a valid out pointer.
-        let ok = unsafe { GetTokenInformation(token.0, TokenElevation, (&raw mut e).cast(), size, &mut len) };
-        ok != 0 && e.TokenIsElevated != 0
+        let sid = LocalMem(sid);
+        let mut member = 0;
+        // SAFETY: a null token means the caller's own; `sid` is a valid SID and `member` a valid out pointer.
+        let ok = unsafe { CheckTokenMembership(null_mut(), sid.0, &mut member) };
+        ok != 0 && member != 0
     }
 
     const TRUSTED_INSTALLER: &str = "S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464";
@@ -656,6 +661,18 @@ mod tests {
         let child = d.join("plain.txt");
         fs::write(&child, b"x").unwrap();
         assert!(is_private(&child).unwrap());
+    }
+
+    /// `whoami /groups` lists Administrators as "used for deny only" in an
+    /// unelevated administrator's token: that does not count as administrator.
+    #[cfg(windows)]
+    #[test]
+    fn administrator_means_an_enabled_group() {
+        let out = std::process::Command::new("whoami").args(["/groups", "/fo", "csv", "/nh"]).output().unwrap();
+        let text = String::from_utf8_lossy(&out.stdout).into_owned();
+        // the integrity level is the language-independent sign of an elevated token
+        let high = text.contains("S-1-16-12288") || text.contains("S-1-16-16384");
+        assert_eq!(imp::is_admin(), high && text.contains("S-1-5-32-544"), "{text}");
     }
 
     #[cfg(windows)]
