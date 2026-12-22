@@ -382,7 +382,8 @@ Errors listed are the route-specific ones in addition to the generic ones
 | Method | Path | Perm | Request | Response / errors |
 |---|---|---|---|---|
 | GET | `/health` | public | — | `{status:"ok", version}` |
-| GET | `/health/ready` | public | — | 200 `{status:"ok", database, migrated}`; 503 `{status:"unavailable", ...}` when the DB is unreachable or not migrated |
+| GET | `/health/ready` | public | — | 200 `{status:"ok", database, migrated}`; 503 `{status:"unavailable", ...}` when the DB is unreachable or not migrated. The database is asked at most every 2 s |
+| GET | `/system/status` | `dashboard:read` | — | `{state, collected_at, version, started_at, components:[{id, name, state, detail, data}], heartbeat:{enabled, last_at, last_error}}`; `state` = `ok\|warning\|failed` (`unknown` in the first seconds after the start, with no components); component ids `database, detection, notifications, retention, disk, certificate, tasks`; `detail` is a sentence for a person, `data` holds the numbers. Collected every 15 s |
 | GET | `/setup/status` | public | — | `{needs_setup}` (true while no user exists) |
 | POST | `/setup` | public (auth rate limit) | `{username, password, email?, display_name?}` | 201 `{user}` (role admin); 409 `setup_completed` once any user exists |
 | GET | `/pki/ca` | public | — | `{ca_pem, fingerprint_sha256, grpc_url}` (`grpc_url` = `server.public_grpc_url`) |
@@ -471,7 +472,7 @@ The five routes that change something need a confirmed session (403
 |---|---|---|---|---|
 | GET | `/agents?system_id=&os=&status=&online=&q=` | `agents:read` | `q` matches name, hostname, IPs | paginated agent summaries (`online` is filtered after the query, so `total` counts filtered items) |
 | GET | `/agents/{id}` | `agents:read` | | summary + `host_info`, `modules` (reports), `health`, `certificates:[{serial, fingerprint, not_before, not_after, issued_at, revoked_at, revoke_reason}]` |
-| PATCH | `/agents/{id}` | `agents:write` | `{name?, system_id?}` | summary; moving to another system bumps the agent's `config_version` |
+| PATCH | `/agents/{id}` | `agents:write` | `{name?, system_id?, often_off?}` | summary; `often_off: true` (a computer that is often switched off) stops notifications about it going offline or coming back; moving to another system bumps the agent's `config_version` |
 | POST | `/agents/{id}/disable` | `agents:write` | | summary; 409 `agent_revoked` |
 | POST | `/agents/{id}/enable` | `agents:write` | | summary; 409 `agent_revoked` |
 | POST | `/agents/{id}/revoke` | `agents:write` | | summary; revokes all its certificates (permanent); 409 `agent_revoked` if already revoked |
@@ -480,7 +481,7 @@ The five routes that change something need a confirmed session (403
 | GET | `/agents/{id}/software?q=` | `agents:read` | | paginated `{name, version, vendor, source, arch, first_seen, last_seen}` |
 | GET | `/agents/{id}/metrics?names=a,b&range=&from=&to=&bucket=` | `agents:read` | at most 50 names | `{from, to, bucket_secs, series:[{name, labels, points:[[ts, avg]]}], truncated}` (at most 200 series) |
 
-Agent summary: `{id, system_id, system_name, name, hostname, os_family, os_name, os_version, kernel, arch, machine_id, ip_addresses, agent_version, status (active|disabled|revoked), online, privilege_level, privilege_separated, config_version, applied_config_version, remote_addr, enrolled_at, last_seen_at, last_hello_at, last_event_at, created_at, updated_at}`.
+Agent summary: `{id, system_id, system_name, name, hostname, os_family, os_name, os_version, kernel, arch, machine_id, ip_addresses, agent_version, status (active|disabled|revoked), online, privilege_level, privilege_separated, config_version, applied_config_version, remote_addr, enrolled_at, last_seen_at, last_hello_at, last_event_at, created_at, updated_at, often_off}`.
 `online` = status `active` and last contact within setting
 `agents.offline_after_secs` (0 = 3 × the agent's heartbeat interval).
 
@@ -558,10 +559,14 @@ Shared filters for `/events`, `/events/top`, `/events/histogram`:
 the process name, the file path or the process command line), `range|from|to`.
 
 `q` reads projected columns only (`message`, `process_name`, `file_path`,
-`process_cmdline`), as a filter over the rows of the time window: there is no
-text index, so a term that matches nothing reads the whole window; keep the
-window short on large installations. The command line column holds the first
-8192 characters. Events stored before the column existed (migration 0012) are
+`process_cmdline`). Days that have ended get indexes for `q`, `host`, `user`
+and `process` in the background (setting `events.search_indexes`; the one for
+`q` needs the PostgreSQL extension `pg_trgm` and terms of at least three
+characters). The current day, and any day without the index, is read row by
+row. A user can run three of the searches, charts and dashboard queries at a
+time; more wait up to 8 s, then get 429 `rate_limited`. A query that takes
+longer than the request timeout less 5 s is ended with `query_timeout`. The
+command line column holds the first 8192 characters. Events stored before the column existed (migration 0012) are
 matched through the `data` document instead, which is slower, until retention
 removes them.
 
@@ -623,7 +628,7 @@ merged into, and the message names it too.
 | POST | `/rules/{id}/reset` | `rules:write` | | rule restored from the built-in pack; 409 `not_builtin` |
 | POST | `/rules/validate` | `rules:read` | `{yaml}` | `{valid, rule\|null, errors:[{line, column, message}]}` (always 200). Stores nothing and writes no audit record |
 | POST | `/rules/test` | `rules:read` | `{yaml \| rule_id, range\|from\|to, system_id?, agent_id?, limit?}` | dry run over stored events, writes nothing: `{events_scanned, events_unreadable, truncated, limit, from, to, duration_ms, detection_count, detections[≤1000]}`. Window ≤ setting `rules.test_max_range_days`, events ≤ `rules.test_max_events`; 408 `timeout` after 60 s. One dry run per user and two on the server at a time, else 429 `dry_run_busy` with `Retry-After` |
-| GET | `/pipeline/stats` | `rules:read` | | pipeline counters (queue, shedding, lag, engine timings); 503 `unavailable` when the pipeline is not running |
+| GET | `/pipeline/stats` | `rules:read` | | pipeline counters (queue, events deferred to the database, events given up, lag, engine timings); 503 `unavailable` when the pipeline is not running |
 
 Note: with the default `http.request_timeout_secs = 30`, a dry run longer than
 30 s is cut by the generic 408 before the 60 s handler timeout (inferred from
@@ -787,9 +792,9 @@ Real cloud providers were only tested against protocol-level mocks.
 | DELETE | `/notifications/channels/{id}` | `integrations:write` | | 204 (removed from policies) |
 | POST | `/notifications/channels/{id}/test` | `integrations:write` | | `{ok, detail, attempts, error_code, delivery_id}` (a `test` delivery row is written) |
 | GET | `/notifications/policies` | `integrations:read` | | bare array `{id, name, enabled, triggers, min_severity, system_ids, categories, channel_ids, throttle_window_secs, throttle_max, dedup_window_secs, created_at, updated_at}` |
-| POST | `/notifications/policies` | `integrations:write` | same fields; `triggers` ≥ 1 of `incident_created, incident_escalated, incident_status_changed, incident_ai_analyzed, agent_offline, agent_online, remediation_pending` (`system_health` is refused); `channel_ids` ≥ 1 (≤ 50); `system_ids` ≤ 500; `categories` ≤ 50 | 201 policy |
+| POST | `/notifications/policies` | `integrations:write` | same fields; `triggers` ≥ 1 of `incident_created, incident_escalated, incident_status_changed, incident_ai_analyzed, agent_offline, agent_online, remediation_pending, system_health`; `min_severity` does not apply to `agent_offline` and `system_health`; `channel_ids` ≥ 1 (≤ 50); `system_ids` ≤ 500; `categories` ≤ 50 | 201 policy |
 | GET / PATCH / DELETE | `/notifications/policies/{id}` | read / write | | policy / 204 |
-| GET | `/notifications/deliveries?status=&channel_id=&incident_id=&trigger=&from=&to=` | `integrations:read` | | paginated `{id, ts, policy_id, policy_name, channel_id, channel_name, channel_kind, incident_id, incident_ref, trigger, status, attempts, subject, error, sent_at}`; statuses `sent, failed, throttled, deduplicated, test`; the digest uses trigger `throttle_digest` |
+| GET | `/notifications/deliveries?status=&channel_id=&incident_id=&trigger=&from=&to=` | `integrations:read` | | paginated `{id, ts, policy_id, policy_name, channel_id, channel_name, channel_kind, incident_id, incident_ref, trigger, status, attempts, subject, error, sent_at}`; statuses `queued` (to be sent, or tried again when `attempts` > 0)`, sent, failed, throttled, deduplicated, test`; the digest uses trigger `throttle_digest` |
 
 Channels never contact link-local or cloud metadata addresses. Loopback and
 private addresses are allowed (a mail server or Gotify in the own network)
@@ -842,6 +847,7 @@ fields there also needs `ai:egress` (403 `forbidden`, `details.fields`). See
 Settings registered by the server core (`crates/ilios-server/src/settings.rs`):
 `retention.events_days`, `retention.metrics_days`,
 `security.require_mfa_for_admins`, `agents.offline_after_secs`,
+`agents.offline_grace_secs`,
 `agents.certificate_days`, `enrollment.default_expiry_hours`,
 `events.default_range_hours`, `ingest.max_event_bytes`,
 `ingest.max_future_skew_secs`, `ingest.max_batch_events`, `ui.instance_name`.

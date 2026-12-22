@@ -28,15 +28,20 @@ first ([BACKUP_RESTORE.md](BACKUP_RESTORE.md)).
 ```sh
 tar xzf ilios-<new>-linux-x86_64.tar.gz
 sudo ./ilios-<old>-linux-x86_64/ops/upgrade-server.sh --from /path/to/ilios-<new>-linux-x86_64 \
-     [--backup-dir /var/backups/ilios] [--config /etc/ilios/server.toml]
+     [--backup-dir /var/backups/ilios] [--config /etc/ilios/server.toml] \
+     [--no-event-data] [--skip-space-check] [--pg-dump "CMD"]
 ```
 
-Steps performed: preflight (the new binary runs and `config check` accepts
-the config, run as user `ilios`) → stop the service → backup with
+Steps performed: preflight (the new binary runs, `config check` accepts
+the config, run as user `ilios`, and `backup.sh --check` finds the database
+and enough space) → stop the service → backup with
 `ops/backup.sh` (server stopped, so consistent) → keep the current binary and
 UI as `*.prev` → install the new binary and UI → start (migrations run,
 `Type=notify` waits for READY) → wait for readiness. If the new version does
-not become ready, the previous binary and UI are put back automatically.
+not become ready, the previous binary and UI are put back automatically. When
+an earlier step fails, for example the backup, the old version is started
+again. The options in the last line are those of `backup.sh`
+([BACKUP_RESTORE.md](BACKUP_RESTORE.md)).
 
 Rollback:
 
@@ -82,11 +87,12 @@ pwsh ops\upgrade-server.ps1 -Rollback [-RestoreDb D:\backups\ilios-backup-<host>
 
 Same sequence as on Linux (preflight, stop, `backup.ps1`, keep
 `ilios-server.exe.prev` / `web.prev`, copy, start, wait for readiness,
-automatic put-back on failure). Needs an elevated PowerShell. `pg_dump` must
+automatic put-back on failure, also when the backup fails). Needs an elevated PowerShell. `pg_dump` must
 be available (`-PgBin`, `-PgWslDistro` or `-PgDocker`, see
 [BACKUP_RESTORE.md](BACKUP_RESTORE.md)). Parameters: `-From`, `-BackupDir`
 (default `%ProgramData%\ILIOS\backups`), `-Rollback`, `-RestoreDb`,
-`-InstallDir`, `-Config`, `-PgBin`, `-PgWslDistro`, `-PgDocker`.
+`-InstallDir`, `-Config`, `-PgBin`, `-PgWslDistro`, `-PgDocker`,
+`-NoEventData`, `-SkipSpaceCheck`.
 
 ### Windows, MSI
 

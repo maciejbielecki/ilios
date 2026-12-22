@@ -27,6 +27,11 @@ async fn policy(c: &common::Client, body: Value) -> String {
     b["id"].as_str().unwrap().to_string()
 }
 
+/// A delivery is stored before it is sent: `queued` until the first attempt.
+fn settled(row: &Value) -> bool {
+    row["status"] != "queued"
+}
+
 async fn deliveries(srv: &common::TestServer, q: &str) -> Vec<Value> {
     sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
         "SELECT jsonb_build_object('status', status, 'trigger', trigger, 'policy_id', policy_id, 'incident_id', incident_id,
@@ -130,7 +135,7 @@ async fn policies_match_by_severity_system_and_category() {
     let sys_b = create_system(&srv, "sys-b", 2).await;
 
     let (s, b) = admin.post("/notifications/policies", json!({ "name": "x", "triggers": ["system_health"], "channel_ids": [w] })).await;
-    assert_eq!(s, StatusCode::UNPROCESSABLE_ENTITY, "{b}");
+    assert_eq!(s, StatusCode::CREATED, "{b}");
     let (s, _) = admin.post("/notifications/policies", json!({ "name": "x", "channel_ids": [Uuid::now_v7()] })).await;
     assert_eq!(s, StatusCode::UNPROCESSABLE_ENTITY);
 
@@ -210,7 +215,7 @@ async fn burst_is_throttled_with_one_digest_and_duplicates_are_suppressed() {
     }
     let all = wait(10, "burst outcomes", || async {
         let r = deliveries(&srv, "trigger = 'incident_created'").await;
-        (r.len() == 5).then_some(r)
+        (r.len() == 5 && r.iter().all(settled)).then_some(r)
     })
     .await;
     let sent = all.iter().filter(|r| r["status"] == "sent").count();
@@ -218,7 +223,7 @@ async fn burst_is_throttled_with_one_digest_and_duplicates_are_suppressed() {
     assert_eq!((sent, throttled), (2, 3), "{all:?}");
     let digest = wait(15, "digest", || async {
         let r = deliveries(&srv, "trigger = 'throttle_digest'").await;
-        (!r.is_empty()).then_some(r)
+        (!r.is_empty() && r.iter().all(settled)).then_some(r)
     })
     .await;
     assert_eq!(digest.len(), 1, "exactly one digest: {digest:?}");
@@ -254,11 +259,12 @@ async fn failures_are_recorded_with_attempts_and_degrade_health() {
     let inc = seed_incident(&srv, sys, 3, "will fail", "x", &["m"]).await;
     srv.state.bus.publish(DomainEvent::IncidentCreated { incident_id: inc });
     let rows = wait(20, "failed delivery", || async {
-        let r = deliveries(&srv, &format!("incident_id = '{inc}'")).await;
+        let r = deliveries(&srv, &format!("incident_id = '{inc}' AND attempts > 0")).await;
         (!r.is_empty()).then_some(r)
     })
     .await;
-    assert_eq!(rows[0]["status"], "failed");
+    // the server may recover from a 500: the delivery stays queued for later attempts
+    assert_eq!(rows[0]["status"], "queued");
     assert_eq!(rows[0]["attempts"], 3, "{rows:?}");
     assert!(rows[0]["error"].as_str().unwrap().contains("500"), "{rows:?}");
     assert_eq!(rx.count(), 3);

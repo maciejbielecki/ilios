@@ -16,7 +16,6 @@ use chrono::Utc;
 use ilios_core::Severity;
 use ilios_detect::{Detection, DetectionSource};
 use serde_json::json;
-use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
 use crate::audit::tail::TailState;
@@ -142,7 +141,7 @@ pub fn raise(state: &AppState, alert: SelfAlert) {
 }
 
 /// The single place where such an alert leaves this module: opens (or
-/// continues) an incident, whose bus events the notification service handles.
+/// continues) an incident; the notification is stored together with it.
 pub async fn emit_incident(state: &AppState, alert: &SelfAlert) -> anyhow::Result<()> {
     let t = alert.text();
     let group_key = format!("ilios.self:{}:{}", t.key, t.subject);
@@ -163,7 +162,7 @@ pub async fn emit_incident(state: &AppState, alert: &SelfAlert) -> anyhow::Resul
     )
     .bind(Uuid::now_v7())
     .bind(SELF_SYSTEM)
-    .fetch_one(&state.db)
+    .fetch_one(&state.db_work)
     .await?;
     let det = Detection {
         id: Uuid::now_v7(),
@@ -230,16 +229,17 @@ fn tail_detail(t: TailState) -> &'static str {
 }
 
 /// Compare the audit log with its sealed mark now and every hour.
-pub async fn watch(state: AppState, cancel: CancellationToken) {
+pub async fn watch(state: AppState) {
+    let stop = state.tasks.stop_token();
     loop {
-        match crate::audit::tail::check(&state.db).await {
+        match crate::audit::tail::check(&state.db_work).await {
             Ok(t) if !t.acceptable() => raise(&state, SelfAlert::AuditLogDamaged { detail: tail_detail(t).into() }),
             Ok(_) => {}
             Err(e) => tracing::warn!("checking the end of the audit log failed: {e}"),
         }
         tokio::select! {
             () = tokio::time::sleep(WATCH_INTERVAL) => {}
-            () = cancel.cancelled() => return,
+            () = stop.cancelled() => return,
         }
     }
 }

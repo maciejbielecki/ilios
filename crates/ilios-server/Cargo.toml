@@ -67,6 +67,8 @@ data-encoding = "2"
 ipnet = "2"
 boon = "0.6"
 percent-encoding = "2"
+# free disk space (the version the collectors use)
+sysinfo = { version = "0.38", default-features = false, features = ["disk"] }
 
 [lints]
 workspace = true

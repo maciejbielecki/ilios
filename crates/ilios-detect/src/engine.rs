@@ -26,6 +26,7 @@ pub struct EngineLimits {
     /// When full, the least recently updated 10 % are evicted.
     pub max_groups_per_rule: usize,
     /// Events remembered per threshold group (oldest dropped first).
+    /// A rule whose `count` needs more gets as many as it needs.
     pub max_events_per_group: usize,
     /// Upper bound of `event_ids` in one detection.
     pub max_event_ids_per_detection: usize,
@@ -311,6 +312,10 @@ struct TGroup {
     last_ts: DateTime<Utc>,
     fired: Option<Fired>,
     touch: u64,
+    /// [`Engine::clock`] at the latest event. Expiry goes by this and not by
+    /// the event time, so that windows of events that arrive late (a computer
+    /// that was offline, a backlog) are not dropped while they fill.
+    seen: DateTime<Utc>,
 }
 
 struct Run {
@@ -324,6 +329,15 @@ struct Run {
     step_counts: Vec<u32>,
     corr: Vec<(String, String)>,
     touch: u64,
+    /// See [`TGroup::seen`].
+    seen: DateTime<Utc>,
+}
+
+/// Repeats of a completed sequence are folded until `until` (event time).
+struct Cooldown {
+    until: DateTime<Utc>,
+    /// See [`TGroup::seen`].
+    seen: DateTime<Utc>,
 }
 
 struct Pending {
@@ -336,7 +350,7 @@ struct Pending {
 enum RuleState {
     Stateless,
     Threshold(HashMap<String, TGroup>),
-    Sequence { runs: HashMap<String, Run>, cooldowns: HashMap<String, DateTime<Utc>> },
+    Sequence { runs: HashMap<String, Run>, cooldowns: HashMap<String, Cooldown> },
     Absence { pending: HashMap<String, Pending>, order: BTreeMap<(DateTime<Utc>, String), ()> },
 }
 
@@ -364,6 +378,8 @@ pub struct Engine {
     behavior: Option<BehaviorEngine>,
     stats: EngineStats,
     watermark: Option<DateTime<Utc>>,
+    /// Latest time passed to [`Engine::tick`] or [`Engine::expire`].
+    ticked: Option<DateTime<Utc>>,
     touch: u64,
     since_sweep: u64,
     buf: Vec<Slot>,
@@ -413,6 +429,12 @@ fn push_capped(ids: &mut Vec<Uuid>, id: Uuid, cap: usize) {
         let excess = ids.len() - cap.max(1);
         ids.drain(..excess);
     }
+}
+
+/// Entries a threshold group must be able to hold to reach `count`. Distinct
+/// values repeat, so more events than values are needed.
+fn needed_entries(count: u32, distinct: bool) -> usize {
+    (count as usize).saturating_mul(if distinct { 4 } else { 1 }).max(1)
 }
 
 struct Emit<'a> {
@@ -486,6 +508,7 @@ impl Engine {
             behavior,
             stats: EngineStats::default(),
             watermark: None,
+            ticked: None,
             touch: 0,
             since_sweep: 0,
             buf: Vec::new(),
@@ -637,8 +660,32 @@ impl Engine {
             self.emit_absences(now - tol, &mut out);
             self.stats.detections_rule += out.len() as u64;
         }
-        self.sweep(now);
+        self.expire(now);
         out
+    }
+
+    /// Expire state without emitting absence detections: for a caller that
+    /// knows of events still waiting to be processed.
+    pub fn expire(&mut self, now: DateTime<Utc>) {
+        self.ticked = self.ticked.max(Some(now));
+        self.sweep(now);
+    }
+
+    /// Forget all open windows, partial sequences and pending absences. The
+    /// rules, indicators and behavioural baselines stay.
+    pub fn reset_state(&mut self) {
+        self.states = self.rules.iter().map(RuleState::for_rule).collect();
+        self.refresh_gauges();
+    }
+
+    /// Start the behavioural baselines afresh.
+    pub fn reset_behavior(&mut self) {
+        self.behavior = self.cfg.behavior.clone().map(BehaviorEngine::new);
+    }
+
+    /// Latest point in time the engine knows of.
+    fn clock(&self, ev: &Event) -> DateTime<Utc> {
+        self.watermark.max(self.ticked).unwrap_or(ev.ts)
     }
 
     fn tolerance(&self) -> Duration {
@@ -705,6 +752,7 @@ impl Engine {
     fn on_match(&mut self, ri: usize, slots: &[u16], ev: &Event, out: &mut Vec<Detection>) {
         self.touch += 1;
         let touch = self.touch;
+        let seen = self.clock(ev);
         let limits = self.cfg.limits.clone();
         let cr = &self.rules[ri];
         let state = &mut self.states[ri];
@@ -743,11 +791,13 @@ impl Engine {
                             last_ts: ev.ts,
                             fired: None,
                             touch,
+                            seen,
                         },
                     );
                 }
                 let Some(g) = groups.get_mut(&key) else { return };
                 g.touch = touch;
+                g.seen = seen;
                 if g.fired.is_some() && ev.ts - g.last_ts > *cooldown {
                     g.fired = None;
                 }
@@ -765,7 +815,8 @@ impl Engine {
                     *g.distinct.entry(v.clone()).or_insert(0) += 1;
                 }
                 g.entries.insert(pos, Entry { ts: ev.ts, id: ev.id, val });
-                while g.entries.front().is_some_and(|e| e.ts < lower) || g.entries.len() > limits.max_events_per_group.max(1) {
+                let keep = limits.max_events_per_group.max(needed_entries(*count, distinct.is_some()));
+                while g.entries.front().is_some_and(|e| e.ts < lower) || g.entries.len() > keep {
                     if let Some(old) = g.entries.pop_front()
                         && let Some(v) = old.val
                         && let Some(c) = g.distinct.get_mut(&v)
@@ -864,11 +915,13 @@ impl Engine {
                                     step_counts: vec![0; steps.len()],
                                     corr: corr.clone(),
                                     touch,
+                                    seen,
                                 },
                             );
                         }
                         let Some(r) = runs.get_mut(&key) else { break };
                         r.touch = touch;
+                        r.seen = seen;
                         push_capped(&mut r.ids, ev.id, limits.max_event_ids_per_detection);
                         if r.step == 0 {
                             let pos = r.first_hits.partition_point(|t| *t <= ev.ts);
@@ -895,6 +948,7 @@ impl Engine {
                         continue;
                     }
                     r.touch = touch;
+                    r.seen = seen;
                     r.count += 1;
                     r.step_counts[si] += 1;
                     push_capped(&mut r.ids, ev.id, limits.max_event_ids_per_detection);
@@ -909,11 +963,11 @@ impl Engine {
                     }
                     // Completed.
                     let Some(run) = runs.remove(&key) else { break };
-                    if cooldowns.get(&key).is_some_and(|until| ev.ts < *until) {
+                    if cooldowns.get(&key).is_some_and(|c| ev.ts < c.until) {
                         stats.folded_hits += 1;
                         break;
                     }
-                    cooldowns.insert(key.clone(), ev.ts + *cooldown);
+                    cooldowns.insert(key.clone(), Cooldown { until: ev.ts + *cooldown, seen });
                     let mut ctx = serde_json::Map::new();
                     ctx.insert("window".into(), format_duration(window.num_seconds() as u64).into());
                     ctx.insert("first_ts".into(), run.start.to_rfc3339().into());
@@ -998,14 +1052,14 @@ impl Engine {
             match st {
                 RuleState::Threshold(groups) => {
                     let before = groups.len();
-                    groups.retain(|_, g| g.last_ts >= horizon);
+                    groups.retain(|_, g| g.last_ts.max(g.seen) >= horizon);
                     self.stats.groups_expired += (before - groups.len()) as u64;
                 }
                 RuleState::Sequence { runs, cooldowns } => {
                     let before = runs.len();
-                    runs.retain(|_, r| r.start >= horizon);
+                    runs.retain(|_, r| r.start.max(r.seen) >= horizon);
                     self.stats.groups_expired += (before - runs.len()) as u64;
-                    cooldowns.retain(|_, until| *until >= now - tol);
+                    cooldowns.retain(|_, c| c.until >= now - tol || c.seen >= horizon);
                 }
                 RuleState::Absence { .. } | RuleState::Stateless => {}
             }

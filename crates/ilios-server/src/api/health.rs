@@ -1,5 +1,6 @@
 //! Health and bootstrap: `/health`, `/health/ready`, `/setup/status`,
-//! `/setup`, `/pki/ca`.
+//! `/setup`, `/pki/ca`, and the state of the server's components,
+//! `/system/status`.
 //!
 //! The two probes are also served at the root (`/health`, `/health/ready`,
 //! see [`probe_router`]) for service managers, container health checks and
@@ -18,7 +19,7 @@ use super::users::{UserRow, validate_email, validate_username};
 use crate::audit::{self, ActorType, AuditEntry, Outcome};
 use crate::auth::clientip::ClientIp;
 use crate::auth::ratelimit::Class;
-use crate::auth::{Audited, password};
+use crate::auth::{Audited, Authorized, password, perm};
 use crate::error::{ApiError, ApiResult, Json};
 use crate::state::AppState;
 
@@ -29,6 +30,7 @@ pub fn router() -> Router<AppState> {
         .route("/setup/status", get(setup_status))
         .route("/setup", post(setup))
         .route("/pki/ca", get(pki_ca))
+        .route("/system/status", get(system_status))
 }
 
 /// Liveness and readiness probes for mounting at the root, outside
@@ -44,11 +46,14 @@ async fn health() -> impl IntoResponse {
 }
 
 async fn ready(State(st): State<AppState>) -> impl IntoResponse {
-    let db_ok = sqlx::query_scalar::<_, i32>("SELECT 1").fetch_one(&st.db).await.is_ok();
-    let migrated = db_ok && crate::db::is_migrated(&st.db).await;
-    let body = json!({ "status": if migrated { "ok" } else { "unavailable" }, "database": db_ok, "migrated": migrated });
-    let code = if migrated { StatusCode::OK } else { StatusCode::SERVICE_UNAVAILABLE };
+    let r = crate::system_status::readiness(&st).await;
+    let body = json!({ "status": if r.migrated { "ok" } else { "unavailable" }, "database": r.database, "migrated": r.migrated });
+    let code = if r.migrated { StatusCode::OK } else { StatusCode::SERVICE_UNAVAILABLE };
     (code, axum::Json(body))
+}
+
+async fn system_status(_a: Authorized<perm::DashboardRead>, State(st): State<AppState>) -> impl IntoResponse {
+    axum::Json(crate::system_status::status_json(&st))
 }
 
 async fn setup_status(State(st): State<AppState>) -> ApiResult<impl IntoResponse> {

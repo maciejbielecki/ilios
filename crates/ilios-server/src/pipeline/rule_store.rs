@@ -13,6 +13,7 @@ use sha2::{Digest, Sha256};
 use sqlx::{PgConnection, PgPool, Row};
 use uuid::Uuid;
 
+use super::runner::lock_engine;
 use crate::state::AppState;
 
 /// Advisory lock serializing pack seeding across server processes ("ILIOSRUL").
@@ -172,11 +173,7 @@ pub async fn reload_rules(state: &AppState) -> anyhow::Result<()> {
     }
     drop(conn);
     let engine = svc.engine.clone();
-    let load_errors = tokio::task::spawn_blocking(move || match engine.lock() {
-        Ok(mut e) => e.set_rules(rules),
-        Err(_) => Vec::new(),
-    })
-    .await?;
+    let load_errors = tokio::task::spawn_blocking(move || lock_engine(&engine).set_rules(rules)).await?;
     errors.extend(load_errors);
     for e in &errors {
         tracing::warn!(rule_id = %e.rule_id, "rule not loaded: {:?}", e.diagnostics);
@@ -222,9 +219,7 @@ pub async fn reload_threat_intel(state: &AppState) -> anyhow::Result<()> {
         for e in &errors {
             tracing::warn!(value = %e.value, "threat indicator not loaded: {}", e.message);
         }
-        if let Ok(mut e) = engine.lock() {
-            e.set_threat_intel(ti);
-        }
+        lock_engine(&engine).set_threat_intel(ti);
         errors.len()
     })
     .await?;

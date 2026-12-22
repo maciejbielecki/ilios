@@ -10,7 +10,9 @@
 //!   open findings whose package/version is no longer affected become
 //!   `fixed`; a finding that matches again after `fixed` is reopened.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::Duration;
 
 use chrono::{DateTime, Utc};
 use ilios_core::Severity;
@@ -18,9 +20,56 @@ use ilios_detect::vuln::AffectedPackage;
 use ilios_detect::{Advisory, InstalledPackage};
 use serde_json::Value;
 use sqlx::{PgConnection, Row};
+use tokio::sync::Notify;
 use uuid::Uuid;
 
+use super::Pipeline;
 use crate::state::AppState;
+
+/// Agents whose findings have to be re-evaluated. One at a time is matched
+/// ([`matcher`]); a newer report of an agent replaces the one still waiting.
+#[derive(Default)]
+pub struct MatchQueue {
+    /// `None` = use the inventory in the database.
+    pending: Mutex<BTreeMap<Uuid, Option<Vec<InstalledPackage>>>>,
+    wake: Notify,
+}
+
+impl MatchQueue {
+    fn lock(&self) -> MutexGuard<'_, BTreeMap<Uuid, Option<Vec<InstalledPackage>>>> {
+        self.pending.lock().unwrap_or_else(|p| p.into_inner())
+    }
+
+    pub fn request(&self, agent_id: Uuid, packages: Option<Vec<InstalledPackage>>) {
+        self.lock().insert(agent_id, packages);
+        self.wake.notify_one();
+    }
+}
+
+/// Work off the [`MatchQueue`].
+pub async fn matcher(state: AppState, svc: Arc<Pipeline>) {
+    let stop = state.tasks.stop_token();
+    loop {
+        let next = svc.vuln.lock().pop_first();
+        let Some((agent, packages)) = next else {
+            tokio::select! {
+                biased;
+                _ = svc.vuln.wake.notified() => continue,
+                _ = stop.cancelled() => return,
+            }
+        };
+        let Err(e) = match_agent(&state, agent, packages.clone()).await else { continue };
+        tracing::warn!(agent_id = %agent, "vulnerability matching failed: {e:#}");
+        if e.downcast_ref::<sqlx::Error>().is_some_and(crate::db::is_transient) {
+            // a report that arrived in the meantime is the better one
+            svc.vuln.lock().entry(agent).or_insert(packages);
+            tokio::select! {
+                _ = stop.cancelled() => return,
+                _ = tokio::time::sleep(Duration::from_secs(5)) => {}
+            }
+        }
+    }
+}
 
 /// Result of an OSV import.
 #[derive(Debug, Default, Clone, serde::Serialize)]
@@ -62,8 +111,7 @@ async fn advisories_for(conn: &mut PgConnection, names: &[String]) -> Result<Vec
     }
     let rows = sqlx::query(
         "SELECT id, summary, published_at, severity, reference, affected FROM vulnerability_advisories v
-         WHERE lower(v.package) = ANY($1)
-            OR EXISTS (SELECT 1 FROM jsonb_array_elements(v.affected) a WHERE lower(a->>'name') = ANY($1))",
+         WHERE v.package_names && $1",
     )
     .bind(names)
     .fetch_all(&mut *conn)
@@ -134,7 +182,8 @@ async fn current_packages(conn: &mut PgConnection, agent_id: Uuid, names: Option
 /// open findings that no longer match are marked `fixed`; without, the
 /// agent's stored inventory is used. Returns the number of new findings.
 pub async fn match_agent(state: &AppState, agent_id: Uuid, packages: Option<Vec<InstalledPackage>>) -> anyhow::Result<usize> {
-    let mut conn = state.db.acquire().await?;
+    // one connection at a time: the pool may be as small as the number of matchers
+    let mut conn = state.db_work.acquire().await?;
     let full_report = packages.is_some();
     let pkgs = match packages {
         Some(p) => p,
@@ -142,12 +191,13 @@ pub async fn match_agent(state: &AppState, agent_id: Uuid, packages: Option<Vec<
     };
     let names: Vec<String> = pkgs.iter().map(|p| p.name.to_lowercase()).collect::<HashSet<_>>().into_iter().collect();
     let advisories = advisories_for(&mut conn, &names).await?;
+    drop(conn);
     let findings = if advisories.is_empty() {
         Vec::new()
     } else {
         tokio::task::spawn_blocking(move || ilios_detect::match_packages(&pkgs, &advisories)).await?
     };
-    let mut tx = state.db.begin().await?;
+    let mut tx = state.db_work.begin().await?;
     let (created, keys) = upsert_findings(&mut tx, agent_id, &findings).await?;
     if full_report {
         let open = sqlx::query("SELECT id, advisory_id, package FROM vulnerability_findings WHERE agent_id = $1 AND status <> 'fixed'")
@@ -179,17 +229,24 @@ fn first_package(a: &Advisory) -> (String, String) {
     a.affected.first().map(|p| (p.name.clone(), p.ecosystem.clone())).unwrap_or_default()
 }
 
+/// Every affected package name, lowercase (`package_names`).
+fn package_names(a: &Advisory) -> Vec<String> {
+    a.affected.iter().map(|p| p.name.to_lowercase()).collect::<std::collections::BTreeSet<_>>().into_iter().collect()
+}
+
 /// Store advisories (upsert by id) inside `conn`.
 async fn store_advisories(conn: &mut PgConnection, list: &[Advisory]) -> Result<(), sqlx::Error> {
     for a in list {
         let (package, ecosystem) = first_package(a);
         let summary = if a.summary.is_empty() { a.details.chars().take(500).collect() } else { a.summary.clone() };
         sqlx::query(
-            "INSERT INTO vulnerability_advisories (id, package, ecosystem, affected, fixed_version, severity, summary, reference, published_at)
-             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+            "INSERT INTO vulnerability_advisories (id, package, ecosystem, affected, fixed_version, severity, summary, reference, published_at,
+                package_names)
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
              ON CONFLICT (id) DO UPDATE SET package = EXCLUDED.package, ecosystem = EXCLUDED.ecosystem, affected = EXCLUDED.affected,
                 fixed_version = EXCLUDED.fixed_version, severity = EXCLUDED.severity, summary = EXCLUDED.summary,
-                reference = EXCLUDED.reference, published_at = EXCLUDED.published_at, imported_at = now()",
+                reference = EXCLUDED.reference, published_at = EXCLUDED.published_at, package_names = EXCLUDED.package_names,
+                imported_at = now()",
         )
         .bind(&a.id)
         .bind(&package)
@@ -200,6 +257,7 @@ async fn store_advisories(conn: &mut PgConnection, list: &[Advisory]) -> Result<
         .bind(summary)
         .bind(a.references.first().cloned().unwrap_or_default())
         .bind(a.published)
+        .bind(package_names(a))
         .execute(&mut *conn)
         .await?;
     }
@@ -241,12 +299,12 @@ pub async fn match_imported(state: &AppState, advisories: Vec<Advisory>) -> anyh
     }
     let names: Vec<String> =
         advisories.iter().flat_map(|a| a.affected.iter().map(|p| p.name.to_lowercase())).collect::<HashSet<_>>().into_iter().collect();
-    let mut conn = state.db.acquire().await?;
+    let mut conn = state.db_work.acquire().await?;
     let agents: Vec<Uuid> = sqlx::query_scalar("SELECT DISTINCT agent_id FROM software_inventory WHERE lower(name) = ANY($1)")
         .bind(&names)
         .fetch_all(&mut *conn)
         .await?;
-    let advisories = std::sync::Arc::new(advisories);
+    let advisories = Arc::new(advisories);
     let mut created = 0;
     for agent in agents {
         let pkgs = current_packages(&mut conn, agent, Some(&names)).await?;
@@ -262,7 +320,7 @@ pub async fn match_imported(state: &AppState, advisories: Vec<Advisory>) -> anyh
 /// switched back on). Uses the stored inventory, so findings are created or
 /// re-opened but nothing is marked fixed.
 pub async fn match_all_agents(state: &AppState) -> anyhow::Result<usize> {
-    let agents: Vec<Uuid> = sqlx::query_scalar("SELECT DISTINCT agent_id FROM software_inventory").fetch_all(&state.db).await?;
+    let agents: Vec<Uuid> = sqlx::query_scalar("SELECT DISTINCT agent_id FROM software_inventory").fetch_all(&state.db_work).await?;
     let mut created = 0;
     for agent in agents {
         created += match_agent(state, agent, None).await?;

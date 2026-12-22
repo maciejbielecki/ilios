@@ -5,7 +5,7 @@
 .DESCRIPTION
   The server hashes the upload (SHA-256), signs it with its Ed25519 update key
   and stores it in <data_dir>\updates; agents verify both against the key they
-  pinned at enrollment. The API token (permission agents:write) is read from
+  pinned at enrollment. The API token (permission updates:manage) is read from
   $env:ILIOS_API_TOKEN only. Exits 0 only if the server's SHA-256 equals the local one.
 
 .EXAMPLE
@@ -24,7 +24,7 @@ param(
     [string] $Notes = ""
 )
 $ErrorActionPreference = "Stop"
-if (-not $env:ILIOS_API_TOKEN) { throw "set `$env:ILIOS_API_TOKEN (API token with agents:write)" }
+if (-not $env:ILIOS_API_TOKEN) { throw "set `$env:ILIOS_API_TOKEN (API token with updates:manage)" }
 $File = (Resolve-Path $File).Path
 $CaFile = (Resolve-Path $CaFile).Path
 $local = (Get-FileHash -Algorithm SHA256 $File).Hash.ToLower()

@@ -64,6 +64,12 @@ The password in the URL is handed to the PostgreSQL tools in `PGPASSWORD`, not
 on their command line. A wrapper given with `--pg-dump` must pass that variable
 on (`docker exec` is handled; `sudo` needs `--preserve-env=PGPASSWORD`).
 
+`--no-event-data` leaves out the collected events, usually most of the
+database; incidents, detections and the event copies attached to incidents
+stay in. The archive is prepared inside the output directory, which must have
+room for it twice; the script estimates that first (`--skip-space-check`
+turns this off, `--check` does only the checks).
+
 The database URL is taken from `--db-url`, `$ILIOS_DATABASE__URL`,
 `/etc/ilios/server.env`, then `[database] url`; the data directory from
 `--data-dir`, `$ILIOS_SERVER__DATA_DIR`, `[server] data_dir`, then
@@ -87,7 +93,8 @@ installed on a Windows server host; it is searched on `PATH` and in
 <distro>` or `-PgDocker <container>`. The client must be at least as new as
 the PostgreSQL server. Run elevated: the data directory is readable only by
 SYSTEM and Administrators. For a consistent pair stop the service first
-(`Stop-Service ilios-server`).
+(`Stop-Service ilios-server`). `-NoEventData`, `-SkipSpaceCheck` and
+`-CheckOnly` correspond to the Linux options.
 
 ### Docker Compose (not verified)
 
@@ -115,6 +122,9 @@ Preconditions (checked by both scripts):
 * the target database exists and is **empty** (no tables in schema
   `public`) — create it first, e.g. `sudo -u postgres createdb -O ilios ilios`;
 * the target data directory is empty or does not exist.
+
+The database may use the PostgreSQL extension `pg_trgm`. On distributions that
+package it separately (`postgresql-contrib`), install that on the target first.
 
 Steps: verify `SHA256SUMS` → `pg_restore --no-owner --single-transaction`
 into the target database → copy `data/` into the data directory with

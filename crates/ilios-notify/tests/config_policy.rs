@@ -362,3 +362,45 @@ async fn status_change_discriminator_prevents_merging_transitions() {
     assert_eq!(d.dispatch(&[p.clone()], std::slice::from_ref(&ch), &c).await[0].status, DeliveryStatus::Sent);
     assert_eq!(d.dispatch(&[p], &[ch], &c).await[0].status, DeliveryStatus::Deduplicated);
 }
+
+#[test]
+fn naming_the_offline_trigger_is_enough() {
+    // a computer has no severity: the filter for incidents must not hide it
+    let mut p = Policy::new(Uuid::from_u128(1), vec![Uuid::from_u128(2)]);
+    p.min_severity = Severity::High;
+    p.triggers = vec![Trigger::IncidentCreated, Trigger::AgentOffline, Trigger::SystemHealth];
+    assert!(p.matches(&ctx(Trigger::AgentOffline, Severity::Medium)));
+    assert!(p.matches(&ctx(Trigger::SystemHealth, Severity::Low)));
+    assert!(!p.matches(&ctx(Trigger::IncidentCreated, Severity::Medium)));
+    p.triggers = vec![Trigger::IncidentCreated];
+    assert!(!p.matches(&ctx(Trigger::AgentOffline, Severity::Critical)));
+}
+
+#[tokio::test]
+async fn flood_protection_survives_a_restart() {
+    let m = Mock::start(vec![], Resp::new(200, "")).await;
+    let ch = webhook_channel("hook", &m).await;
+    let mut p = Policy::new(Uuid::from_u128(1), vec![ch.id]);
+    p.throttle_max = 1;
+    p.throttle_window_secs = 300;
+    p.dedup_window_secs = 3600;
+    let clock = Arc::new(ManualClock::new(t0()));
+    let chans = vec![ch.clone()];
+    let of = |i: u128| {
+        let mut c = ctx(Trigger::IncidentCreated, Severity::High);
+        c.incident_id = Some(Uuid::from_u128(i));
+        c
+    };
+    let before = Dispatcher::with_clock(clock.clone());
+    assert_eq!(before.plan(&[p.clone()], &chans, &of(1))[0].decision, PlanDecision::Send);
+    assert_eq!(before.plan(&[p.clone()], &chans, &of(2))[0].decision, PlanDecision::Throttled);
+
+    let after = Dispatcher::with_clock(clock.clone());
+    after.import_state(before.export_state()).expect("state is readable");
+    assert_eq!(after.plan(&[p.clone()], &chans, &of(3))[0].decision, PlanDecision::Throttled, "the slot is still used");
+    clock.advance(Duration::from_secs(301));
+    assert_eq!(after.plan_due_digests(&chans).len(), 1, "the digest of both throttled alerts is not forgotten");
+    clock.advance(Duration::from_secs(301));
+    let again = after.plan(&[p.clone()], &chans, &of(1));
+    assert_eq!(again[0].decision, PlanDecision::Deduplicated, "neither is what was sent");
+}

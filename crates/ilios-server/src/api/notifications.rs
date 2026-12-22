@@ -432,9 +432,6 @@ async fn clean_policy(conn: &mut sqlx::PgConnection, b: &PolicyBody) -> ApiResul
             if !Trigger::POLICY_TRIGGERS.contains(&trig) {
                 return Err(ApiError::validation("triggers", format!("{t:?} cannot be used in a policy")));
             }
-            if trig == Trigger::SystemHealth {
-                return Err(ApiError::validation("triggers", "system_health is not produced by this server version"));
-            }
             if !out.contains(&trig.as_str().to_string()) {
                 out.push(trig.as_str().to_string());
             }

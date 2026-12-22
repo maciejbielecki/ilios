@@ -3,35 +3,31 @@
 //! * Channels (`notification_channels`, full config encrypted in
 //!   `config_enc`) and policies are loaded into an `ilios_notify::Dispatcher`
 //!   and reloaded after every change ([`NotifyService::reload`]).
-//! * A dispatcher task subscribes to the domain bus and maps events to
-//!   triggers; each notification is planned and delivered in its own task
-//!   (bounded by [`MAX_CONCURRENT_DISPATCHES`]) so the bus is never blocked.
-//! * Every outcome (`sent | failed | throttled | deduplicated`) is stored in
-//!   `notification_deliveries`, an incident gets one `notification` timeline
-//!   entry per dispatch, and `NotificationDelivery` is published per row.
-//! * Digests of throttled alerts are flushed and dedup state pruned every
-//!   [`FLUSH_INTERVAL`] (digest rows have no policy and no incident).
+//! * What deserves a notification is noted in `notification_outbox`, planned
+//!   (policies, deduplication, throttling) into `notification_deliveries` and
+//!   sent from there: see [`outbox`]. Nothing depends on the domain bus or on
+//!   this process staying alive.
+//! * Every outcome (`queued | sent | failed | throttled | deduplicated`) is
+//!   stored in `notification_deliveries`, an incident gets one `notification`
+//!   timeline entry per notification (and one when a later attempt settles
+//!   it), and `NotificationDelivery` is published per row and change.
+//! * Digests of throttled alerts have no policy and no incident.
 
+pub mod outbox;
+
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, RwLock};
-use std::time::Duration;
 
 use ilios_core::Severity;
-use ilios_notify::{
-    AddressPolicy, ChannelHandle, ChannelOptions, DeliveryRecord, Dispatcher, Notification, NotificationContext, Policy, Trigger,
-};
+use ilios_notify::{AddressPolicy, ChannelHandle, ChannelOptions, Dispatcher, Notification, NotificationContext, Policy, Trigger};
 use serde_json::{Value, json};
 use sqlx::Row;
-use tokio::sync::Semaphore;
+use tokio::sync::Notify;
 use uuid::Uuid;
 
-use crate::bus::{DomainEvent, IncidentChange};
 use crate::settings::{SettingDef, SettingKind};
 use crate::state::AppState;
 
-/// Concurrent dispatches (each may wait for provider retries).
-pub const MAX_CONCURRENT_DISPATCHES: usize = 16;
-/// Interval of digest flushing and dedup pruning.
-pub const FLUSH_INTERVAL: Duration = Duration::from_secs(2);
 /// Setting holding the UI base URL used for deep links.
 pub const K_PUBLIC_BASE_URL: &str = "notifications.public_base_url";
 /// Setting: channels may point at loopback and private addresses.
@@ -43,7 +39,15 @@ pub struct NotifyService {
     channels: RwLock<Vec<ChannelHandle>>,
     policies: RwLock<Vec<Policy>>,
     reload_lock: tokio::sync::Mutex<()>,
-    permits: Arc<Semaphore>,
+    /// Channels and policies have been read at least once.
+    loaded: AtomicBool,
+    /// Held while the flood-protection state changes together with its copy
+    /// in the database; true once that copy has been read.
+    flood: tokio::sync::Mutex<bool>,
+    wake_planner: Notify,
+    wake_sender: Notify,
+    /// Intents given up because no message could be built from them.
+    pub plan_failures: AtomicU64,
 }
 
 impl std::fmt::Debug for NotifyService {
@@ -98,9 +102,9 @@ impl NotifyService {
         let _g = self.reload_lock.lock().await;
         let disabled: Vec<String> =
             sqlx::query_scalar("SELECT id FROM modules WHERE source = 'builtin' AND id LIKE 'notify.%' AND NOT enabled")
-                .fetch_all(&state.db)
+                .fetch_all(&state.db_work)
                 .await?;
-        let rows = sqlx::query("SELECT id, name, kind, enabled, config_enc FROM notification_channels").fetch_all(&state.db).await?;
+        let rows = sqlx::query("SELECT id, name, kind, enabled, config_enc FROM notification_channels").fetch_all(&state.db_work).await?;
         let mut channels = Vec::new();
         for r in rows {
             let id: Uuid = r.try_get("id")?;
@@ -124,7 +128,7 @@ impl NotifyService {
             "SELECT id, name, enabled, triggers, min_severity, system_ids, categories, channel_ids, throttle_window_secs,
                     throttle_max, dedup_window_secs FROM notification_policies",
         )
-        .fetch_all(&state.db)
+        .fetch_all(&state.db_work)
         .await?
         .iter()
         .map(policy_from_row)
@@ -135,6 +139,7 @@ impl NotifyService {
         if let Ok(mut p) = self.policies.write() {
             *p = policies;
         }
+        self.loaded.store(true, Ordering::Release);
         Ok(())
     }
 
@@ -145,80 +150,13 @@ impl NotifyService {
     pub fn policies(&self) -> Vec<Policy> {
         self.policies.read().map(|p| p.clone()).unwrap_or_default()
     }
-
-    /// Plan + deliver `ctx`, then persist the outcomes.
-    pub async fn dispatch(&self, state: &AppState, ctx: NotificationContext) {
-        let records = self.dispatcher.dispatch(&self.policies(), &self.channels(), &ctx).await;
-        persist(state, &records, ctx.incident_id).await;
-    }
 }
 
-/// Store delivery records, write the incident timeline, publish bus events.
-pub async fn persist(state: &AppState, records: &[DeliveryRecord], incident: Option<Uuid>) {
-    let mut stored = Vec::new();
-    for r in records {
-        let res = sqlx::query(
-            "INSERT INTO notification_deliveries (id, ts, policy_id, channel_id, channel_name, channel_kind, incident_id, trigger,
-                                                  status, attempts, subject, error, sent_at)
-             VALUES ($1, $2, (SELECT id FROM notification_policies WHERE id = $3), (SELECT id FROM notification_channels WHERE id = $4),
-                     $5, $6, (SELECT id FROM incidents WHERE id = $7), $8, $9, $10, $11, $12, $13)",
-        )
-        .bind(r.id)
-        .bind(r.ts)
-        .bind(r.policy_id)
-        .bind(r.channel_id)
-        .bind(&r.channel_name)
-        .bind(&r.channel_kind)
-        .bind(r.incident_id)
-        .bind(&r.trigger)
-        .bind(r.status.as_str())
-        .bind(i32::try_from(r.attempts).unwrap_or(i32::MAX))
-        .bind(r.subject.chars().take(500).collect::<String>())
-        .bind(error_text(r))
-        .bind(r.sent_at)
-        .execute(&state.db)
-        .await;
-        match res {
-            Ok(_) => {
-                state.bus.publish(DomainEvent::NotificationDelivery { delivery_id: r.id });
-                stored.push(r);
-            }
-            Err(e) => tracing::error!(channel = %r.channel_name, "notification delivery record not stored: {e}"),
-        }
+/// Something was added to `notification_outbox`.
+pub fn wake(state: &AppState) {
+    if let Some(svc) = service(state) {
+        svc.wake_planner.notify_one();
     }
-    let Some(incident) = incident else { return };
-    let for_incident: Vec<&&DeliveryRecord> = stored.iter().filter(|r| r.incident_id == Some(incident)).collect();
-    if for_incident.is_empty() {
-        return;
-    }
-    let parts: Vec<String> = for_incident.iter().map(|r| format!("{} ({})", r.channel_name, r.status.as_str())).collect();
-    let data = json!({
-        "trigger": for_incident[0].trigger,
-        "deliveries": for_incident.iter().map(|r| json!({
-            "id": r.id, "channel_id": r.channel_id, "channel": r.channel_name, "kind": r.channel_kind,
-            "status": r.status.as_str(), "attempts": r.attempts,
-        })).collect::<Vec<_>>(),
-    });
-    crate::ai_service::worker::timeline(
-        &state.db,
-        incident,
-        "notification",
-        "system",
-        None,
-        "notifications",
-        &format!("Notification {}: {}", for_incident[0].trigger, parts.join(", ")),
-        data,
-    )
-    .await;
-}
-
-/// Stored error text: redacted message plus the classified error code.
-fn error_text(r: &DeliveryRecord) -> String {
-    let t = match r.error_code {
-        Some(code) if !r.error.is_empty() => format!("[{code}] {}", r.error),
-        _ => r.error.clone(),
-    };
-    t.chars().take(2000).collect()
 }
 
 /// Deep link `<public_base_url><path>` when the setting holds an http(s) URL.
@@ -257,7 +195,7 @@ pub async fn incident_context(state: &AppState, id: Uuid, trigger: Trigger) -> a
          FROM incidents i JOIN systems s ON s.id = i.system_id LEFT JOIN agents a ON a.id = i.agent_id WHERE i.id = $1",
     )
     .bind(id)
-    .fetch_optional(&state.db)
+    .fetch_optional(&state.db_work)
     .await?
     else {
         return Ok(None);
@@ -313,7 +251,7 @@ pub async fn agent_context(state: &AppState, id: Uuid, trigger: Trigger) -> anyh
          FROM agents a JOIN systems s ON s.id = a.system_id WHERE a.id = $1",
     )
     .bind(id)
-    .fetch_optional(&state.db)
+    .fetch_optional(&state.db_work)
     .await?
     else {
         return Ok(None);
@@ -353,7 +291,7 @@ pub async fn remediation_context(state: &AppState, id: Uuid) -> anyhow::Result<O
          WHERE r.id = $1",
     )
     .bind(id)
-    .fetch_optional(&state.db)
+    .fetch_optional(&state.db_work)
     .await?
     else {
         return Ok(None);
@@ -396,21 +334,46 @@ pub async fn remediation_context(state: &AppState, id: Uuid) -> anyhow::Result<O
     Ok(Some(ctx))
 }
 
-/// Map a bus event to a notification context.
-pub async fn context_for(state: &AppState, ev: &DomainEvent) -> anyhow::Result<Option<NotificationContext>> {
-    match ev {
-        DomainEvent::IncidentCreated { incident_id } => incident_context(state, *incident_id, Trigger::IncidentCreated).await,
-        DomainEvent::IncidentUpdated { incident_id, change: IncidentChange::Escalated } => {
-            incident_context(state, *incident_id, Trigger::IncidentEscalated).await
+/// Context for a component of the server that went bad or recovered. The
+/// text is part of the intent (`crate::system_status`).
+fn system_health_context(state: &AppState, data: &Value) -> NotificationContext {
+    let text = |k: &str| data.get(k).and_then(Value::as_str).unwrap_or_default().to_string();
+    let recovered = data.get("recovered").and_then(Value::as_bool).unwrap_or(false);
+    let severity = if recovered { Severity::Low } else { text("severity").parse().unwrap_or(Severity::High) };
+    let mut n = Notification::new(Trigger::SystemHealth, severity, text("title"), text("detail"));
+    n = n.with_field("Component", text("component"));
+    n.url = deep_link(state, "/");
+    NotificationContext::new(n)
+}
+
+/// Build the message for an intent; `None` when there is nothing to say any
+/// more (the incident was deleted, the remediation is decided).
+pub async fn context_for(
+    state: &AppState,
+    trigger: Trigger,
+    subject: Option<Uuid>,
+    data: &Value,
+) -> anyhow::Result<Option<NotificationContext>> {
+    if trigger == Trigger::SystemHealth {
+        return Ok(Some(system_health_context(state, data)));
+    }
+    let Some(id) = subject else { return Ok(None) };
+    match trigger {
+        Trigger::IncidentCreated => {
+            let mut ctx = incident_context(state, id, trigger).await?;
+            if let (Some(c), Some(hours)) = (&mut ctx, data.get("recurred_after_hours").and_then(Value::as_i64)) {
+                c.notification.title = format!("Recurred: {}", c.notification.title);
+                c.notification.body = format!("Detected again after {hours} hours without activity.\n{}", c.notification.body);
+                c.dedup_discriminator = Some("recurred".into());
+            }
+            Ok(ctx)
         }
-        DomainEvent::IncidentUpdated { incident_id, change: IncidentChange::StatusChanged } => {
-            incident_context(state, *incident_id, Trigger::IncidentStatusChanged).await
+        Trigger::IncidentEscalated | Trigger::IncidentStatusChanged | Trigger::IncidentAiAnalyzed => {
+            incident_context(state, id, trigger).await
         }
-        DomainEvent::AiAnalysisCompleted { incident_id, .. } => incident_context(state, *incident_id, Trigger::IncidentAiAnalyzed).await,
-        DomainEvent::AgentOffline { agent_id } => agent_context(state, *agent_id, Trigger::AgentOffline).await,
-        DomainEvent::AgentOnline { agent_id } => agent_context(state, *agent_id, Trigger::AgentOnline).await,
-        DomainEvent::RemediationProposed { remediation_id, .. } => remediation_context(state, *remediation_id).await,
-        _ => Ok(None),
+        Trigger::AgentOffline | Trigger::AgentOnline => agent_context(state, id, trigger).await,
+        Trigger::RemediationPending => remediation_context(state, id).await,
+        Trigger::SystemHealth | Trigger::Test | Trigger::ThrottleDigest => Ok(None),
     }
 }
 
@@ -431,6 +394,12 @@ pub fn setting_defs() -> Vec<SettingDef> {
             kind: SettingKind::Bool,
             default: json!(true),
         },
+        SettingDef {
+            key: outbox::K_RETRY_HOURS,
+            description: "Hours a notification is tried again while its channel does not answer. 0 = only the immediate attempts.",
+            kind: SettingKind::Int { min: 0, max: 168 },
+            default: json!(24),
+        },
     ]
 }
 
@@ -443,71 +412,30 @@ pub async fn start(state: AppState) -> anyhow::Result<()> {
         channels: RwLock::new(Vec::new()),
         policies: RwLock::new(Vec::new()),
         reload_lock: tokio::sync::Mutex::new(()),
-        permits: Arc::new(Semaphore::new(MAX_CONCURRENT_DISPATCHES)),
+        loaded: AtomicBool::new(false),
+        flood: tokio::sync::Mutex::new(false),
+        wake_planner: Notify::new(),
+        wake_sender: Notify::new(),
+        plan_failures: AtomicU64::new(0),
     });
     if let Err(e) = svc.reload(&state).await {
         tracing::error!("loading notification channels and policies: {e:#}");
     }
     state.ext.insert(svc.clone());
 
-    // bus → dispatch
-    let mut bus = state.bus.subscribe();
+    let tap = state.bus.tap(outbox::is_relevant).ok_or_else(|| anyhow::anyhow!("the notification service runs already"))?;
+    let tap = Arc::new(tokio::sync::Mutex::new(tap));
     {
         let (st, svc) = (state.clone(), svc.clone());
-        tokio::spawn(async move {
-            loop {
-                match bus.recv().await {
-                    Ok(ev) => {
-                        let relevant = matches!(
-                            ev,
-                            DomainEvent::IncidentCreated { .. }
-                                | DomainEvent::IncidentUpdated { change: IncidentChange::Escalated | IncidentChange::StatusChanged, .. }
-                                | DomainEvent::AiAnalysisCompleted { .. }
-                                | DomainEvent::AgentOffline { .. }
-                                | DomainEvent::AgentOnline { .. }
-                                | DomainEvent::RemediationProposed { .. }
-                        );
-                        if !relevant || svc.policies().is_empty() {
-                            continue;
-                        }
-                        let Ok(permit) = svc.permits.clone().acquire_owned().await else { break };
-                        let (st, svc) = (st.clone(), svc.clone());
-                        tokio::spawn(async move {
-                            match context_for(&st, &ev).await {
-                                Ok(Some(ctx)) => svc.dispatch(&st, ctx).await,
-                                Ok(None) => {}
-                                Err(e) => tracing::warn!(event = ev.type_name(), "notification not built: {e:#}"),
-                            }
-                            drop(permit);
-                        });
-                    }
-                    Err(tokio::sync::broadcast::error::RecvError::Lagged(n)) => {
-                        tracing::warn!(missed = n, "notification dispatcher lagged behind the domain bus; some notifications were skipped");
-                    }
-                    Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
-                }
-                if st.db.is_closed() {
-                    break;
-                }
-            }
-        });
+        state.tasks.spawn("notify.recorder", move || outbox::recorder(st.clone(), svc.clone(), tap.clone()));
     }
-
-    // digests + pruning
-    tokio::spawn(async move {
-        let mut tick = tokio::time::interval(FLUSH_INTERVAL);
-        tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
-        loop {
-            tick.tick().await;
-            if state.db.is_closed() {
-                break;
-            }
-            let records = svc.dispatcher.flush_digests(&svc.channels()).await;
-            if !records.is_empty() {
-                persist(&state, &records, None).await;
-            }
-            svc.dispatcher.prune();
-        }
-    });
+    {
+        let (st, svc) = (state.clone(), svc.clone());
+        state.tasks.spawn("notify.planner", move || outbox::planner(st.clone(), svc.clone()));
+    }
+    {
+        let st = state.clone();
+        state.tasks.spawn("notify.sender", move || outbox::sender(st.clone(), svc.clone()));
+    }
     Ok(())
 }

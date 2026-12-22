@@ -427,8 +427,21 @@ pub async fn start(state: AppState) -> anyhow::Result<()> {
     }
     state.ext.insert(svc.clone());
 
+    // incidents whose analysis the previous process did not finish
+    let unfinished = worker::unfinished(&state).await?;
+
     // job workers
-    tokio::spawn(worker::run_queue(state.clone(), svc.clone(), rx));
+    let rx = Arc::new(tokio::sync::Mutex::new(rx));
+    {
+        let (st, svc) = (state.clone(), svc.clone());
+        state.tasks.spawn("ai.jobs", move || worker::run_queue(st.clone(), svc.clone(), rx.clone()));
+    }
+    let (st, sv) = (state.clone(), svc.clone());
+    tokio::spawn(async move {
+        if let Err(e) = worker::requeue(&st, &sv, unfinished).await {
+            tracing::warn!("unfinished AI analyses not queued again: {e:#}");
+        }
+    });
 
     // bus subscriber
     let mut bus = state.bus.subscribe();
