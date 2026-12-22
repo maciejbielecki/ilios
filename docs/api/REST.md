@@ -383,7 +383,7 @@ Errors listed are the route-specific ones in addition to the generic ones
 |---|---|---|---|---|
 | GET | `/health` | public | — | `{status:"ok", version}` |
 | GET | `/health/ready` | public | — | 200 `{status:"ok", database, migrated}`; 503 `{status:"unavailable", ...}` when the DB is unreachable or not migrated. The database is asked at most every 2 s |
-| GET | `/system/status` | `dashboard:read` | — | `{state, collected_at, version, started_at, components:[{id, name, state, detail, data}], heartbeat:{enabled, last_at, last_error}}`; `state` = `ok\|warning\|failed` (`unknown` in the first seconds after the start, with no components); component ids `database, detection, notifications, retention, disk, certificate, tasks`; `detail` is a sentence for a person, `data` holds the numbers. Collected every 15 s |
+| GET | `/system/status` | `dashboard:read` | — | `{state, collected_at, version, started_at, components:[{id, name, state, detail, data}], heartbeat:{enabled, last_at, last_error}}`; `state` = `ok\|warning\|failed` (`unknown` in the first seconds after the start, with no components); component ids `database, detection, notifications, retention, disk, certificate, tasks`, and `downloads` once a scheduled download is switched on; `detail` is a sentence for a person, `data` holds the numbers. Collected every 15 s |
 | GET | `/setup/status` | public | — | `{needs_setup}` (true while no user exists) |
 | POST | `/setup` | public (auth rate limit) | `{username, password, email?, display_name?}` | 201 `{user}` (role admin); 409 `setup_completed` once any user exists |
 | GET | `/pki/ca` | public | — | `{ca_pem, fingerprint_sha256, grpc_url}` (`grpc_url` = `server.public_grpc_url`) |
@@ -643,10 +643,64 @@ the layering, not tested).
 | GET | `/suppressions/{id}` | `rules:read` | | suppression |
 | PATCH | `/suppressions/{id}` | `rules:write` | same fields; `null` clears `rule_id`/`system_id`/`agent_id`/`expires_at` | suppression; 422 when nothing would limit it any more |
 | DELETE | `/suppressions/{id}` | `rules:write` | | 204 |
-| GET | `/threat-indicators?kind=&source=&enabled=&q=` | `rules:read` | | paginated `{id, kind, value, severity, source, description, enabled, expires_at, expired, hit_count, last_hit_at, created_by, created_at}` |
+| GET | `/threat-indicators?kind=&source=&enabled=&q=` | `rules:read` | | paginated `{id, kind, value, severity, source, description, enabled, expires_at, expired, hit_count, last_hit_at, created_by, created_at, list_id}`; `list_id` is the threat list an entry came from, else null |
 | POST | `/threat-indicators` | `rules:write` | `{kind: ip\|cidr\|domain\|url\|sha256\|process_name\|file_path, value, severity?, source? (default "manual"), description?, expires_at?, enabled?}` | 201; 409 `already_exists` (kind+value+source) |
 | POST | `/threat-indicators/import` | `rules:write` | `{kind, source, values (one per line; blank and # lines skipped; ≤ 100000), severity? (default high), description?, expires_at?}` | `{kind, source, total, imported, duplicates, invalid, skipped, results:[{line, value, status: imported\|duplicate\|invalid, message?, id?}], results_truncated}` |
-| GET / PATCH / DELETE | `/threat-indicators/{id}` | read: `rules:read`; write: `rules:write` | PATCH `{severity?, description?, enabled?, expires_at? (null clears)}` | indicator / 204 |
+| GET / PATCH / DELETE | `/threat-indicators/{id}` | read: `rules:read`; write: `rules:write` | PATCH `{severity?, description?, enabled?, expires_at? (null clears)}` | indicator / 204; DELETE of an entry of a threat list: 409 `managed_by_list` (switch it off with PATCH `{enabled: false}` instead, which later downloads respect) |
+
+#### Threat lists (`api/threat_lists.rs`)
+
+Lists of addresses, domains or file hashes that the server downloads on a
+schedule. Their entries are ordinary threat indicators with the source
+`list: <name>`. Nothing is configured after installation. "Session" means an
+interactive login: an API token gets 403 `session_required`, because these
+calls choose an address the server contacts.
+
+| Method | Path | Perm | Request | Response / errors |
+|---|---|---|---|---|
+| GET | `/threat-lists` | `rules:read` | | `{items: [list]}`, by name |
+| GET | `/threat-lists/suggestions` | `rules:read` | | `{items: [{name, url, kind, format, csv_column, interval_hours, needs_secret, license, terms_url, note}]}`: well-known lists to prefill the form; contacts nobody |
+| POST | `/threat-lists/preview` | `rules:write`, session | `{url, secret?, kind, format?, csv_column?}` | downloads the list and stores nothing. Always 200: `{ok: true, entries, invalid, excluded, samples: [{kind, value}] (≤ 20), left_out: [{value, reason}]}` or `{ok: false, error}` with a sentence for a person. Two at a time on the server, else 429 `rate_limited`; ends after 15 s |
+| POST | `/threat-lists` | `rules:write`, session | `{name, url, kind, secret?, format?, csv_column?, severity? (default high), description?, enabled? (default false), interval_hours? (1..168, default 24), keep_days? (1..365, default 14), max_entries? (1..500000, default 200000)}` | 201 list; 409 `name_taken`, 409 `too_many_lists` (50) |
+| GET | `/threat-lists/{id}` | `rules:read` | | list |
+| PATCH | `/threat-lists/{id}` | `rules:write`, session | the fields of POST, all optional; `secret: ""` removes the secret | list; 422 `secret` when the address moves to another server and the secret is not entered again |
+| DELETE | `/threat-lists/{id}` | `rules:write` | | 204; deletes its entries as well |
+| POST | `/threat-lists/{id}/run` | `rules:write` | `{}` or `{accept_shrink: true}` | 202 list; the download follows in the background, poll the list until `last_attempt_at` changes. 409 `list_disabled` |
+
+Fields of a request:
+
+* `kind`: `ip` (addresses and networks), `domain` or `sha256`.
+* `format`: `text` (one entry per line; comments with `#` or `;` and further
+  words on the line are ignored) or `csv` with `csv_column`, counted from 1.
+* `url`: `https://` or `http://`. `{secret}` in it is replaced by `secret`
+  (letters, digits, `-._~`, at most 256), which is stored encrypted and never
+  returned; the list shows `has_secret`.
+
+List: `{id, name, source, url, has_secret, kind, format, csv_column, severity,
+description, enabled, interval_hours, keep_days, max_entries, last_result,
+last_error, last_counts, failures, entries, active, valid_until, next_run_at,
+last_attempt_at, last_success_at, last_changed_at, created_at, updated_at}`.
+`url` is null without `rules:write`. `last_result`:
+
+| Value | Meaning |
+|---|---|
+| `never` | not downloaded yet |
+| `ok` | downloaded and stored; `last_counts` = `{added, removed, invalid, excluded}` |
+| `unchanged` | the server of the list reported no change |
+| `held` | the answer lost more than half of the entries (or all): the stored entries stay, `last_error` says so. `run` with `accept_shrink: true` takes it over |
+| `failed` | `last_error` says why; the stored entries stay, the next attempt comes sooner than the usual interval |
+
+`active` is true while the entries are matched: the list is enabled and its last
+successful download is not older than `keep_days`. `excluded` counts entries that
+are never imported: private, loopback, link-local and other special addresses,
+networks that contain them or are very large, and the server's own names and
+addresses.
+
+Example body of `POST /threat-lists`:
+
+```json
+{"name": "Block list", "url": "https://lists.example.org/bad.txt", "kind": "ip", "enabled": true}
+```
 
 ### Vulnerabilities (`api/vulnerabilities.rs`)
 

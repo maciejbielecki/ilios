@@ -1051,6 +1051,31 @@ Invoke-RestMethod -Method Post -Headers @{ Authorization = "Bearer $env:ILIOS_AP
   -Body $body -Uri https://ilios.example.org:8443/api/v1/threat-indicators/import
 ```
 
+**Threat lists** are downloaded by the server on a schedule. None is set up after installation.
+
+1. Look at `GET /threat-lists/suggestions`: it names a few well-known free lists with their licence
+   terms. Check that the terms allow your use. Any other text or CSV list of addresses, domains or
+   SHA-256 hashes works too, also one on a server of your own.
+2. Try it with `POST /threat-lists/preview`. The answer shows how many entries were found, some
+   examples, and what would be left out.
+3. Create it with `POST /threat-lists` and `"enabled": true`. The first download starts at once.
+
+What the server takes care of:
+
+- Entries that have left the list are removed; entries you switched off by hand stay off.
+- Private addresses, the server's own address and very large networks are never imported.
+- When a download fails, or a list suddenly arrives empty or loses more than half of its entries,
+  the stored entries stay and `/system/status` (component `downloads`) reports it. If the short list
+  is right, accept it with `POST /threat-lists/{id}/run` and `{"accept_shrink": true}`.
+- After `keep_days` (14) without a successful download the entries are no longer matched, because
+  old addresses belong to somebody else.
+- One download may have 64 MiB and `max_entries` (200000) entries; all lists together one million.
+- Addresses in your own network are contacted only while `notifications.allow_private_addresses`
+  is on; link-local and cloud metadata addresses never.
+
+A list tells the operator of its server that you use it, and from which address. Lists of addresses
+can contain errors: watch the detections of a new list for some days before you act on them.
+
 ### 5.8 Behaviour analytics
 
 The server runs six behaviour analyzers (`crates/ilios-detect/src/behavior.rs`):
@@ -1734,7 +1759,7 @@ Runtime settings are stored in the database and changed without a restart (unles
 | `rules.test_max_events` | 50000 | 100–1000000 | dry-run event cap |
 | `rules.test_max_range_days` | 7 | 1–30 | dry-run window cap |
 | `remediation.proposal_expiry_hours` | 72 | 1–8760 | undecided proposals expire |
-| `notifications.allow_private_addresses` | true | bool | channels may use loopback and private addresses |
+| `notifications.allow_private_addresses` | true | bool | channels, threat lists and the advisory synchronisation may use loopback and private addresses |
 | `notifications.public_base_url` | empty | ≤ 256 chars | base URL for deep links |
 | `notifications.retry_hours` | 24 | 0–168 | how long a delivery is tried again; 0 = only at once |
 | `monitoring.heartbeat_url` | empty | http(s) URL | external monitor, see section 14 |
@@ -1779,7 +1804,7 @@ authentication and without audit entries. Unmatched paths below `/health` or `/a
 |---|---|---|
 | `GET /health` | none | `{"status":"ok","version":"<version>"}`. Liveness: the process answers. |
 | `GET /health/ready` | none | `{"status":"ok"\|"unavailable","database":bool,"migrated":bool}`. 200 when the database is reachable and all migrations are applied, otherwise 503. |
-| `GET /system/status` | `dashboard:read` | state of the server's components: database, detection (backlog, lag), notifications, retention, disk space, certificates, background tasks |
+| `GET /system/status` | `dashboard:read` | state of the server's components: database, detection (backlog, lag), notifications, retention, disk space, certificates, background tasks, scheduled downloads |
 | `GET /pipeline/stats` | `rules:read` | queue, rules, indicators, suppressions, module switches |
 | Modules page / `GET /modules` | `modules:read` | health of built-in modules, computed from live data (for example `notify.<kind>` is degraded when the latest delivery of an enabled channel failed) |
 | Dashboard | `dashboard:read` | overview counters |

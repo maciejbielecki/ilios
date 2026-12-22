@@ -32,6 +32,7 @@ pub mod remediation;
 pub mod rules;
 pub mod suppressions;
 pub mod threat_intel;
+pub mod threat_lists;
 pub mod vulnerabilities;
 
 // reserved for AI-NOTIFY
@@ -65,6 +66,7 @@ pub fn router() -> Router<AppState> {
         .merge(rules::router())
         .merge(suppressions::router())
         .merge(threat_intel::router())
+        .merge(threat_lists::router())
         .merge(vulnerabilities::router())
         .merge(remediation::router())
         // AI-NOTIFY

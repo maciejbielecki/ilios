@@ -349,7 +349,7 @@ the database (`GET/PUT /api/v1/settings/{key}`), e.g. `agents.certificate_days`,
 
 Secrets at rest (MFA secrets, CA and update-signing private keys, the server
 TLS key file, LLM provider API keys and headers, notification channel
-configurations) are encrypted with XChaCha20-Poly1305 (AAD
+configurations, access keys of threat lists) are encrypted with XChaCha20-Poly1305 (AAD
 `table.column:row_id`, versioned) under a 32-byte **master key** taken from
 `ILIOS_MASTER_KEY` (base64) or `<data_dir>/master.key` (generated on first
 start, owner-only permissions). Without the master key the server refuses to
@@ -424,6 +424,7 @@ src/
   bus.rs         DomainEvent + broadcast bus
   realtime.rs    WebSocket hub
   http/          router, security headers, body limits, UI hosting
+  intake/        scheduled downloads: threat lists
   pipeline/      detection runner, rule store, incidents, timeline, vulnerabilities, remediation, hooks
   ai_service/    LLM routing, policy, automatic and on-demand analysis worker
   notify_service/ channels, policies, dispatcher, delivery log

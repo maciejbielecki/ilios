@@ -39,6 +39,7 @@ pub mod grpc;
 pub mod healthcheck;
 pub mod http;
 pub mod ingest;
+pub mod intake;
 pub mod logfile;
 pub mod pki;
 pub mod realtime;
@@ -308,6 +309,7 @@ impl App {
             let st = state.clone();
             state.tasks.spawn("search.indexes", move || db::search_index::run(st.clone()));
         }
+        intake::start(&state);
         system_status::start(&state);
 
         let app = http::router(state.clone());

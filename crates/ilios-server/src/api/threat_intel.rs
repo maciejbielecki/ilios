@@ -34,7 +34,9 @@ pub fn router() -> Router<AppState> {
 pub const MAX_IMPORT_LINES: usize = 100_000;
 const MAX_RESULTS: usize = 10_000;
 
-const COLUMNS: &str = "id, kind, value, severity, source, description, enabled, expires_at, hit_count, last_hit_at, created_by, created_at";
+// entries of a threat list expire with it
+const COLUMNS: &str = "id, kind, value, severity, source, description, enabled, list_id, hit_count, last_hit_at, created_by, created_at,
+    LEAST(expires_at, (SELECT valid_until FROM threat_lists l WHERE l.id = list_id)) AS expires_at";
 
 fn row_json(r: &PgRow) -> Result<Value, sqlx::Error> {
     let expires: Option<DateTime<Utc>> = r.try_get("expires_at")?;
@@ -46,6 +48,7 @@ fn row_json(r: &PgRow) -> Result<Value, sqlx::Error> {
         "source": r.try_get::<String, _>("source")?,
         "description": r.try_get::<String, _>("description")?,
         "enabled": r.try_get::<bool, _>("enabled")?,
+        "list_id": r.try_get::<Option<Uuid>, _>("list_id")?,
         "expires_at": expires,
         "expired": expires.is_some_and(|e| e <= Utc::now()),
         "hit_count": r.try_get::<i64, _>("hit_count")?,
@@ -144,7 +147,7 @@ fn source_of(s: Option<&str>) -> ApiResult<String> {
     Ok(if s.is_empty() { "manual".into() } else { s })
 }
 
-async fn reload(st: &AppState) {
+pub(super) async fn reload(st: &AppState) {
     if let Err(e) = crate::pipeline::rule_store::reload_threat_intel(st).await {
         tracing::error!("reloading threat indicators failed: {e:#}");
     }
@@ -357,11 +360,17 @@ async fn update(
 
 async fn remove(auth: Authorized<perm::RulesWrite>, State(st): State<AppState>, Path(id): Path<Uuid>) -> ApiResult<impl IntoResponse> {
     let mut tx = st.db.begin().await?;
-    let r = sqlx::query("DELETE FROM threat_indicators WHERE id = $1 RETURNING kind, value, source")
+    let r = sqlx::query("DELETE FROM threat_indicators WHERE id = $1 RETURNING kind, value, source, list_id")
         .bind(id)
         .fetch_optional(&mut *tx)
         .await?
         .ok_or_else(|| ApiError::not_found("threat indicator"))?;
+    if r.try_get::<Option<Uuid>, _>("list_id")?.is_some() {
+        return Err(ApiError::conflict(
+            "managed_by_list",
+            "the entry belongs to a threat list and would return with the next download; switch it off instead",
+        ));
+    }
     audit::append(
         &mut tx,
         &auth.audit("threat_indicator.delete").target("threat_indicator", id).details(json!({

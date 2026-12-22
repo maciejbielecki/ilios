@@ -28,6 +28,7 @@
 //!   space are allowed by default (see [`AddressPolicy`]).
 
 pub mod config;
+pub mod download;
 pub mod error;
 pub mod format;
 pub mod http;
@@ -38,6 +39,7 @@ pub mod providers;
 pub mod throttle;
 
 pub use config::{ChannelKind, KINDS, MASK, channel_kinds, config_schema, mask_secrets, merge_secrets, secret_fields, validate_config};
+pub use download::{Download, DownloadError, DownloadRequest, download};
 pub use error::{DeliveryFailure, NotifyError, REDACTED, Redactor};
 pub use http::{AddressPolicy, ChannelOptions, RetryPolicy, ensure_crypto_provider, is_non_public_ip, ping};
 pub use model::{DeliveryReceipt, Field, Notification, Trigger};
@@ -49,3 +51,4 @@ pub use providers::{Channel, build_channel, build_channel_with};
 pub use throttle::{
     Admission, Clock, DedupDecision, DedupEntry, Deduper, Digest, ManualClock, SeverityCounts, SystemClock, Throttle, ThrottleState,
 };
+pub use url::Url;

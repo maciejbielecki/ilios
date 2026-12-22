@@ -326,6 +326,7 @@ async fn collect(state: &AppState, slow: &Slow) -> SystemStatus {
     components.push(disk(state, slow));
     components.push(certificate(state));
     components.push(tasks(state));
+    components.extend(crate::intake::components(state).await);
     SystemStatus {
         state: components.iter().map(|c| c.state).max().unwrap_or(Level::Ok),
         collected_at: Utc::now(),
@@ -336,7 +337,7 @@ async fn collect(state: &AppState, slow: &Slow) -> SystemStatus {
 }
 
 /// The database did not answer: that is its own component's problem.
-fn unknown(id: &'static str, name: &'static str, e: &sqlx::Error) -> Component {
+pub(crate) fn unknown(id: &'static str, name: &'static str, e: &sqlx::Error) -> Component {
     tracing::debug!(component = id, "system status: {e}");
     Component {
         id,

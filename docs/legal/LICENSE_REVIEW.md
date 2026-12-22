@@ -100,6 +100,12 @@ BSD-3-Clause, BlueOak-1.0.0, plus two that are not plainly permissive:
 * **Vulnerability data**: ILIOS imports OSV-format advisories that the administrator supplies.
   No advisory database is bundled.
 
+* **Threat lists**: none is bundled or enabled. The server can download lists that the
+  administrator sets up; `GET /threat-lists/suggestions` names five with the terms their publishers
+  stated on 2026-12-22: Spamhaus DROP (free, credit required), IPsum (Unlicense), blocklist.de (no
+  licence named), HaGeZi Threat Intelligence Feeds (GPL-3.0) and MalwareBazaar (terms of use of
+  abuse.ch). The administrator decides whether the terms allow the use.
+
 ## Optional external services
 
 None is required. LLM providers (OpenAI, Anthropic, Google, OpenRouter) and notification
