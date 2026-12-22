@@ -45,6 +45,7 @@ import type { LucideIcon } from 'lucide-react';
 import { useNarrow } from '../lib/useElementWidth';
 import { cx } from './ui';
 import { TONE_WORD, ToneGlyph, joinList, type Tone } from './diagramShared';
+import { t } from '../i18n';
 
 export type { Tone } from './diagramShared';
 
@@ -139,7 +140,7 @@ function edgePath(a: Pos, b: Pos): { d: string; mx: number; my: number } {
 
 function stateText(n: FlowNode): string {
   const w = n.tone ? TONE_WORD[n.tone] : '';
-  return w ? `State: ${w}.` : '';
+  return w ? t('State: {state}.', { state: w }) : '';
 }
 
 interface NodeBoxProps {
@@ -173,7 +174,7 @@ function NodeBox({ node, srExtra, unlinked, focusable, nodeRef, tip, clampSub }:
           {node.sublabel}
         </span>
       ) : null}
-      {unlinked ? <span className="flow-unlinked-tag">not connected</span> : null}
+      {unlinked ? <span className="flow-unlinked-tag">{t('not connected')}</span> : null}
       <span className="sr-only">
         {' '}
         {stateText(node)} {srExtra ?? ''}
@@ -224,7 +225,7 @@ function Pipeline({ nodes, edges, narrow, compact }: { nodes: readonly FlowNode[
       {nodes.map((n, i) => {
         const next = nodes[i + 1];
         const edge = next ? pipelineEdge(nodes, edges, i) : undefined;
-        const lead = next ? `Leads to: ${next.label}${edge?.label ? ` (${edge.label})` : ''}.` : 'End of the flow.';
+        const lead = next ? t('Leads to: {names}.', { names: edge?.label ? `${next.label} (${edge.label})` : next.label }) : t('End of the flow.');
         return (
           <li className={cx('flow-item', edge?.label && 'has-arrow-label')} key={n.id}>
             <div className="flow-cell">
@@ -391,8 +392,8 @@ function ColumnsFlow({
   function connectionsText(n: FlowNode): string {
     const o = model.out.get(n.id);
     const i = model.inc.get(n.id);
-    if (!o && !i) return 'Not connected to anything.';
-    return [o ? `Leads to: ${names(o, 'to')}.` : '', i ? `Fed by: ${names(i, 'from')}.` : ''].filter(Boolean).join(' ');
+    if (!o && !i) return t('Not connected to anything.');
+    return [o ? t('Leads to: {names}.', { names: names(o, 'to') }) : '', i ? t('Fed by: {names}.', { names: names(i, 'from') }) : ''].filter(Boolean).join(' ');
   }
 
   const headingOf = (ci: number) => columns?.[ci];
@@ -404,7 +405,7 @@ function ColumnsFlow({
           col.length === 0 ? null : (
             <section className="flow-group" key={ci}>
               {headingOf(ci) ? <h3 className="flow-col-title">{headingOf(ci)}</h3> : null}
-              <ul role="list" className="flow-nodes" aria-label={headingOf(ci) ?? `Group ${ci + 1}`}>
+              <ul role="list" className="flow-nodes" aria-label={headingOf(ci) ?? t('Group {n}', { n: ci + 1 })}>
                 {col.map((n) => {
                   const o = model.out.get(n.id);
                   const i = model.inc.get(n.id);
@@ -414,7 +415,7 @@ function ColumnsFlow({
                       <NodeBox node={n} unlinked={unlinked} />
                       <ActionLink node={n} />
                       <p className="flow-sends">
-                        {o ? `→ sends to ${names(o, 'to')}` : i ? `← receives from ${names(i, 'from')}` : 'Not connected to anything'}
+                        {o ? t('→ sends to {names}', { names: names(o, 'to') }) : i ? t('← receives from {names}', { names: names(i, 'from') }) : t('Not connected to anything')}
                       </p>
                     </li>
                   );
@@ -440,13 +441,13 @@ function ColumnsFlow({
         style={scrollStyle}
         tabIndex={geo.overflowing ? 0 : undefined}
         role={geo.overflowing ? 'region' : undefined}
-        aria-label={geo.overflowing ? `${label} (scrollable)` : undefined}
+        aria-label={geo.overflowing ? t('{label} (scrollable)', { label }) : undefined}
       >
         <div className="flow-inner" ref={innerRef}>
           <svg className="flow-edges" aria-hidden focusable="false">
             <defs>
-              {TONES.map((t) => (
-                <marker key={t} id={`${uid}-${t}`} className={`flow-marker tone-${t}`} viewBox="0 0 8 8" refX="7" refY="4" markerWidth="8" markerHeight="8" markerUnits="userSpaceOnUse" orient="auto">
+              {TONES.map((tone) => (
+                <marker key={tone} id={`${uid}-${tone}`} className={`flow-marker tone-${tone}`} viewBox="0 0 8 8" refX="7" refY="4" markerWidth="8" markerHeight="8" markerUnits="userSpaceOnUse" orient="auto">
                   <path d="M0 0L8 4L0 8z" />
                 </marker>
               ))}
@@ -473,7 +474,7 @@ function ColumnsFlow({
             {model.cols.map((col, ci) => (
               <section className="flow-col" key={ci}>
                 {headingOf(ci) ? <h3 className="flow-col-title">{headingOf(ci)}</h3> : null}
-                <ul role="list" className="flow-nodes" aria-label={headingOf(ci) ?? `Column ${ci + 1}`}>
+                <ul role="list" className="flow-nodes" aria-label={headingOf(ci) ?? t('Column {n}', { n: ci + 1 })}>
                   {col.map((n) => {
                     const unlinked = !model.out.has(n.id) && !model.inc.has(n.id);
                     const dim = neighbours !== null && !neighbours.has(n.id);
@@ -482,7 +483,7 @@ function ColumnsFlow({
                         key={n.id}
                         className={cx('flow-item', dim && 'is-dim', active === n.id && 'is-active')}
                         data-node={n.id}
-                        aria-description={unlinked ? 'Not connected to anything' : undefined}
+                        aria-description={unlinked ? t('Not connected to anything') : undefined}
                         onMouseEnter={() => setActive(n.id)}
                         onMouseLeave={() => setActive((a) => (a === n.id ? null : a))}
                         onFocus={() => setActive(n.id)}

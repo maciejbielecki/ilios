@@ -32,6 +32,7 @@ import { Link, useNavigate } from 'react-router';
 import { ChevronRight, type LucideIcon } from 'lucide-react';
 import { cx } from './ui';
 import { TONE_WORD, ToneGlyph, type Tone } from './diagramShared';
+import { t, tn } from '../i18n';
 
 export interface TreeNode {
   id: string;
@@ -174,7 +175,7 @@ export function TreeDiagram({ nodes, label, maxChildren = 12, maxDepth = 8, defa
   }
 
   function setOpen(id: string, open: boolean) {
-    setToggled((t) => ({ ...t, [id]: open }));
+    setToggled((entry) => ({ ...entry, [id]: open }));
   }
 
   function onKeyDown(e: KeyboardEvent<HTMLDivElement>) {
@@ -184,8 +185,8 @@ export function TreeDiagram({ nodes, label, maxChildren = 12, maxDepth = 8, defa
     const row = rows[i];
     if (!row) return;
     const go = (idx: number) => {
-      const t = rows[Math.max(0, Math.min(rows.length - 1, idx))];
-      if (t) focusRow(t.key);
+      const entry = rows[Math.max(0, Math.min(rows.length - 1, idx))];
+      if (entry) focusRow(entry.key);
     };
     switch (e.key) {
       case 'ArrowDown':
@@ -257,7 +258,7 @@ export function TreeDiagram({ nodes, label, maxChildren = 12, maxDepth = 8, defa
             <div key={r.key} {...common} className="tree-row tree-more" onClick={() => activateMore(r)}>
               {lines}
               <span className="tree-chev" aria-hidden />
-              <span className="tree-more-text">{r.reveal === 'siblings' ? `Show ${r.count} more` : `Show ${r.count} deeper`}</span>
+              <span className="tree-more-text">{r.reveal === 'siblings' ? t('Show {count} more', { count: r.count }) : t('Show {count} deeper', { count: r.count })}</span>
             </div>
           );
         }
@@ -310,9 +311,12 @@ export function TreeDiagram({ nodes, label, maxChildren = 12, maxDepth = 8, defa
             {n.badge !== undefined ? <span className="tree-badge">{n.badge}</span> : null}
             <ToneGlyph tone={n.tone} />
             <span className="sr-only">
-              {tone ? ` State: ${tone}.` : ''}
-              {isCurrent ? ' This is the item you are looking at.' : ''}
-              {r.expandable ? ` ${n.children!.length} ${n.children!.length === 1 ? 'child' : 'children'}.` : ''}
+              {[
+                '',
+                tone && t('State: {state}.', { state: tone }),
+                isCurrent && t('This is the item you are looking at.'),
+                r.expandable && tn(n.children!.length, '{n} child.', '{n} children.'),
+              ].filter((part) => part === '' || part).join(' ')}
             </span>
           </div>
         );

@@ -4,6 +4,7 @@
 // give immediate feedback for the common keywords.
 
 import type { JsonSchema } from '../api/types';
+import { t, tid } from '../i18n';
 
 export type SchemaKind = 'string' | 'number' | 'integer' | 'boolean' | 'object' | 'array' | 'enum' | 'map' | 'json';
 
@@ -49,7 +50,7 @@ export function orderedProperties(s: JsonSchema): [string, JsonSchema][] {
 }
 
 function primaryType(s: JsonSchema): string | undefined {
-  if (Array.isArray(s.type)) return s.type.find((t) => t !== 'null');
+  if (Array.isArray(s.type)) return s.type.find((txt) => txt !== 'null');
   return s.type;
 }
 
@@ -60,13 +61,13 @@ export function isNullable(s: JsonSchema): boolean {
 /** How a schema node is rendered. */
 export function schemaKind(s: JsonSchema): SchemaKind {
   if (Array.isArray(s.enum) && s.enum.length > 0 && s.enum.every((v) => typeof v === 'string' || typeof v === 'number' || v === null)) return 'enum';
-  const t = primaryType(s) ?? (s.properties ? 'object' : s.items ? 'array' : undefined);
-  switch (t) {
+  const txt = primaryType(s) ?? (s.properties ? 'object' : s.items ? 'array' : undefined);
+  switch (txt) {
     case 'string':
     case 'number':
     case 'integer':
     case 'boolean':
-      return t;
+      return txt;
     case 'object': {
       if (s.properties && Object.keys(s.properties).length > 0) return 'object';
       // a free-form map of strings (e.g. webhook headers)
@@ -126,21 +127,21 @@ export interface ValidateOptions {
 function typeOk(kind: SchemaKind, v: unknown): string | null {
   switch (kind) {
     case 'string':
-      return typeof v === 'string' ? null : 'must be text';
+      return typeof v === 'string' ? null : t('must be text');
     case 'number':
-      return typeof v === 'number' && Number.isFinite(v) ? null : 'must be a number';
+      return typeof v === 'number' && Number.isFinite(v) ? null : t('must be a number');
     case 'integer':
-      return typeof v === 'number' && Number.isInteger(v) ? null : 'must be a whole number';
+      return typeof v === 'number' && Number.isInteger(v) ? null : t('must be a whole number');
     case 'boolean':
-      return typeof v === 'boolean' ? null : 'must be true or false';
+      return typeof v === 'boolean' ? null : t('must be true or false');
     case 'array':
-      return Array.isArray(v) ? null : 'must be a list';
+      return Array.isArray(v) ? null : t('must be a list');
     case 'object':
-      return v && typeof v === 'object' && !Array.isArray(v) ? null : 'must be an object';
+      return v && typeof v === 'object' && !Array.isArray(v) ? null : t('must be an object');
     case 'map':
       return v && typeof v === 'object' && !Array.isArray(v) && Object.values(v).every((x) => typeof x === 'string')
         ? null
-        : 'must be a list of name/value pairs';
+        : t('must be a list of name/value pairs');
     default:
       return null;
   }
@@ -165,7 +166,7 @@ export function validateSchema(s: JsonSchema, value: unknown, opts: ValidateOpti
       const childPath = path ? `${path}.${k}` : k;
       const v = obj[k];
       if (empty(v) || (Array.isArray(v) && v.length === 0 && req.has(k) && schemaKind(p) === 'array')) {
-        if (req.has(k) && !(opts.secretsOptional && isSecret(p))) set(childPath, 'is required');
+        if (req.has(k) && !(opts.secretsOptional && isSecret(p))) set(childPath, t('is required'));
         continue;
       }
       Object.assign(errors, validateSchema(p, v, opts, childPath));
@@ -176,33 +177,33 @@ export function validateSchema(s: JsonSchema, value: unknown, opts: ValidateOpti
   if (empty(value)) return errors;
 
   if (kind === 'enum') {
-    if (!(s.enum ?? []).some((e) => e === value)) set(path, `must be one of: ${(s.enum ?? []).join(', ')}`);
+    if (!(s.enum ?? []).some((e) => e === value)) set(path, t('must be one of: {values}', { values: (s.enum ?? []).join(', ') }));
     return errors;
   }
   if (kind === 'json') {
     if (jsonShape(s) === 'objects' && Array.isArray(value)) {
       const items = s.items as JsonSchema;
       value.forEach((item, i) => {
-        if (!item || typeof item !== 'object' || Array.isArray(item)) set(`${path}[${i}]`, 'must be an object');
+        if (!item || typeof item !== 'object' || Array.isArray(item)) set(`${path}[${i}]`, t('must be an object'));
         else Object.assign(errors, validateSchema(items, item, opts, `${path}[${i}]`));
       });
     }
     return errors;
   }
 
-  const t = typeOk(kind, value);
-  if (t) {
-    set(path, t);
+  const txt = typeOk(kind, value);
+  if (txt) {
+    set(path, txt);
     return errors;
   }
 
   if (kind === 'string') {
     const str = value as string;
-    if (s.minLength !== undefined && str.length < s.minLength) set(path, `must be at least ${s.minLength} characters`);
-    if (s.maxLength !== undefined && str.length > s.maxLength) set(path, `must be at most ${s.maxLength} characters`);
+    if (s.minLength !== undefined && str.length < s.minLength) set(path, t('must be at least {minLength} characters', { minLength: s.minLength }));
+    if (s.maxLength !== undefined && str.length > s.maxLength) set(path, t('must be at most {maxLength} characters', { maxLength: s.maxLength }));
     if (s.pattern) {
       try {
-        if (!new RegExp(s.pattern, 'u').test(str)) set(path, `does not match the required format`);
+        if (!new RegExp(s.pattern, 'u').test(str)) set(path, t('does not match the required format'));
       } catch {
         // pattern not expressible in JS: leave it to the server
       }
@@ -211,27 +212,27 @@ export function validateSchema(s: JsonSchema, value: unknown, opts: ValidateOpti
       try {
         new URL(str);
       } catch {
-        set(path, 'must be a valid URL');
+        set(path, t('must be a valid URL'));
       }
     }
-    if (s.format === 'email' && !/^[^@\s]+@[^@\s]+$/.test(str)) set(path, 'must be a valid e-mail address');
+    if (s.format === 'email' && !/^[^@\s]+@[^@\s]+$/.test(str)) set(path, t('must be a valid e-mail address'));
   }
   if (kind === 'number' || kind === 'integer') {
     const n = value as number;
-    if (s.minimum !== undefined && n < s.minimum) set(path, `must be ≥ ${s.minimum}`);
-    if (s.maximum !== undefined && n > s.maximum) set(path, `must be ≤ ${s.maximum}`);
-    if (s.exclusiveMinimum !== undefined && n <= s.exclusiveMinimum) set(path, `must be > ${s.exclusiveMinimum}`);
-    if (s.exclusiveMaximum !== undefined && n >= s.exclusiveMaximum) set(path, `must be < ${s.exclusiveMaximum}`);
+    if (s.minimum !== undefined && n < s.minimum) set(path, t('must be ≥ {minimum}', { minimum: s.minimum }));
+    if (s.maximum !== undefined && n > s.maximum) set(path, t('must be ≤ {maximum}', { maximum: s.maximum }));
+    if (s.exclusiveMinimum !== undefined && n <= s.exclusiveMinimum) set(path, t('must be > {minimum}', { minimum: s.exclusiveMinimum }));
+    if (s.exclusiveMaximum !== undefined && n >= s.exclusiveMaximum) set(path, t('must be < {maximum}', { maximum: s.exclusiveMaximum }));
   }
   if (kind === 'array') {
     const arr = value as unknown[];
-    if (s.minItems !== undefined && arr.length < s.minItems) set(path, `needs at least ${s.minItems} entries`);
-    if (s.maxItems !== undefined && arr.length > s.maxItems) set(path, `allows at most ${s.maxItems} entries`);
+    if (s.minItems !== undefined && arr.length < s.minItems) set(path, t('needs at least {minItems} entries', { minItems: s.minItems }));
+    if (s.maxItems !== undefined && arr.length > s.maxItems) set(path, t('allows at most {maxItems} entries', { maxItems: s.maxItems }));
     if (s.items) {
       arr.forEach((item, i) => {
         const e = validateSchema(s.items as JsonSchema, item, opts, `${path}[${i}]`);
         const first = Object.values(e)[0];
-        if (first) set(path, `entry ${i + 1} ${first}`);
+        if (first) set(path, t('entry {i} {first}', { i: i + 1, first }));
       });
     }
   }
@@ -277,7 +278,7 @@ const UNITS: Record<string, string> = {
 /**
  * Readable label for a property that has no `title`:
  * `max_file_size_bytes` → "Maximum file size (bytes)", `download_dirs` →
- * "Download directories", `api_base_url` → "API base URL".
+ * "Download directories", `api_base_url` → "API base URL". A translation has the id `field.<key>`.
  */
 export function labelForKey(key: string): string {
   const words = key
@@ -300,7 +301,7 @@ export function labelForKey(key: string): string {
       return i === 0 ? word.charAt(0).toUpperCase() + word.slice(1) : word;
     })
     .join(' ');
-  return unit ? `${text} (${unit})` : text;
+  return tid(`field.${key}`, unit ? `${text} (${unit})` : text);
 }
 
 /** Keys that are always connection/transport options of a channel or module, whatever else the name contains. */
@@ -410,9 +411,9 @@ export function jsonShape(s: JsonSchema): JsonShape {
 
 /** A one-line example of the JSON a free-form field expects. */
 export function jsonExample(s: JsonSchema): string {
-  const t = primaryType(s);
-  if (t === 'array') return '["first", "second"]';
-  if (t === 'object' || s.additionalProperties !== undefined) return '{"key": "value"}';
+  const txt = primaryType(s);
+  if (txt === 'array') return '["first", "second"]';
+  if (txt === 'object' || s.additionalProperties !== undefined) return '{"key": "value"}';
   return '{"key": "value"}';
 }
 

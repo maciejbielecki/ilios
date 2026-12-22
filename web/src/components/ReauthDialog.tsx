@@ -4,6 +4,7 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { api, ApiError, errorMessage, setReauthHandler } from '../api/client';
 import { Button, Field, Input, Modal } from './ui';
+import { t } from '../i18n';
 
 export function ReauthDialog() {
   const [open, setOpen] = useState(false);
@@ -61,25 +62,25 @@ export function ReauthDialog() {
     <Modal
       open={open}
       onOpenChange={(o) => !o && finish(false)}
-      title="Confirm your password"
-      description="This change affects who can use ILIOS, so the server wants to be sure it is you."
+      title={t('Confirm your password')}
+      description={t('This change affects who can use ILIOS, so the server wants to be sure it is you.')}
       footer={
         <>
           <Button variant="ghost" onClick={() => finish(false)}>
-            Cancel
+            {t('Cancel')}
           </Button>
           <Button variant="primary" type="submit" form="reauth-form" loading={busy} disabled={!password || (needsCode && !code.trim())}>
-            Confirm
+            {t('Confirm')}
           </Button>
         </>
       }
     >
       <form id="reauth-form" className="form-stack" onSubmit={submit}>
-        <Field label="Password" htmlFor="reauth-pass" required>
+        <Field label={t('Password')} htmlFor="reauth-pass" required>
           <Input id="reauth-pass" type="password" autoComplete="current-password" value={password} onChange={(e) => setPassword(e.target.value)} autoFocus />
         </Field>
         {needsCode ? (
-          <Field label="Code from your authenticator app" htmlFor="reauth-code" hint="A code works only once. If you have just signed in with it, wait for the next one. A recovery code works too.">
+          <Field label={t('Code from your authenticator app')} htmlFor="reauth-code" hint={t('A code works only once. If you have just signed in with it, wait for the next one. A recovery code works too.')}>
             <Input id="reauth-code" mono autoComplete="one-time-code" value={code} onChange={(e) => setCode(e.target.value)} />
           </Field>
         ) : null}

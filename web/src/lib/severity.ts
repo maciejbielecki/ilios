@@ -1,4 +1,5 @@
 import { SEVERITIES, type Severity } from '../api/types';
+import { t } from '../i18n';
 
 /** Normalize a severity from the API (string, alias or 0..4 number). */
 export function normalizeSeverity(v: unknown): Severity {
@@ -21,11 +22,11 @@ export function severityRank(v: unknown): number {
 }
 
 export const SEVERITY_LABEL: Record<Severity, string> = {
-  info: 'Info',
-  low: 'Low',
-  medium: 'Medium',
-  high: 'High',
-  critical: 'Critical',
+  info: t('Info'),
+  low: t('Low'),
+  medium: t('Medium'),
+  high: t('High'),
+  critical: t('Critical'),
 };
 
 /** Short code shown inside dense badges, e.g. `CRIT`. Distinct text for every level. */

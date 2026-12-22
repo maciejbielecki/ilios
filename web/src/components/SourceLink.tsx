@@ -1,4 +1,6 @@
 import { Code2 } from 'lucide-react';
+import { t } from '../i18n';
+import { T } from '../i18n/T';
 
 /**
  * Link to the source code of this build.
@@ -11,21 +13,18 @@ import { Code2 } from 'lucide-react';
 export function SourceLink({ variant }: { variant: 'sidebar' | 'auth' }) {
   const url = __ILIOS_SOURCE_URL__;
   if (!url) return null;
-  const title = `ILIOS ${__ILIOS_VERSION__}, licensed under AGPL-3.0-or-later. Source code: ${url}`;
+  const title = t('ILIOS {version}, licensed under AGPL-3.0-or-later. Source code: {url}', { version: __ILIOS_VERSION__, url });
   if (variant === 'sidebar') {
     return (
-      <a className="sidebar-source" href={url} target="_blank" rel="noreferrer noopener" title={title} aria-label="Source code (AGPL-3.0-or-later)">
+      <a className="sidebar-source" href={url} target="_blank" rel="noreferrer noopener" title={title} aria-label={t('Source code (AGPL-3.0-or-later)')}>
         <Code2 size={16} />
-        <span className="nav-label">Source code</span>
+        <span className="nav-label">{t('Source code')}</span>
       </a>
     );
   }
   return (
     <footer className="auth-foot">
-      ILIOS {__ILIOS_VERSION__} · AGPL-3.0-or-later ·{' '}
-      <a href={url} target="_blank" rel="noreferrer noopener">
-        Source code
-      </a>
+      <T text="ILIOS {version} · AGPL-3.0-or-later · <a>Source code</a>" values={{ version: __ILIOS_VERSION__ }} tags={{ a: (c) => <a href={url} target="_blank" rel="noreferrer noopener">{c}</a> }} />
     </footer>
   );
 }

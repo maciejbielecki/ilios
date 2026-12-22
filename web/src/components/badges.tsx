@@ -8,12 +8,13 @@ import type { CapabilityStatus, HealthState, IncidentStatus, OsFamily } from '..
 import { formatDateTime, formatRelative, humanize, isoString } from '../lib/format';
 import { normalizeSeverity, SEVERITY_CODE, SEVERITY_LABEL, severityRank } from '../lib/severity';
 import { Badge, cx } from './ui';
+import { t } from '../i18n';
 
 export function SeverityBadge({ value, compact }: { value: unknown; compact?: boolean }) {
   const s = normalizeSeverity(value);
   const rank = severityRank(s);
   return (
-    <span className={cx('sev', `sev-${s}`, compact && 'sev-compact')} title={`Severity: ${SEVERITY_LABEL[s]}`}>
+    <span className={cx('sev', `sev-${s}`, compact && 'sev-compact')} title={t('Severity: {severity}', { severity: SEVERITY_LABEL[s] })}>
       <span className="sev-meter" aria-hidden>
         {[0, 1, 2, 3, 4].map((i) => (
           <i key={i} className={i <= rank ? 'on' : undefined} />
@@ -48,7 +49,7 @@ function OsGlyph({ os }: { os: OsFamily | string | null | undefined }) {
 }
 
 export function OsBadge({ os, detail }: { os: OsFamily | string | null | undefined; detail?: string }) {
-  const label = os === 'windows' ? 'Windows' : os === 'linux' ? 'Linux' : 'Unknown OS';
+  const label = os === 'windows' ? 'Windows' : os === 'linux' ? 'Linux' : t('Unknown OS');
   return (
     <span className={cx('os-badge', `os-${os ?? 'unknown'}`)} title={detail ? `${label} · ${detail}` : label}>
       <OsGlyph os={os} />
@@ -58,16 +59,16 @@ export function OsBadge({ os, detail }: { os: OsFamily | string | null | undefin
 }
 
 export function OnlineBadge({ online, status }: { online: boolean; status?: string }) {
-  if (status === 'revoked') return <span className="state-dot dot-bad">Revoked</span>;
-  if (status === 'disabled') return <span className="state-dot dot-muted">Disabled</span>;
-  return <span className={cx('state-dot', online ? 'dot-good' : 'dot-off')}>{online ? 'Online' : 'Offline'}</span>;
+  if (status === 'revoked') return <span className="state-dot dot-bad">{t('Revoked')}</span>;
+  if (status === 'disabled') return <span className="state-dot dot-muted">{t('Disabled')}</span>;
+  return <span className={cx('state-dot', online ? 'dot-good' : 'dot-off')}>{online ? t('Online') : t('Offline')}</span>;
 }
 
 /** Marks a computer nobody is notified about when it goes offline. */
 export function OftenOffBadge() {
   return (
-    <Badge tone="muted" title="Marked as often switched off: no notification is sent when it goes offline or comes back.">
-      Often off
+    <Badge tone="muted" title={t('Marked as often switched off: no notification is sent when it goes offline or comes back.')}>
+      {t('Often off')}
     </Badge>
   );
 }
@@ -105,10 +106,10 @@ export function HealthBadge({ state, detail }: { state: HealthState | string | u
 }
 
 const CAP_META: Record<CapabilityStatus, { label: string; cls: string; icon: ReactNode }> = {
-  supported: { label: 'Supported', cls: 'cap-supported', icon: <CircleCheck size={13} aria-hidden /> },
-  limited: { label: 'Limited', cls: 'cap-limited', icon: <CircleDashed size={13} aria-hidden /> },
-  unavailable: { label: 'Unavailable', cls: 'cap-unavailable', icon: <CircleX size={13} aria-hidden /> },
-  not_implemented: { label: 'Not implemented', cls: 'cap-notimpl', icon: <CircleSlash size={13} aria-hidden /> },
+  supported: { label: t('Supported'), cls: 'cap-supported', icon: <CircleCheck size={13} aria-hidden /> },
+  limited: { label: t('Limited'), cls: 'cap-limited', icon: <CircleDashed size={13} aria-hidden /> },
+  unavailable: { label: t('Unavailable'), cls: 'cap-unavailable', icon: <CircleX size={13} aria-hidden /> },
+  not_implemented: { label: t('Not implemented'), cls: 'cap-notimpl', icon: <CircleSlash size={13} aria-hidden /> },
 };
 
 export function CapabilityBadge({ status }: { status: CapabilityStatus | string }) {
@@ -125,7 +126,7 @@ export function CapabilityBadge({ status }: { status: CapabilityStatus | string 
   );
 }
 
-export function BoolBadge({ value, yes = 'Yes', no = 'No' }: { value: boolean | null | undefined; yes?: string; no?: string }) {
+export function BoolBadge({ value, yes = t('Yes'), no = t('No') }: { value: boolean | null | undefined; yes?: string; no?: string }) {
   if (value === null || value === undefined) return <span className="muted">—</span>;
   return <span className={cx('state-dot', value ? 'dot-good' : 'dot-off')}>{value ? yes : no}</span>;
 }

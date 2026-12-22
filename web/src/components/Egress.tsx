@@ -5,6 +5,8 @@
 // fields: [...]}` and nothing is saved.
 
 import { ApiError } from '../api/client';
+import { t } from '../i18n';
+import { T } from '../i18n/T';
 
 export const EGRESS_PERMISSION = 'ai:egress';
 
@@ -26,10 +28,10 @@ export function EgressRefusalBanner({ refusal }: { refusal: EgressRefusal }) {
   return (
     <div className="banner banner-error" role="alert">
       <div>
-        <strong>Not saved: this change needs the ai:egress permission (administrators).</strong>
+        <strong>{t('Not saved: this change needs the ai:egress permission (administrators).')}</strong>
         {refusal.fields.length ? (
           <div className="small">
-            Refused fields: <span className="mono">{refusal.fields.join(', ')}</span>
+            <T text="Refused fields: {fields}" values={{ fields: <span className="mono">{refusal.fields.join(', ')}</span> }} />
           </div>
         ) : null}
         <div className="small muted">{refusal.message}</div>
