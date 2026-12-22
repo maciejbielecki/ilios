@@ -38,6 +38,10 @@ $Archive = (Resolve-Path $Archive).Path
 $svc = Get-Service ilios-server -ErrorAction SilentlyContinue
 if ($svc -and $svc.Status -ne "Stopped") { throw "the ilios-server service is $($svc.Status): Stop-Service ilios-server" }
 
+if (-not $DatabaseOnly -and -not $DataDirAccount -and -not (Test-IliosElevated)) {
+    throw "run this elevated: the data directory will be readable by SYSTEM and Administrators only (or name the account that runs the server with -DataDirAccount)"
+}
+
 $work = Join-Path ([System.IO.Path]::GetTempPath()) ("ilios-restore-" + [guid]::NewGuid().ToString("N"))
 New-Item -ItemType Directory -Force $work | Out-Null
 Set-IliosPrivateAcl -Path $work -Container -ExtraAccounts @("*" + [Security.Principal.WindowsIdentity]::GetCurrent().User.Value)
