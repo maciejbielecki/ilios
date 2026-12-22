@@ -54,6 +54,8 @@ import { activePoliciesByChannel, describeThrottle, isUnusedChannel, kindAudienc
 import { BaseUrlNotice } from './BaseUrlNotice';
 import { RoutingOverview } from './RoutingOverview';
 import '../../styles/ai.css';
+import { t, tn } from '../../i18n';
+import { T } from '../../i18n/T';
 
 const EMPTY_SCHEMA: JsonSchema = { type: 'object', properties: {} };
 
@@ -162,7 +164,7 @@ function ChannelDialog({
     {
       invalidate: ['/notifications/channels'],
       onSuccess: (res) => {
-        if (editing) toast.success('Channel updated');
+        if (editing) toast.success(t('Channel updated'));
         else onCreated?.(res);
         onClose();
       },
@@ -210,14 +212,14 @@ function ChannelDialog({
       open
       onOpenChange={(o) => !o && onClose()}
       wide
-      title={editing ? `Edit channel ${channel.name}` : 'Add notification channel'}
+      title={editing ? t('Edit channel {name}', { name: channel.name }) : t('Add notification channel')}
       footer={
         <>
           <Button variant="ghost" onClick={onClose}>
-            Cancel
+            {t('Cancel')}
           </Button>
           <Button variant="primary" type="submit" form="channel-form" loading={save.isPending} disabled={!name.trim() || !kind}>
-            {editing ? 'Save' : 'Create'}
+            {editing ? t('Save') : t('Create')}
           </Button>
         </>
       }
@@ -225,11 +227,11 @@ function ChannelDialog({
       <form id="channel-form" className="stack" onSubmit={submit} noValidate>
         {!editing && !kind ? (
           <fieldset className="kind-chooser">
-            <legend className="section-title">Where should notifications go?</legend>
+            <legend className="section-title">{t('Where should notifications go?')}</legend>
             <p className="small muted" style={{ margin: '0 0 8px' }}>
-              Choose a type of channel. You can only set it now: to change it later, add a new channel.
+              {t('Choose a type of channel. You can only set it now: to change it later, add a new channel.')}
             </p>
-            <div className="kind-grid" role="radiogroup" aria-label="Channel type">
+            <div className="kind-grid" role="radiogroup" aria-label={t('Channel type')}>
               {kinds.map((k) => (
                 <button key={k.kind} type="button" role="radio" aria-checked={false} className="kind-card" onClick={() => chooseKind(k.kind)}>
                   <strong>{k.label}</strong>
@@ -237,35 +239,35 @@ function ChannelDialog({
                 </button>
               ))}
             </div>
-            {kinds.length === 0 ? <p className="small muted">No channel types are available.</p> : null}
+            {kinds.length === 0 ? <p className="small muted">{t('No channel types are available.')}</p> : null}
           </fieldset>
         ) : (
           <>
         <div className="form-grid">
-          <Field label="Name" htmlFor="ch-name" required error={mapped.name}>
+          <Field label={t('Name')} htmlFor="ch-name" required error={mapped.name}>
             <Input id="ch-name" value={name} onChange={(e) => setName(e.target.value)} />
           </Field>
-          <Field label="Kind" htmlFor="ch-kind" required>
+          <Field label={t('Kind')} htmlFor="ch-kind" required>
             {editing ? (
               <Select id="ch-kind" value={kind} disabled options={kinds.map((k) => ({ value: k.kind, label: k.label }))} />
             ) : (
               <div className="row" style={{ gap: 8 }}>
                 <Input id="ch-kind" readOnly value={kindInfo?.label ?? kind} />
                 <Button size="sm" variant="ghost" onClick={() => setKind('')}>
-                  Change type
+                  {t('Change type')}
                 </Button>
               </div>
             )}
           </Field>
           <div className="full">
-            <Switch checked={enabled} onChange={setEnabled} label="Enabled" />
+            <Switch checked={enabled} onChange={setEnabled} label={t('Enabled')} />
           </div>
         </div>
-        <div className="section-title">Configuration</div>
+        <div className="section-title">{t('Configuration')}</div>
         {schemaDescription ? <p className="small muted" style={{ margin: 0 }}>{schemaDescription}</p> : null}
         {editing ? (
           <p className="small muted" style={{ margin: 0 }}>
-            Secret fields are write-only: leave them empty to keep the stored value, or tick “Remove the stored value”.
+            {t('Secret fields are write-only: leave them empty to keep the stored value, or tick “Remove the stored value”.')}
           </p>
         ) : null}
         <SchemaForm
@@ -309,7 +311,7 @@ function ChannelsTab({ canWrite }: { canWrite: boolean }) {
   const noActivePolicy = policiesQ.data !== undefined && !policies.some((p) => p.enabled);
   const toggle = useApiMutation((v: { id: string; enabled: boolean }) => api.patch(`/notifications/channels/${v.id}`, { enabled: v.enabled }), {
     invalidate: ['/notifications/channels'],
-    onError: (e) => toast.error('Could not update channel', e.message),
+    onError: (e) => toast.error(t('Could not update channel'), e.message),
   });
   const test = useApiMutation((id: string) => api.post<ChannelTestResult>(`/notifications/channels/${id}/test`), {
     invalidate: ['/notifications/channels', '/notifications/deliveries'],
@@ -318,15 +320,15 @@ function ChannelsTab({ canWrite }: { canWrite: boolean }) {
   });
   const del = useApiMutation((id: string) => api.del(`/notifications/channels/${id}`), {
     invalidate: ['/notifications/channels', '/notifications/policies'],
-    onSuccess: () => toast.success('Channel deleted'),
-    onError: (e) => toast.error('Could not delete channel', e.message),
+    onSuccess: () => toast.success(t('Channel deleted')),
+    onError: (e) => toast.error(t('Could not delete channel'), e.message),
   });
   const kindLabel = (k: string) => kinds.find((x) => x.kind === k)?.label ?? k;
 
   const cols: Column<NotificationChannel>[] = [
     {
       id: 'name',
-      header: 'Name',
+      header: t('Name'),
       cell: (c) => (
         <div>
           <strong>{c.name}</strong>
@@ -337,22 +339,22 @@ function ChannelsTab({ canWrite }: { canWrite: boolean }) {
     },
     {
       id: 'enabled',
-      header: 'Enabled',
+      header: t('Enabled'),
       cell: (c) => (
-        <Switch checked={c.enabled} disabled={!canWrite} onChange={(v) => toggle.mutate({ id: c.id, enabled: v })} label={<span className="sr-only">Enable channel {c.name}</span>} aria-label={`Enable channel ${c.name}`} />
+        <Switch checked={c.enabled} disabled={!canWrite} onChange={(v) => toggle.mutate({ id: c.id, enabled: v })} label={<span className="sr-only">{t('Enable channel {name}', { name: c.name })}</span>} aria-label={t('Enable channel {name}', { name: c.name })} />
       ),
     },
     {
       id: 'usedby',
-      header: 'Used by',
+      header: t('Used by'),
       cell: (c) => {
         const used = byChannel.get(c.id) ?? [];
         return (
           <div className="notif-used-by">
             {used.length ? <span className="small">{used.map((p) => p.name).join(', ')}</span> : null}
             {isUnusedChannel(c, byChannel) && policiesQ.data !== undefined ? (
-              <Badge tone="warn" title="No enabled policy sends to this channel, so nothing is delivered to it. Enable a policy that uses it, or create a new policy.">
-                Not used by any active policy
+              <Badge tone="warn" title={t('No enabled policy sends to this channel, so nothing is delivered to it. Enable a policy that uses it, or create a new policy.')}>
+                {t('Not used by any active policy')}
               </Badge>
             ) : null}
             {!used.length && !c.enabled ? <span className="muted">—</span> : null}
@@ -362,24 +364,24 @@ function ChannelsTab({ canWrite }: { canWrite: boolean }) {
     },
     {
       id: 'test',
-      header: 'Last test',
+      header: t('Last test'),
       cell: (c) => {
         const r = results[c.id];
         if (r) {
           return (
             <div role="status">
               <span className="row" style={{ gap: 6 }}>
-                <BoolBadge value={r.ok} yes="Test delivered" no="Test failed" />
-                {r.attempts !== null ? <span className="small muted">{r.attempts} attempt{r.attempts === 1 ? '' : 's'}</span> : null}
+                <BoolBadge value={r.ok} yes={t('Test delivered')} no={t('Test failed')} />
+                {r.attempts !== null ? <span className="small muted">{tn(r.attempts, '{n} attempt', '{n} attempts')}</span> : null}
               </span>
-              {r.ok ? <span className="small muted">{r.detail}</span> : <ErrorDetail raw={r.error_code ? `${r.detail}\n(code: ${r.error_code})` : r.detail} compact />}
+              {r.ok ? <span className="small muted">{r.detail}</span> : <ErrorDetail raw={r.error_code ? `${r.detail}\n${t('(code: {code})', { code: r.error_code })}` : r.detail} compact />}
             </div>
           );
         }
         return c.last_test_at ? (
           <div>
             <span className="row" style={{ gap: 6 }}>
-              <BoolBadge value={c.last_test_ok} yes="OK" no="Failed" />
+              <BoolBadge value={c.last_test_ok} yes={t('OK')} no={t('Failed')} />
               <Time value={c.last_test_at} />
             </span>
             {c.last_test_detail ? (
@@ -387,24 +389,24 @@ function ChannelsTab({ canWrite }: { canWrite: boolean }) {
             ) : null}
           </div>
         ) : (
-          <span className="muted">Never</span>
+          <span className="muted">{t('Never')}</span>
         );
       },
     },
     {
       id: 'last',
-      header: 'Deliveries',
+      header: t('Deliveries'),
       hideBelow: 'lg',
       // `last_sent_at` is the last SUCCESSFUL delivery; the newest failure comes from the delivery log
       cell: (c) => {
         const failedAt = failures.get(c.id);
-        if (!c.last_delivery_status && !failedAt) return <span className="muted">None yet</span>;
+        if (!c.last_delivery_status && !failedAt) return <span className="muted">{t('None yet')}</span>;
         return (
           <span className="notif-used-by">
-            <Badge tone={c.last_delivery_status === 'sent' ? 'good' : 'bad'}>{c.last_delivery_status === 'sent' ? 'Last attempt ok' : 'Last attempt failed'}</Badge>
+            <Badge tone={c.last_delivery_status === 'sent' ? 'good' : 'bad'}>{c.last_delivery_status === 'sent' ? t('Last attempt ok') : t('Last attempt failed')}</Badge>
             <span className="small muted">
-              {c.last_sent_at ? <>delivered <Time value={c.last_sent_at} /></> : 'never delivered'}
-              {c.last_delivery_status === 'failed' && failedAt ? <>; failed <Time value={failedAt} /></> : null}
+              {c.last_sent_at ? <><T text="delivered {time}" values={{ time: <Time value={c.last_sent_at} /> }} /></> : t('never delivered')}
+              {c.last_delivery_status === 'failed' && failedAt ? <>; <T text="failed {time}" values={{ time: <Time value={failedAt} /> }} /></> : null}
             </span>
           </span>
         );
@@ -421,24 +423,24 @@ function ChannelsTab({ canWrite }: { canWrite: boolean }) {
               size="sm"
               icon={<Send size={13} />}
               loading={test.isPending && test.variables === c.id}
-              title="Send a test message through this channel (recorded in the delivery log)"
+              title={t('Send a test message through this channel (recorded in the delivery log)')}
               onClick={() => test.mutate(c.id)}
             >
-              Test
+              {t('Test')}
             </Button>
-            <IconButton label="Edit channel" onClick={() => setDialog({ channel: c })} disabled={kinds.length === 0}>
+            <IconButton label={t('Edit channel')} onClick={() => setDialog({ channel: c })} disabled={kinds.length === 0}>
               <Pencil size={14} />
             </IconButton>
             <ConfirmButton
               size="sm"
               variant="ghost"
               icon={<Trash2 size={14} />}
-              title="Delete channel"
-              message={<>Delete channel <strong>{c.name}</strong>? Policies referencing it stop delivering to it.</>}
-              confirmLabel="Delete"
+              title={t('Delete channel')}
+              message={<><T text="Delete channel {name}? Policies referencing it stop delivering to it." values={{ name: <strong>{c.name}</strong> }} /></>}
+              confirmLabel={t('Delete')}
               onConfirm={() => del.mutateAsync(c.id)}
             >
-              Delete
+              {t('Delete')}
             </ConfirmButton>
           </span>
         ) : null,
@@ -447,21 +449,21 @@ function ChannelsTab({ canWrite }: { canWrite: boolean }) {
 
   return (
     <Panel
-      title="Channels"
+      title={t('Channels')}
       flush
       actions={
         canWrite ? (
           <Button variant="primary" size="sm" icon={<Plus size={14} />} disabled={kinds.length === 0} onClick={() => setDialog({ channel: null })}>
-            Add channel
+            {t('Add channel')}
           </Button>
         ) : null
       }
     >
-      {kindsError ? <div className="banner banner-warn" style={{ margin: 12 }}>Channel types could not be loaded: {kindsErr?.message}</div> : null}
+      {kindsError ? <div className="banner banner-warn" style={{ margin: 12 }}>{t('Channel types could not be loaded: {message}', { message: kindsErr?.message })}</div> : null}
       {created ? (
         <div className="banner banner-good notif-banner" role="status">
           <span>
-            Channel <strong>{created.name}</strong> created. Nothing is sent to it until a policy routes notifications to it.
+            <T text="Channel {name} created. Nothing is sent to it until a policy routes notifications to it." values={{ name: <strong>{created.name}</strong> }} />
           </span>
           <span className="row">
             {canWrite ? (
@@ -473,21 +475,21 @@ function ChannelsTab({ canWrite }: { canWrite: boolean }) {
                   setCreated(null);
                 }}
               >
-                Create a policy for this channel
+                {t('Create a policy for this channel')}
               </Button>
             ) : null}
             <Button size="sm" variant="ghost" onClick={() => setCreated(null)}>
-              Dismiss
+              {t('Dismiss')}
             </Button>
           </span>
         </div>
       ) : null}
       {noActivePolicy && (q.data ? asItems(q.data).length > 0 : false) && !created ? (
         <div className="banner banner-warn notif-banner" role="alert">
-          <span>No notification will be sent until a policy routes incidents to a channel.</span>
+          <span>{t('No notification will be sent until a policy routes incidents to a channel.')}</span>
           {canWrite ? (
             <Button size="sm" onClick={() => setPolicyDialog({ channelIds: [] })}>
-              Create a policy
+              {t('Create a policy')}
             </Button>
           ) : null}
         </div>
@@ -498,7 +500,7 @@ function ChannelsTab({ canWrite }: { canWrite: boolean }) {
             columns={cols}
             rows={asItems(d)}
             rowKey={(c) => c.id}
-            empty="No channels yet. Add Telegram, Discord, Slack, Matrix, e-mail, Gotify, ntfy or a webhook."
+            empty={t('No channels yet. Add Telegram, Discord, Slack, Matrix, e-mail, Gotify, ntfy or a webhook.')}
           />
         )}
       </QueryState>
@@ -537,16 +539,16 @@ const KNOWN_CATEGORIES = [
 ];
 
 const NUMBER_RULES = {
-  throttle_window_secs: { label: 'throttle window', min: 0, max: 86400 },
+  throttle_window_secs: { label: t('throttle window'), min: 0, max: 86400 },
   throttle_max: { label: 'maximum', min: 0, max: 10000 },
-  dedup_window_secs: { label: 'deduplication window', min: 0, max: 604800 },
+  dedup_window_secs: { label: t('deduplication window'), min: 0, max: 604800 },
 } as const;
 
 /** English inline message for an out-of-range or non-integer number, or null when it is fine. */
 function numberError(text: string, min: number, max: number): string | null {
-  const t = text.trim();
-  const n = Number(t);
-  if (t === '' || !Number.isFinite(n) || !Number.isInteger(n) || n < min || n > max) return `Enter a whole number between ${min} and ${max}.`;
+  const txt = text.trim();
+  const n = Number(txt);
+  if (txt === '' || !Number.isFinite(n) || !Number.isInteger(n) || n < min || n > max) return t('Enter a whole number between {min} and {max}.', { min, max });
   return null;
 }
 
@@ -565,11 +567,11 @@ function CategoryChips({ id, value, onChange, suggestions }: { id: string; value
   return (
     <div className="chip-input">
       {value.length > 0 ? (
-        <ul className="row notif-categories" aria-label="Selected categories">
+        <ul className="row notif-categories" aria-label={t('Selected categories')}>
           {value.map((c) => (
             <li key={c} className="cat-chip" title={c}>
               <span>{humanize(c)}</span>
-              <button type="button" className="cat-chip-remove" aria-label={`Remove ${humanize(c)}`} onClick={() => onChange(value.filter((x) => x !== c))}>
+              <button type="button" className="cat-chip-remove" aria-label={t('Remove {name}', { name: humanize(c) })} onClick={() => onChange(value.filter((x) => x !== c))}>
                 <X size={12} aria-hidden />
               </button>
             </li>
@@ -578,11 +580,11 @@ function CategoryChips({ id, value, onChange, suggestions }: { id: string; value
       ) : null}
       <Input
         id={id}
-        aria-label="Incident categories"
+        aria-label={t('Incident categories')}
         mono
         list={listId}
         autoComplete="off"
-        placeholder="Type a category, press Enter"
+        placeholder={t('Type a category, press Enter')}
         value={text}
         onChange={(e) => {
           const v = e.target.value;
@@ -600,7 +602,7 @@ function CategoryChips({ id, value, onChange, suggestions }: { id: string; value
         onBlur={() => text.trim() && add(text)}
       />
       {suggestions.filter((c) => !value.includes(c)).length > 0 ? (
-        <ul className="notif-suggest" aria-label="Categories you can add">
+        <ul className="notif-suggest" aria-label={t('Categories you can add')}>
           {suggestions.filter((c) => !value.includes(c)).slice(0, 16).map((c) => (
             <li key={c} style={{ listStyle: 'none' }}>
               <button type="button" title={c} onClick={() => onChange([...value, c])}>
@@ -621,9 +623,9 @@ function CategoryChips({ id, value, onChange, suggestions }: { id: string; value
 
 /** A server field message as a sentence: capital first letter, closing full stop. */
 function sentence(msg: string): string {
-  const t = msg.trim();
-  if (!t) return t;
-  const cap = t.charAt(0).toUpperCase() + t.slice(1);
+  const txt = msg.trim();
+  if (!txt) return txt;
+  const cap = txt.charAt(0).toUpperCase() + txt.slice(1);
   return /[.!?…]$/.test(cap) ? cap : `${cap}.`;
 }
 
@@ -647,12 +649,15 @@ function PolicyDialog({
   channels,
   onClose,
   initialChannelIds,
+  trigger,
 }: {
   policy: NotificationPolicy | null;
   channels: NotificationChannel[];
   onClose: () => void;
   /** Channels preselected in a new policy. */
   initialChannelIds?: string[];
+  /** A trigger to tick on top of the stored ones; in a new policy the only one. */
+  trigger?: string;
 }) {
   const toast = useToast();
   const { systems } = useSystems();
@@ -664,14 +669,15 @@ function PolicyDialog({
   }, [incidentsQ.data, policiesQ.data]);
   const [f, setF] = useState<PolicyForm>(() => {
     const base = toForm(policy);
-    return policy || !initialChannelIds?.length ? base : { ...base, channel_ids: initialChannelIds };
+    const triggers = !trigger ? base.triggers : policy ? [...new Set([...base.triggers, trigger])] : [trigger];
+    return { ...base, triggers, channel_ids: policy || !initialChannelIds?.length ? base.channel_ids : initialChannelIds };
   });
   const save = useApiMutation(
     (body: Record<string, unknown>) => (policy ? api.patch(`/notifications/policies/${policy.id}`, body) : api.post('/notifications/policies', body)),
     {
       invalidate: ['/notifications/policies'],
       onSuccess: () => {
-        toast.success(policy ? 'Policy updated' : 'Policy created');
+        toast.success(policy ? t('Policy updated') : t('Policy created'));
         onClose();
       },
     },
@@ -680,7 +686,7 @@ function PolicyDialog({
   const [advOpen, setAdvOpen] = useState(false);
   const fe = { ...Object.fromEntries(Object.entries(save.error?.fieldErrors() ?? {}).map(([k, v]) => [k, sentence(v)])), ...clientErr };
   const advError = ['throttle_window_secs', 'throttle_max', 'dedup_window_secs'].some((k) => k in fe);
-  const inVain = f.triggers.map((t) => neverSent(t, f)).filter((x): x is string => x !== null);
+  const inVain = f.triggers.map((txt) => neverSent(txt, f)).filter((x): x is string => x !== null);
   const clearErr = (k: string) =>
     setClientErr((e) => {
       if (!(k in e)) return e;
@@ -691,8 +697,8 @@ function PolicyDialog({
   function submit(e: FormEvent) {
     e.preventDefault();
     const errs: Record<string, string> = {};
-    if (f.triggers.length === 0) errs.triggers = 'Choose at least one trigger.';
-    if (f.channel_ids.length === 0) errs.channel_ids = 'Choose at least one channel.';
+    if (f.triggers.length === 0) errs.triggers = t('Choose at least one trigger.');
+    if (f.channel_ids.length === 0) errs.channel_ids = t('Choose at least one channel.');
     for (const [k, r] of Object.entries(NUMBER_RULES)) {
       const m = numberError(f[k as keyof typeof NUMBER_RULES], r.min, r.max);
       if (m) errs[k] = m;
@@ -717,31 +723,31 @@ function PolicyDialog({
       open
       onOpenChange={(o) => !o && onClose()}
       wide
-      title={policy ? `Edit policy ${policy.name}` : 'New notification policy'}
+      title={policy ? t('Edit policy {name}', { name: policy.name }) : t('New notification policy')}
       footer={
         <>
           <Button variant="ghost" onClick={onClose}>
-            Cancel
+            {t('Cancel')}
           </Button>
           <Button variant="primary" type="submit" form="policy-form" loading={save.isPending} disabled={!f.name.trim()}>
-            Save
+            {t('Save')}
           </Button>
         </>
       }
     >
       <form id="policy-form" className="form-grid" onSubmit={submit} noValidate>
-        <Field label="Name" htmlFor="np-name" required error={fe.name}>
+        <Field label={t('Name')} htmlFor="np-name" required error={fe.name}>
           <Input id="np-name" value={f.name} onChange={(e) => setF({ ...f, name: e.target.value })} />
         </Field>
-        <Field label="Minimum severity" htmlFor="np-sev" error={fe.min_severity} hint="Messages about less severe incidents are not sent.">
+        <Field label={t('Minimum severity')} htmlFor="np-sev" error={fe.min_severity} hint={t('Messages about less severe incidents are not sent.')}>
           <Select id="np-sev" value={f.min_severity} onChange={(e) => setF({ ...f, min_severity: e.target.value })} options={SEVERITIES.map((s) => ({ value: s, label: `≥ ${SEVERITY_LABEL[s]}` }))} />
         </Field>
         <div className="full">
-          <Switch checked={f.enabled} onChange={(v) => setF({ ...f, enabled: v })} label="Enabled" />
+          <Switch checked={f.enabled} onChange={(v) => setF({ ...f, enabled: v })} label={t('Enabled')} />
         </div>
-        <Field label="Triggers" className="full" required error={fe.triggers}>
+        <Field label={t('Triggers')} className="full" required error={fe.triggers}>
           <div className="notif-check-grid">
-            <CheckboxGroup options={NOTIFICATION_TRIGGERS.map((t) => ({ value: t, label: triggerLabel(t) }))} value={f.triggers} onChange={(v) => {
+            <CheckboxGroup options={NOTIFICATION_TRIGGERS.map((txt) => ({ value: txt, label: triggerLabel(txt) }))} value={f.triggers} onChange={(v) => {
               setF({ ...f, triggers: v });
               clearErr('triggers');
             }} />
@@ -749,12 +755,12 @@ function PolicyDialog({
         </Field>
         {f.triggers.includes('agent_offline') ? (
           <p className="field-hint full" style={{ margin: 0 }}>
-            You are told about every offline computer, whatever the minimum severity is. Computers marked as often switched off are left out; you mark a computer on its page.
+            {t('You are told about every offline computer, whatever the minimum severity is. Computers marked as often switched off are left out; you mark a computer on its page.')}
           </p>
         ) : null}
         {f.triggers.includes('system_health') ? (
           <p className="field-hint full" style={{ margin: 0 }}>
-            You are told when a part of ILIOS, such as its database or its disk, has had a problem for a minute, and when it works again.
+            {t('You are told when a part of ILIOS, such as its database or its disk, has had a problem for a minute, and when it works again.')}
           </p>
         ) : null}
         {inVain.length > 0 ? (
@@ -764,10 +770,10 @@ function PolicyDialog({
             ))}
           </div>
         ) : null}
-        <Field label="Channels" className="full" required error={fe.channel_ids} hint={channels.length === 0 ? 'No channels configured yet.' : undefined}>
+        <Field label={t('Channels')} className="full" required error={fe.channel_ids} hint={channels.length === 0 ? t('No channels configured yet.') : undefined}>
           <div className="notif-check-grid">
             <CheckboxGroup
-              options={channels.map((c) => ({ value: c.id, label: `${c.name} (${c.kind})${c.enabled ? '' : ' — disabled'}` }))}
+              options={channels.map((c) => ({ value: c.id, label: c.enabled ? `${c.name} (${c.kind})` : t('{name} ({kind}) — disabled', { name: c.name, kind: c.kind }) }))}
               value={f.channel_ids}
               onChange={(v) => {
                 setF({ ...f, channel_ids: v });
@@ -776,33 +782,33 @@ function PolicyDialog({
             />
           </div>
         </Field>
-        <Field label="Systems" className="full" hint="None selected = all systems." error={fe.system_ids}>
+        <Field label={t('Systems')} className="full" hint={t('None selected = all systems.')} error={fe.system_ids}>
           <div className="notif-check-grid">
             <CheckboxGroup options={systems.map((s) => ({ value: s.id, label: s.name }))} value={f.system_ids} onChange={(v) => setF({ ...f, system_ids: v })} />
           </div>
         </Field>
-        <Field label="Incident categories" htmlFor="np-cat" className="full" hint="Pick the categories to cover (or type one and press Enter). Empty = all categories." error={fe.categories}>
+        <Field label={t('Incident categories')} htmlFor="np-cat" className="full" hint={t('Pick the categories to cover (or type one and press Enter). Empty = all categories.')} error={fe.categories}>
           <CategoryChips id="np-cat" value={f.categories} onChange={(v) => setF({ ...f, categories: v })} suggestions={categorySuggestions} />
         </Field>
         <details className="full notif-advanced" open={advOpen || advError} onToggle={(e) => setAdvOpen(e.currentTarget.open)}>
           <summary>
-            <span className="notif-advanced-title">Advanced: limits and repeats</span>
+            <span className="notif-advanced-title">{t('Advanced: limits and repeats')}</span>
             <span className="small muted">{describeThrottle(Number(f.throttle_max) || 0, Number(f.throttle_window_secs) || 0, Number(f.dedup_window_secs) || 0).text}</span>
           </summary>
           <div className="form-grid notif-advanced-body">
-          <Field label="Throttle window (s)" htmlFor="np-tw" error={fe.throttle_window_secs} hint="Per channel, 0–86400. Excess notifications are summarised in one digest.">
+          <Field label={t('Throttle window (s)')} htmlFor="np-tw" error={fe.throttle_window_secs} hint={t('Per channel, 0–86400. Excess notifications are summarised in one digest.')}>
           <Input id="np-tw" mono type="number" inputMode="numeric" min={0} max={86400} value={f.throttle_window_secs} onChange={(e) => {
             setF({ ...f, throttle_window_secs: e.target.value });
             clearErr('throttle_window_secs');
           }} />
           </Field>
-          <Field label="Max notifications per window" htmlFor="np-tm" error={fe.throttle_max} hint="0 disables throttling.">
+          <Field label={t('Max notifications per window')} htmlFor="np-tm" error={fe.throttle_max} hint={t('0 disables throttling.')}>
           <Input id="np-tm" mono type="number" inputMode="numeric" min={0} max={10000} value={f.throttle_max} onChange={(e) => {
             setF({ ...f, throttle_max: e.target.value });
             clearErr('throttle_max');
           }} />
           </Field>
-          <Field label="Deduplication window (s)" htmlFor="np-dd" error={fe.dedup_window_secs} hint="Repeated notifications for the same incident are held back. 0 disables deduplication.">
+          <Field label={t('Deduplication window (s)')} htmlFor="np-dd" error={fe.dedup_window_secs} hint={t('Repeated notifications for the same incident are held back. 0 disables deduplication.')}>
           <Input id="np-dd" mono type="number" inputMode="numeric" min={0} max={604800} value={f.dedup_window_secs} onChange={(e) => {
             setF({ ...f, dedup_window_secs: e.target.value });
             clearErr('dedup_window_secs');
@@ -826,12 +832,12 @@ function PoliciesTab({ canWrite }: { canWrite: boolean }) {
   const [dialog, setDialog] = useState<{ policy: NotificationPolicy | null } | null>(null);
   const toggle = useApiMutation((v: { id: string; enabled: boolean }) => api.patch(`/notifications/policies/${v.id}`, { enabled: v.enabled }), {
     invalidate: ['/notifications/policies'],
-    onError: (e) => toast.error('Could not update policy', e.message),
+    onError: (e) => toast.error(t('Could not update policy'), e.message),
   });
   const del = useApiMutation((id: string) => api.del(`/notifications/policies/${id}`), {
     invalidate: ['/notifications/policies'],
-    onSuccess: () => toast.success('Policy deleted'),
-    onError: (e) => toast.error('Could not delete policy', e.message),
+    onSuccess: () => toast.success(t('Policy deleted')),
+    onError: (e) => toast.error(t('Could not delete policy'), e.message),
   });
   const chName = (id: string) => channels.find((c) => c.id === id)?.name ?? id.slice(0, 8);
   const sysName = (id: string) => systems.find((s) => s.id === id)?.name ?? id.slice(0, 8);
@@ -845,7 +851,7 @@ function PoliciesTab({ canWrite }: { canWrite: boolean }) {
   const cols: Column<NotificationPolicy>[] = [
     {
       id: 'name',
-      header: 'Name',
+      header: t('Name'),
       className: 'cell-grow',
       sortValue: (p) => p.name,
       cell: (p) => {
@@ -861,27 +867,27 @@ function PoliciesTab({ canWrite }: { canWrite: boolean }) {
     },
     {
       id: 'enabled',
-      header: 'Enabled',
+      header: t('Enabled'),
       width: 80,
       nowrap: true,
-      cell: (p) => <Switch checked={p.enabled} disabled={!canWrite} onChange={(v) => toggle.mutate({ id: p.id, enabled: v })} label={<span className="sr-only">Enable policy {p.name}</span>} aria-label={`Enable policy ${p.name}`} />,
+      cell: (p) => <Switch checked={p.enabled} disabled={!canWrite} onChange={(v) => toggle.mutate({ id: p.id, enabled: v })} label={<span className="sr-only">{t('Enable policy {name}', { name: p.name })}</span>} aria-label={t('Enable policy {name}', { name: p.name })} />,
     },
     {
       id: 'triggers',
-      header: 'Triggers',
+      header: t('Triggers'),
       width: 140,
       cell: (p) => {
-        const t = (p.triggers ?? []).map(triggerLabel).join(', ');
-        return <span className="small notif-clamp" title={t}>{t}</span>;
+        const txt = (p.triggers ?? []).map(triggerLabel).join(', ');
+        return <span className="small notif-clamp" title={txt}>{txt}</span>;
       },
     },
-    { id: 'sev', header: 'From severity', width: 120, nowrap: true, cell: (p) => <SeverityBadge value={p.min_severity} compact /> },
+    { id: 'sev', header: t('From severity'), width: 120, nowrap: true, cell: (p) => <SeverityBadge value={p.min_severity} compact /> },
     {
       id: 'channels',
-      header: 'Channels',
+      header: t('Channels'),
       width: 110,
       cell: (p) => {
-        if (!p.channel_ids?.length) return <Badge tone="warn">None</Badge>;
+        if (!p.channel_ids?.length) return <Badge tone="warn">{t('None')}</Badge>;
         const names = p.channel_ids.map(chName);
         // each name is one unbreakable, ellipsised unit: lines only break between names
         return (
@@ -898,7 +904,7 @@ function PoliciesTab({ canWrite }: { canWrite: boolean }) {
     },
     {
       id: 'scope',
-      header: 'Scope',
+      header: t('Scope'),
       width: 160,
       nowrap: true,
       hideBelow: 'lg',
@@ -909,14 +915,14 @@ function PoliciesTab({ canWrite }: { canWrite: boolean }) {
     },
     {
       id: 'throttle',
-      header: 'Limits',
+      header: t('Limits'),
       width: 220,
       cell: (p) => {
-        const t = describeThrottle(p.throttle_max, p.throttle_window_secs, p.dedup_window_secs);
+        const entry = describeThrottle(p.throttle_max, p.throttle_window_secs, p.dedup_window_secs);
         return (
           <span className="small notif-throttle">
-            <span>{t.limit}</span>
-            <span className="muted">{t.repeats}</span>
+            <span>{entry.limit}</span>
+            <span className="muted">{entry.repeats}</span>
           </span>
         );
       },
@@ -929,11 +935,11 @@ function PoliciesTab({ canWrite }: { canWrite: boolean }) {
       cell: (p) =>
         canWrite ? (
           <span className="row" style={{ gap: 4, justifyContent: 'flex-end' }}>
-            <IconButton label="Edit policy" onClick={() => setDialog({ policy: p })}>
+            <IconButton label={t('Edit policy')} onClick={() => setDialog({ policy: p })}>
               <Pencil size={14} />
             </IconButton>
-            <ConfirmButton size="sm" variant="ghost" icon={<Trash2 size={14} />} title="Delete policy" message={<>Delete policy <strong>{p.name}</strong>?</>} confirmLabel="Delete" onConfirm={() => del.mutateAsync(p.id)}>
-              Delete
+            <ConfirmButton size="sm" variant="ghost" icon={<Trash2 size={14} />} title={t('Delete policy')} message={<><T text="Delete policy {name}?" values={{ name: <strong>{p.name}</strong> }} /></>} confirmLabel={t('Delete')} onConfirm={() => del.mutateAsync(p.id)}>
+              {t('Delete')}
             </ConfirmButton>
           </span>
         ) : null,
@@ -941,12 +947,12 @@ function PoliciesTab({ canWrite }: { canWrite: boolean }) {
   ];
   return (
     <Panel
-      title="Policies"
+      title={t('Policies')}
       flush
       actions={
         canWrite ? (
           <Button variant="primary" size="sm" icon={<Plus size={14} />} onClick={() => setDialog({ policy: null })}>
-            New policy
+            {t('New policy')}
           </Button>
         ) : null
       }
@@ -954,7 +960,7 @@ function PoliciesTab({ canWrite }: { canWrite: boolean }) {
       <QueryState query={q}>
         {(d) => (
           <div className="policies-tbl">
-            <DataTable columns={cols} rows={asItems(d)} rowKey={(p) => p.id} empty="No policies. Without a policy no notification is sent." />
+            <DataTable columns={cols} rows={asItems(d)} rowKey={(p) => p.id} empty={t('No policies. Without a policy no notification is sent.')} />
           </div>
         )}
       </QueryState>
@@ -984,18 +990,18 @@ function DeliveriesTab() {
     refetchInterval: (query) => (query.state.data?.items.some((d) => d.status === 'queued') ? 15_000 : false),
   });
   const cols: Column<NotificationDelivery>[] = [
-    { id: 'ts', header: 'Time', cell: (d) => <Time value={d.ts} />, width: 110 },
-    { id: 'status', header: 'Status', cell: (d) => (
+    { id: 'ts', header: t('Time'), cell: (d) => <Time value={d.ts} />, width: 110 },
+    { id: 'status', header: t('Status'), cell: (d) => (
         <span>
           <Badge tone={deliveryTone(d)}>{deliveryWord(d)}</Badge>
-          {d.status === 'queued' && d.attempts > 0 ? <div className="small faint">Attempts so far: {d.attempts}</div> : null}
+          {d.status === 'queued' && d.attempts > 0 ? <div className="small faint">{t('Attempts so far: {attempts}', { attempts: d.attempts })}</div> : null}
         </span>
       ),
     },
-    { id: 'channel', header: 'Channel', cell: (d) => <span>{d.channel_name || '—'} <span className="faint small">{d.channel_kind}</span></span> },
+    { id: 'channel', header: t('Channel'), cell: (d) => <span>{d.channel_name || '—'} <span className="faint small">{d.channel_kind}</span></span> },
     {
       id: 'trigger',
-      header: 'Trigger',
+      header: t('Trigger'),
       cell: (d) => (
         <span>
           {triggerLabel(d.trigger)}
@@ -1003,10 +1009,10 @@ function DeliveriesTab() {
         </span>
       ),
     },
-    { id: 'subject', header: 'Subject', cell: (d) => <span className="truncate" title={d.subject}>{d.subject || '—'}</span>, hideBelow: 'xl' },
+    { id: 'subject', header: t('Subject'), cell: (d) => <span className="truncate" title={d.subject}>{d.subject || '—'}</span>, hideBelow: 'xl' },
     {
       id: 'incident',
-      header: 'Incident',
+      header: t('Incident'),
       cell: (d) =>
         d.incident_id ? (
           <Link className="mono" to={`/incidents/${d.incident_id}`}>
@@ -1016,21 +1022,21 @@ function DeliveriesTab() {
           <span className="muted">—</span>
         ),
     },
-    { id: 'attempts', header: 'Attempts', cell: (d) => <span className="mono">{d.attempts}</span>, align: 'right', hideBelow: 'xl' },
-    { id: 'error', header: 'Error', cell: (d) => (d.error ? <ErrorDetail raw={d.error} tone={d.status === 'queued' ? 'warn' : 'bad'} compact /> : <span className="muted">—</span>) },
+    { id: 'attempts', header: t('Attempts'), cell: (d) => <span className="mono">{d.attempts}</span>, align: 'right', hideBelow: 'xl' },
+    { id: 'error', header: t('Error'), cell: (d) => (d.error ? <ErrorDetail raw={d.error} tone={d.status === 'queued' ? 'warn' : 'bad'} compact /> : <span className="muted">—</span>) },
   ];
   return (
-    <Panel title="Delivery log" flush>
+    <Panel title={t('Delivery log')} flush>
       <div style={{ padding: '12px 14px 0' }}>
         <Toolbar>
-          <Select aria-label="Status" value={f.d_status} onChange={(e) => setF({ d_status: e.target.value, d_offset: '0' })} placeholder="Any status" options={DELIVERY_STATUSES.map((s) => ({ value: s, label: deliveryStatusLabel(s) }))} />
-          <Select aria-label="Channel" value={f.d_channel} onChange={(e) => setF({ d_channel: e.target.value, d_offset: '0' })} placeholder="Any channel" options={channels.map((c) => ({ value: c.id, label: c.name }))} />
+          <Select aria-label={t('Status')} value={f.d_status} onChange={(e) => setF({ d_status: e.target.value, d_offset: '0' })} placeholder={t('Any status')} options={DELIVERY_STATUSES.map((s) => ({ value: s, label: deliveryStatusLabel(s) }))} />
+          <Select aria-label={t('Channel')} value={f.d_channel} onChange={(e) => setF({ d_channel: e.target.value, d_offset: '0' })} placeholder={t('Any channel')} options={channels.map((c) => ({ value: c.id, label: c.name }))} />
           <Select
-            aria-label="Trigger"
+            aria-label={t('Trigger')}
             value={f.d_trigger}
             onChange={(e) => setF({ d_trigger: e.target.value, d_offset: '0' })}
-            placeholder="Any trigger"
-            options={[...NOTIFICATION_TRIGGERS, ...DELIVERY_ONLY_TRIGGERS].map((t) => ({ value: t, label: triggerLabel(t) }))}
+            placeholder={t('Any trigger')}
+            options={[...NOTIFICATION_TRIGGERS, ...DELIVERY_ONLY_TRIGGERS].map((txt) => ({ value: txt, label: triggerLabel(txt) }))}
           />
         </Toolbar>
       </div>
@@ -1039,10 +1045,10 @@ function DeliveriesTab() {
           <>
             {d.items.some((x) => x.status === 'queued' && x.attempts > 0) ? (
               <p className="small" style={{ margin: '0 14px 10px' }}>
-                Some channels do not accept messages at the moment. You need not send them again: ILIOS repeats them by itself at growing intervals of up to 30 minutes, for one day unless the settings say otherwise.
+                {t('Some channels do not accept messages at the moment. You need not send them again: ILIOS repeats them by itself at growing intervals of up to 30 minutes, for one day unless the settings say otherwise.')}
               </p>
             ) : null}
-            <DataTable columns={cols} rows={d.items} rowKey={(x) => x.id} empty="No deliveries match these filters." />
+            <DataTable columns={cols} rows={d.items} rowKey={(x) => x.id} empty={t('No deliveries match these filters.')} />
             <Pager total={d.total} limit={PAGE} offset={offset} onOffset={(o) => setF({ d_offset: String(o) })} />
           </>
         )}
@@ -1062,22 +1068,22 @@ function NotificationsGuide() {
   const loaded = policiesQ.data !== undefined && channelsQ.data !== undefined;
   const activePolicies = policies.filter((p) => p.enabled).length;
   return (
-    <PageGuide id={GUIDE} title="How notifications work">
-      <p>A policy says when to tell someone; a channel says how. Nothing is sent until a policy points at a channel.</p>
+    <PageGuide id={GUIDE} title={t('How notifications work')}>
+      <p>{t('A policy says when to tell someone; a channel says how. Nothing is sent until a policy points at a channel.')}</p>
       <FlowDiagram
-        label="From an event to a message"
+        label={t('From an event to a message')}
         layout="pipeline"
         nodes={[
-          { id: 'event', label: 'Something happens', sublabel: 'an incident is created or escalated, an agent goes offline, an action needs approval' },
-          { id: 'policy', label: 'A policy decides', sublabel: 'which events, from which severity, for which systems; it also limits floods', value: loaded ? `${activePolicies} on` : undefined, to: '?tab=policies' },
-          { id: 'channel', label: 'A channel delivers', sublabel: 'e-mail, a chat, a push message or a webhook', value: loaded ? channels.length : undefined, to: '?tab=channels' },
+          { id: 'event', label: t('Something happens'), sublabel: t('an incident is created or escalated, an agent goes offline, an action needs approval') },
+          { id: 'policy', label: t('A policy decides'), sublabel: t('which events, from which severity, for which systems; it also limits floods'), value: loaded ? t('{n} on', { n: activePolicies }) : undefined, to: '?tab=policies' },
+          { id: 'channel', label: t('A channel delivers'), sublabel: t('e-mail, a chat, a push message or a webhook'), value: loaded ? channels.length : undefined, to: '?tab=channels' },
         ]}
       />
     </PageGuide>
   );
 }
 
-type PageDialog = { type: 'policy'; policy: NotificationPolicy | null; channelIds?: string[] } | { type: 'channel'; channel: NotificationChannel | null } | null;
+type PageDialog = { type: 'policy'; policy: NotificationPolicy | null; channelIds?: string[]; trigger?: string } | { type: 'channel'; channel: NotificationChannel | null } | null;
 
 export default function IntegrationsPage() {
   const { can } = useAuth();
@@ -1091,9 +1097,9 @@ export default function IntegrationsPage() {
   return (
     <div className="stack notif-tables">
       <PageHeader
-        title="Notifications"
+        title={t('Notifications')}
         icon={<Bell size={20} />}
-        subtitle="Where alerts are sent (channels), which events go where (policies), and what was delivered (delivery log)."
+        subtitle={t('Where alerts are sent (channels), which events go where (policies), and what was delivered (delivery log).')}
         actions={<PageGuideTrigger id={GUIDE} />}
       />
       <BaseUrlNotice />
@@ -1104,6 +1110,7 @@ export default function IntegrationsPage() {
         onSelect={(sel) => setF({ sel })}
         onNewChannel={() => setDialog({ type: 'channel', channel: null })}
         onNewPolicy={() => setDialog({ type: 'policy', policy: null })}
+        onAddHealth={(policy, channelIds) => setDialog({ type: 'policy', policy, channelIds, trigger: 'system_health' })}
         onEditPolicy={(policy) => setDialog({ type: 'policy', policy })}
         onEditChannel={(channel) => setDialog({ type: 'channel', channel })}
       />
@@ -1111,9 +1118,9 @@ export default function IntegrationsPage() {
         value={tab}
         onValueChange={(v) => setF({ tab: v })}
         tabs={[
-          { value: 'channels', label: 'Channels', content: <ChannelsTab canWrite={canWrite} /> },
-          { value: 'policies', label: 'Policies', content: <PoliciesTab canWrite={canWrite} /> },
-          { value: 'deliveries', label: 'Delivery log', content: <DeliveriesTab /> },
+          { value: 'channels', label: t('Channels'), content: <ChannelsTab canWrite={canWrite} /> },
+          { value: 'policies', label: t('Policies'), content: <PoliciesTab canWrite={canWrite} /> },
+          { value: 'deliveries', label: t('Delivery log'), content: <DeliveriesTab /> },
         ]}
       />
       {dialog?.type === 'channel' ? (
@@ -1131,7 +1138,7 @@ export default function IntegrationsPage() {
           }}
         />
       ) : null}
-      {dialog?.type === 'policy' ? <PolicyDialog policy={dialog.policy} channels={channels} initialChannelIds={dialog.channelIds} onClose={() => setDialog(null)} /> : null}
+      {dialog?.type === 'policy' ? <PolicyDialog policy={dialog.policy} channels={channels} initialChannelIds={dialog.channelIds} trigger={dialog.trigger} onClose={() => setDialog(null)} /> : null}
     </div>
   );
 }
