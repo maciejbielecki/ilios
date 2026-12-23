@@ -259,7 +259,7 @@ export function HostActionsPanel({ agent, q }: { agent: Agent; q: HostQuery }) {
           </p>
         ) : (
           <p className="muted" style={{ margin: 0 }}>
-            {t('In an emergency you can cut this computer off from the network for some hours. A process is stopped from the event that shows it, under Events. Another person approves each action before it happens.')}
+            {t('In an emergency you can cut this computer off from the network for some hours. A process is stopped from the event that shows it, under Events. Nothing happens before the action is approved.')}
           </p>
         )}
         {!why && !agent.online ? (
