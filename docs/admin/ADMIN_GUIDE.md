@@ -1110,11 +1110,11 @@ detect:
     within: 15m
 ```
 
-### 5.3 Built-in rules (56)
+### 5.3 Built-in rules (60)
 
 Location: `crates/ilios-detect/rules/builtin/`. All are `match` rules unless marked otherwise.
 
-**Common (28)**
+**Common (29)**
 
 | Rule id | Severity |
 |---|---|
@@ -1141,25 +1141,29 @@ Location: `crates/ilios-detect/rules/builtin/`. All are `match` rules unless mar
 | `db-sql-injection` | high |
 | `dns-suspicious-query` | medium |
 | `firewall-disabled` | high |
+| `ilios-secret-access` | critical |
 | `log-cleared` | high |
 | `malware-detected` | high |
 | `network-outbound-suspicious-port` | medium |
 | `network-port-scan` (threshold) | medium |
 | `secret-exposed` | medium |
 
-**Linux (14)**
+**Linux (17)**
 
 | Rule id | Severity |
 |---|---|
 | `linux-authorized-keys-modified` | medium |
 | `linux-base64-to-shell` | high |
+| `linux-credential-file-access` | high |
 | `linux-cron-modified` | medium |
+| `linux-data-exfiltration` | medium |
 | `linux-download-pipe-shell` | high |
 | `linux-exec-from-tmp` | medium |
 | `linux-history-tampering` | medium |
 | `linux-kernel-module-load` | medium |
 | `linux-ld-preload` | high |
 | `linux-new-suid-binary` | high |
+| `linux-process-injection` | high |
 | `linux-reverse-shell` | critical |
 | `linux-ssh-root-login` | medium |
 | `linux-sudo-root-shell` | low |
