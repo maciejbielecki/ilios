@@ -274,4 +274,5 @@ export const intake: Dictionary = {
   '{actor} updated the downloaded vulnerability data': '{actor}: aktualizacja pobieranych danych o podatnościach',
   '{actor} started the download of vulnerability data': '{actor}: uruchomienie pobierania danych o podatnościach',
   '{actor} changed the download of vulnerability data': '{actor}: zmiana pobierania danych o podatnościach',
+  '“{field}” stands in more than one line, but a suppression has one value per field. Remove a line, or create a second suppression for the other value.': '„{field}” występuje w więcej niż jednym wierszu, a wyciszenie ma jedną wartość dla każdego pola. Usuń wiersz albo dodaj drugie wyciszenie z drugą wartością.',
 };

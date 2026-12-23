@@ -8,7 +8,7 @@ import { useAuth } from '../../auth/AuthContext';
 import { DataTable, type Column } from '../../components/DataTable';
 import { CappedCell } from './CappedCell';
 import { ConditionsEditor } from './ConditionsEditor';
-import { PICK_FIELDS } from './conditions';
+import { PICK_FIELDS, repeatedField } from './conditions';
 import { AgentSelect, SystemSelect, useAgents, useSystems } from '../../components/filters';
 import { QueryState } from '../../components/QueryState';
 import { AgentRef, SystemRef } from '../../components/refs';
@@ -76,6 +76,7 @@ function SuppressionDialog({ open, onOpenChange, initial }: { open: boolean; onO
   const fe = save.error?.fieldErrors() ?? {};
   const body = suppressionBody(f);
   const unfinished = f.conditions.some((c) => !c.key.trim() || c.value === '');
+  const repeated = repeatedField(f.conditions);
   const limited = !!(body.rule_id || body.system_id || body.agent_id || Object.keys(body.conditions).length);
   return (
     <Modal
@@ -89,7 +90,7 @@ function SuppressionDialog({ open, onOpenChange, initial }: { open: boolean; onO
           <Button variant="ghost" onClick={() => onOpenChange(false)}>
             {t('Cancel')}
           </Button>
-          <Button variant="primary" loading={save.isPending} disabled={!f.name.trim() || !limited || unfinished} onClick={() => save.mutate(body)}>
+          <Button variant="primary" loading={save.isPending} disabled={!f.name.trim() || !limited || unfinished || repeated !== null} onClick={() => save.mutate(body)}>
             {t('Save')}
           </Button>
         </>
@@ -123,7 +124,17 @@ function SuppressionDialog({ open, onOpenChange, initial }: { open: boolean; onO
         <div className="field">
           <Switch checked={f.enabled} onChange={(v) => setF({ ...f, enabled: v })} label={tc('suppression', 'Enabled')} />
         </div>
-        <ConditionsEditor value={f.conditions} onChange={(conditions) => setF((x) => ({ ...x, conditions }))} error={fe.conditions} />
+        <ConditionsEditor
+          value={f.conditions}
+          onChange={(conditions) => setF((x) => ({ ...x, conditions }))}
+          error={
+            repeated !== null
+              ? t('“{field}” stands in more than one line, but a suppression has one value per field. Remove a line, or create a second suppression for the other value.', {
+                  field: PICK_FIELDS.find((p) => p.path === repeated)?.label ?? repeated,
+                })
+              : fe.conditions
+          }
+        />
       </div>
       {unfinished ? (
         <p className="field-hint">{t('A condition has no value yet. Fill it in or remove it.')}</p>

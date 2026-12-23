@@ -63,6 +63,25 @@ describe('SuppressionsPanel dialog', () => {
     expect(calls.find((c) => c.method === 'POST')!.body).toMatchObject({ name: 'Backups', conditions: { 'process.name': 'backup*' } });
   });
 
+  it('refuses two conditions on one field instead of dropping one', async () => {
+    const { calls } = start();
+    await userEvent.click(await screen.findByRole('button', { name: 'New suppression' }));
+    const dialog = within(await screen.findByRole('dialog'));
+    await userEvent.type(dialog.getByLabelText(/^Name/), 'Backups');
+    await userEvent.click(dialog.getByRole('switch', { name: 'Expert mode' }));
+    for (const [n, field, value] of [[1, 'process.name', 'backup.exe'], [2, 'process.name ', 'tar']] as const) {
+      await userEvent.click(dialog.getByRole('button', { name: 'Add condition' }));
+      await userEvent.type(dialog.getByLabelText(`Condition ${n} field`), field);
+      await userEvent.type(dialog.getByLabelText(`Condition ${n} value`), value);
+    }
+    expect(dialog.getByRole('alert')).toHaveTextContent('“Program (file name)” stands in more than one line');
+    expect(dialog.getByRole('button', { name: 'Save' })).toBeDisabled();
+    await userEvent.click(dialog.getByRole('button', { name: 'Save' }));
+    expect(calls.some((c) => c.method === 'POST')).toBe(false);
+    await userEvent.click(dialog.getAllByRole('button', { name: 'Remove condition' })[1]!);
+    expect(dialog.getByRole('button', { name: 'Save' })).toBeEnabled();
+  });
+
   it('opens a pattern the simple form cannot show in expert mode', async () => {
     start();
     await userEvent.click(await screen.findByText('fi-b pwsh on test host'));
