@@ -10,7 +10,7 @@ analysis, groups detections into incidents, can ask a language model of your
 choice for an advisory analysis, and sends notifications. Administrators work
 in a web UI or through a REST API.
 
-Version 0.1.3. Licence: AGPL-3.0-or-later. Source code and issue tracker:
+Version 0.2.0. Licence: AGPL-3.0-or-later. Source code and issue tracker:
 <https://github.com/maciejbielecki/ilios>.
 
 ## Principles
@@ -75,7 +75,7 @@ for real on that OS):
 | Containers | — | `linux.containers`: implemented, not verified |
 | Software inventory | `windows.software`: partial | `linux.packages`: verified (dpkg), rpm not verified |
 | Metrics, log files, databases, health checks, secrets, config drift (`agent.*`) | verified | verified |
-| Service installation | not verified (needs Administrator) | verified (systemd) |
+| Service installation | verified (MSI, on Windows Server 2025 in CI) | verified (systemd) |
 
 The full list of collectors, event types and fields is in
 [docs/architecture/EVENT_VOCABULARY.md](docs/architecture/EVENT_VOCABULARY.md).
@@ -135,13 +135,13 @@ docker compose logs server | grep "agent CA"
 From a release archive (verified on Ubuntu under WSL2):
 
 ```sh
-tar xzf ilios-0.1.3-linux-x86_64.tar.gz && cd ilios-0.1.3-linux-x86_64
+tar xzf ilios-0.2.0-linux-x86_64.tar.gz && cd ilios-0.2.0-linux-x86_64
 sudo ./install/install-server.sh --create-local-db --hostname ilios.example.org
 ```
 
 This needs a local PostgreSQL server for `--create-local-db`; use
 `--db-url` for an existing database. With the `.deb`:
-`sudo apt install ./ilios-server_0.1.3-1_amd64.deb && sudo ilios-server-setup-db`,
+`sudo apt install ./ilios-server_0.2.0-1_amd64.deb && sudo ilios-server-setup-db`,
 then set `hostnames` / `public_grpc_url` in `/etc/ilios/server.toml` and
 `sudo systemctl enable --now ilios-server`.
 
@@ -149,18 +149,19 @@ then set `hostnames` / `public_grpc_url` in `/etc/ilios/server.toml` and
 
 Needs PostgreSQL 14 or newer, on this computer or another one. Two ways:
 
-* **MSI wizard**: double-click `ilios-server-0.1.3-x64.msi`, enter the
+* **MSI wizard**: double-click `ilios-server-0.2.0-x64.msi`, enter the
   PostgreSQL administrator's password (Setup creates the database) and the
-  server's address. Setup starts the service and opens the console. Built and
-  validated, every page checked, but a complete installation has **not been
-  verified** yet; the installers are not signed.
+  server's address. Setup starts the service and opens the console. CI
+  installs, updates and uninstalls the MSI without a window; a first
+  installation through the wizard's pages has **not been verified** yet. The
+  installers are not signed.
 * **Install script**, run once on Windows 10 (server and agent services up,
   agent connected). Needs an elevated PowerShell 7 (`pwsh`; Windows
   PowerShell 5.1 refuses to load the scripts) and an existing database:
 
 ```powershell
-Expand-Archive .\ilios-0.1.3-windows-x86_64.zip -DestinationPath C:\Temp
-cd C:\Temp\ilios-0.1.3-windows-x86_64
+Expand-Archive .\ilios-0.2.0-windows-x86_64.zip -DestinationPath C:\Temp
+cd C:\Temp\ilios-0.2.0-windows-x86_64
 pwsh .\install\install-server.ps1 -DbUrl "postgres://ilios:SECRET@127.0.0.1:5432/ilios" -Hostname ilios.example.org
 ```
 
@@ -185,14 +186,14 @@ pwsh .\install\install-server.ps1 -DbUrl "postgres://ilios:SECRET@127.0.0.1:5432
    Linux (`.deb`; the install script `install/install-agent.sh --bundle-file bundle.txt` does the same):
 
    ```sh
-   sudo apt install ./ilios-agent_0.1.3-1_amd64.deb
+   sudo apt install ./ilios-agent_0.2.0-1_amd64.deb
    sudo runuser -u ilios-agent -- ilios-agent enroll --bundle-stdin < bundle.txt
    sudo systemctl enable --now ilios-agent-helper ilios-agent
    sudo ilios-agent status
    ```
 
-   Windows: double-click `ilios-agent-0.1.3-x64.msi` and paste the bundle
-   (wizard not verified end to end yet), or use the script, which was run once
+   Windows: double-click `ilios-agent-0.2.0-x64.msi` and paste the bundle
+   (CI installs it without the wizard's pages), or use the script, which was run once
    (elevated PowerShell 7):
 
    ```powershell
@@ -231,7 +232,7 @@ in a separate helper process.
 
 ## Project status
 
-ILIOS 0.1.3 is an early release; treat it as such. Every component carries a
+ILIOS 0.2.0 is an early release; treat it as such. Every component carries a
 status file under [docs/status/](docs/status/); they are merged in
 [docs/VERIFIED_FEATURES.md](docs/VERIFIED_FEATURES.md). In short:
 
@@ -239,18 +240,19 @@ status file under [docs/status/](docs/status/); they are merged in
   Linux with Linux and Windows agents (pinned-CA enrollment, mTLS, telemetry
   from the native collectors of both OSes); offline buffering and redelivery
   after a server outage; a real detection → incident on Windows; Linux
-  installation with scripts and `.deb` packages; the Docker Compose smoke test;
+  installation with scripts and `.deb` packages; the Windows MSIs without a
+  window (install, refused update, update, uninstall); the Docker Compose smoke test;
   backup and restore on Linux and Windows (Windows: unelevated, not with the
   service).
-* Not verified yet: everything that needs Administrator on Windows (service
-  installation, MSI, Security event log, account/firewall/Defender change
-  collection); AI analysis with a cloud model or a capable local one (one
+* Not verified yet: what needs Administrator on Windows apart from the MSIs
+  (what the Security event log and the account/firewall/Defender change
+  collection deliver, the uninstall scripts); AI analysis with a cloud model or a capable local one (one
   small local model, qwen2.5:1.5b on Ollama, was run end to end; see
   [VERIFIED_FEATURES](docs/VERIFIED_FEATURES.md); no cloud LLM was contacted); real
   chat/e-mail services (protocol-level mocks only); a version-to-version
   upgrade under a service manager; isolating a Windows computer, passkeys
   with a real authenticator and real OpenID Connect providers
-  ([what was added after 0.1.3](docs/VERIFIED_FEATURES.md#added-after-013)).
+  ([what is new in 0.2.0](docs/VERIFIED_FEATURES.md#new-in-020)).
 * Not implemented: OpenTelemetry export, Windows ETW collection, eBPF
   sensors, automatic (approval-free) remediation.
 
