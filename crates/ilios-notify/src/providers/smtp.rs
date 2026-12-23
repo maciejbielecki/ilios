@@ -8,8 +8,14 @@
 //! injection), AUTH PLAIN / LOGIN, MAIL FROM, RCPT TO, DATA with
 //! dot-stuffing, QUIT. The message is multipart/alternative (text + HTML,
 //! UTF-8, base64 transfer encoding, RFC 2047 encoded headers).
+//!
+//! A refused recipient does not keep the message from the others. One refused
+//! for now (4xx) is tried again within the same delivery, without those who
+//! have the message; the delivery fails only when nobody accepted it.
 
+use std::collections::BTreeMap;
 use std::sync::Arc;
+use std::time::Duration;
 
 use async_trait::async_trait;
 use base64::Engine as _;
@@ -241,7 +247,9 @@ impl SmtpChannel {
         m
     }
 
-    async fn deliver_once(&self, n: &Notification) -> Result<String, SmtpFailure> {
+    /// One mail transaction for `to`. Recipients the server refuses do not
+    /// stop it for the others.
+    async fn deliver_once(&self, n: &Notification, to: &[&Mailbox]) -> Result<Transaction, SmtpFailure> {
         self.opts.address_policy.check_host(&self.host, self.port).await.map_err(SmtpFailure::Fatal)?;
         let tcp = TcpStream::connect((self.host.as_str(), self.port))
             .await
@@ -290,16 +298,25 @@ impl SmtpChannel {
             }
         }
         s.cmd(&format!("MAIL FROM:<{}>", self.from.addr), &[250], Stage::Envelope).await?;
-        for rcpt in &self.to {
-            s.cmd(&format!("RCPT TO:<{}>", rcpt.addr), &[250, 251], Stage::Envelope).await?;
+        let mut refused = Vec::new();
+        for (i, rcpt) in to.iter().enumerate() {
+            s.write(format!("RCPT TO:<{}>\r\n", rcpt.addr).as_bytes()).await?;
+            let r = s.read_reply().await?;
+            match r.code {
+                250 | 251 => {}
+                // the server closes the connection: this is not about the recipient
+                421 => return Err(classify_reply(&r, Stage::Envelope)),
+                _ => refused.push(Refusal { index: i, reply: snippet(&r.text()), failure: classify_reply(&r, Stage::Envelope) }),
+            }
+        }
+        if refused.len() == to.len() {
+            return Ok(Transaction { accepted: None, refused });
         }
         s.cmd("DATA", &[354], Stage::Envelope).await?;
         let data = dot_stuff(&self.message(n));
         s.write(data.as_bytes()).await?;
         let reply = s.cmd(".", &[250], Stage::Data).await?;
-        // Best effort: the message is accepted at this point.
-        let _ = s.cmd("QUIT", &[221], Stage::Quit).await;
-        Ok(reply.text())
+        Ok(Transaction { accepted: Some((s, reply.text())), refused })
     }
 
     async fn tls_wrap(&self, io: Box<dyn Io>) -> Result<tokio_rustls::client::TlsStream<Box<dyn Io>>, SmtpFailure> {
@@ -398,6 +415,22 @@ impl From<SmtpFailure> for NotifyError {
     }
 }
 
+/// What became of one mail transaction.
+struct Transaction {
+    /// The session (still open) and the reply to the message, unless every
+    /// recipient was refused.
+    accepted: Option<(Session, String)>,
+    refused: Vec<Refusal>,
+}
+
+/// A recipient the server did not accept.
+struct Refusal {
+    /// Position in the list given to `deliver_once`.
+    index: usize,
+    reply: String,
+    failure: SmtpFailure,
+}
+
 struct Reply {
     code: u16,
     lines: Vec<String>,
@@ -411,6 +444,9 @@ impl Reply {
 
 const MAX_LINE: u64 = 4096;
 const MAX_REPLY_LINES: usize = 128;
+
+/// How long the goodbye may take. The message is delivered by then.
+const QUIT_TIMEOUT: Duration = Duration::from_secs(2);
 
 struct Session {
     r: BufReader<Box<dyn Io>>,
@@ -492,39 +528,76 @@ impl Channel for SmtpChannel {
 
     async fn deliver(&self, n: &Notification) -> Result<DeliveryReceipt, DeliveryFailure> {
         let mut attempt = 1u32;
+        // Recipients that still need the message. One that was accepted never
+        // returns to this list: a repetition is for the others only.
+        let mut open: Vec<&Mailbox> = self.to.iter().collect();
+        let mut delivered = 0usize;
+        let mut reply = None;
+        // address and last answer of the recipients without the message
+        let mut refused: BTreeMap<&str, String> = BTreeMap::new();
         loop {
-            let res = match tokio::time::timeout(self.opts.timeout, self.deliver_once(n)).await {
-                Ok(r) => r,
-                Err(_) => Err(SmtpFailure::Retry(NotifyError::Timeout)),
+            let failure = match tokio::time::timeout(self.opts.timeout, self.deliver_once(n, &open)).await {
+                Err(_) => Some(SmtpFailure::Retry(NotifyError::Timeout)),
+                Ok(Err(f)) => Some(f),
+                Ok(Ok(t)) => {
+                    if let Some((mut session, text)) = t.accepted {
+                        delivered += open.len() - t.refused.len();
+                        open.iter().for_each(|m| drop(refused.remove(m.addr.as_str())));
+                        reply.get_or_insert(text);
+                        // The reply to the message decided; whatever happens to QUIT changes nothing.
+                        let _ = tokio::time::timeout(QUIT_TIMEOUT, session.cmd("QUIT", &[221], Stage::Quit)).await;
+                    }
+                    let mut waiting = Vec::new();
+                    let mut failure = None;
+                    for r in t.refused {
+                        let to = open[r.index];
+                        refused.insert(&to.addr, self.redactor.redact(&r.reply));
+                        let transient = matches!(r.failure, SmtpFailure::Retry(_));
+                        if transient {
+                            waiting.push(to);
+                        }
+                        if failure.is_none() || (transient && !matches!(failure, Some(SmtpFailure::Retry(_)))) {
+                            failure = Some(r.failure);
+                        }
+                    }
+                    open = waiting;
+                    failure
+                }
             };
-            let failure = match res {
-                Ok(reply) => {
-                    return Ok(DeliveryReceipt {
+            let (pause, err) = match failure {
+                None => (None, None),
+                Some(SmtpFailure::Fatal(e)) => (None, Some(self.redactor.redact_error(e))),
+                Some(SmtpFailure::Retry(e)) => {
+                    let err = self.redactor.redact_error(e);
+                    // SMTP 4xx replies are transient by definition even though the shared
+                    // HTTP-oriented classification would not retry a "4xx" status.
+                    let probe = if err.is_transient() { err.clone() } else { NotifyError::Unreachable(String::new()) };
+                    (self.opts.retry.delay_before(attempt + 1, &probe), Some(err))
+                }
+            };
+            if let Some(d) = pause {
+                tracing::debug!(attempt, error = ?err, "smtp delivery retry");
+                tokio::time::sleep(d).await;
+                attempt += 1;
+                continue;
+            }
+            return match err {
+                Some(error) if delivered == 0 => Err(DeliveryFailure { error, attempts: attempt }),
+                _ => {
+                    // Failing here would send the message again to those who have it.
+                    let mut detail = format!("accepted for {delivered} of {} recipient(s)", self.to.len());
+                    if !refused.is_empty() {
+                        let list = refused.iter().map(|(a, r)| format!("{a} ({r})")).collect::<Vec<_>>().join(", ");
+                        tracing::warn!(host = %self.host, delivered, refused = %list, "the mail server refused recipients of a notification");
+                        detail.push_str(&format!("; refused: {}", truncate_chars(&list, 1000)));
+                    }
+                    Ok(DeliveryReceipt {
                         attempts: attempt,
-                        detail: format!("accepted for {} recipient(s)", self.to.len()),
-                        provider_message_id: Some(self.redactor.redact(&truncate_chars(&reply, 200))),
-                    });
+                        detail,
+                        provider_message_id: reply.map(|r| self.redactor.redact(&truncate_chars(&r, 200))),
+                    })
                 }
-                Err(f) => f,
             };
-            let (retry, err) = match failure {
-                SmtpFailure::Retry(e) => (true, self.redactor.redact_error(e)),
-                SmtpFailure::Fatal(e) => (false, self.redactor.redact_error(e)),
-            };
-            if !retry {
-                return Err(DeliveryFailure { error: err, attempts: attempt });
-            }
-            // SMTP 4xx replies are transient by definition even though the shared
-            // HTTP-oriented classification would not retry a "4xx" status.
-            let probe = if err.is_transient() { err.clone() } else { NotifyError::Unreachable(String::new()) };
-            match self.opts.retry.delay_before(attempt + 1, &probe) {
-                Some(d) => {
-                    tracing::debug!(attempt, error = %err, "smtp delivery retry");
-                    tokio::time::sleep(d).await;
-                    attempt += 1;
-                }
-                None => return Err(DeliveryFailure { error: err, attempts: attempt }),
-            }
         }
     }
 }
