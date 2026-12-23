@@ -42,7 +42,7 @@ pub use config::{ChannelKind, KINDS, MASK, channel_kinds, config_schema, mask_se
 pub use download::{Download, DownloadError, DownloadRequest, download};
 pub use error::{DeliveryFailure, NotifyError, REDACTED, Redactor};
 pub use http::{AddressPolicy, ChannelOptions, RetryPolicy, ensure_crypto_provider, is_non_public_ip, ping};
-pub use model::{DeliveryReceipt, Field, Notification, Trigger};
+pub use model::{DeliveryReceipt, Field, Notification, Refusal, Refusals, Trigger};
 pub use modules::notify_modules;
 pub use policy::{
     ChannelHandle, DedupKey, DeliveryRecord, DeliveryStatus, Dispatcher, NotificationContext, PlanDecision, PlannedDelivery, Policy,

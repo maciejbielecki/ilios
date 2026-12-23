@@ -274,24 +274,43 @@ async fn failures_are_recorded_with_attempts_and_degrade_health() {
     srv.stop().await;
 }
 
-/// A mail server that accepts every message, but not for addresses that begin with "gone".
-async fn mail_server() -> u16 {
+/// Whether addresses that begin with "later" are accepted, and who got a message.
+#[derive(Default)]
+struct Mailboxes {
+    later: std::sync::atomic::AtomicBool,
+    got: std::sync::Mutex<Vec<String>>,
+}
+
+/// A mail server that accepts every message, but not for addresses that begin
+/// with "gone", and for those with "later" only when it is told to.
+async fn mail_server(boxes: std::sync::Arc<Mailboxes>) -> u16 {
+    use std::sync::atomic::Ordering::Relaxed;
     use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
     let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let port = l.local_addr().unwrap().port();
     tokio::spawn(async move {
         while let Ok((s, _)) = l.accept().await {
+            let boxes = boxes.clone();
             tokio::spawn(async move {
+                let mut to = Vec::new();
                 let (r, mut w) = s.into_split();
                 let mut lines = BufReader::new(r).lines();
                 let mut data = false;
                 w.write_all(b"220 mail\r\n").await.ok()?;
                 while let Some(line) = lines.next_line().await.ok()? {
                     let reply = match line.as_str() {
-                        "." => "250 queued",
+                        "." => {
+                            boxes.got.lock().unwrap().append(&mut to);
+                            "250 queued"
+                        }
                         _ if data => continue,
                         "DATA" => "354 go on",
                         l if l.starts_with("RCPT TO:<gone") => "550 No such user",
+                        l if l.starts_with("RCPT TO:<later") && !boxes.later.load(Relaxed) => "451 Try again later",
+                        l if l.starts_with("RCPT TO:<") => {
+                            to.push(l["RCPT TO:<".len()..].trim_end_matches('>').to_string());
+                            "250 ok"
+                        }
                         _ => "250 ok",
                     };
                     data = line == "DATA";
@@ -308,7 +327,7 @@ async fn mail_server() -> u16 {
 async fn a_refused_recipient_is_in_the_log_of_a_sent_message() {
     let Some(srv) = server!() else { return };
     let admin = srv.admin().await;
-    let config = json!({ "host": "127.0.0.1", "port": mail_server().await, "security": "none", "from": "a@ilios.test",
+    let config = json!({ "host": "127.0.0.1", "port": mail_server(Default::default()).await, "security": "none", "from": "a@ilios.test",
         "to": ["here@ilios.test", "gone@ilios.test"] });
     let (s, b) = admin.post("/notifications/channels", json!({ "name": "mail", "kind": "smtp", "config": config })).await;
     assert_eq!(s, StatusCode::CREATED, "{b}");
@@ -326,6 +345,110 @@ async fn a_refused_recipient_is_in_the_log_of_a_sent_message() {
     let failing: Option<chrono::DateTime<chrono::Utc>> =
         sqlx::query_scalar("SELECT failing_since FROM notification_channels").fetch_one(&srv.state.db).await.unwrap();
     assert!(failing.is_none(), "the channel works");
+
+    // whoever does not look into the log is told as well, without the address
+    let detail = || async {
+        let (_, b) = admin.get("/system/status").await;
+        let c = b["components"].as_array()?.iter().find(|c| c["id"] == "notifications")?.clone();
+        Some(c["detail"].as_str()?.to_string())
+    };
+    let said = "The mail server refuses some of the recipients of these channels: mail.";
+    let text = wait(45, "the status", || async { detail().await.filter(|d| d.starts_with(said)) }).await;
+    assert!(!text.contains("gone@"), "{text}");
+    let path = format!("/notifications/channels/{}", b["id"].as_str().unwrap());
+    assert_eq!(admin.patch(&path, json!({ "config": { "to": ["here@ilios.test"] } })).await.0, StatusCode::OK);
+    wait(45, "the end of it", || async { detail().await.filter(|d| d == "Notifications are delivered.") }).await;
+    srv.stop().await;
+}
+
+#[tokio::test]
+async fn a_postponed_recipient_gets_the_message_later_and_the_others_only_once() {
+    let Some(srv) = server!() else { return };
+    let admin = srv.admin().await;
+    let boxes = std::sync::Arc::new(Mailboxes::default());
+    let config = json!({ "host": "127.0.0.1", "port": mail_server(boxes.clone()).await, "security": "none", "from": "a@ilios.test",
+        "to": ["here@ilios.test", "gone@ilios.test", "later@ilios.test"] });
+    let (s, b) = admin.post("/notifications/channels", json!({ "name": "mail", "kind": "smtp", "config": config })).await;
+    assert_eq!(s, StatusCode::CREATED, "{b}");
+    policy(&admin, json!({ "name": "all", "triggers": ["incident_created"], "min_severity": "info", "channel_ids": [b["id"]] })).await;
+    let sys = create_system(&srv, "sys", 2).await;
+    let inc = seed_incident(&srv, sys, 3, "partly", "x", &["m"]).await;
+    announce(&srv, inc).await;
+    let refused = |d: &Value, who: &str| d["error"].as_str().unwrap().contains(who);
+    let row = |srv: &common::TestServer| {
+        let db = srv.state.db.clone();
+        async move {
+            let q = "SELECT to_jsonb(d) FROM notification_deliveries d WHERE trigger = 'incident_created'";
+            sqlx::query_scalar::<_, Value>(q).fetch_one(&db).await.ok()
+        }
+    };
+    let first = wait(30, "the first attempt", || async { row(&srv).await.filter(|d| d["attempts"] != json!(0)) }).await;
+    assert_eq!(first["status"], "sent", "it is no failure: {first}");
+    assert!(refused(&first, "gone@") && refused(&first, "later@") && !first["next_attempt_at"].is_null(), "{first}");
+    assert_eq!(*boxes.got.lock().unwrap(), ["here@ilios.test"]);
+
+    // refused again, then accepted; the server was restarted in between
+    let due = "UPDATE notification_deliveries SET next_attempt_at = now() WHERE next_attempt_at IS NOT NULL";
+    sqlx::query(due).execute(&srv.state.db).await.unwrap();
+    let again = |d: &Value| d["attempts"].as_i64() > first["attempts"].as_i64() && d["claimed_at"].is_null();
+    let second = wait(30, "another attempt", || async { row(&srv).await.filter(again) }).await;
+    assert!(refused(&second, "later@") && !second["next_attempt_at"].is_null(), "{second}");
+    boxes.later.store(true, std::sync::atomic::Ordering::Relaxed);
+    let srv = srv.restart().await;
+    sqlx::query(due).execute(&srv.state.db).await.unwrap();
+    let last = wait(30, "the last attempt", || async { row(&srv).await.filter(|d| d["next_attempt_at"].is_null()) }).await;
+    assert_eq!((last["status"].clone(), last["payload"].clone()), (json!("sent"), Value::Null), "{last}");
+    assert!(refused(&last, "accepted for 2 of 3") && refused(&last, "gone@") && !refused(&last, "later@"), "{last}");
+    assert_eq!(*boxes.got.lock().unwrap(), ["here@ilios.test", "later@ilios.test"], "one copy for everybody");
+    let list: Vec<String> =
+        sqlx::query_scalar("SELECT unnest(refused_recipients) FROM notification_channels").fetch_all(&srv.state.db).await.unwrap();
+    assert_eq!(list, ["gone@ilios.test"]);
+    let n = timeline_kinds(&srv, inc).await.into_iter().filter(|k| k == "notification").count();
+    assert_eq!(n, 1, "the timeline says it once");
+    srv.stop().await;
+}
+
+/// Migration 0073 fills the state of the channels from the log. The database
+/// of the test is new, so its last statement runs again on made up entries.
+#[tokio::test]
+async fn a_channel_that_was_switched_off_is_not_taken_for_a_dead_one() {
+    let Some(srv) = server!() else { return };
+    let admin = srv.admin().await;
+    let sql = include_str!("../migrations/0073_channel_outcomes.sql");
+    let fill = &sql[sql.find("UPDATE notification_channels").unwrap()..];
+    let log = [
+        ("off", vec![("sent", ""), ("failed", "[invalid_config] invalid channel configuration: the channel is disabled")]),
+        ("dead", vec![("sent", ""), ("failed", "[rejected] 400")]),
+        (
+            "dead and off",
+            vec![("failed", "[rejected] 400"), ("failed", "[invalid_config] invalid channel configuration: the channel is disabled")],
+        ),
+        ("fine", vec![("failed", "[rejected] 400"), ("sent", "")]),
+    ];
+    for (name, entries) in &log {
+        let id: Uuid = webhook(&admin, name, "http://127.0.0.1:9/").await.parse().unwrap();
+        for (i, (status, error)) in entries.iter().enumerate() {
+            sqlx::query(
+                "INSERT INTO notification_deliveries (id, ts, channel_id, channel_name, channel_kind, trigger, status, subject, error)
+                 VALUES ($1, now() - interval '1 day' + make_interval(hours => $2), $3, $4, 'webhook', 'test', $5, '', $6)",
+            )
+            .bind(Uuid::now_v7())
+            .bind(i as i32)
+            .bind(id)
+            .bind(name)
+            .bind(status)
+            .bind(error)
+            .execute(&srv.state.db)
+            .await
+            .unwrap();
+        }
+    }
+    sqlx::raw_sql(sqlx::AssertSqlSafe(fill.to_string())).execute(&srv.state.db).await.unwrap();
+    let failing: Vec<String> = sqlx::query_scalar("SELECT name FROM notification_channels WHERE failing_since IS NOT NULL ORDER BY name")
+        .fetch_all(&srv.state.db)
+        .await
+        .unwrap();
+    assert_eq!(failing, ["dead", "dead and off"]);
     srv.stop().await;
 }
 

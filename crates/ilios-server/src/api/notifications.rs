@@ -232,7 +232,8 @@ async fn update_channel(
     let public = ilios_notify::mask_secrets(&kind, &full).map_err(|e| notify_err("config", &e))?;
     let enc = seal_config(&st, id, &full).map_err(ApiError::internal)?;
     sqlx::query(
-        "UPDATE notification_channels SET name = $2, enabled = COALESCE($3, enabled), config_enc = $4, config_public = $5, updated_at = now()
+        "UPDATE notification_channels SET name = $2, enabled = COALESCE($3, enabled), config_enc = $4, config_public = $5, updated_at = now(),
+            refused_recipients = CASE WHEN $6 THEN '{}' ELSE refused_recipients END
          WHERE id = $1",
     )
     .bind(id)
@@ -240,6 +241,7 @@ async fn update_channel(
     .bind(b.enabled)
     .bind(&enc)
     .bind(&public)
+    .bind(!changed.is_empty())
     .execute(&mut *tx)
     .await?;
     audit::append(
@@ -293,7 +295,9 @@ async fn test_channel(
     let channel: Box<dyn Channel> =
         ilios_notify::build_channel_with(&kind, &cfg, &notify_service::channel_options(&st)).map_err(|e| notify_err("config", &e))?;
     let msg = Notification::test_message();
-    let (ok, attempts, detail, code) = match channel.deliver(&msg).await {
+    let result = channel.deliver(&msg).await;
+    let refusals = result.as_ref().ok().map(|r| r.refusals.clone());
+    let (ok, attempts, detail, code) = match result {
         Ok(r) => (true, r.attempts, if r.detail.is_empty() { "test message delivered".to_string() } else { r.detail }, None),
         Err(f) => (false, f.attempts, f.error.to_string(), Some(f.error.code())),
     };
@@ -323,6 +327,9 @@ async fn test_channel(
         .await?;
     let error = code.map(|c| format!("[{c}] {detail}"));
     outbox::channel_outcome(&mut tx, id, error.as_deref(), !ok).await?;
+    if let Some(r) = refusals {
+        outbox::channel_refusals(&mut tx, id, None, &r, false).await?;
+    }
     audit::append(
         &mut tx,
         &auth

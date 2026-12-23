@@ -10,14 +10,14 @@ use std::time::Duration;
 
 use chrono::{DateTime, Utc};
 use ilios_notify::{
-    ChannelHandle, DedupKey, Notification, NotificationContext, NotifyError, PlanDecision, PlannedDelivery, Policy, Trigger,
+    ChannelHandle, DedupKey, Notification, NotificationContext, NotifyError, PlanDecision, PlannedDelivery, Policy, Refusals, Trigger,
 };
 use serde_json::{Value, json};
 use sqlx::{PgConnection, Row};
 use tokio::task::JoinSet;
 use uuid::Uuid;
 
-use super::NotifyService;
+use super::{NotifyService, clip};
 use crate::bus::DomainEvent;
 use crate::maintenance_windows::{self, Held};
 use crate::pipeline::incidents::until_stored;
@@ -34,6 +34,8 @@ const LEASE: &str = "15 minutes";
 /// Attempts to turn an intent into a message.
 const MAX_PLAN_ATTEMPTS: i32 = 5;
 const PLAN_BATCH: i64 = 100;
+/// Deliveries to attempt: messages, and those that only some recipients have.
+const OPEN: &str = "(d.status = 'queued' OR (d.status = 'sent' AND d.next_attempt_at IS NOT NULL))";
 const POLL: Duration = Duration::from_secs(1);
 
 /// Note that something deserves a notification. Belongs in the transaction
@@ -329,6 +331,8 @@ struct Queued {
     attempts: i32,
     payload: Option<Value>,
     dedup_key: Option<Value>,
+    /// Some recipients have the message; the attempt is for the others.
+    refusals: Option<Refusals>,
 }
 
 /// Send queued deliveries.
@@ -346,7 +350,7 @@ pub async fn sender(state: AppState, svc: Arc<NotifyService>) {
         if svc.loaded.load(Ordering::Acquire) && running.len() < MAX_CONCURRENT {
             let r = async {
                 if !released {
-                    sqlx::query("UPDATE notification_deliveries SET claimed_at = NULL WHERE status = 'queued' AND claimed_at IS NOT NULL")
+                    sqlx::query(sqlf!("UPDATE notification_deliveries d SET claimed_at = NULL WHERE {OPEN} AND claimed_at IS NOT NULL"))
                         .execute(&state.db_work)
                         .await?;
                     released = true;
@@ -376,13 +380,13 @@ pub async fn sender(state: AppState, svc: Arc<NotifyService>) {
 async fn claim(state: &AppState, max: usize) -> Result<Vec<Vec<Queued>>, sqlx::Error> {
     let rows = sqlx::query(sqlf!(
         "WITH due AS (
-             SELECT batch_id, min(next_attempt_at) AS at FROM notification_deliveries
-             WHERE status = 'queued' AND next_attempt_at <= now() AND (claimed_at IS NULL OR claimed_at < now() - interval '{LEASE}')
+             SELECT batch_id, min(next_attempt_at) AS at FROM notification_deliveries d
+             WHERE {OPEN} AND next_attempt_at <= now() AND (claimed_at IS NULL OR claimed_at < now() - interval '{LEASE}')
              GROUP BY batch_id ORDER BY at LIMIT $1)
          UPDATE notification_deliveries d SET claimed_at = now() FROM due
-         WHERE d.batch_id = due.batch_id AND d.status = 'queued' AND d.next_attempt_at <= now()
+         WHERE d.batch_id = due.batch_id AND {OPEN} AND d.next_attempt_at <= now()
            AND (d.claimed_at IS NULL OR d.claimed_at < now() - interval '{LEASE}')
-         RETURNING d.id, d.ts, d.batch_id, d.channel_id, d.channel_name, d.channel_kind, d.attempts, d.payload, d.dedup_key"
+         RETURNING d.id, d.ts, d.batch_id, d.channel_id, d.channel_name, d.channel_kind, d.attempts, d.payload, d.dedup_key, d.refusals"
     ))
     .bind(max as i64)
     .fetch_all(&state.db_work)
@@ -400,6 +404,7 @@ async fn claim(state: &AppState, max: usize) -> Result<Vec<Vec<Queued>>, sqlx::E
             attempts: r.try_get("attempts")?,
             payload: r.try_get("payload")?,
             dedup_key: r.try_get("dedup_key")?,
+            refusals: r.try_get::<Option<Value>, _>("refusals")?.and_then(|v| serde_json::from_value(v).ok()),
         });
     }
     Ok(out.into_values().collect())
@@ -424,30 +429,50 @@ async fn send_batch(state: AppState, svc: Arc<NotifyService>, list: Vec<Queued>)
 async fn send_one(state: &AppState, svc: &NotifyService, q: &Queued) -> bool {
     let channel = q.channel_id.and_then(|id| svc.channels().into_iter().find(|c| c.id == id));
     let message = q.payload.clone().and_then(|p| serde_json::from_value::<Notification>(p).ok());
+    let asked = q.refusals.as_ref().map(Refusals::open);
     let mut tried = false;
     let result = match (&channel, &message) {
         (Some(c), Some(m)) if c.enabled => {
             tried = true;
-            c.channel.deliver(m).await
+            match &asked {
+                Some(to) => c.channel.deliver_to(m, to).await,
+                None => c.channel.deliver(m).await,
+            }
         }
         (Some(_), Some(_)) => Err(NotifyError::InvalidConfig("the channel is disabled".into()).into()),
         (None, _) => Err(NotifyError::InvalidConfig("channel not available".into()).into()),
         (_, None) => Err(NotifyError::InvalidConfig("the stored message is unreadable".into()).into()),
     };
-    let (attempts, error) = match &result {
+    let mut refusals = q.refusals.clone();
+    if let Ok(r) = &result {
+        match &mut refusals {
+            Some(before) => before.retried(r.refusals.clone()),
+            None => refusals = Some(r.refusals.clone()),
+        }
+    }
+    let failure = result.as_ref().err().map(|f| clip(&format!("[{}] {}", f.error.code(), f.error), 2000));
+    let error = match &refusals {
         // Sent, but whoever looks at the log should see who did not get it.
-        Ok(r) if r.incomplete => (r.attempts, r.detail.chars().take(2000).collect()),
-        Ok(r) => (r.attempts, String::new()),
-        Err(f) => (f.attempts, format!("[{}] {}", f.error.code(), f.error).chars().take(2000).collect()),
+        Some(r) if !r.list.is_empty() => clip(&r.to_string(), 2000),
+        Some(_) => String::new(),
+        None => failure.clone().unwrap_or_default(),
+    };
+    let attempts = match &result {
+        Ok(r) => r.attempts,
+        Err(f) => f.attempts,
     };
     let attempts = q.attempts.saturating_add(i32::try_from(attempts).unwrap_or(i32::MAX));
     let age = (Utc::now() - q.ts).to_std().unwrap_or_default();
     let limit = Duration::from_secs(state.settings.get_i64(K_RETRY_HOURS).max(0) as u64 * 3600);
-    let retry = result.as_ref().err().and_then(|f| retry_after(&q.channel_kind, &f.error, age)).filter(|d| age + *d <= limit);
-    let status = match (&result, retry) {
-        (Ok(_), _) => "sent",
-        (Err(_), Some(_)) => "queued",
-        (Err(_), None) => "failed",
+    let retry = match &result {
+        Ok(r) => (!r.refusals.open().is_empty()).then(|| pause(age)),
+        Err(f) => retry_after(&q.channel_kind, &f.error, age),
+    }
+    .filter(|d| age + *d <= limit);
+    let status = match (&refusals, retry) {
+        (Some(_), _) => "sent",
+        (None, Some(_)) => "queued",
+        (None, None) => "failed",
     };
     if let Err(f) = &result {
         match retry {
@@ -462,20 +487,29 @@ async fn send_one(state: &AppState, svc: &NotifyService, q: &Queued) -> bool {
         let mut tx = state.db_work.begin().await?;
         if let Some(id) = q.channel_id.filter(|_| tried) {
             // The channel works also when some of its recipients were refused.
-            channel_outcome(&mut tx, id, result.is_err().then_some(error.as_str()), status == "failed").await?;
+            match &result {
+                Ok(r) => {
+                    if asked.is_none() || r.refusals.list.len() < r.refusals.total {
+                        channel_outcome(&mut tx, id, None, false).await?;
+                    }
+                    channel_refusals(&mut tx, id, asked.as_deref(), &r.refusals, retry.is_none()).await?;
+                }
+                Err(_) => channel_outcome(&mut tx, id, failure.as_deref(), status == "failed").await?,
+            }
         }
         sqlx::query(
             "UPDATE notification_deliveries SET status = $2, attempts = $3, error = $4, claimed_at = NULL,
-                sent_at = CASE WHEN $2 = 'sent' THEN now() END, failed_at = CASE WHEN $2 = 'failed' THEN now() END,
-                next_attempt_at = CASE WHEN $2 = 'queued' THEN now() + make_interval(secs => $5) END,
-                payload = CASE WHEN $2 = 'queued' THEN payload END, dedup_key = CASE WHEN $2 = 'queued' THEN dedup_key END
+                sent_at = CASE WHEN $2 = 'sent' THEN coalesce(sent_at, now()) END, failed_at = CASE WHEN $2 = 'failed' THEN now() END,
+                next_attempt_at = now() + make_interval(secs => $5), payload = CASE WHEN $5 IS NOT NULL THEN payload END,
+                refusals = CASE WHEN $5 IS NOT NULL THEN $6::jsonb END, dedup_key = CASE WHEN $2 = 'queued' THEN dedup_key END
              WHERE id = $1",
         )
         .bind(q.id)
         .bind(status)
         .bind(attempts)
         .bind(&error)
-        .bind(retry.unwrap_or_default().as_secs_f64())
+        .bind(retry.map(|d| d.as_secs_f64()))
+        .bind(refusals.as_ref().and_then(|r| serde_json::to_value(r).ok()))
         .execute(&mut *tx)
         .await?;
         tx.commit().await
@@ -491,7 +525,7 @@ async fn send_one(state: &AppState, svc: &NotifyService, q: &Queued) -> bool {
         svc.dispatcher.forget(&k);
     }
     state.bus.publish(DomainEvent::NotificationDelivery { delivery_id: q.id });
-    status != "queued" || q.attempts == 0
+    asked.is_none() && (status != "queued" || q.attempts == 0)
 }
 
 /// Remember on the channel whether it works: `error` of the latest attempt,
@@ -511,6 +545,32 @@ pub async fn channel_outcome(conn: &mut PgConnection, channel: Uuid, error: Opti
     .map(|_| ())
 }
 
+/// Remember on the channel which recipients do not get its messages: `now`
+/// comes from a message to all of them, or to `asked` only. Whoever may still
+/// get it stays as before, unless this was the `last` attempt.
+pub async fn channel_refusals(
+    conn: &mut PgConnection,
+    channel: Uuid,
+    asked: Option<&[String]>,
+    now: &Refusals,
+    last: bool,
+) -> Result<(), sqlx::Error> {
+    let (open, refused): (Vec<_>, Vec<_>) = now.list.iter().partition(|r| r.temporary && !last);
+    let names = |l: Vec<&ilios_notify::Refusal>| l.into_iter().map(|r| r.recipient.clone()).collect::<Vec<String>>();
+    sqlx::query(
+        "UPDATE notification_channels SET refused_recipients = ARRAY(SELECT unnest($2::text[]) UNION
+            SELECT r FROM unnest(refused_recipients) r WHERE r = ANY($3::text[]) OR r <> ALL($4::text[]))
+         WHERE id = $1",
+    )
+    .bind(channel)
+    .bind(names(refused))
+    .bind(names(open))
+    .bind(asked)
+    .execute(conn)
+    .await
+    .map(|_| ())
+}
+
 /// Pause before the next attempt of a delivery that has been waiting for
 /// `age`, or `None` when trying again is pointless.
 fn retry_after(kind: &str, e: &NotifyError, age: Duration) -> Option<Duration> {
@@ -523,11 +583,14 @@ fn retry_after(kind: &str, e: &NotifyError, age: Duration) -> Option<Duration> {
     if !transient {
         return None;
     }
-    let pause = (age / 2).clamp(Duration::from_secs(30), Duration::from_secs(1800));
     Some(match e {
-        NotifyError::RateLimited { retry_after: Some(d), .. } => pause.max(*d),
-        _ => pause,
+        NotifyError::RateLimited { retry_after: Some(d), .. } => pause(age).max(*d),
+        _ => pause(age),
     })
+}
+
+fn pause(age: Duration) -> Duration {
+    (age / 2).clamp(Duration::from_secs(30), Duration::from_secs(1800))
 }
 
 #[cfg(test)]

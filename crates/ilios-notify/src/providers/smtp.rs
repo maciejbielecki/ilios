@@ -28,7 +28,7 @@ use crate::config::{Cfg, FieldType, KindSpec, ca_field, field};
 use crate::error::{DeliveryFailure, NotifyError, Redactor, snippet};
 use crate::format::{render_html, render_plain, rfc2047_encode, severity_emoji, truncate_chars};
 use crate::http::{ChannelOptions, ensure_crypto_provider};
-use crate::model::{DeliveryReceipt, Notification};
+use crate::model::{DeliveryReceipt, Notification, Refusal, Refusals};
 
 pub(crate) fn spec() -> KindSpec {
     KindSpec {
@@ -306,7 +306,7 @@ impl SmtpChannel {
                 250 | 251 => {}
                 // the server closes the connection: this is not about the recipient
                 421 => return Err(classify_reply(&r, Stage::Envelope)),
-                _ => refused.push(Refusal { index: i, reply: snippet(&r.text()), failure: classify_reply(&r, Stage::Envelope) }),
+                _ => refused.push(Declined { index: i, reply: snippet(&r.text()), failure: classify_reply(&r, Stage::Envelope) }),
             }
         }
         if refused.len() == to.len() {
@@ -420,11 +420,11 @@ struct Transaction {
     /// The session (still open) and the reply to the message, unless every
     /// recipient was refused.
     accepted: Option<(Session, String)>,
-    refused: Vec<Refusal>,
+    refused: Vec<Declined>,
 }
 
 /// A recipient the server did not accept.
-struct Refusal {
+struct Declined {
     /// Position in the list given to `deliver_once`.
     index: usize,
     reply: String,
@@ -527,19 +527,48 @@ impl Channel for SmtpChannel {
     }
 
     async fn deliver(&self, n: &Notification) -> Result<DeliveryReceipt, DeliveryFailure> {
+        self.deliver_among(n, self.to.iter().collect(), false).await
+    }
+
+    async fn deliver_to(&self, n: &Notification, recipients: &[String]) -> Result<DeliveryReceipt, DeliveryFailure> {
+        self.deliver_among(n, self.to.iter().filter(|m| recipients.contains(&m.addr)).collect(), true).await
+    }
+}
+
+impl SmtpChannel {
+    /// Deliver to `open`. `others_have_it`: being refused is no failure of
+    /// the message then.
+    async fn deliver_among(
+        &self,
+        n: &Notification,
+        mut open: Vec<&Mailbox>,
+        others_have_it: bool,
+    ) -> Result<DeliveryReceipt, DeliveryFailure> {
+        let total = open.len();
+        let receipt = |attempts: u32, reply: Option<String>, list: Vec<Refusal>| {
+            let refusals = Refusals { total, list };
+            let provider_message_id = reply.map(|r| self.redactor.redact(&truncate_chars(&r, 200)));
+            DeliveryReceipt { attempts, detail: refusals.to_string(), refusals, provider_message_id }
+        };
+        if open.is_empty() {
+            return Ok(receipt(0, None, Vec::new()));
+        }
         let mut attempt = 1u32;
-        // Recipients that still need the message. One that was accepted never
-        // returns to this list: a repetition is for the others only.
-        let mut open: Vec<&Mailbox> = self.to.iter().collect();
+        // `open` holds the recipients that still need the message. One that was
+        // accepted never returns to it: a repetition is for the others only.
         let mut delivered = 0usize;
+        // the last attempt got as far as asking for the recipients
+        let mut asked;
         let mut reply = None;
         // address and last answer of the recipients without the message
         let mut refused: BTreeMap<&str, String> = BTreeMap::new();
         loop {
+            asked = false;
             let failure = match tokio::time::timeout(self.opts.timeout, self.deliver_once(n, &open)).await {
                 Err(_) => Some(SmtpFailure::Retry(NotifyError::Timeout)),
                 Ok(Err(f)) => Some(f),
                 Ok(Ok(t)) => {
+                    asked = true;
                     if let Some((mut session, text)) = t.accepted {
                         delivered += open.len() - t.refused.len();
                         open.iter().for_each(|m| drop(refused.remove(m.addr.as_str())));
@@ -582,21 +611,18 @@ impl Channel for SmtpChannel {
                 continue;
             }
             return match err {
-                Some(error) if delivered == 0 => Err(DeliveryFailure { error, attempts: attempt }),
+                Some(error) if delivered == 0 && !(others_have_it && asked) => Err(DeliveryFailure { error, attempts: attempt }),
                 _ => {
                     // Failing here would send the message again to those who have it.
-                    let mut detail = format!("accepted for {delivered} of {} recipient(s)", self.to.len());
-                    if !refused.is_empty() {
-                        let list = refused.iter().map(|(a, r)| format!("{a} ({r})")).collect::<Vec<_>>().join(", ");
-                        tracing::warn!(host = %self.host, delivered, refused = %list, "the mail server refused recipients of a notification");
-                        detail.push_str(&format!("; refused: {}", truncate_chars(&list, 1000)));
+                    let list = refused
+                        .into_iter()
+                        .map(|(a, reply)| Refusal { recipient: a.into(), reply, temporary: open.iter().any(|m| m.addr == a) })
+                        .collect();
+                    let r = receipt(attempt, reply, list);
+                    if !r.refusals.list.is_empty() {
+                        tracing::warn!(host = %self.host, "the mail server refused recipients of a notification: {}", r.detail);
                     }
-                    Ok(DeliveryReceipt {
-                        attempts: attempt,
-                        incomplete: !refused.is_empty(),
-                        detail,
-                        provider_message_id: reply.map(|r| self.redactor.redact(&truncate_chars(&r, 200))),
-                    })
+                    Ok(r)
                 }
             };
         }
