@@ -231,7 +231,8 @@ async fn change(auth: &crate::auth::AuthContext, st: &AppState, update: Uuid, to
         return Err(ApiError::conflict("rollout_state", format!("the rollout is {state}")));
     }
     sqlx::query(
-        "UPDATE agent_rollouts SET state = $2, reason = CASE WHEN $2 = 'running' THEN '' ELSE reason END, updated_at = now() WHERE id = $1",
+        "UPDATE agent_rollouts SET state = $2, reason = CASE WHEN $2 = 'running' THEN '' ELSE reason END, updated_at = now(),
+            waiting_reported = waiting_reported AND $2 <> 'running' WHERE id = $1",
     )
     .bind(id)
     .bind(to)
