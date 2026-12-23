@@ -281,6 +281,25 @@ Three ways, in order of convenience:
    `pwsh .\install\install-agent.ps1 -NoEnroll` (Windows; stops the services,
    replaces the binary, keeps the identity).
 
+### Agents of 0.1.3 or older
+
+* **Linux, updated through the server with a `binary` build: renew the service
+  units once.** Such an update replaces the program only. The old unit of the helper has
+  `PrivateNetwork=yes`: the network and process modules see an empty network and say
+  so in their status, and `isolate_host` is unavailable. On each such computer run
+
+  ```sh
+  sudo ilios-agent service install
+  ```
+
+  It writes both units (where the package put them, if the agent came as a package), keeps the configuration, the
+  identity and changes made with `systemctl edit`, and restarts the services if they
+  run. Installing the `.deb` or `.rpm` of the new version or running `install-agent.sh` does it as well.
+* **Packages are not offered to them.** `deb`, `rpm` and `msi` builds would be installed by
+  the old helper, whose installer is killed or blocked when the package restarts the
+  service. The server does not offer them, and a rollout lists the computers as "by hand" with this
+  reason. Install the package there yourself (method 2 above), or publish a `binary` build.
+
 The identity, buffered events and cached configuration in the state directory
 survive all three methods. Events produced while the agent is stopped are not
 collected, but events already buffered are delivered after the restart.

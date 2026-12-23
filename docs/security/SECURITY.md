@@ -764,7 +764,13 @@ shipped service definitions start the main process with
   reader.
 * Commands main can send: `Hello`, `Configure`, `Probe`, `InstallPackage`
   (the helper re-verifies SHA-256 and signature; on Windows it opens packages on
-  local drives only), `Ack`, `Contact`, `Stop`.
+  local drives only), `Ack`, `Contact`, `Order` (a signed order for a host
+  action, passed on unchanged and verified by the helper, section 13), `Answered`
+  (the server answered after an isolation; it only confirms the one in
+  force), `Stop`. With false `Contact` reports, or none, main can make the
+  helper undo an update that is not confirmed yet, which brings back the version that
+  ran before. `Unanswered` counts at most once per 30 seconds, so that
+  takes half an hour.
 * The helper logs into its own folder (`<helper_state_dir>\logs` on Windows). In
   the folder of the main process the agent account could plant links that
   LocalSystem would follow.
@@ -822,14 +828,22 @@ policy:
   the message, command lines (also `service.exe`), `auth.reason`, registry data,
   metric labels, the raw record and every string inside `fields`. A value whose
   name says that it is a secret (`fields.password`, a registry value
-  `DefaultPassword`) is replaced as a whole.
-  Built-in patterns cover `password|secret|token|api_key|…` assignments, URL
-  credentials and bearer tokens. They always apply; a policy can only add
-  patterns. Paths and names (files, processes, services, registry keys, hosts,
-  tags) get the same patterns, but a built-in one needs `=` or `:` there, so that
+  `DefaultPassword`) is replaced as a whole, also a number or an object.
+  Secrets in common forms are replaced in any case
+  (`crates/ilios-core/src/redact.rs`; the list is in
+  [EVENT_VOCABULARY.md](../architecture/EVENT_VOCABULARY.md)). They are part of the program, not of the
+  policy: a policy can only add patterns, and an upgrade of the agent is
+  enough to get new ones. The built-in patterns of 0.1.3 and earlier are ignored when
+  a stored policy names them, because the new ones cover them. Paths and names
+  (files, processes, services, registry keys, hosts,
+  tags) get only the unmistakable forms, so that
   a path like `…\1Password 7\…` stays readable. Identifiers with a fixed form
   (hashes, SIDs, addresses, states) are not redacted; `KEPT` in `privacy.rs`
   lists them, and a new event field does not compile without a decision.
+  This is recognition by form, not a guarantee: a password in a sentence that
+  consists of letters only ("password correcthorse") or in a format of its own
+  is not found. The server applies the same to messages of syslog devices. Texts for
+  the AI go through further patterns of their own (`crates/ilios-ai/src/privacy.rs`).
 * `max_field_len` (default 8192) truncates free text, not paths and names.
 * `collect_usernames` (default true): when false, user fields become
   `anon:<16 hex>`, a SHA-256 over a random per-agent salt (`privacy.salt`,
@@ -1090,7 +1104,9 @@ would reach the server and confirm the isolation while the console and all other
 are cut off. The name of the server is looked at too when `server_addresses` is
 set. When the helper cannot find out the addresses of the computer, it refuses as
 well: an isolation that does not happen is visible and can be done by hand, a server
-that is cut off cannot be used to undo it.
+that is cut off cannot be used to undo it. On Linux it is refused as well when the helper is not in
+the network namespace of the host: the service unit up to 0.1.3 had `PrivateNetwork=yes`, an
+update of the executable alone leaves that unit, and rules set up there change nothing.
 
 Allowed remain: loopback, TCP to the addresses (above) and port of
 the ILIOS server, DNS (port 53), DHCP and the neighbour discovery of IPv6.
@@ -1110,8 +1126,17 @@ the end on disk and puts the isolation back in force after a restart or reboot
 only for the time that is left. If the main process does not report an answer of the
 server to a heartbeat sent after isolating within 2 minutes, the isolation is lifted and the
 order has failed. On Linux the first timeout is only a little longer than these
-2 minutes and is extended after the answer. A failure half-way is undone. A local
-administrator ends it at any time with `ilios-agent response release`.
+2 minutes and is extended after the answer. A failure half-way is undone. When a newer
+isolation fails, a confirmed one that it was to replace goes on until its own end. Rules that
+something else removed (`nft flush ruleset`, a restart of the Base Filtering Engine) are set up again
+within seconds; when that fails for 2 minutes, the isolation ends and is reported.
+
+A local administrator ends it at any time with `ilios-agent response release`. Ending
+does not depend on the disk or on collectors: the rules are removed first, `release_host` is
+carried out also when its id cannot be stored (a second use could only end another isolation,
+within the 15 minutes of the order), and host actions have a thread of their own. On Windows only the
+helper can remove the filters; when it does not, the command fails and says to restart
+the service, which removes them.
 
 **`stop_process`.** The process is opened first and then compared: pid, start
 time and executable path have to be those of the event. Then exactly that process is

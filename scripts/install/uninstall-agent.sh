@@ -14,6 +14,8 @@ if command -v dpkg >/dev/null && dpkg -S /usr/bin/ilios-agent >/dev/null 2>&1; t
 if command -v rpm >/dev/null && rpm -qf /usr/bin/ilios-agent >/dev/null 2>&1; then die "installed from an .rpm: dnf remove ilios-agent"; fi
 
 if [ -x /usr/bin/ilios-agent ]; then
+  # an isolation ordered by the server would otherwise last until its end
+  /usr/bin/ilios-agent response release >/dev/null 2>&1 || true
   /usr/bin/ilios-agent service uninstall || true
 else
   systemctl disable --now ilios-agent ilios-agent-helper 2>/dev/null || true

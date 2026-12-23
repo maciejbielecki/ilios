@@ -32,7 +32,8 @@ certificate even if the host keeps a copy of its identity.
 
 If the computer is isolated by a host action (ADMIN_GUIDE.md section 7.5), run
 `sudo ilios-agent response release` first: the kernel would keep the
-isolation until its end or the next restart. The `.deb` and `.rpm` do this themselves.
+isolation until its end or the next restart. The `.deb`, the `.rpm` and
+`uninstall-agent.sh` do this themselves.
 
 ### Windows (not verified)
 

@@ -279,14 +279,21 @@ whether the collector already honoured it.
 | `collect_cmdline` | `true` | When `false`: removes `process.cmdline`, `process.parent_cmdline` and `auth.command`. |
 | `collect_raw` | `false` | When `false`: removes `raw`. |
 | `collect_usernames` | `true` | When `false`: replaces `actor.user`, `process.user`, `auth.user`, `auth.target_user`, `file.owner` and `service.account` by `anon:<16 hex>` (SHA-256 over a random per-agent salt and the lower-cased name; the salt is stored in `privacy.salt` in the state directory). Values already starting with `anon:` are left alone. |
-| `redact_patterns` | three patterns (below) | Added to the built-in patterns, which always apply. Case-insensitive regexes; every match is replaced by `[REDACTED]` in `message`, `process.cmdline`, `process.parent_cmdline`, `auth.command`, `raw` and every string inside `fields` (recursively). Invalid patterns are skipped and reported. |
+| `redact_patterns` | the three patterns of 0.1.3 | Added to the built-in ones (below), which always apply. Case-insensitive regexes; every match is replaced by `[REDACTED]` in `message`, `process.cmdline`, `process.parent_cmdline`, `auth.command`, `raw` and every string inside `fields` (recursively). Invalid patterns are skipped and reported. |
 | `max_field_len` | `8192` | Truncates the same strings to this many characters (a `…` is appended). |
 
-Default redaction patterns (from `default_redactions()`):
+Replaced in any case (`crates/ilios-core/src/redact.rs`), whatever the policy says:
 
-1. `key=value` / `--flag value` secrets: `password`, `passwd`, `pwd`, `secret`, `token`, `api_key`/`api-key`, `access_key`, `authorization`.
-2. URL credentials (`://user:pass@`).
-3. `Bearer` tokens of 16 or more characters.
+1. Values with a telling name: `password`, `passwd`, `pwd`, `passphrase`, `secret`, `token`, `api_key`, `access_key`, `private_key`, `subscription-key`, `authorization` and names that end in them (`client_secret`, `PGPASSWORD`, `X-Api-Key`), as `name=value`, `name: value`, `--name value`, in JSON (also numbers, objects, lists and JSON inside a string), XML and lists of arguments.
+2. `Authorization` headers with their scheme (`Bearer`, `Basic`, `Digest`, …), `Bearer` tokens elsewhere, `Cookie` and `Set-Cookie`.
+3. Credentials in URLs (`://user:pass@`) and signatures of signed URLs (`sig=`, `X-Amz-Signature=`).
+4. Passwords in the arguments of `curl -u`, `mysql -p`, `sshpass`, `plink`, `psexec`, `schtasks`, `net user`, `net use`, `ConvertTo-SecureString`, and in SQL (`IDENTIFIED BY '…'`). The command stays readable.
+5. Private keys in PEM form, JSON Web Tokens, and tokens of GitHub, GitLab, Slack and similar services by their form.
+
+A word after `password` or `token` without `=`, `:` or an option is replaced only
+when it is quoted or contains a digit, so `password changed for user bob` and `Accepted password for ann`
+stay as they are. A value in `fields` whose name says that it is a secret is replaced
+as a whole; `true`, `false` and a plain number under a plural (`total_tokens`) stay.
 
 Collectors also call `PrivacyPolicy::apply_cmdline` themselves for command
 lines they put in other places (for example `fields.command` in `linux.cron`

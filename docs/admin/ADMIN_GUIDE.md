@@ -608,7 +608,9 @@ agent that accepts updates, so this is code execution on monitored hosts. In the
 delete controls are shown only to users with `updates:manage` (implemented; not yet verified in a
 browser).
 
-Trust chain: the server signs `"ILIOS-UPDATE-V1" || 0x00 || SHA-256(file)` with an Ed25519 key
+Trust chain: the server signs the SHA-256 of the file together with version, system, architecture and
+package type (context `ILIOS-UPDATE-V2`; for agents up to 0.1.3 also
+`"ILIOS-UPDATE-V1" || 0x00 || SHA-256(file)`) with an Ed25519 key
 whose private half is stored in the database (`pki_authorities`, purpose `update_signing`) sealed
 with the master key. Agents pin the public key at enrollment and verify before installing. Whoever
 controls the database and the master key can therefore sign builds; on hosts where that is not
@@ -639,6 +641,11 @@ The server hashes the file (SHA-256), signs it with its Ed25519 update key and s
 **An upload is offered immediately**, unless it is rolled out in stages (below). Every agent with a
 matching os, arch and package type and an older version is offered the newest newer version at its
 next heartbeat. Remove an update with `DELETE /agent-updates/{id}`.
+
+Packages (`deb`, `rpm`, `msi`) are not offered to agents of 0.1.3 and older: there the installer runs inside
+the service that the package restarts, and does not survive it. A rollout shows such computers as "by hand" with this
+reason. Install the package there once yourself; later ones arrive through the server. `binary` builds are
+offered to every version.
 
 **Staged rollout.** Set `agents.update_rollout` to `staged` (**Settings → General**, "Who gets a new
 agent version"), or choose **In stages** for one upload, and a build goes to a few computers first:
@@ -849,7 +856,7 @@ before events leave the host (`crates/ilios-agent/src/privacy.rs`).
 | `collect_cmdline` | `true` | `false` removes `process.cmdline`, `process.parent_cmdline` and `auth.command` |
 | `collect_raw` | `false` | keep the raw source record |
 | `collect_usernames` | `true` | `false` replaces `actor.user`, `process.user`, `auth.user`, `auth.target_user`, `file.owner` and `service.account` with `anon:<16 hex>` (salted SHA-256; the salt is per agent) |
-| `redact_patterns` | 3 built-in patterns (key=value secrets, credentials in URLs, Bearer tokens) | Added to the built-in patterns, which always apply. Regexes, case-insensitive, at most 100. Matches are replaced with `[REDACTED]` in the message, command lines, raw record and all string fields. |
+| `redact_patterns` | the 3 patterns of 0.1.3 | Your own patterns. Common forms of passwords, tokens and keys are replaced in any case ([list](../architecture/EVENT_VOCABULARY.md)); what is recognised grows with the version of the agent, not with this setting. Regexes, case-insensitive, at most 100. Matches are replaced with `[REDACTED]` in the message, command lines, raw record and all string fields. |
 | `max_field_len` | 8192 | 64–1048576 |
 
 Example policy for one system:
@@ -1554,11 +1561,18 @@ shares do not. It ends:
 - at the end of the time (1 to 72 hours), also without the server and after a restart;
 - with `agent_release_host`;
 - on the computer with `ilios-agent response release`, as administrator;
-- after 2 minutes when the agent cannot reach the server through it; the order then counts as failed;
+- after 2 minutes when the agent cannot reach the server through it; the order then counts as failed, and
+  an earlier isolation that was in force goes on until its own end;
 - when `[response]` is switched off and the services are restarted.
 
 On Windows it also ends while the service `ilios-agent-helper` is stopped, and it is set up again when
-that starts. On Linux the kernel keeps it when the helper stops.
+that starts. On Linux the kernel keeps it when the helper stops. If `response release` fails there because
+the helper does not answer, restart that service: `Restart-Service ilios-agent-helper -Force`.
+
+**After an update from 0.1.3 or older on Linux** isolating can be shown as unavailable with a "network
+namespace of its own": the update replaced the program but not its service units. Run
+`sudo ilios-agent service install` on the computer, see
+[UPGRADE.md](../install/UPGRADE.md#agents-of-013-or-older).
 
 **The computer of the ILIOS server is not isolated.** That would cut off the console and all other agents
 for hours. The helper refuses it, and the console shows the reason, when an address of the server is
