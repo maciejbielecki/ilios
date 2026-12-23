@@ -44,7 +44,7 @@ exists and was inspected, the run-time part could not be executed here (reason g
 | Backup/restore Linux `backup.sh` / `restore.sh` | verified (12-17, before the restart) | restore into an empty DB → same CA fingerprint, byte-identical Ed25519 update signature, new agent enrolls; non-empty DB refused; wrong master key → server refuses to start | Not re-run on 12-18 (scripts unchanged except a restore hint). The 12-17 readiness checks used the old root path (see correction above); the decryption proofs did not depend on it |
 | Backup/restore Windows `backup.ps1` / `restore.ps1` | verified (12-18 morning, older binary) | unelevated plain process on 11443/11444, pg tools via `-PgWslDistro Ubuntu`: archive ACL user/Administrators/SYSTEM; non-empty DB refused (exit 1); restore into empty DB → same CA fingerprint, identical Ed25519 signature | Ran before the probe fix; its "ready" wait hit the old root path, but the fingerprint and signature proofs are API-based |
 | Agent update publishing `publish-agent-update.sh` / `.ps1` | verified (sh 12-17 WSL, ps1 12-18 Windows) | `OK: server stored and signed …` (server SHA-256 compared with local) | |
-| Upgrade/rollback `upgrade-server.sh` / `.ps1` | built, not verified | parse OK; readiness wait now requires `"status":"ok"` | Only one version exists |
+| Upgrade/rollback `upgrade-server.sh` / `.ps1` | tested with stand-ins (12-23), not on an installation | `scripts/test/ops-linux.sh`, `ops-windows.ps1`: success, every changing command failing once, failure before and after the migration, the printed way back repeated | |
 | CI `.github/workflows/ci.yml`, `release.yml` | built, not verified on GitHub | YAML parsed (12-18); actions only `actions/*`, `dtolnay/rust-toolchain`, `Swatinem/rust-cache`; the Docker job runs `smoke-test.sh` with the JSON-probe and 503 checks | **Never executed on GitHub** |
 
 ## Third-party licence texts (2026-12-18, part 1: generator + wiring, no rebuild yet)
@@ -199,12 +199,12 @@ Check afterwards: `Get-Service ilios-*`; `& 'C:\Program Files\ILIOS\ilios-server
   start; readiness JSON ok; the CA fingerprint must be unchanged.
 - Upgrade (native): `sudo ops/upgrade-server.sh --from <new tree>` / `.\ops\upgrade-server.ps1 -From <dir>`:
   preflight config check with the new binary → stop → backup → keep `*.prev` → install → start
-  (migrations) → wait for `"status":"ok"`; automatic binary rollback if not ready.
-- Rollback: `--rollback` / `-Rollback` puts back `.prev`. Migrations are forward-only: if the new
+  (migrations) → wait for `"status":"ok"`; the previous version is put back if not ready.
+- Rollback: `--rollback` / `-Rollback` puts back `.prev` (kept, so it can be repeated). Migrations are forward-only: if the new
   version migrated the DB, also recreate it empty and `--restore-db ARCHIVE` / `-RestoreDb ARCHIVE`.
 - Packages: back up, then `apt install ./ilios-server_<v>.deb` / `dnf upgrade ./…rpm` (a running
   server is restarted; verified with a same-version deb reinstall).
-- **Not verified:** the upgrade scripts (one version only).
+- **Not verified:** the upgrade scripts on a real installation (`scripts/test` uses stand-ins).
 - Neither the upgrade nor the restore scripts assume a migration count. The server runs every
   pending migration at start-up (0011 is the newest today), and readiness is the binary's own
   `healthcheck`, which is ready only when that binary's migrations are applied.

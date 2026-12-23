@@ -45,6 +45,7 @@ modules (signed WebAssembly plugins) are covered separately in
 | `scripts/build` | release builds, dependency-policy check, third-party licence texts |
 | `scripts/install`, `scripts/ops` | Linux install scripts; backup, restore, upgrade, update publishing |
 | `scripts/e2e` | end-to-end helpers |
+| `scripts/test` | tests of `scripts/ops` and of the package scripts with stand-ins for the server, services and PostgreSQL (`ops-linux.sh` as an ordinary user, `ops-windows.ps1`) |
 | `scripts/dev` | WSL helpers, rule vocabulary check |
 | `docs/` | documentation; `docs/status/*` are the per-package as-built status files |
 
