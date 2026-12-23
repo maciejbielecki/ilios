@@ -1,4 +1,4 @@
-import { lazy, Suspense, type ReactNode } from 'react';
+import { lazy, Suspense, useState, type ReactNode } from 'react';
 import { Link, Navigate, Route, Routes, useLocation } from 'react-router';
 import { useAuth } from './auth/AuthContext';
 import { RequirePerm } from './auth/Can';
@@ -12,6 +12,7 @@ import SetupPage from './pages/auth/SetupPage';
 import ChangePasswordPage from './pages/auth/ChangePasswordPage';
 import { t } from './i18n';
 
+const MfaEnrollment = lazy(() => import('./pages/auth/MfaEnrollmentPage'));
 const Trust = lazy(() => import('./pages/auth/TrustPage'));
 const Overview = lazy(() => import('./pages/overview/OverviewPage'));
 const HowItWorks = lazy(() => import('./pages/help/HowItWorksPage'));
@@ -42,6 +43,11 @@ const DevKitReading = import.meta.env.DEV ? lazy(() => import('./pages/dev/KitPa
 function RequireAuth({ children }: { children: ReactNode }) {
   const { me, needsSetup, signedOut, outage } = useAuth();
   const loc = useLocation();
+  // the page for the second step stays until the recovery codes are saved; the server is content a moment earlier
+  const needed = !!me?.mfa_enrollment_required;
+  const [enrolling, setEnrolling] = useState<'no' | 'running' | 'saved'>('no');
+  if (needed && enrolling === 'no') setEnrolling('running');
+  if (!needed && enrolling === 'saved') setEnrolling('no');
   if (needsSetup) return <Navigate to="/setup" replace />;
   if (outage) return <OutagePage />;
   if (me === undefined) return <FullScreenLoader />;
@@ -51,6 +57,7 @@ function RequireAuth({ children }: { children: ReactNode }) {
     return <Navigate to={next && next !== '/' ? `/login?next=${encodeURIComponent(next)}` : '/login'} replace />;
   }
   if (me.user.must_change_password) return <ChangePasswordPage forced />;
+  if (needed || enrolling === 'running') return <Suspense fallback={<FullScreenLoader />}><MfaEnrollment onDone={() => setEnrolling('saved')} /></Suspense>;
   return <>{children}</>;
 }
 

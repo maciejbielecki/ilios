@@ -2630,3 +2630,8 @@ a.stat:focus-visible {
 .qr-code { width: 200px; height: 200px; border: 1px solid var(--border); border-radius: var(--radius); }
 /* leaves room for the copy button */
 .auth-card pre.code { padding-right: 40px; }
+
+/* passkeys of a person (profile page) */
+.passkey-list { list-style: none; margin: 0; padding: 0; }
+.passkey-list > li { padding: 8px 0; border-top: 1px solid var(--border); flex-wrap: wrap; }
+.passkey-list > li > .grow { min-width: 200px; overflow-wrap: anywhere; }
