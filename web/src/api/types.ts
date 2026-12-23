@@ -335,7 +335,9 @@ export interface AgentRuntimeConfig {
 export interface EffectiveConfigResponse {
   config?: AgentRuntimeConfig;
   /** module id → scope that supplied the effective value */
-  source_scope?: Record<string, ScopeType | 'default'>;
+  source_scope?: Record<string, ScopeType | 'profile' | 'default'>;
+  /** the collection profile below the saved settings; the id is `custom` when there is none */
+  profile?: { id: string; version?: number; scope_type?: ScopeType };
   // the server may also return the config fields at top level
   [k: string]: unknown;
 }

@@ -9,6 +9,7 @@ import { useApiQuery } from '../../api/hooks';
 import type { ListResponse, ModuleCatalogEntry, ModuleConfig } from '../../api/types';
 import { useAuth } from '../../auth/AuthContext';
 import { Button } from '../../components/ui';
+import { useAppliedProfiles } from '../modules/layers';
 import { collectorVerdict, offSentence } from './eventCollectors';
 import { rangePhrase, VIEW_WORDS, type ExplorerView } from './eventFields';
 import { t } from '../../i18n';
@@ -61,9 +62,10 @@ function CollectorHint({ view, when }: { view: ExplorerView; when: string }) {
   const allowed = can('modules:read');
   const catalog = useApiQuery<ListResponse<ModuleCatalogEntry>>(allowed ? '/module-catalog' : null, undefined, { retry: false });
   const configs = useApiQuery<ListResponse<ModuleConfig>>(allowed ? '/module-configs' : null, { limit: 500 }, { retry: false });
+  const applied = useAppliedProfiles(allowed);
   const title = VIEW_WORDS[view].noneWhen(when);
 
-  if (allowed && (catalog.isPending || configs.isPending)) {
+  if (allowed && (catalog.isPending || configs.isPending || (!applied.data && !applied.error))) {
     return (
       <div className="events-empty" aria-busy="true">
         <p className="events-empty-title">{title}</p>
@@ -72,8 +74,8 @@ function CollectorHint({ view, when }: { view: ExplorerView; when: string }) {
     );
   }
 
-  const failed = !allowed || catalog.isError || configs.isError;
-  const verdict = failed ? ({ kind: 'unknown' } as const) : collectorVerdict(view, asItems(catalog.data), asItems(configs.data));
+  const failed = !allowed || catalog.isError || configs.isError || !applied.data;
+  const verdict = failed ? ({ kind: 'unknown' } as const) : collectorVerdict(view, asItems(catalog.data), asItems(configs.data), applied.data);
 
   if (verdict.kind === 'off') {
     const first = verdict.collectors[0];

@@ -27,7 +27,9 @@ import { Badge, Button, ConfirmButton, InlineError, KeyValue, Switch } from '../
 import { humanize, shortId } from '../../lib/format';
 import { validateSchema, withDefaults } from '../../lib/schema';
 import { CAP_STATUSES, catalogManifest, EMPTY_SCHEMA, type Finding, reportFindings } from './health';
+import { moduleAt, profileAt, profilesOfModule, type ProfileSource, useAppliedProfiles, mergeSettings, withChanges } from './layers';
 import { effectiveEnabled, levelState, levelText, scopeLabel, scopeName } from './levels';
+import { NO_PROFILE, profileName } from './profileText';
 import { explainReason, type Reason, sentenceCase, subjectOf } from './reasons';
 import { t, tid, tn, tServer } from '../../i18n';
 import { T } from '../../i18n/T';
@@ -195,18 +197,7 @@ function ModuleDependents({ moduleId, enabled, audience, agents, agentId }: { mo
   );
 }
 
-export function ModuleConfigEditor({
-  entry,
-  scopeType,
-  scopeId,
-  canWrite,
-  systems,
-  agents,
-  scopeNote,
-  reporters,
-  scrollToFindings,
-  onScrolledToFindings,
-}: {
+interface EditorProps {
   entry: ModuleCatalogEntry;
   scopeNote?: string;
   /** The agents (with their module reports) the findings are built from. */
@@ -219,7 +210,46 @@ export function ModuleConfigEditor({
   canWrite: boolean;
   systems: SystemRecord[];
   agents: Agent[];
-}) {
+}
+
+/** Another module or level is another form. */
+export function ModuleConfigEditor(props: EditorProps) {
+  return <Editor key={`${catalogManifest(props.entry).id}|${props.scopeType}|${props.scopeId}`} {...props} />;
+}
+
+interface FormValue {
+  enabled: boolean;
+  settings: Record<string, unknown>;
+}
+
+/** What saving for the first time does while a collection profile sets the module. */
+function ProfileSaveNote({ sources, enabled, audience }: { sources: ProfileSource[]; enabled: boolean; audience: string }) {
+  if (sources.length === 0) return null;
+  const names = [...new Set(sources.map((s) => s.name))].join(', ');
+  return (
+    <div className="banner banner-info" role="note">
+      <span>
+        {t('A collection profile sets this module: {names}. Saving stores only the fields you change here; they win over the profile, and the other values still come from it.', { names })}{' '}
+        {enabled
+          ? t('The switch is always stored too: the module then stays turned on for {audience}, whatever a profile says.', { audience })
+          : t('The switch is always stored too: the module then stays turned off for {audience}, whatever a profile says.', { audience })}
+      </span>
+    </div>
+  );
+}
+
+function Editor({
+  entry,
+  scopeType,
+  scopeId,
+  canWrite,
+  systems,
+  agents,
+  scopeNote,
+  reporters,
+  scrollToFindings,
+  onScrolledToFindings,
+}: EditorProps) {
   const toast = useToast();
   const m = catalogManifest(entry);
   const schema = m.config_schema && typeof m.config_schema === 'object' ? m.config_schema : EMPTY_SCHEMA;
@@ -228,40 +258,68 @@ export function ModuleConfigEditor({
   const overrides = asItems(allQ.data).filter((c) => c.module_id === m.id);
   const here = overrides.find((c) => c.scope_type === scopeType && (scopeType === 'global' ? !c.scope_id : c.scope_id === scopeId));
 
-  const initial = () => ({
-    enabled: here?.enabled ?? m.enabled_by_default,
-    settings: withDefaults(schema, here?.settings ?? m.default_settings ?? {}) as Record<string, unknown>,
-  });
-  const [state, setState] = useState(initial);
-  const [clientErrors, setClientErrors] = useState<Record<string, string>>({});
-  const key = `${m.id}|${scopeType}|${scopeId}|${here?.id ?? ''}|${here?.updated_at ?? ''}`;
-  const lastKey = useRef(key);
-  useEffect(() => {
-    if (lastKey.current !== key) {
-      lastKey.current = key;
-      setState(initial());
-      setClientErrors({});
+  const appliedQ = useAppliedProfiles();
+  const applied = appliedQ.data;
+  const profile = profileAt(m.id, scopeType, scopeId, agents, applied);
+
+  // The values in effect at this level; undefined until everything they are made of has arrived, because saving
+  // on top of a configuration that could not be read would overwrite it.
+  const inEffect = (): FormValue | undefined => {
+    if (!allQ.data || !applied) return undefined;
+    const defaults: FormValue = { enabled: m.enabled_by_default, settings: m.default_settings ?? {} };
+    let v = defaults;
+    if (scopeType === 'agent') {
+      if (!effQ.data) return undefined;
+      const set = effQ.data.config?.modules?.[m.id];
+      if (set) v = { enabled: set.enabled, settings: mergeSettings(defaults.settings, set.settings ?? {}) };
+    } else {
+      v = moduleAt(defaults, profile, overrides, scopeId);
     }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [key]);
+    return { enabled: v.enabled, settings: withDefaults(schema, v.settings) as Record<string, unknown> };
+  };
+  const base = inEffect();
+  // an edit remembers what it started from, so that values which change meanwhile show through where nothing was typed
+  const [edit, setEdit] = useState<{ from: FormValue; to: FormValue } | null>(null);
+  const [clientErrors, setClientErrors] = useState<Record<string, string>>({});
+  const state: FormValue | undefined =
+    base && edit
+      ? {
+          enabled: edit.to.enabled === edit.from.enabled ? base.enabled : edit.to.enabled,
+          settings: withChanges(base.settings, edit.from.settings, edit.to.settings),
+        }
+      : base;
+  const change = (part: Partial<FormValue>) => {
+    if (base && state) setEdit({ from: base, to: { ...state, ...part } });
+  };
+  const reset = () => {
+    setEdit(null);
+    setClientErrors({});
+  };
 
   const save = useApiMutation(
-    () =>
+    (v: { value: FormValue; from: FormValue }) =>
       api.put<ModuleConfig>('/module-configs', {
         scope_type: scopeType,
         scope_id: scopeType === 'global' ? null : scopeId,
         module_id: m.id,
-        enabled: state.enabled,
-        settings: state.settings,
+        enabled: v.value.enabled,
+        // the server puts the levels together field by field: what is not stored here keeps coming from below
+        settings: withChanges(here?.settings ?? {}, v.from.settings, v.value.settings),
       }),
     {
       invalidate: ['/module-configs', '/agents', '/module-catalog'],
-      onSuccess: () => toast.success(t('Configuration of {name} saved', { name: m.name }), t('Affected agents pick it up with their next heartbeat.')),
+      onSuccess: () => {
+        reset();
+        toast.success(t('Configuration of {name} saved', { name: m.name }), t('Affected agents pick it up with their next heartbeat.'));
+      },
     },
   );
   const del = useApiMutation((id: string) => api.del(`/module-configs/${id}`), {
     invalidate: ['/module-configs', '/agents'],
-    onSuccess: () => toast.success(t('Now using inherited settings'), t('The value from the broader level applies again.')),
+    onSuccess: () => {
+      reset();
+      toast.success(t('Now using inherited settings'), t('The value from the broader level applies again.'));
+    },
     onError: (e) => toast.error(t('Could not switch to inherited settings'), tServer(e.message)),
   });
 
@@ -272,15 +330,22 @@ export function ModuleConfigEditor({
   const errors = { ...serverErrors, ...clientErrors };
   const needsScopeId = scopeType !== 'global' && !scopeId;
   const audience = scopeName(scopeType, scopeId, systems, agents);
-  const level = levelState(m.id, scopeType, scopeId, overrides, agents, systems);
+  const level = levelState(m.id, scopeType, scopeId, overrides, agents, systems, applied);
   const levelWording = levelText(level, scopeType, m.enabled_by_default);
   const effectiveSource = effQ.data?.source_scope?.[m.id];
+  const effectiveProfile = effQ.data?.profile;
+  const profileSources = profilesOfModule(m.id, applied);
+  // the profiles that decide something for the computers this level covers
+  const coveredProfiles = profileSources.filter(
+    (p) => p.assignment === profile?.assignment || scopeType === 'global' || (scopeType === 'system' && p.assignment.scope_type === 'agent' && agents.find((a) => a.id === p.assignment.scope_id)?.system_id === scopeId),
+  );
 
   function submit(e: FormEvent) {
     e.preventDefault();
+    if (!state || !base) return;
     const errs = validateSchema(schema, state.settings);
     setClientErrors(errs);
-    if (Object.keys(errs).length === 0) save.mutate();
+    if (Object.keys(errs).length === 0) save.mutate({ value: state, from: base });
   }
 
   return (
@@ -301,7 +366,7 @@ export function ModuleConfigEditor({
       </div>
 
       <ModuleFindings moduleId={m.id} agents={reporters ?? []} scrollTo={scrollToFindings} onScrolled={onScrolledToFindings} />
-      <ModuleDependents moduleId={m.id} enabled={effectiveEnabled(m.id, scopeType, scopeId, overrides, agents, m.enabled_by_default).enabled} audience={audience} agents={reporters ?? []} agentId={scopeType === 'agent' ? scopeId : null} />
+      <ModuleDependents moduleId={m.id} enabled={effectiveEnabled(m.id, scopeType, scopeId, overrides, agents, m.enabled_by_default, applied).enabled} audience={audience} agents={reporters ?? []} agentId={scopeType === 'agent' ? scopeId : null} />
 
       {needsScopeId ? (
         <div className="banner banner-info" role="status">
@@ -312,10 +377,19 @@ export function ModuleConfigEditor({
       {needsScopeId ? null : <QueryState query={allQ} compact skeletonRows={2}>
         {() => (
           <div className="stack-sm">
-            {overrides.length === 0 ? (
+            {overrides.length === 0 && profileSources.length === 0 ? (
               <span className="muted small">{m.enabled_by_default ? t('Built-in defaults are in use everywhere (turned on by default).') : t('Built-in defaults are in use everywhere (turned off by default).')}</span>
             ) : (
               <ul className="stack-sm" style={{ margin: 0, paddingLeft: 18 }}>
+                {profileSources.map((p) => (
+                  <li key={`${p.assignment.scope_type}|${p.assignment.scope_id}`} className="small">
+                    {p.module.enabled ? (
+                      <T text="{level}: collection profile {name}, turned on" values={{ level: <strong>{scopeLabel(p.assignment.scope_type, p.assignment.scope_id, systems, agents)}</strong>, name: p.name }} />
+                    ) : (
+                      <T text="{level}: collection profile {name}, turned off" values={{ level: <strong>{scopeLabel(p.assignment.scope_type, p.assignment.scope_id, systems, agents)}</strong>, name: p.name }} />
+                    )}
+                  </li>
+                ))}
                 {overrides.map((o) => (
                   <li key={o.id} className="small">
                     {o.enabled ? (
@@ -328,8 +402,13 @@ export function ModuleConfigEditor({
               </ul>
             )}
             {scopeType === 'agent' && scopeId ? (
-              effQ.isError ? (
-                <ErrorPanel error={effQ.error} compact />
+              effQ.isError && !effQ.data ? (
+                <ErrorPanel error={effQ.error} onRetry={() => void effQ.refetch()} compact />
+              ) : effectiveSource === 'profile' ? (
+                <span className="small">
+                  {t('This agent currently uses the settings of:')}{' '}
+                  <Badge tone="accent">{t('profile {name}', { name: profileName(effectiveProfile?.id ?? NO_PROFILE, applied?.profiles.find((p) => p.id === effectiveProfile?.id)?.name) })}</Badge>
+                </span>
               ) : effectiveSource ? (
                 <span className="small">
                   {t('This agent currently uses the settings of:')}{' '}<Badge tone="accent">{effectiveSource === 'global' ? t('All agents') : tid(`scope.${effectiveSource}`, humanize(effectiveSource))}</Badge>
@@ -344,16 +423,23 @@ export function ModuleConfigEditor({
         )}
       </QueryState>}
 
-      {needsScopeId ? null : (
+      {needsScopeId || !appliedQ.error ? null : <ErrorPanel error={appliedQ.error} onRetry={appliedQ.refetch} compact />}
+      {needsScopeId || !state ? null : (
         <form className="stack" onSubmit={submit} noValidate>
+          {profile?.outdated ? (
+            <p className="small muted" style={{ margin: 0 }}>
+              {t('An older version of the profile {name} is in use here. Values that come from it are shown as in the new version and may differ.', { name: profile.name })}
+            </p>
+          ) : null}
           <Switch
             checked={state.enabled}
             disabled={!canWrite}
-            onChange={(v) => setState({ ...state, enabled: v })}
+            onChange={(v) => change({ enabled: v })}
             label={switchLabel(state.enabled, audience)}
           />
-          <SchemaForm schema={schema} value={state.settings} onChange={(v) => setState({ ...state, settings: v })} errors={errors} disabled={!canWrite} idPrefix={`mc-${m.id}`} />
+          <SchemaForm schema={schema} value={state.settings} onChange={(v) => change({ settings: v })} errors={errors} disabled={!canWrite} idPrefix={`mc-${m.id}`} />
           <InlineError error={save.error && Object.keys(serverErrors).length === 0 ? save.error : null} />
+          {canWrite && !here ? <ProfileSaveNote sources={coveredProfiles} enabled={state.enabled} audience={audience} /> : null}
           {canWrite ? (
             <div className="form-actions">
               {here ? (
@@ -368,7 +454,7 @@ export function ModuleConfigEditor({
                   {t('Use inherited settings')}
                 </ConfirmButton>
               ) : null}
-              <Button variant="ghost" onClick={() => setState(initial())}>
+              <Button variant="ghost" onClick={reset}>
                 {t('Reset')}
               </Button>
               <Button type="submit" variant="primary" icon={<Save size={14} />} loading={save.isPending}>

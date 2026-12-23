@@ -15,6 +15,7 @@ import type {
 import { cellState, type CoverageColumn, type CoverageRow, HEALTH_TEXT } from './coverage';
 import { liveAgents, moduleName } from './dataSources';
 import { shortId } from '../../lib/format';
+import type { AppliedProfiles } from './layers';
 import { effectiveEnabled } from './levels';
 import { capabilityImpact, capabilityName, ELEVATION_HINT, explainReason, wantsElevation } from './reasons';
 import { listOr, t, tn, tServer } from '../../i18n';
@@ -312,6 +313,7 @@ export function buildCoverage(
   reports: Map<string, ModuleReport[] | undefined>,
   configs: ModuleConfig[],
   systems: SystemRecord[] = [],
+  applied?: AppliedProfiles,
 ): { columns: CoverageColumn[]; rows: CoverageRow[] } {
   void systems;
   const hosts = liveAgents(allAgents);
@@ -335,12 +337,12 @@ export function buildCoverage(
           cells[c.key] = { state: 'unknown', text: t('No report yet') };
           continue;
         }
-        const eff = effectiveEnabled(m.id, 'agent', c.agentId ?? null, configs, hosts, m.enabled_by_default);
+        const eff = effectiveEnabled(m.id, 'agent', c.agentId ?? null, configs, hosts, m.enabled_by_default, applied);
         const mine = list.filter((r) => r.manifest.id === m.id);
         const h = catalogHealth(e, os, { enabled: eff.enabled, scoped: { agents: 1, reports: mine } });
         cells[c.key] = { state: cellState(h), text: h.text, detail: h.detail };
       } else {
-        const eff = effectiveEnabled(m.id, 'global', null, configs, hosts, m.enabled_by_default);
+        const eff = effectiveEnabled(m.id, 'global', null, configs, hosts, m.enabled_by_default, applied);
         const h = catalogHealth(e, os, { enabled: eff.enabled });
         cells[c.key] = { state: cellState(h), text: h.text, detail: h.detail };
       }

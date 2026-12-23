@@ -240,4 +240,15 @@ export const intake: Dictionary = {
   'Downloaded lists': 'Pobierane listy',
   'What is stored stays in use for some days, and ILIOS tries again by itself. The threat lists and the page Vulnerabilities say what is wrong with each list.': 'Zapisane dane obowiązują jeszcze przez kilka dni, a ILIOS sam spróbuje ponownie. Przy listach zagrożeń i na karcie Podatności widać, co jest nie tak z każdą listą.',
   'Open the threat lists': 'Otwórz listy zagrożeń',
+
+  // module settings above a collection profile
+  'Nothing was saved here or at a broader level; the collection profile sets this module.': 'Ani tu, ani na wyższym poziomie nic nie zapisano; ustawienia modułu pochodzą z profilu zbierania danych.',
+  'From the profile {name}': 'Z profilu „{name}”',
+  'profile {name}': 'profil „{name}”',
+  'An older version of the profile {name} is in use here. Values that come from it are shown as in the new version and may differ.': 'Obowiązuje tu starsza wersja profilu „{name}”. Pokazane wartości z profilu pochodzą z nowej wersji i mogą się różnić.',
+  '{level}: collection profile {name}, turned off': '{level}: profil zbierania danych „{name}”, wyłączony',
+  '{level}: collection profile {name}, turned on': '{level}: profil zbierania danych „{name}”, włączony',
+  'The switch is always stored too: the module then stays turned off for {audience}, whatever a profile says.': 'Zawsze zapisuje się też przełącznik: moduł pozostanie wtedy wyłączony (poziom: {audience}), niezależnie od profilu.',
+  'The switch is always stored too: the module then stays turned on for {audience}, whatever a profile says.': 'Zawsze zapisuje się też przełącznik: moduł pozostanie wtedy włączony (poziom: {audience}), niezależnie od profilu.',
+  'A collection profile sets this module: {names}. Saving stores only the fields you change here; they win over the profile, and the other values still come from it.': 'Ten moduł ustawia profil zbierania danych: {names}. Zapisane zostaną tylko pola, które tu zmienisz; mają one pierwszeństwo przed profilem, a pozostałe wartości nadal będą z niego pochodzić.',
 };

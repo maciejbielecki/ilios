@@ -6,6 +6,7 @@ import { inPolish } from '../../test/polish';
 vi.mock('../../i18n/pl/sentences', async () => ({ sentences: (await import('../../i18n/pl/moduleTexts')).moduleTexts }));
 
 await inPolish();
+const { tid } = await import('../../i18n');
 const { agentText, explainReason } = await import('./reasons');
 const { cellState, HEALTH_TEXT } = await import('./coverage');
 const { moduleName } = await import('./dataSources');
@@ -57,4 +58,8 @@ it('describes agents in whole sentences', () => {
     'Komputer WIN-1 milczy od 3 godzin. Sprawdź, czy komputer jest włączony i czy usługa agenta działa. Nie zgłosił jeszcze swoich modułów.',
   );
   expect(agentsOverview([a], NOW).sentence).toBe('Komputer WIN-1 milczy od 3 godzin.');
+});
+
+it('names the collection profile as the place a setting comes from', () => {
+  expect(tid('scope.profile', 'profile')).toBe('profil zbierania danych');
 });

@@ -26,6 +26,7 @@ export const codes: Dictionary = {
   'scope.system': 'system',
   'scope.agent': 'ten agent',
   'scope.default': 'domyślne',
+  'scope.profile': 'profil zbierania danych',
   'moduleKind.core': 'Serwer',
   'moduleKind.agent': 'Wiele systemów',
   'moduleKind.windows': 'Windows',

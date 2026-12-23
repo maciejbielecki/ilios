@@ -902,7 +902,8 @@ API: `/collection-profiles`.
 - With the API, look at `POST /collection-profiles/diff` before applying: it shows every value that changes, for how
   many computers, and which individual settings stay.
 - Individual module settings and policies always win over a profile, also global ones over the
-  profile of a single agent.
+  profile of a single agent. The page **Modules** stores only the fields you change; the switch of the
+  module is always stored with them and then no longer follows a profile.
 - Of several profiles only the most specific one counts, as a whole.
 - An applied profile stays as it was after a server upgrade. When the new version has a changed
   one, the page and `newer_version` say so; apply it again to get it.
