@@ -51,7 +51,6 @@ export function DeviceForm({ device, start, onClose }: { device: Device | null; 
   const fields = save.error instanceof ApiError ? save.error.fieldErrors() : {};
   const wrong = (f: string) => (fields[f] ? tServer(fields[f]) : null);
   const known = ['name', 'address', 'system_id', 'description', 'silence_minutes', 'max_per_minute'].some((f) => fields[f]);
-  const hidden = !!fields.max_per_minute || !!fields.description;
   const number = (v: string) => /^\d+$/.test(v.trim());
   const numberError = (v: string) => (number(v) ? null : t('Enter a number.'));
   const ready = !!name.trim() && !!address.trim() && !!systemId && (!watch || number(minutes)) && number(perMinute);
@@ -102,8 +101,7 @@ export function DeviceForm({ device, start, onClose }: { device: Device | null; 
             <Input id="dev-silence" inputMode="numeric" value={minutes} onChange={(e) => setMinutes(e.target.value)} />
           </Field>
         ) : null}
-        {/* a refused field inside opens it */}
-        <Disclosure key={String(hidden)} title={t('More settings')} id="device-more" defaultOpen={hidden}>
+        <Disclosure title={t('More settings')} id="device-more" problem={!number(perMinute) || !!fields.max_per_minute || !!fields.description}>
           <div className="stack">
             <Field label={t('Description')} htmlFor="dev-description" error={wrong('description')}>
               <Input id="dev-description" value={description} onChange={(e) => setDescription(e.target.value)} />

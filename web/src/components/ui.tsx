@@ -304,6 +304,7 @@ export function Disclosure({
   children,
   id,
   flush,
+  problem = false,
 }: {
   title: ReactNode;
   count?: number;
@@ -312,10 +313,13 @@ export function Disclosure({
   children: ReactNode;
   id?: string;
   flush?: boolean;
+  /** Something inside needs attention: the section opens and cannot be closed over it. It stays open afterwards. */
+  problem?: boolean;
 }) {
   const auto = useId();
   const base = id ?? auto;
   const [open, setOpen] = useState(defaultOpen);
+  if (problem && !open) setOpen(true);
   return (
     <section className={cx('panel', 'disclosure', open && 'open')}>
       <div className="disclosure-head">
