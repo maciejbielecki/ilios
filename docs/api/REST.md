@@ -398,7 +398,7 @@ Errors listed are the route-specific ones in addition to the generic ones
 |---|---|---|---|---|
 | GET | `/health` | public | — | `{status:"ok", version}` |
 | GET | `/health/ready` | public | — | 200 `{status:"ok", database, migrated}`; 503 `{status:"unavailable", ...}` when the DB is unreachable or not migrated. The database is asked at most every 2 s |
-| GET | `/system/status` | `dashboard:read` | — | `{state, collected_at, version, started_at, components:[{id, name, state, detail, data}], heartbeat:{enabled, last_at, last_error}}`; `state` = `ok\|warning\|failed` (`unknown` in the first seconds after the start, with no components); component ids `database, detection, notifications, retention, disk, certificate, tasks`, and `downloads` once a scheduled download is switched on and `syslog` when a syslog listener is configured; `detail` is a sentence for a person, `data` holds the numbers (`notifications`: also `failing_channels:[{id, name, since, last_failure_at, error}]`, the enabled channels whose latest attempt, tests included, failed). Collected every 15 s |
+| GET | `/system/status` | `dashboard:read` | — | `{state, collected_at, version, started_at, components:[{id, name, state, detail, data}], heartbeat:{enabled, last_at, last_error}}`; `state` = `ok\|warning\|failed` (`unknown` in the first seconds after the start, with no components); component ids `database, detection, notifications, retention, disk, certificate, tasks`, and `downloads` once a scheduled download is switched on and `syslog` when a syslog listener is configured; `detail` is a sentence for a person, `data` holds the numbers (`notifications`: also `failing_channels:[{id, name, since, last_failure_at, error}]`, the enabled channels whose latest attempt, tests included, failed, and `refusing_channels:[{id, name, refused}]`, the enabled channels with the number of recipients that the mail server refuses). Collected every 15 s |
 | GET | `/setup/status` | public | — | `{needs_setup}` (true while no user exists) |
 | POST | `/setup` | public (auth rate limit) | `{username, password, email?, display_name?}` | 201 `{user}` (role admin); 409 `setup_completed` once any user exists |
 | GET | `/pki/ca` | public | — | `{ca_pem, fingerprint_sha256, grpc_url}` (`grpc_url` = `server.public_grpc_url`) |
@@ -618,7 +618,7 @@ The five routes that change something need a confirmed session (403
 | PATCH | `/users/{id}` | `{role?, email?, display_name?, disabled?, must_change_password?}` | `user`; disabling revokes the user's sessions and API tokens; a changed role no longer follows the login provider. 409 `last_admin` (last active admin demoted or disabled); 422 `must_change_password` when it is set to true for an account without a password |
 | DELETE | `/users/{id}` | — | 204; 409 `last_admin` |
 | POST | `/users/{id}/reset-password` | `{new_password}` | `{ok, sessions_revoked, api_tokens_revoked, passkeys, sso}`; clears lockout; sets `must_change_password`. `passkeys` is the number of passkeys that still open the account: remove them with `reset-mfa` after a theft. `sso` is null, or the link with the login provider `{account, linked_at, removed}`: a link that somebody added is removed; that of an account the provider made stays (`removed: false`) and still opens the account. 409 `own_account` for oneself: use `/auth/password` |
-| POST | `/users/{id}/reset-mfa` | — | `{ok, sso}`; removes the authenticator app, all passkeys and the recovery codes. `sso` as above, always with `removed: false`: the link still opens the account; `reset-password` removes it. 409 `own_account` for oneself: use `/auth/mfa/disable` |
+| POST | `/users/{id}/reset-mfa` | — | `{ok, sessions_revoked, sso}`; removes the authenticator app, all passkeys and the recovery codes, and revokes the user's sessions together with their confirmations. API tokens stay. `sso` as above, always with `removed: false`: the link still opens the account; `reset-password` removes it. 409 `own_account` for oneself: use `/auth/mfa/disable` |
 
 ### Dashboard (`api/dashboard.rs`) — `dashboard:read`
 
@@ -745,7 +745,9 @@ and those that do not take the build within 24 hours. When none of the stage is
 healthy, switched off computers are waited for 24 hours; after that the next
 stage begins if the build works on a computer of an earlier one and somebody of
 the next stage is online. If it works nowhere yet, the rollout goes on waiting
-and sends the `system_health` notification once.
+and sends the `system_health` notification once. The same goes for a stage whose
+computers failed and were offered the build again by `continue`: they hold it
+until one computer of that stage is healthy, whatever worked in earlier stages.
 
 `GET /agent-updates/{id}/rollout`:
 
@@ -773,7 +775,9 @@ it to everybody. `agents` lists at most 1000 members, problems first. Member
 version, not long enough yet), `healthy`, `failed` (undone, refused, installer
 error, old version 24 hours after the download, or more failed modules than before), `silent` (not heard of for 45
 minutes since the download or update; time in which the server was not running
-does not count), `manual` (the configuration on the
+does not count; a computer marked as often switched off stays `installing` or
+`updated`, with a `detail` that says so, and is `silent` after three days, or at
+once when a second computer of the stage vanished in the update), `manual` (the configuration on the
 computer does not let the agent install the build; it counts neither as failed
 nor for the percentage of failures and holds nothing up). For `waiting` and
 `installing`, `detail` is what the agent says about the update, for example why
