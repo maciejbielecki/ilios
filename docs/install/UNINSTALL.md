@@ -9,8 +9,9 @@ decrypted. Take a backup first ([BACKUP_RESTORE.md](BACKUP_RESTORE.md)).
 
 Verification state (from [../status/devops.md](../status/devops.md)):
 Linux scripts and `.deb` removal verified (WSL2 Ubuntu); `.rpm` removal
-verified in a container without systemd; Windows scripts and MSI removal
-built, not verified.
+verified in a container without systemd; MSI removal verified in CI
+(2026-12-23: the services are gone, the configuration is kept); Windows
+scripts built, not verified.
 
 ## Agents
 

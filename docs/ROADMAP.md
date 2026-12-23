@@ -65,6 +65,6 @@ disk, a virtual machine has neither GPU nor fans.
 ## Known gaps carried over
 
 See "Not verified" and "Not implemented" in
-[VERIFIED_FEATURES.md](VERIFIED_FEATURES.md): the Windows MSI installers,
+[VERIFIED_FEATURES.md](VERIFIED_FEATURES.md): the pages of the Windows setup wizards,
 kernel ETW tracing, eBPF sensors, detection of a truncated audit-log tail,
 code signing of the Windows binaries.

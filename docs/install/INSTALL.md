@@ -12,8 +12,8 @@ from the files in `deploy/`, `packaging/`, `scripts/` and the binaries' own
 | Linux release tarball + `install-*.sh` | yes | yes | verified (WSL2 Ubuntu, systemd) |
 | Debian/Ubuntu `.deb` | yes | yes | verified (WSL2 Ubuntu) |
 | RHEL-family `.rpm` | yes | yes | verified in an AlmaLinux 9 container **without systemd** (install, files, `config check`); unit start not exercised for RPMs |
-| Windows release zip + `install-*.ps1` | yes | yes | built, not verified (needs Administrator) |
-| Windows MSI | yes | yes | built, not verified (needs Administrator); unsigned |
+| Windows release zip + `install-*.ps1` | yes | yes | run once on Windows 10 (2026-12-19); uninstall scripts not run |
+| Windows MSI | yes | yes | verified without a window on Windows Server 2025 in CI (install, refused update, update, uninstall); a first installation through the wizard's pages not verified; unsigned |
 | Manual (binary + config by hand) | yes | yes | the server and agent binaries themselves were run on both OSes; Windows service registration is not verified |
 
 ILIOS needs no cloud service, no external account and no internet access at
@@ -304,7 +304,7 @@ rated the unit 1.1 ("OK") in the DEVOPS run.
 ## 6. Server: native Windows
 
 The simplest path is the MSI wizard (section 6.2): double-click, answer three
-pages, done. It has not been run end to end yet; the install script below has.
+pages, done. CI installs the MSI on a clean computer, but without the pages.
 
 The install scripts need an elevated **PowerShell 7** (`pwsh`).
 Windows PowerShell 5.1, the blue console a fresh Windows opens by default,
@@ -315,8 +315,8 @@ without elevation.
 
 The install scripts were run once, on 2026-12-19, on Windows 10 Home in an
 elevated PowerShell 7: the server and both agent services were installed and
-started, the server reported ready and the agent connected. The MSI wizards
-(sections 6.2 and 9.2) and the uninstall scripts have **not been run**.
+started, the server reported ready and the agent connected. The uninstall
+scripts have **not been run**.
 
 ### 6.1 Install script (run once, see above)
 
@@ -352,7 +352,7 @@ file = 'C:\ProgramData\ILIOS\server\logs\ilios-server.log'
 The MSI creates the same `logs` folder and its example configuration carries the
 same line; for a by-hand installation add it yourself.
 
-### 6.2 MSI: a setup wizard (built, pages checked, installation not verified)
+### 6.2 MSI: a setup wizard (installation verified without the pages)
 
 Double-click `ilios-server-<v>-x64.msi`. Windows asks for administrator
 approval by itself; no PowerShell is needed. PostgreSQL 14 or newer must be
@@ -406,22 +406,31 @@ Other properties: `DB_HOST` (default `localhost`), `DB_PORT` (`5432`),
 nothing is configured and the service is not started: create `server.toml`
 from `server.example.toml`, then `Start-Service ilios-server`.
 
-What has been checked: both MSIs build and pass `wix msi validate`; every
-wizard page was opened and walked through without installing; the commands
-the installer runs for the database and `server.toml` were run by hand
-against a real PostgreSQL, with answer files written the way Windows
-Installer writes them: right and wrong passwords, no password, an unreachable
-server, an existing configuration. On 2026-12-20 the wizard was installed on
-Windows 10 Home over a server that was set up already, twice: it kept
-`server.toml`, replaced the program and started the service, and the server
-answered ready.
-What has **not** been checked: a first installation where the wizard itself
-creates the database and the configuration (only the commands behind it were
-run), its rollback, and uninstalling. The first MSI of 0.1.0 (no
-wizard) was installed on 2026-12-20 on Windows 10 Home: it copied the files
-and registered the service, but showed no window and did not start the
-service, which is what this wizard replaces. The MSIs are not signed, so
-Windows shows "unknown publisher".
+What has been checked: CI installs the MSIs for real on a clean Windows Server
+2025 (`scripts/e2e/windows-msi.ps1`, without a window; all steps passed on
+2026-12-23): the server MSI of 0.1.2 creates the database and the
+configuration in a local PostgreSQL, and the service answers; an update while
+the database is down is refused with the reason, and the previous version runs
+again (321 s, of which one minute is the wait for the database); the update
+works once the database is up; uninstalling removes the service and keeps the
+configuration.
+
+Both MSIs pass `wix msi validate`; every wizard page was opened and walked
+through without installing; the commands the installer runs for the database
+and `server.toml` were run by hand against a real PostgreSQL, with answer
+files written the way Windows Installer writes them: right and wrong
+passwords, no password, an unreachable server, an existing configuration. On
+2026-12-20 the wizard was installed on Windows 10 Home over a server that was
+set up already, twice: it kept `server.toml`, replaced the program and started
+the service, and the server answered ready.
+
+What has **not** been checked: a first installation through the pages of the
+wizard, and a first installation of the newest build (the test starts with the
+latest release and updates it). The first MSI of 0.1.0 (no wizard) was
+installed on 2026-12-20 on Windows 10 Home: it copied the files and registered
+the service, but showed no window and did not start the service, which is what
+this wizard replaces. The MSIs are not signed, so Windows shows "unknown
+publisher".
 
 ### 6.3 By hand (service registration not verified)
 
@@ -617,7 +626,7 @@ Administrators, `NT SERVICE\ilios-agent` modify) so the service account can
 read the identity written by the elevated enrollment, and starts both
 services.
 
-### 9.2 MSI: a setup wizard (built, pages checked, installation not verified)
+### 9.2 MSI: a setup wizard (installation verified without the pages)
 
 1. In the ILIOS console open **Agents → Add computer**, create an
    install code and copy it (one line starting with `ILIOS1.`; Setup calls it the
@@ -660,24 +669,32 @@ later with
 `& "$env:ProgramFiles\ILIOS\ilios-agent.exe" enroll --bundle-file C:\path\bundle.txt`
 and `Start-Service ilios-agent-helper, ilios-agent`.
 
-What has been checked: the MSI builds and passes `wix msi validate`; every
-wizard page was opened and walked through without installing; the command the
-installer runs was run by hand with no bundle and with a damaged one (both
-stop with a plain reason). On 2026-12-20 an earlier build of this wizard was
-installed on Windows 10 Home over an agent set up by the install script: the
-first attempt stopped with error 1722 and rolled back; the second installed
-and started both services, but kept the computer's old identity although a
-new bundle had been pasted, so an agent that had been revoked in the console
-stayed disconnected. The current build replaces the identity when a bundle is
-pasted, and replaces program files that have the same version number (the
-likely cause of the first failure: the old `ilios-agent.exe` was kept and did
-not know the installer's options). The current build was then installed the
-same day over the installed agent, with a new bundle pasted: Setup replaced
-the program, enrolled the computer as a new agent, started both services, and
-the agent connected and delivered events; no answers file was left behind.
-What has **not** been checked: an installation on a computer that never had
-the agent, a rollback of the current build, and uninstalling. The MSI is not
-signed.
+What has been checked: CI installs the MSIs for real on a clean Windows Server
+2025 (`scripts/e2e/windows-msi.ps1`, without a window; all steps passed on
+2026-12-23): the agent MSI of 0.1.2 enrolls a computer that never had an
+agent; an update with a configuration that cannot be read is refused, and the
+previous agent runs again; the update works and keeps the identity; the main
+service runs without administrator rights; uninstalling removes both services
+and keeps `agent.toml`.
+
+The MSI passes `wix msi validate`; every wizard page was opened and walked
+through without installing; the command the installer runs was run by hand
+with no bundle and with a damaged one (both stop with a plain reason). On
+2026-12-20 an earlier build of this wizard was installed on Windows 10 Home
+over an agent set up by the install script: the first attempt stopped with
+error 1722 and rolled back; the second installed and started both services,
+but kept the computer's old identity although a new bundle had been pasted, so
+an agent that had been revoked in the console stayed disconnected. The current
+build replaces the identity when a bundle is pasted, and replaces program
+files that have the same version number (the likely cause of the first
+failure: the old `ilios-agent.exe` was kept and did not know the installer's
+options). The current build was then installed the same day over the installed
+agent, with a new bundle pasted: Setup replaced the program, enrolled the
+computer as a new agent, started both services, and the agent connected and
+delivered events; no answers file was left behind.
+
+What has **not** been checked: a first installation through the pages of the
+wizard. The MSI is not signed.
 
 After a computer is enrolled anew, the agent tells the server, and the
 computer's previous entry is revoked by itself (it stays in the console as
