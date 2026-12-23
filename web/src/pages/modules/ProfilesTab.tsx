@@ -211,7 +211,7 @@ export function ProfilesTab({ canWrite }: { canWrite: boolean }) {
       </Panel>
       {assignments.length > 0 ? (
         <Panel title={t('Profiles in use')} flush>
-          <DataTable columns={cols} rows={assignments} rowKey={(a) => `${a.scope_type}:${a.scope_id ?? ''}`} />
+          <DataTable columns={cols} rows={assignments} rowKey={(a) => `${a.scope_type}:${a.scope_id ?? ''}`} stackOnPhone />
         </Panel>
       ) : null}
     </div>

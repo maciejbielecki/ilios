@@ -14,7 +14,8 @@ describe('Agent updates', () => {
     expect(await screen.findByText('0.0.0-fib.1')).toBeInTheDocument();
     expect(screen.getByTitle('Windows')).toBeInTheDocument();
     expect(screen.getByText('fi-b integration test upload')).toBeInTheDocument();
-    expect(screen.getByText('c36652e744cc1ac2…')).toBeInTheDocument();
+    // shortened to keep the row narrow; the whole value is in the title and the copy button
+    expect(screen.getByText('c36652e7…')).toHaveAttribute('title', updates.items[0]!.sha256);
   });
 
   it('shows the server field error of a refused upload', async () => {
@@ -90,5 +91,16 @@ describe('Agent updates', () => {
     await screen.findByText('0.0.0-fib.1');
     expect(screen.queryByRole('button', { name: /Publish build/ })).not.toBeInTheDocument();
     expect(screen.queryByRole('button', { name: /Remove/ })).not.toBeInTheDocument();
+  });
+
+  it('keeps the row narrow: system under the version, a named remove button, blocks on a phone', async () => {
+    const first = updates.items[0]!;
+    mockServer([{ path: '/agent-updates', body: { ...updates, items: [first] } }], { role: 'admin' });
+    renderPage(<AgentUpdatesTab />);
+    const row = (await screen.findByText(first.version)).closest('tr')!;
+    expect(row.closest('table')).toHaveClass('table-stack');
+    expect(within(row).getByText(first.version).closest('td')).toHaveTextContent(`${first.arch}, ${first.package}`);
+    await userEvent.click(within(row).getByRole('button', { name: `Remove ${first.version}` }));
+    expect(await screen.findByRole('dialog', { name: 'Remove agent build' })).toBeInTheDocument();
   });
 });

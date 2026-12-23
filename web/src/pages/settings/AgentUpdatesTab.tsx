@@ -146,10 +146,13 @@ export function AgentUpdatesTab() {
       header: t('Version'),
       sortValue: (u) => u.version,
       cell: (u) => (
-        <div style={{ minWidth: 0 }}>
-          <span className="mono">{u.version}</span>
+        <div style={{ minWidth: 115 }}>
+          <span className="mono">{u.version}</span> <OsBadge os={u.os} />
+          <div className="small muted mono">
+            {u.arch}, {u.package}
+          </div>
           {u.release_notes ? (
-            <div className="small muted truncate" title={u.release_notes}>
+            <div className="small muted clamp-2" title={u.release_notes}>
               {u.release_notes}
             </div>
           ) : null}
@@ -157,28 +160,14 @@ export function AgentUpdatesTab() {
       ),
     },
     {
-      id: 'os',
-      header: 'OS',
-      width: 120,
-      cell: (u) => (
-        <div>
-          <OsBadge os={u.os} />
-          <div className="small muted mono">
-            {u.arch}, {u.package}
-          </div>
-        </div>
-      ),
-    },
-    {
       id: 'file',
       header: t('File'),
-      hideBelow: 'sm',
       cell: (u) => (
-        <div style={{ minWidth: 0 }}>
-          <span className="mono small truncate">{u.file_name}</span> <span className="small muted">{formatBytes(u.size_bytes)}</span>
+        <div style={{ minWidth: 140 }}>
+          <span className="mono small" style={{ overflowWrap: 'anywhere' }}>{u.file_name}</span> <span className="small muted">{formatBytes(u.size_bytes)}</span>
           <span className="row" style={{ flexWrap: 'nowrap', gap: 4 }}>
             <span className="small muted nowrap">{t('SHA-256')}</span>
-            <span className="mono small" title={u.sha256}>{u.sha256?.slice(0, 16)}…</span>
+            <span className="mono small" title={u.sha256}>{u.sha256?.slice(0, 8)}…</span>
             {u.sha256 ? <CopyButton value={u.sha256} label={t('Copy SHA-256')} /> : null}
           </span>
         </div>
@@ -197,7 +186,7 @@ export function AgentUpdatesTab() {
     {
       id: 'del',
       header: '',
-      width: 170,
+      width: 140,
       cell: (u) =>
         canWrite ? (
           <span className="row" style={{ gap: 4 }}>
@@ -206,9 +195,7 @@ export function AgentUpdatesTab() {
               {t('Offer in stages')}
             </Button>
           )}
-          <ConfirmButton size="sm" variant="ghost" icon={<Trash2 size={13} />} title={t('Remove agent build')} message={t('Remove {fileName}? Agents will no longer be offered this build.', { fileName: u.file_name })} confirmLabel={t('Remove')} onConfirm={() => del.mutateAsync(u.id)}>
-            {t('Remove')}
-          </ConfirmButton>
+          <ConfirmButton iconLabel={t('Remove {name}', { name: u.version })} icon={<Trash2 size={14} />} title={t('Remove agent build')} message={t('Remove {fileName}? Agents will no longer be offered this build.', { fileName: u.file_name })} confirmLabel={t('Remove')} onConfirm={() => del.mutateAsync(u.id)} />
           </span>
         ) : null,
     },
@@ -240,7 +227,7 @@ export function AgentUpdatesTab() {
           </p>
         )}
         <QueryState query={q}>
-          {(d) => <DataTable columns={columns} rows={asItems(d)} rowKey={(u) => u.id} defaultSort={{ key: 'pub', dir: 'desc' }} empty={t('No agent builds published.')} />}
+          {(d) => <DataTable columns={columns} rows={asItems(d)} rowKey={(u) => u.id} stackOnPhone defaultSort={{ key: 'pub', dir: 'desc' }} empty={t('No agent builds published.')} />}
         </QueryState>
         {uploading ? <UploadDialog open onOpenChange={setUploading} /> : null}
         {starting ? <StartRolloutDialog build={starting} onClose={() => setStarting(null)} /> : null}
