@@ -13,7 +13,7 @@ import { useToast } from '../../components/Toasts';
 import { Badge, Button, Checkbox, ConfirmButton, Field, InlineError, Input, KeyValue, Modal, Panel, Select, Switch } from '../../components/ui';
 import { ROLE_DESCRIPTIONS, roleName } from '../../lib/roles';
 import { t, tc, tid } from '../../i18n';
-import { T } from '../../i18n/T';
+import { T, TN } from '../../i18n/T';
 import { humanize } from '../../lib/format';
 
 function roleHint(role: string): string | undefined {
@@ -104,16 +104,22 @@ function EditUserDialog({ user, onClose, isSelf }: { user: User; onClose: () => 
       },
     },
   );
-  const resetPw = useApiMutation(() => api.post(`/users/${user.id}/reset-password`, { new_password: newPw }), {
-    onSuccess: () => {
+  // passkeys that still open the account after its password was reset
+  const [passkeysLeft, setPasskeysLeft] = useState(0);
+  const resetPw = useApiMutation(() => api.post<{ passkeys?: number }>(`/users/${user.id}/reset-password`, { new_password: newPw }), {
+    onSuccess: (r) => {
       toast.success(t('Password reset; the user’s sessions were revoked'));
+      setPasskeysLeft(r?.passkeys ?? 0);
       setNewPw('');
     },
     onError: (e) => toast.error(t('Password reset failed'), errorMessage(e)),
   });
   const resetMfa = useApiMutation(() => api.post(`/users/${user.id}/reset-mfa`), {
     invalidate: ['/users'],
-    onSuccess: () => toast.success(t('MFA disabled for this user')),
+    onSuccess: () => {
+      toast.success(t('All second factors of this user are removed'));
+      setPasskeysLeft(0);
+    },
     onError: (e) => toast.error(t('MFA reset failed'), errorMessage(e)),
   });
   const del = useApiMutation(() => api.del(`/users/${user.id}`), {
@@ -184,13 +190,28 @@ function EditUserDialog({ user, onClose, isSelf }: { user: User; onClose: () => 
             </Button>
           </div>
         )}
+        {passkeysLeft > 0 ? (
+          <div className="banner banner-warn" role="alert">
+            <div className="stack-sm">
+              <div>
+                <TN n={passkeysLeft} one="<b>{n} passkey still opens this account</b>, without the new password." other="<b>{n} passkeys still open this account</b>, without the new password." tags={{ b: (c) => <strong>{c}</strong> }} />{' '}
+                {t('If somebody else may have got into the account, remove them. This also removes the authenticator app and the recovery codes, and the user sets up the second step again.')}
+              </div>
+              <div>
+                <Button variant="danger" icon={<ShieldOff size={14} />} loading={resetMfa.isPending} onClick={() => resetMfa.mutate()}>
+                  {t('Remove all second factors')}
+                </Button>
+              </div>
+            </div>
+          </div>
+        ) : null}
         <div className="row">
           <ConfirmButton
             icon={<ShieldOff size={14} />}
-            disabled={isSelf || !user.mfa_enabled}
+            disabled={isSelf || (!user.mfa_enabled && passkeysLeft === 0)}
             title={t('Reset MFA')}
-            message={t('Disable two-factor authentication for {username}? They can sign in with the password alone until they enrol again.', { username: user.username })}
-            confirmLabel={t('Disable MFA')}
+            message={t('Remove the authenticator app, all passkeys and the recovery codes of {username}? The password alone is then enough to sign in, until the user sets up a second step again.', { username: user.username })}
+            confirmLabel={t('Remove all second factors')}
             onConfirm={() => resetMfa.mutateAsync()}
           >
             {t('Reset MFA')}

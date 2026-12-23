@@ -108,4 +108,15 @@ export const login: Dictionary = {
   // an administrator without a second step
   'Protect your account first': 'Najpierw zabezpiecz swoje konto',
   'Administrators of this server need a second step when they sign in. Set up one of these two; you can add the other later on your profile page.': 'Administratorzy tego serwera muszą logować się dwuetapowo. Ustaw jeden z tych dwóch sposobów, drugi możesz dodać później na stronie swojego profilu.',
+
+  // users
+  'All second factors of this user are removed': 'Usunięto wszystkie drugie kroki logowania tego użytkownika',
+  '<b>{n} passkey still opens this account</b>, without the new password.|<b>{n} passkeys still open this account</b>, without the new password.': [
+    '<b>To konto nadal otwiera {n} klucz dostępu</b>, bez nowego hasła.',
+    '<b>To konto nadal otwierają {n} klucze dostępu</b>, bez nowego hasła.',
+    '<b>To konto nadal otwiera {n} kluczy dostępu</b>, bez nowego hasła.',
+  ],
+  'If somebody else may have got into the account, remove them. This also removes the authenticator app and the recovery codes, and the user sets up the second step again.': 'Jeśli na konto mógł się dostać ktoś obcy, usuń je. Znikną też aplikacja uwierzytelniająca i kody odzyskiwania, a użytkownik ustawi drugi krok od nowa.',
+  'Remove all second factors': 'Usuń wszystkie drugie kroki',
+  'Remove the authenticator app, all passkeys and the recovery codes of {username}? The password alone is then enough to sign in, until the user sets up a second step again.': 'Usunąć aplikację uwierzytelniającą, wszystkie klucze dostępu i kody odzyskiwania użytkownika {username}? Do zalogowania wystarczy wtedy samo hasło, dopóki użytkownik nie ustawi drugiego kroku od nowa.',
 };
