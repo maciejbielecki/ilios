@@ -128,10 +128,10 @@ describe('OverviewPage: when ILIOS itself is in trouble', () => {
 
   it('tells once about messages that are not delivered', async () => {
     const failed: MockRoute = { path: '/notifications/deliveries', body: { items: [], total: 3, limit: 1, offset: 0 } };
-    const status = systemStatus({ notifications: { state: 'warning', detail: '3 notifications could not be delivered in the last hour (channels: mail).' } });
+    const status = systemStatus({ notifications: { state: 'warning', detail: 'The latest message to these channels did not arrive: mail. This ends when a message arrives; a test message counts.' } });
     mockServer([failed, ...calm([{ path: '/system/status', body: status }])], { role: 'admin' });
     renderPage(<OverviewPage />, { url: '/' });
-    expect(await screen.findByRole('alert')).toHaveTextContent('3 notifications could not be delivered in the last hour');
+    expect(await screen.findByRole('alert')).toHaveTextContent('The latest message to these channels did not arrive: mail.');
     await screen.findByText('Agents online');
     expect(screen.queryByText(/could not be delivered in the last 24 hours/)).not.toBeInTheDocument();
   });

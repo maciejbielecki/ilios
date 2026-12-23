@@ -390,8 +390,6 @@ export const sentences: Record<string, string> = {
   'Detections were lost because of internal errors since the start of the server; see the server log.': 'Od uruchomienia serwera część wykryć przepadła z powodu błędów wewnętrznych. Szczegóły są w dzienniku serwera.',
   'Events are evaluated as they arrive.': 'Zdarzenia są sprawdzane na bieżąco.',
   '{count} notifications wait for {time} to be prepared.': 'Powiadomienia czekają na przygotowanie od {time} (liczba: {count}).',
-  '{count} notifications could not be delivered in the last hour (channels: {channels}).': 'Powiadomienia, których nie udało się dostarczyć w ostatniej godzinie: {count} (kanały: {channels}).',
-  '{count} notifications are not delivered yet and are tried again (channels: {channels}).': 'Powiadomienia jeszcze niedostarczone, serwer próbuje ponownie: {count} (kanały: {channels}).',
   'The latest message to these channels did not arrive: {channels}. This ends when a message arrives; a test message counts.':
     'Ostatnia wiadomość do tych kanałów nie dotarła: {channels}. Ten stan mija, gdy jakaś wiadomość dotrze; wystarczy wiadomość próbna.',
   'Notifications are delivered.': 'Powiadomienia są dostarczane.',
