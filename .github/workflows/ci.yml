@@ -147,6 +147,7 @@ jobs:
   windows-installers:
     name: Windows installers (install, failed update, update, uninstall)
     runs-on: windows-latest
+    timeout-minutes: 60
     defaults:
       run:
         shell: pwsh
@@ -186,9 +187,12 @@ jobs:
             if (-not (Select-String -Path previous\SHA256SUMS -SimpleMatch "$h  $($f.Name)" -Quiet)) { throw "checksum of $($f.Name) differs" }
           }
       - name: install, failed update, update, uninstall
+        timeout-minutes: 25
         env:
           ILIOS_E2E_PG_PASSWORD: root
         run: |
+          # A runner that dies takes its log along; the watcher keeps it alive and writes down what happened.
+          Start-Process pwsh -WindowStyle Hidden -ArgumentList "-NoProfile", "-File", "scripts\e2e\watch-runner.ps1", "-LogFile", "$([IO.Path]::GetTempPath())ilios-msi-e2e\watch.log"
           $svc = (Get-Service -Name "postgresql*" | Select-Object -First 1).Name
           Set-Service -Name $svc -StartupType Manual
           Start-Service -Name $svc
@@ -197,9 +201,9 @@ jobs:
         if: failure()
         run: |
           Get-ChildItem "$([IO.Path]::GetTempPath())ilios-msi-e2e\*.log" -ErrorAction SilentlyContinue | Sort-Object LastWriteTime | ForEach-Object {
-            "===== $($_.Name)"; Get-Content $_.FullName -Tail 60
+            "===== $($_.Name)"; Get-Content $_.FullName -Tail $(if ($_.Name -eq "watch.log") { 400 } else { 60 })
           }
-          Get-ChildItem "$env:ProgramData\ILIOS\agent\logs", "$env:ProgramData\ILIOS\server\logs" -File -ErrorAction SilentlyContinue | ForEach-Object {
+          Get-ChildItem "$env:ProgramData\ILIOS\agent\logs", "$env:ProgramData\ILIOS\agent\state-helper\logs", "$env:ProgramData\ILIOS\server\logs" -File -ErrorAction SilentlyContinue | ForEach-Object {
             "===== $($_.Name)"; Get-Content $_.FullName -Tail 40
           }
 
