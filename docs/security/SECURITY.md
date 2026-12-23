@@ -909,7 +909,8 @@ policy:
   data received before the handshake is rejected); AUTH over
   `security = none` requires `allow_insecure_auth`. With `tls_ca_pem` only that
   CA is trusted.
-* Throttle and dedup state is in memory and lost on restart.
+* Throttle and dedup state is stored in the database and survives a restart. A
+  message that was being sent when the server stopped can arrive twice.
 * All providers were verified against in-process mocks only (notify.md).
 
 ---
