@@ -51,6 +51,10 @@ const BATCH: usize = 500;
 const GATHER: Duration = Duration::from_millis(250);
 const MAX_CONNECTIONS: usize = 512;
 const MAX_CONNECTIONS_PER_DEVICE: usize = 16;
+/// Connections of senders that are not registered. They have places of their
+/// own, so that they cannot take those of the devices.
+const MAX_UNKNOWN_CONNECTIONS: usize = 16;
+const MAX_UNKNOWN_PER_ADDRESS: usize = 2;
 /// A stream without any message for this long is closed: the device may have
 /// lost its power without saying so.
 const IDLE: Duration = Duration::from_secs(2 * 3600);
@@ -226,6 +230,7 @@ pub struct Syslog {
     queue: mpsc::Sender<Item>,
     waiting: Arc<tokio::sync::Mutex<mpsc::Receiver<Item>>>,
     connections: Arc<ConnLimits>,
+    unknown_connections: Arc<ConnLimits>,
 }
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -248,6 +253,7 @@ impl Syslog {
             queue,
             waiting: Arc::new(tokio::sync::Mutex::new(rx)),
             connections: ConnLimits::new(MAX_CONNECTIONS, MAX_CONNECTIONS_PER_DEVICE, &[]),
+            unknown_connections: ConnLimits::new(MAX_UNKNOWN_CONNECTIONS, MAX_UNKNOWN_PER_ADDRESS, &[]),
         }
     }
 
@@ -496,17 +502,17 @@ async fn accept(syslog: &Arc<Syslog>, listener: TcpListener, tls: Option<SharedT
         };
         while connections.try_join_next().is_some() {}
         let ip = clientip::normalize(remote.ip());
-        match syslog.table().find(ip) {
-            Some(d) if d.enabled => {}
+        let limits = match syslog.table().find(ip) {
+            Some(d) if d.enabled => &syslog.connections,
             Some(_) => continue,
             None if transport == Transport::Tls => {
                 lock(&syslog.unknown).note(ip, transport, None);
                 continue;
             }
             // read one message below, so that the list can show it
-            None => {}
-        }
-        let Ok(permit) = syslog.connections.admit(ip) else {
+            None => &syslog.unknown_connections,
+        };
+        let Ok(permit) = limits.admit(ip) else {
             tracing::debug!(%remote, "syslog ({}): too many connections", transport.as_str());
             continue;
         };
