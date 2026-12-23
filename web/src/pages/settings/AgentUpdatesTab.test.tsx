@@ -46,15 +46,15 @@ describe('Agent updates', () => {
     expect(await screen.findByRole('alert')).toHaveTextContent('Make sure that it really is version 9.9.9');
   });
 
-  it('admins (updates:manage) can publish and remove; the dialog says the build is offered at once', async () => {
+  it('admins (updates:manage) can publish and remove; without a setting the dialog suggests everybody at once', async () => {
     mockServer([{ path: '/agent-updates', body: updates }], { role: 'admin' });
     renderPage(<AgentUpdatesTab />);
     await screen.findByText('0.0.0-fib.1');
     expect(screen.getByRole('button', { name: /Remove/ })).toBeInTheDocument();
     expect(screen.queryByText(/reserved for administrators/)).not.toBeInTheDocument();
-    expect(screen.getByText(/offered to every agent of the matching system type at its next check-in/)).toBeInTheDocument();
+    expect(screen.getByText(/to all of them at once, or in stages/)).toBeInTheDocument();
     await userEvent.click(screen.getByRole('button', { name: /Publish build/ }));
-    expect(within(await screen.findByRole('dialog')).getByText(/offered to every matching agent at once/)).toBeInTheDocument();
+    expect(within(await screen.findByRole('dialog')).getByRole('radio', { name: /Everybody at once/ })).toBeChecked();
   });
 
   it('operators (agents:write but no updates:manage) see the list but cannot publish or remove', async () => {
