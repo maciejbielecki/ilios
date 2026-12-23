@@ -16,8 +16,8 @@ synchronisation on.
 1. **Optional advisory synchronisation.** Implemented on the server: a
    scheduled download of OSV data, off by default, per ecosystem, from the
    public OSV storage or an internal mirror
-   ([ADMIN_GUIDE](admin/ADMIN_GUIDE.md), section 5.9). The page in the web UI
-   is still to come.
+   ([ADMIN_GUIDE](admin/ADMIN_GUIDE.md), section 5.9), with its page in the web
+   UI. A download from the public storage has not been tried yet.
 
 2. **Project dependencies.** An agent module that reads lock files
    (`Cargo.lock`, `package-lock.json`, `requirements.txt` and similar) in

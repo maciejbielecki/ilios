@@ -226,7 +226,7 @@ What an administrator should check after this upgrade:
 
 ### Upgrading from 0.1.3 or older: sessions, tokens and addresses
 
-Migrations 0030 and 0031 run at start. What behaves differently afterwards:
+The migrations run at start. What behaves differently afterwards:
 
 * **API tokens can do less.** Scripts can no longer manage users, sessions and
   other tokens, approve remediations, or change security, retention,
@@ -249,6 +249,16 @@ Migrations 0030 and 0031 run at start. What behaves differently afterwards:
   ([BACKUP_RESTORE.md](BACKUP_RESTORE.md#after-a-restore)). This also applies to
   a rollback to the database from before the upgrade, once you start the new
   version again.
+
+* **One server per database.** A second `ilios-server` on the same database waits a
+  minute and then ends with an error.
+* **Vulnerabilities**: packages of Debian, Ubuntu, AlmaLinux and Rocky Linux match only
+  advisories of their own release, also those imported by hand. Some findings may
+  disappear.
+* **Agents that go offline** are reported by a notification policy with that trigger whatever its lowest
+  severity is.
+* **Secrets that agents up to 0.1.3 stored unmasked** stay in the database until
+  retention deletes the events. Change passwords that you find there.
 
 ### Upgrading from a build with the unkeyed audit chain
 

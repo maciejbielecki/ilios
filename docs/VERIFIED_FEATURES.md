@@ -516,6 +516,31 @@ Source: [devops](status/devops.md). Linux runs: WSL2 Ubuntu 26.04 with systemd; 
 | `publish-agent-update.sh` / `.ps1` | both | verified | server SHA-256 equals local on both OSes |
 | CI `.github/workflows/ci.yml`, `release.yml` | GitHub-hosted runners | `ci.yml` verified (2026-12-19); `release.yml` ran for 0.1.0 and 0.1.1, each needed one correction | all six CI jobs passed on GitHub: Rust on Ubuntu (fmt, clippy, tests, dependency policy, licence texts), Rust on Windows GNU (fmt, clippy, every test), `cargo check` on Windows MSVC, web UI, Docker image with the Compose smoke test, packaging script syntax. The Windows runner is elevated and runs as the built-in Administrator, which found one wrong ACL check in the agent and three tests that assumed otherwise. `release.yml` built all ten 0.1.0 files and attested them: `gh attestation verify` succeeded for each. Its `SHA256SUMS` listed the packages under a folder name and contained an entry for itself, so `sha256sum -c` failed; the published list was rewritten by hand from the same hashes and matches the digests GitHub reports. The fixed step passed on GitHub for 0.1.1 (2026-12-22). That run built all files, but stopped before the draft release: GitHub refuses attestations for a private repository of a personal account. The draft was made by hand from the files of that run, without attestations. The workflow now skips the attestation in a private repository; the release step was run locally with a stub of `gh` for both cases, not yet on GitHub |
 
+## Added after 0.1.3
+
+Recorded on 2026-12-23. "Tests" are integration tests against PostgreSQL and in-process stand-ins; "live" is a
+trial server with a copy of real data and one Windows agent, seen in Chromium.
+
+| Feature | Status | Not verified |
+|---|---|---|
+| Durable detection queue and notification outbox; both survive a crash, a restart and a database outage | verified (tests, live) | a database on another computer |
+| One server per database (advisory lock) | verified (tests) | PgBouncer; for about 45 s after a lost connection two servers can overlap |
+| Parts of ILIOS on **System status**, silent agents, failing channels | verified (tests, live) | |
+| Maintenance windows | verified (tests, live) | |
+| Periodic summary | verified (tests), form live | sending it through a real mail server |
+| Staged agent updates that stop by themselves | verified (tests with simulated agents) | real agents |
+| Undoing a failed agent update (`binary` only) | verified (tests) | a real service on either OS; an update from 0.1.x cannot be undone |
+| Collection profiles | verified (tests), preview live | how much load they save |
+| Syslog receiver for devices without an agent | verified (tests, live with hand-made messages) | real devices |
+| Threat lists by address | verified (tests, one public list live) | |
+| OSV synchronisation | verified (tests against a local mirror) | the public OSV storage |
+| Import of Sigma rules | verified with rules written for the tests | the SigmaHQ collection; matches on real Sysmon events |
+| Login through OpenID Connect | verified against an in-process provider | every real provider |
+| Passkeys | verified with a software authenticator | a real authenticator in a browser |
+| Host actions by signed order: isolate, release, stop a process | Linux: isolation between two network namespaces; stopping a process on both OSes | **isolation on Windows (the filters have never run)**, orders through installed services |
+| Polish interface | verified (tests: every text has a translation; live) | proofreading by a native speaker; reports and sent messages stay in English |
+| Masking of secrets in events and command lines | verified (tests) | it goes by the form of the text and is no guarantee; secrets that older agents stored stay in the database |
+
 ## Code changes not yet covered by a status file
 
 Present in the code on 2026-12-18 but not recorded in any server status file, so no status is given here:

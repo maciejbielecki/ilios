@@ -28,6 +28,15 @@ pub trait Channel: Send + Sync {
     /// reporting the number of attempts also on failure.
     async fn deliver(&self, notification: &Notification) -> Result<DeliveryReceipt, DeliveryFailure>;
 
+    /// [`Channel::deliver`] once more, for `recipients` only: those that were
+    /// refused for now while others got the message
+    /// ([`crate::Refusals::open`]). When they are refused again the receipt
+    /// says so; those that the channel no longer has are left out.
+    /// Channels without recipients of their own never get here.
+    async fn deliver_to(&self, notification: &Notification, _recipients: &[String]) -> Result<DeliveryReceipt, DeliveryFailure> {
+        self.deliver(notification).await
+    }
+
     /// Deliver one notification (with the channel's bounded retries).
     async fn send(&self, notification: &Notification) -> Result<DeliveryReceipt, NotifyError> {
         self.deliver(notification).await.map_err(|f| f.error)

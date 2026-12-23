@@ -46,6 +46,10 @@ const INTERVAL: Duration = Duration::from_secs(30);
 /// failed. Longer than the half hour after which an agent undoes an update
 /// with which it cannot reach the server.
 const SILENT_MINUTES: i64 = 45;
+/// One that is often switched off gets this long, a weekend, to come back.
+const AWAY_HOURS: i64 = 72;
+/// So many computers of a stage that vanish in the update are no coincidence.
+const VANISHED: usize = 2;
 /// An agent that ran this long with the new version is over the update: when
 /// it goes silent later, somebody has switched the computer off.
 const PROVEN_MINUTES: i64 = 5;
@@ -307,12 +311,40 @@ impl Clock {
     }
 }
 
+/// Did the computer vanish in the update or shortly after it? Goes for every
+/// computer; [`judge`] is patient with one that is often switched off.
+fn vanished(m: &Member, c: &Computer, online: bool, at: Clock) -> bool {
+    let proven = m.updated_at.is_some_and(|since| c.last_seen.is_some_and(|t| (t - since).num_minutes() >= PROVEN_MINUTES));
+    !online
+        && !proven
+        && at.quiet(c) >= SILENT_MINUTES
+        && (m.state == "silent" || m.state == "updated" || (m.state == "installing" && m.started_at.is_some()))
+}
+
+/// Several computers of a stage that vanished in the update count, whether
+/// they are often switched off or not.
+fn judge_together(members: &mut [Member], vanished: &HashSet<Uuid>) {
+    let mut per_stage: HashMap<i32, usize> = HashMap::new();
+    for m in members.iter().filter(|m| vanished.contains(&m.agent)) {
+        *per_stage.entry(m.stage).or_default() += 1;
+    }
+    for m in members.iter_mut().filter(|m| m.state != "silent" && vanished.contains(&m.agent)) {
+        if per_stage.get(&m.stage).is_some_and(|n| *n >= VANISHED) {
+            m.state = "silent".into();
+            m.detail = "not heard of since the update began, like others of this stage".into();
+        }
+    }
+}
+
 /// What a member's reports mean now.
 fn judge(m: &Member, r: &Rollout, c: &Computer, online: bool, report: Option<&str>, at: Clock) -> Member {
     let mut n = m.clone();
     let now = at.now;
     let minutes = |t: DateTime<Utc>| (now - t).num_minutes();
     let quiet = at.quiet(c);
+    // a computer that is often switched off may just be that
+    let excused = c.often_off && c.last_seen.is_some_and(|t| (now - t).num_hours() < AWAY_HOURS);
+    const EXCUSED: &str = "not heard of since the update began; it is often switched off and counts as failed after three days";
     n.detail.clear();
     let state = if r.has_it(c) {
         let since = *n.updated_at.get_or_insert(now);
@@ -320,9 +352,9 @@ fn judge(m: &Member, r: &Rollout, c: &Computer, online: bool, report: Option<&st
             "healthy"
         } else if !online {
             let proven = c.last_seen.is_some_and(|t| (t - since).num_minutes() >= PROVEN_MINUTES);
-            if quiet >= SILENT_MINUTES && !proven && !c.often_off {
-                n.detail = "not heard of since shortly after the update".into();
-                "silent"
+            if quiet >= SILENT_MINUTES && !proven {
+                n.detail = if excused { EXCUSED } else { "not heard of since shortly after the update" }.into();
+                if excused { "updated" } else { "silent" }
             } else {
                 "updated"
             }
@@ -350,9 +382,9 @@ fn judge(m: &Member, r: &Rollout, c: &Computer, online: bool, report: Option<&st
         n.detail = "still runs the old version a day after the download".into();
         "failed"
     } else if m.started_at.is_some() {
-        if !online && quiet >= SILENT_MINUTES && !c.often_off {
-            n.detail = "began to update and was not heard of again".into();
-            "silent"
+        if !online && quiet >= SILENT_MINUTES {
+            n.detail = if excused { EXCUSED } else { "began to update and was not heard of again" }.into();
+            if excused { "installing" } else { "silent" }
         } else {
             "installing"
         }
@@ -360,6 +392,7 @@ fn judge(m: &Member, r: &Rollout, c: &Computer, online: bool, report: Option<&st
         "waiting"
     };
     if matches!(state, "waiting" | "installing")
+        && n.detail.is_empty()
         && let Some(u) = c.update.as_ref().filter(|u| u.version == r.version)
     {
         n.detail = clip(&u.detail, 500);
@@ -376,18 +409,24 @@ fn judge(m: &Member, r: &Rollout, c: &Computer, online: bool, report: Option<&st
 /// until it would count as silent, because the update may be the reason. The
 /// ones that remain after that (switched off after it worked, or often
 /// switched off) are waited for only while the build is not proven here, and
-/// at most [`PATIENCE_HOURS`].
+/// at most [`PATIENCE_HOURS`]. One that was not switched on yet does not hold
+/// anything up either, once it is certain that it is not only the server that
+/// has just started.
+///
+/// Computers that failed and try again after "continue" are the reason why the
+/// rollout was stopped: they hold the stage until the build works on one of it.
 fn complete(stage: &[(&Member, Option<i64>)], proven: bool, now: DateTime<Utc>) -> bool {
     let is = |s: &str| stage.iter().any(|(m, _)| m.state == s);
     let healthy = is("healthy");
     let patient = |t: DateTime<Utc>| (now - t).num_hours() < PATIENCE_HOURS;
     let holds_up = |(m, offline): &(&Member, Option<i64>)| match (m.state.as_str(), offline) {
+        ("waiting" | "installing" | "updated", _) if m.retried && !healthy => true,
         ("installing" | "updated", None) => true,
         ("installing" | "updated", Some(quiet)) => {
             *quiet < SILENT_MINUTES || (!healthy && patient(m.updated_at.or(m.started_at).unwrap_or(m.offered_at)))
         }
         ("waiting", None) => !m.retried && patient(m.offered_at),
-        ("waiting", Some(_)) => !healthy && patient(m.offered_at),
+        ("waiting", Some(quiet)) => !m.retried && (*quiet < SILENT_MINUTES || !healthy) && patient(m.offered_at),
         _ => false,
     };
     let works = healthy || (proven && !is("failed") && !is("silent"));
@@ -459,7 +498,9 @@ async fn follow(state: &AppState, id: Uuid, all: &[Computer], at: Clock) -> Resu
     .bind(&r.version)
     .fetch_all(&mut *tx)
     .await?;
+    let mut stored = Vec::with_capacity(rows.len());
     let mut members = Vec::with_capacity(rows.len());
+    let mut gone = HashSet::new();
     for row in &rows {
         let m = Member {
             agent: row.try_get("agent_id")?,
@@ -482,6 +523,14 @@ async fn follow(state: &AppState, id: Uuid, all: &[Computer], at: Clock) -> Resu
             continue;
         };
         let n = judge(&m, &r, c, online(c), row.try_get::<Option<String>, _>("report")?.as_deref(), at);
+        if vanished(&n, c, online(c), at) {
+            gone.insert(n.agent);
+        }
+        stored.push(m);
+        members.push(n);
+    }
+    judge_together(&mut members, &gone);
+    for (m, n) in stored.iter().zip(&members) {
         if n != m {
             sqlx::query(
                 "UPDATE agent_rollout_members SET state = $3, detail = $4, updated_at = $5 WHERE rollout_id = $1 AND agent_id = $2",
@@ -494,7 +543,6 @@ async fn follow(state: &AppState, id: Uuid, all: &[Computer], at: Clock) -> Resu
             .execute(&mut *tx)
             .await?;
         }
-        members.push(n);
     }
     let mut woken = false;
     if r.state == "running" {
@@ -746,7 +794,14 @@ mod tests {
         assert_eq!(state(&m(None, None), &computer("1.0.0", 9000), false, None), "waiting", "switched off all the time");
         assert_eq!(state(&m(Some(5), None), &computer("1.0.0", 5), false, None), "installing");
         assert_eq!(state(&m(Some(60), None), &computer("1.0.0", 60), false, None), "silent");
-        assert_eq!(state(&m(Some(60), None), &Computer { often_off: true, ..computer("1.0.0", 60) }, false, None), "installing");
+        let laptop = |version: &str, seen: i64| Computer { often_off: true, ..computer(version, seen) };
+        for (version, updated, patient) in [("1.0.0", None, "installing"), ("2.0.0", Some(59), "updated")] {
+            let n = judge(&m(Some(60), updated), &r, &laptop(version, 58), false, None, at);
+            assert_eq!((n.state.as_str(), n.detail.contains("often switched off")), (patient, true), "it is shown");
+            let days = 73 * 60;
+            assert_eq!(state(&m(Some(days), updated.map(|_| days)), &laptop(version, days), false, None), "silent", "for three days");
+        }
+        assert_eq!(state(&m(Some(9000), Some(9000)), &laptop("2.0.0", 8000), false, None), "updated", "it worked");
         assert_eq!(state(&m(Some(25 * 60), None), &computer("1.0.0", 0), true, None), "failed", "it cannot be started");
         assert_eq!(state(&m(Some(5), None), &computer("1.0.0", 0), true, Some("undone")), "failed");
         assert_eq!(state(&m(Some(5), Some(3)), &computer("1.0.0", 0), true, None), "failed", "back on the old version");
@@ -785,6 +840,50 @@ mod tests {
     }
 
     #[test]
+    fn laptops_that_vanish_together_have_failed() {
+        let r = rollout(&[], &[100]);
+        let now = Utc::now();
+        let at = Clock { now, since: now - chrono::Duration::days(30) };
+        let started = Some(now - chrono::Duration::hours(2));
+        // of 3 laptops in stage 0 and 1 in stage 1, all in the middle of the update, `back` are there again
+        let states = |back: usize| {
+            let (mut members, mut gone) = (Vec::new(), HashSet::new());
+            for i in 0..4 {
+                let c = Computer { often_off: true, ..computer("1.0.0", 100) };
+                let m = Member { agent: c.id, stage: i32::from(i == 3), started_at: started, offered_at: now, ..Default::default() };
+                let online = i < back;
+                let n = judge(&m, &r, &c, online, None, at);
+                if vanished(&n, &c, online, at) {
+                    gone.insert(c.id);
+                }
+                members.push(n);
+            }
+            judge_together(&mut members, &gone);
+            members.into_iter().map(|m| m.state).collect::<Vec<_>>()
+        };
+        assert_eq!(states(0), ["silent", "silent", "silent", "installing"]);
+        assert_eq!(states(1), ["installing", "silent", "silent", "installing"]);
+        assert_eq!(states(2), ["installing"; 4], "one alone may be switched off");
+    }
+
+    #[test]
+    fn a_stage_that_failed_has_to_work_before_the_next() {
+        let now = Utc::now();
+        let m = |s: &str, retried: bool| Member {
+            state: s.into(),
+            offered_at: now - chrono::Duration::hours(30),
+            retried,
+            ..Default::default()
+        };
+        for s in ["waiting", "installing", "updated"] {
+            for offline in [None, Some(10), Some(1800)] {
+                assert!(!complete(&[(&m(s, true), offline)], true, now), "{s} {offline:?}: it worked only in an earlier stage");
+            }
+        }
+        assert!(complete(&[(&m("healthy", true), None), (&m("waiting", true), None)], true, now), "one of them works");
+    }
+
+    #[test]
     fn a_single_failed_attempt_is_no_failure() {
         let e = |action: &str, step: &str, attempts: u64| {
             is_failure(&Event::new("agent.core", ilios_core::EventCategory::Agent, action).field("step", step).field("attempts", attempts))
@@ -801,6 +900,7 @@ mod tests {
         let (on, off) = (None, Some(600));
         assert!(complete(&[], false, now) && complete(&[(&ok, on)], false, now) && complete(&[(&ok, on), (&bad, on)], false, now));
         assert!(complete(&[(&ok, on), (&wait, off)], false, now), "a computer that is switched off does not hold it up");
+        assert!(!complete(&[(&ok, on), (&wait, Some(5))], false, now), "the server was away, it may be online in a moment");
         assert!(!complete(&[(&wait, off)], false, now) && !complete(&[(&ok, on), (&wait, on)], false, now));
         assert!(!complete(&[(&ok, on), (&inst, on)], false, now));
         let manual = m("manual");

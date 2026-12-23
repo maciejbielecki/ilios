@@ -24,7 +24,8 @@ Version 0.1.3. Licence: AGPL-3.0-or-later. Source code and issue tracker:
   network (checked before every request; an administrator can explicitly
   trust other endpoints).
 * No telemetry to the developers. The server connects only to the services an
-  administrator configures (LLM providers, notification channels); agents
+  administrator configures (LLM providers, notification channels, threat and
+  vulnerability lists, a login provider); agents
   connect only to their own server.
 * Administrators control all collected data: what each agent collects
   (per-system and per-agent module configuration, privacy settings), what may
@@ -42,14 +43,18 @@ Version 0.1.3. Licence: AGPL-3.0-or-later. Source code and issue tracker:
 Server (Windows or Linux): HTTPS REST API and web UI, agent enrollment with a
 pinned internal CA and one-time tokens, mutual-TLS agent link, ingestion with
 idempotent at-least-once delivery, layered module configuration
-(global → system → agent), a YAML detection-rule language (match, threshold,
-sequence, absence) with 60 built-in rules, behaviour baselines, threat
-intelligence indicators, OSV vulnerability matching against software
+(global → system → agent) with ready-made collection profiles, staged agent
+updates, a syslog receiver for devices without an agent, a YAML detection-rule language (match, threshold,
+sequence, absence) with 60 built-in rules and import of Sigma rules, behaviour
+baselines, threat intelligence indicators and lists, OSV vulnerability matching against software
 inventory, incidents with timeline, comments, decisions and merge, a
-remediation catalog with mandatory human approval, AI analysis with
-verification by a second model, 8 notification channel kinds, reports,
-signed WebAssembly detection plugins, RBAC with four roles, TOTP MFA, API
-tokens and a keyed, hash-chained audit log.
+remediation catalog with mandatory human approval (including actions an agent
+carries out, such as isolating its computer; off until enabled on that
+computer), maintenance windows, AI analysis with
+verification by a second model, 8 notification channel kinds, a periodic
+summary, reports, signed WebAssembly detection plugins, RBAC with four roles,
+TOTP MFA, passkeys, login through OpenID Connect, API tokens and a keyed,
+hash-chained audit log. The web UI is available in English and Polish.
 
 Agent support matrix (status as recorded in
 [docs/VERIFIED_FEATURES.md](docs/VERIFIED_FEATURES.md); "verified" means run
@@ -243,7 +248,9 @@ status file under [docs/status/](docs/status/); they are merged in
   small local model, qwen2.5:1.5b on Ollama, was run end to end; see
   [VERIFIED_FEATURES](docs/VERIFIED_FEATURES.md); no cloud LLM was contacted); real
   chat/e-mail services (protocol-level mocks only); a version-to-version
-  upgrade under a service manager.
+  upgrade under a service manager; isolating a Windows computer, passkeys
+  with a real authenticator and real OpenID Connect providers
+  ([what was added after 0.1.3](docs/VERIFIED_FEATURES.md#added-after-013)).
 * Not implemented: OpenTelemetry export, Windows ETW collection, eBPF
   sensors, automatic (approval-free) remediation.
 

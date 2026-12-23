@@ -95,7 +95,7 @@ export const hostActions: Dictionary = {
   'Isolate this computer': 'Odetnij ten komputer od sieci',
   'A longer isolation is not possible now: {reason}': 'Przedłużenie nie jest teraz możliwe: {reason}',
   'ILIOS cannot isolate this computer now: {reason}': 'ILIOS nie może teraz odciąć tego komputera od sieci: {reason}',
-  'In an emergency you can cut this computer off from the network for some hours. A process is stopped from the event that shows it, under Events. Another person approves each action before it happens.': 'W razie zagrożenia możesz odciąć ten komputer od sieci na kilka godzin. Proces kończy się ze zdarzenia, które go pokazuje, na stronie Zdarzenia. Każde działanie zatwierdza najpierw administrator.',
+  'In an emergency you can cut this computer off from the network for some hours. A process is stopped from the event that shows it, under Events. Nothing happens before the action is approved.': 'W razie zagrożenia możesz odciąć ten komputer od sieci na kilka godzin. Proces kończy się ze zdarzenia, które go pokazuje, na stronie Zdarzenia. Każde działanie zatwierdza najpierw administrator.',
   'This computer is not connected right now. An approved order expires if the computer does not connect within 15 minutes.': 'Ten komputer nie jest teraz połączony. Zatwierdzone polecenie wygaśnie, jeśli nie połączy się w ciągu 15 minut.',
   'Waiting for approval: {action}, proposed by {who}. Nothing has happened yet.': 'Czeka na zatwierdzenie: {action} (kto proponuje: {who}). Nic się jeszcze nie stało.',
   'Some actions are not possible: what is missing': 'Część działań nie jest możliwa: czego brakuje',

@@ -392,6 +392,8 @@ export const sentences: Record<string, string> = {
   '{count} notifications wait for {time} to be prepared.': 'Powiadomienia czekają na przygotowanie od {time} (liczba: {count}).',
   'The latest message to these channels did not arrive: {channels}. This ends when a message arrives; a test message counts.':
     'Ostatnia wiadomość do tych kanałów nie dotarła: {channels}. Ten stan mija, gdy jakaś wiadomość dotrze; wystarczy wiadomość próbna.',
+  'The mail server refuses some of the recipients of these channels: {channels}. The delivery log names them. This ends when a message reaches them or the settings of the channel are changed.':
+    'Serwer pocztowy odrzuca część odbiorców tych kanałów: {channels}. Ich adresy są w dzienniku wysyłki. Ten stan mija, gdy wiadomość do nich dotrze albo po zmianie ustawień kanału.',
   'Notifications are delivered.': 'Powiadomienia są dostarczane.',
   'The storage for the events of a day could not be prepared: {error}': 'Nie udało się przygotować miejsca na zdarzenia z danego dnia: {error}',
   'Old data could not be deleted ({what}); the next attempt is within an hour.': 'Nie udało się usunąć starych danych ({what}). Następna próba nastąpi w ciągu godziny.',
@@ -419,6 +421,8 @@ export const sentences: Record<string, string> = {
   'still runs the old version a day after the download': 'dzień po pobraniu nadal działa stara wersja',
   'does not install updates itself (configuration on the computer), install it there by hand': 'nie instaluje aktualizacji samodzielnie (ustawienie na komputerze), zainstaluj ją tam ręcznie',
   'version 0.1.3 and older cannot install a package itself, install it there by hand': 'wersja 0.1.3 i starsze nie zainstalują pakietu samodzielnie, zainstaluj go tam ręcznie',
+  'not heard of since the update began; it is often switched off and counts as failed after three days': 'milczy od początku aktualizacji; często bywa wyłączony, więc za nieudaną zostanie uznana po trzech dniach',
+  'not heard of since the update began, like others of this stage': 'milczy od początku aktualizacji, tak jak inne komputery z tego etapu',
   'began to update and was not heard of again': 'aktualizacja się zaczęła, potem komputer zamilkł',
   'update {version} was undone, version {old} is running again: {reason}': 'aktualizacja {version} została cofnięta, znów działa wersja {old}: {reason}',
   '{kind} package {version} could not be installed': 'nie udało się zainstalować pakietu {kind} {version}',
