@@ -231,4 +231,12 @@ export const intake: Dictionary = {
   'line {line}': 'wiersz {line}',
   '{file}, line {line}': '{file}, wiersz {line}',
   'Rule without a title': 'Reguła bez tytułu',
+
+  // the data sources among the parts of ILIOS (system status)
+  'Messages of devices (syslog)': 'Komunikaty urządzeń (syslog)',
+  'The page of the devices says which port or which device it is and what to do.': 'Na stronie urządzeń widać, którego portu lub urządzenia to dotyczy i co zrobić.',
+  'Open the devices': 'Otwórz urządzenia',
+  'Downloaded lists': 'Pobierane listy',
+  'What is stored stays in use for some days, and ILIOS tries again by itself. The threat lists and the page Vulnerabilities say what is wrong with each list.': 'Zapisane dane obowiązują jeszcze przez kilka dni, a ILIOS sam spróbuje ponownie. Przy listach zagrożeń i na karcie Podatności widać, co jest nie tak z każdą listą.',
+  'Open the threat lists': 'Otwórz listy zagrożeń',
 };

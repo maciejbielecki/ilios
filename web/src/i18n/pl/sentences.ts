@@ -394,6 +394,11 @@ export const sentences: Record<string, string> = {
   'A certificate of the server has expired.': 'Certyfikat serwera wygasł.',
   'A certificate of the server expires in {days} days.': 'Certyfikat serwera wygaśnie wkrótce (liczba dni: {days}).',
   'The certificates of the server are valid for at least {days} days.': 'Certyfikaty serwera są jeszcze ważne (liczba dni: co najmniej {days}).',
+  'Cannot receive syslog messages ({why}).': 'Nie można odbierać komunikatów syslog ({why}).',
+  'Messages of these devices were dropped in the last hour because there were too many: {names}.': 'W ostatniej godzinie odrzucono część komunikatów tych urządzeń, bo było ich za dużo: {names}.',
+  'Receiving syslog messages of {n} registered devices.': 'Komunikaty syslog są odbierane (zarejestrowane urządzenia: {n}).',
+  'The scheduled downloads work.': 'Zaplanowane pobieranie list działa.',
+  'Not up to date: {what}.': 'Nieaktualne: {what}.',
   'The background tasks run without interruption.': 'Zadania w tle działają bez przerw.',
   'Background tasks had to be restarted in the last hour: {tasks}. See the server log.': 'Zadania w tle uruchomione ponownie w ostatniej godzinie: {tasks}. Szczegóły są w dzienniku serwera.',
 };
