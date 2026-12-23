@@ -200,6 +200,28 @@ async fn streams_and_networks() {
     srv.stop().await;
 }
 
+/// Senders that are not registered use up only the few places they have.
+#[tokio::test]
+async fn a_crowd_of_strangers_does_not_lock_devices_out() {
+    let Some(srv) = start().await else { return };
+    let admin = srv.admin().await;
+    let tcp = listener(&admin, "tcp").await;
+    let sys = system(&admin, "net").await;
+    register(&admin, json!({ "name": "switch", "address": "127.0.0.3", "system_id": sys })).await;
+    let mut crowd = Vec::new();
+    for host in 1..=40 {
+        for _ in 0..16 {
+            crowd.push(connect(&format!("127.0.1.{host}"), tcp).await);
+        }
+    }
+    let mut s = connect("127.0.0.3", tcp).await;
+    s.write_all(b"<14>through the crowd\n").await.unwrap();
+    let ev = events(&admin, 1, "action=log_record").await;
+    assert_eq!(ev[0]["message"], "through the crowd");
+    drop(crowd);
+    srv.stop().await;
+}
+
 #[tokio::test]
 async fn validation_permissions_and_a_taken_port() {
     let taken = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();

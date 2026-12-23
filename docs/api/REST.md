@@ -937,8 +937,16 @@ are switched off. A rule is converted only when all of it can be translated.
 
 `content` is the text of a YAML file with one or more documents (`---`). At most
 500 files and 1000 rules at once (422), and `http.max_body_bytes` for the whole
-request (413); send more in several requests. Broken files do not fail the call;
-they are items with the status `refused`.
+request (413); send more in several requests. 422 also when the rules together
+are too complex to convert, for example with several hundred regular expressions
+or selections used over and over. One request is converted at a time on the
+server; another one gets 429 `rate_limited` with `Retry-After` at once. Broken
+files do not fail the call; they are items with the status `refused`.
+
+A rule is refused when it would need more than 5000 tests or become too large, has
+more than 50 conditions or 500 search identifiers, a name longer than 200
+characters or a value longer than 2000 characters with `windash`. Of one rule at
+most 100 problems are listed.
 
 Item: `{file, line, title, sigma_id, status, rule_id, severity, problems:
 [{line, column, message}], notes: [text], yaml}`. `line` is where the document

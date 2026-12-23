@@ -144,6 +144,7 @@ D denial of service, E elevation of privilege.
 | I | Secrets in errors/logs | Redaction in every error and receipt | — |
 | I | Stored channel secret sent to another server | Changing the server of a channel needs its secrets again (`ilios_notify::merge_secrets`) | — |
 | E/I | SSRF via channel URLs | Only http/https, no credentials in URL, redirects not followed | Link-local and metadata addresses are refused, private ones only with `notifications.allow_private_addresses = false` (default true). Until then an `integrations:write` user can make the server send requests to internal addresses. DNS rebinding remains. |
+| E/I | SSRF via threat lists and the advisory mirror (`rules:write`) | The same address filter as for channels, redirects not followed, sizes and times limited, checking a list and changing the mirror need a login session and are audited (`ilios-notify/src/download.rs`, `api/threat_lists.rs`, `api/osv_sync.rs`) | The same setting decides about private addresses, so by default an account with `rules:write` can make the server fetch from internal addresses. Checking a list shows up to 20 entries and 10 rejected lines (100 characters each) of the answer, and errors tell whether something answers there. |
 | S/T | Forged webhooks at the receiver | HMAC-SHA256 `X-Ilios-Signature` + `X-Ilios-Timestamp` | Replay protection depends on the receiver. |
 | I | SMTP downgrade | STARTTLS mandatory when configured; insecure AUTH needs `allow_insecure_auth` | — |
 | D | Alert storms | Throttle with digest, dedup | State in memory, lost on restart; a restart can re-send alerts. |
@@ -229,6 +230,24 @@ while both are kept by the same server.
 `remediation.require_distinct_approver` on; watch the audit entries `response.*`
 and the event `response_refused` with `high` severity (an order with a wrong
 signature reached a computer).
+
+### 4.13 Devices without an agent ⇄ server (syslog)
+
+Off by default: nothing listens until `[syslog]` in `server.toml` names an
+address. Syslog has no authentication. A device is recognised by the address its
+messages come from, and nothing else.
+
+| | Threat | Implemented mitigation | Residual risk |
+|---|---|---|---|
+| S | Forged messages of a registered device | Messages of unregistered addresses are dropped. Incidents that consist only of device events get no automatic AI analysis, and no action can be directed at a device (`intake/syslog/mod.rs`) | Over UDP, whoever reaches the port can write any sender address, and so invent logins, attacks and incidents under the name of a device or bury real ones. Over TCP and TLS the address is harder to forge, but every program on or behind that address can still write: with TLS only the server shows a certificate. |
+| T/I | Reading or changing messages on the way | TLS listener (`tls_bind`) | UDP and TCP are not protected. Many devices offer nothing else. |
+| R | Hiding by silence | `silence_minutes` reports a device that sends nothing | Off by default; forged messages keep it quiet. UDP loses messages without a trace. |
+| T | Hostile text in messages | Length limited, control characters removed, treated as untrusted text like all telemetry | See 4.6 for text that is meant for the AI. |
+| D | Flooding | Limits per device (`max_per_minute`) and for all (`max_per_second`), a bounded queue, limits for connections per address and in total. Senders that are not registered have 16 connections of their own, two per address, and cannot take those of the devices | Forged datagrams use up the limit of the device they name, so its real messages are dropped (counted and shown in the system status). |
+
+*Operator:* allow the port only from the network of the devices, best one of their
+own; prefer TLS or TCP; treat device events as hints and confirm them on the
+device before acting.
 
 ## 5. Residual risks and gaps
 
@@ -341,10 +360,10 @@ Each item states the risk plainly and what an operator can do about it.
     are rolled out manually; leave `allow_package_updates = false` unless
     package updates are wanted.
 
-12. **Notification SSRF.** Private destinations are permitted by default. Even
-    with `notifications.allow_private_addresses = false`, DNS rebinding between
+12. **SSRF by notifications, threat lists and the advisory mirror.** Private
+    destinations are permitted by default. Even with `notifications.allow_private_addresses = false`, DNS rebinding between
     lookup and connection remains.
-    *Operator:* set it to false if no channel is in your network; restrict `integrations:write`; apply egress filtering on the
+    *Operator:* set it to false if no channel, list or mirror is in your network; restrict `integrations:write` and `rules:write`; apply egress filtering on the
     server host.
 
 13. **Secret redaction and injection detection are heuristic.** Unknown
