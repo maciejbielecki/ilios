@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 import { api } from '../../api/client';
 import type { IncidentListItem } from '../../api/types';
 import { useAuth } from '../../auth/AuthContext';
@@ -17,6 +17,8 @@ export function BulkIncidents({ rows, sel, users }: { rows: readonly IncidentLis
   const [outcome, setOutcome] = useState<ResolveOutcome | ''>('');
   const [note, setNote] = useState('');
   const [assignee, setAssignee] = useState('');
+  // incidents whose decision is on record but whose status could not be changed: a repetition only changes the status
+  const decided = useRef(new Map<string, string>());
   const chosen = rows.filter((r) => sel.has(r.id));
   const open = chosen.filter((r) => !TERMINAL_STATUSES.includes(r.status));
   const item = (r: IncidentListItem) => ({ id: r.id, label: `${r.ref} ${r.title}` });
@@ -47,8 +49,13 @@ export function BulkIncidents({ rows, sel, users }: { rows: readonly IncidentLis
           invalidate={INVALIDATE}
           run={async (id) => {
             const o = outcome as ResolveOutcome;
-            await api.post(`/incidents/${id}/decisions`, { decision: o, note: note.trim() });
+            const what = `${o} ${note.trim()}`;
+            if (decided.current.get(id) !== what) {
+              await api.post(`/incidents/${id}/decisions`, { decision: o, note: note.trim() });
+              decided.current.set(id, what);
+            }
             await api.patch(`/incidents/${id}`, { status: OUTCOME_STATUS[o], resolution: note.trim() });
+            decided.current.delete(id);
           }}
           onClose={finish}
         >

@@ -87,6 +87,42 @@ describe('IncidentsPage (live payloads)', () => {
     expect(calls.filter((c) => c.method === 'PATCH').map((c) => c.path)).toEqual([`/incidents/${a!.id}`]);
   });
 
+  it('repeats only what failed: no second decision, nothing again for the finished ones', async () => {
+    const [a, b] = incidentList.items;
+    let up = false;
+    const { calls } = mockServer(
+      [
+        ...routes,
+        { method: 'POST', path: /^\/incidents\/[^/]+\/decisions$/, body: {} },
+        { method: 'PATCH', path: `/incidents/${a!.id}`, body: {} },
+        { method: 'PATCH', path: `/incidents/${b!.id}`, status: () => (up ? 200 : 500), body: () => (up ? {} : apiError('internal', 'no luck')) },
+      ],
+      { role: 'analyst' },
+    );
+    renderPage(<IncidentsPage />, { url: '/incidents' });
+    await userEvent.click(await screen.findByRole('checkbox', { name: /^Select all/ }));
+    const fill = async () => {
+      await userEvent.click(screen.getByRole('button', { name: 'Close with a reason…' }));
+      const dialog = await screen.findByRole('dialog');
+      await userEvent.selectOptions(within(dialog).getByLabelText(/^Outcome/), 'false_positive');
+      await userEvent.type(within(dialog).getByLabelText(/^Reason/), 'our backup job');
+      await userEvent.click(within(dialog).getByRole('button', { name: 'Close incidents' }));
+      return dialog;
+    };
+    const dialog = await fill();
+    await within(dialog).findByText('Done: 1. Failed: 1.');
+    await userEvent.click(within(dialog).getAllByRole('button', { name: 'Close' })[0]!);
+    // the same again from the list
+    await userEvent.click(await screen.findByRole('checkbox', { name: `Select ${b!.ref}` }));
+    const again = await fill();
+    await within(again).findByText('Done: 0. Failed: 1.');
+    up = true;
+    await userEvent.click(within(again).getByRole('button', { name: 'Try the failed ones again' }));
+    expect(await within(again).findByText('All 1 are done.')).toBeInTheDocument();
+    expect(calls.filter((c) => c.method === 'POST').map((c) => c.path).sort()).toEqual([`/incidents/${a!.id}/decisions`, `/incidents/${b!.id}/decisions`].sort());
+    expect(calls.filter((c) => c.method === 'PATCH' && c.path === `/incidents/${a!.id}`)).toHaveLength(1);
+  });
+
   it('assigns the ticked incidents to one person', async () => {
     const [a] = incidentList.items;
     const { calls } = mockServer(
