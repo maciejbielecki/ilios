@@ -957,13 +957,16 @@ policy:
 
 `crates/ilios-server/src/pipeline/remediation.rs`, `api/remediation.rs`:
 
-* A fixed, typed catalog of 13 actions. `executor = "server"` actions
+* A fixed, typed catalog of 16 actions. `executor = "server"` actions
   (`disable_agent`, `revoke_agent`, `create_suppression`,
   `add_threat_indicator`, `mark_false_positive`) are carried out by the server
   itself after approval. `executor = "manual"` actions act on a monitored host
-  and become operator tasks with per-OS instructions.
-* **ILIOS has no remote command channel to agents.** No proposal, approval or
-  AI output can execute anything on a monitored host.
+  and become operator tasks with per-OS instructions. The three
+  `executor = "agent"` actions are the host actions described below; they are
+  off by default.
+* **There is no general command channel to agents.** No script, command line,
+  file name or free text can be sent to a host. Without the host actions, no
+  proposal, approval or AI output executes anything on a monitored host.
 * One policy per action (`remediation_policies`). Seeded with
   `require_approval = true` and `allow_ai_proposal = true` for every action;
   server actions start disabled, manual actions enabled. Changing a policy
@@ -993,6 +996,100 @@ policy:
 * Verified: `remediation_policy_approval_execution_and_manual_tasks`, real run
   (server-pipeline.md); `remediation_proposals_follow_policy`
   (server-ai-notify.md).
+
+### Host actions (signed orders)
+
+Three actions can be carried out by an agent: `isolate_host` (1 to 72 hours,
+default 4), `release_host` and `stop_process`. There is no fourth one, and
+none takes free text. Three locks have to be open at the same time:
+
+1. the server setting `remediation.host_actions` (default `false`; changing it
+   needs `settings:write` and a session confirmed with the password);
+2. on the computer itself, `[response] enabled = true` and the action in
+   `actions` of `agent.toml` (default: absent, off). The server cannot change
+   it, and there is no environment variable for it. The agent reports only
+   whether and what is allowed;
+3. for every single action, the approval of a user with `remediation:approve`
+   in a session confirmed with the password. The four-eyes rule applies. API
+   tokens can neither propose nor approve host actions; proposals of the AI and
+   of rules are refused for them whatever the policy says.
+
+**The order.** An approval makes the server sign one JSON document:
+
+```json
+{"v":1,"id":"0197…","agent_id":"0197…",
+ "action":{"type":"isolate_host","hours":4},
+ "issued_at":"2026-12-23T10:00:00Z","expires_at":"2026-12-23T10:15:00Z"}
+```
+
+`action` is `{"type":"isolate_host","hours":1..72}`, `{"type":"release_host"}`
+or `{"type":"stop_process","pid":…,"start_time":"…","exe":"…"}`; the values of
+the last one are copied by the server from a stored event of that computer.
+Unknown fields make an order invalid. The signature is Ed25519 with the
+update-signing key over `"ILIOS-RESPONSE-V1" || 0x00 || document`, that is over
+the exact bytes sent, so nothing has to be put into a canonical form. The prefix keeps
+signatures of updates, plugins and orders apart. Orders are valid for 15 minutes.
+
+**Where it is checked.**
+
+| Where | Check |
+|---|---|
+| Server, when proposed and again when approved | the setting; the target is an active computer with an agent, not a device; its agent reported the action as allowed and possible; no other open order of the same kind; for isolating and stopping, no update of the agent in progress. For `stop_process`, the event belongs to that computer and names pid, start time and executable |
+| Server, when approved | session, confirmation, permission, four-eyes rule; audit entry in the same transaction as the order |
+| Server, when delivered (answer to a heartbeat) | the setting is still on, the order is waiting and has not expired, and belongs to the agent of the client certificate |
+| Agent main process | nothing. It passes document and signature on and cannot change them |
+| Privileged helper, in this order | `[response]` of its own `agent.toml`; size; a pinned key exists; the signature with the **pinned** key; the strict format; agent id equal to the pinned one; time window (issued at most 5 minutes in the future, not expired, valid for at most an hour); action allowed on this computer; id not used before. The id is stored on disk **before** anything is done |
+| Privileged helper, per action | below |
+
+The helper takes the key, the agent id and the address of the server from its
+own folder, which only administrators can change. They are pinned together (see
+section 5); `ilios-agent pin-update-key` replaces all of them after a new enrollment.
+
+**`isolate_host`.** Allowed remain: loopback, TCP to the pinned address and port of
+the ILIOS server, DNS (port 53), DHCP and the neighbour discovery of IPv6.
+Everything else is dropped in both directions, including forwarded traffic of
+containers on Linux. Existing rules and profiles of the firewall are not touched:
+
+* Linux: an own nftables table `inet ilios_isolation`, loaded in one
+  transaction. The drop rules apply only while a set element with a kernel
+  timeout exists, so the kernel ends the isolation by itself, also when the
+  agent has crashed or was removed.
+* Windows: filters in an own sublayer of the Windows Filtering Platform, added in one
+  transaction in a dynamic session: Windows removes them when the helper
+  process ends, however it ends.
+
+It ends by itself at the end of the time, without the server. The helper keeps
+the end on disk and puts the isolation back in force after a restart or reboot
+only for the time that is left. If the main process does not report an answer of the
+server to a heartbeat sent after isolating within 2 minutes, the isolation is lifted and the
+order has failed. On Linux the first timeout is only a little longer than these
+2 minutes and is extended after the answer. A failure half-way is undone. A local
+administrator ends it at any time with `ilios-agent response release`.
+
+**`stop_process`.** The process is opened first and then compared: pid, start
+time and executable path have to be those of the event. Then exactly that process is
+ended (pidfd on Linux, the opened handle on Windows), so a pid that was reused
+in between is not hit. Refused are pid 0, 1 and 4, kernel threads, the
+processes of ILIOS, init, session manager, logon and session processes of the
+system, and on Windows every process that the system marks as critical.
+
+**Results** come back as `response_*` events and in the heartbeat. Every step
+is in the audit log (`response.order`, `response.result`), on the timeline
+of the incident, and sent as a `system_health` notification.
+
+**What is not closed:**
+
+* **Whoever holds the signing key can sign orders** for every computer that
+  allows them, without an approval and without an entry in the audit log. It is
+  the same key that signs agent updates; where `update.enabled = true` that
+  attacker can install any program with full rights anyway. Host actions
+  add a risk of their own only on computers that do not take updates.
+* DNS stays open during an isolation and can be used as a slow tunnel.
+* The result is what the computer says. A compromised agent account cannot
+  give orders, but it can hold them back and report false results.
+* A program that already runs with administrator rights can lift the isolation.
+
+See THREAT_MODEL.md 4.12 for the four cases of a theft.
 
 ---
 
