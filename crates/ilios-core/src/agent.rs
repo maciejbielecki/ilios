@@ -40,17 +40,10 @@ fn default_max_len() -> usize {
     8192
 }
 
-/// The built-in redaction patterns. Agents always apply them; a policy can only add to them.
+/// The default of [`PrivacyPolicy::redact_patterns`]: what agents up to 0.1.3
+/// know. Later ones remove more in any case, see [`crate::redact`].
 pub fn default_redactions() -> Vec<String> {
-    vec![
-        // key=value / --flag value style secrets
-        r#"(?i)(password|passwd|pwd|secret|token|api[_-]?key|access[_-]?key|authorization)(\s*[=:]\s*|\s+)("[^"]*"|'[^']*'|\S+)"#
-            .to_string(),
-        // URL credentials
-        r"(?i)://[^/\s:@]+:[^/\s@]+@".to_string(),
-        // Bearer tokens
-        r"(?i)bearer\s+[a-z0-9._~+/=-]{16,}".to_string(),
-    ]
+    crate::redact::SUPERSEDED.map(String::from).to_vec()
 }
 
 impl Default for PrivacyPolicy {

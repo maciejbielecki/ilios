@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 use async_trait::async_trait;
 use ilios_core::{
     Capability, CapabilityStatus, Collector, CollectorContext, CollectorError, Event, EventCategory, HealthHandle, ModuleManifest,
-    PrivacyPolicy, ProbeEnv, RegistryInfo, Severity,
+    PrivacyPolicy, ProbeEnv, RegistryInfo, Severity, redact,
 };
 use regex::{Regex, RegexBuilder};
 use serde::Deserialize;
@@ -263,14 +263,12 @@ static SECRET_NAME: LazyLock<Regex> = LazyLock::new(|| {
 struct Redactor(Vec<Regex>);
 
 impl Redactor {
-    /// The built-in patterns and those of the policy. The agent validates the
-    /// policy and reports a pattern that does not compile; here it is skipped.
+    /// The patterns of the policy. The agent validates it and reports a
+    /// pattern that does not compile; here it is skipped. The built-in ones
+    /// are [`redact::text`], which also covers those of earlier versions.
     fn new(privacy: &PrivacyPolicy) -> Self {
-        let mut all = ilios_core::agent::default_redactions();
-        all.extend(privacy.redact_patterns.iter().filter(|p| !p.is_empty()).cloned());
-        all.sort();
-        all.dedup();
-        Redactor(all.iter().filter_map(|p| RegexBuilder::new(p).case_insensitive(true).build().ok()).collect())
+        let own = privacy.redact_patterns.iter().filter(|p| !p.is_empty() && !redact::SUPERSEDED.contains(&p.as_str()));
+        Redactor(own.filter_map(|p| RegexBuilder::new(p).case_insensitive(true).build().ok()).collect())
     }
 
     fn apply(&self, info: &mut RegistryInfo) {
@@ -279,11 +277,14 @@ impl Redactor {
         let whole = !number && info.value_name.as_deref().is_some_and(|n| SECRET_NAME.is_match(n));
         for data in [&mut info.value_data, &mut info.old_value_data].into_iter().flatten() {
             if whole && !data.is_empty() {
-                *data = "[REDACTED]".into();
+                *data = redact::REDACTED.into();
                 continue;
             }
+            if let Cow::Owned(s) = redact::text(data) {
+                *data = s;
+            }
             for r in &self.0 {
-                if let Cow::Owned(s) = r.replace_all(data, "[REDACTED]") {
+                if let Cow::Owned(s) = r.replace_all(data, redact::REDACTED) {
                     *data = s;
                 }
             }

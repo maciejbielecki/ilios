@@ -102,6 +102,26 @@ fn every_rule_has_positive_and_negative_tests() {
     assert!(problems.is_empty(), "{}", problems.join("\n"));
 }
 
+/// The agents remove secrets from events before the rules see them.
+#[test]
+fn every_rule_passes_its_tests_after_redaction() {
+    for mut r in builtin_rules() {
+        for e in r.tests.iter_mut().flat_map(|t| &mut t.events) {
+            let p = e.process.as_mut();
+            let lines = p.into_iter().flat_map(|p| [&mut p.cmdline, &mut p.parent_cmdline]).flatten();
+            for text in lines.chain([&mut e.message]).chain(e.raw.as_mut()) {
+                *text = ilios_core::redact::text(text).into_owned();
+            }
+            for v in e.fields.values_mut() {
+                if let Some(s) = v.as_str() {
+                    *v = ilios_core::redact::text(s).into();
+                }
+            }
+        }
+        assert_eq!(run_rule_tests(&r), Ok(()), "{}", r.id);
+    }
+}
+
 #[test]
 fn every_rule_passes_its_tests() {
     let mut failures = Vec::new();

@@ -7,11 +7,9 @@
 //! for behind the last separator, because a user name can contain anything.
 
 use std::net::IpAddr;
-use std::sync::LazyLock;
 
 use chrono::{DateTime, Duration, Utc};
 use ilios_core::{AuthInfo, Event, EventCategory, EventSource, NetworkInfo, Outcome, Severity};
-use regex::Regex;
 use serde_json::{Map, Value, json};
 
 use super::parse::Message;
@@ -55,9 +53,11 @@ fn severity(m: &Message) -> Severity {
 
 /// What the agents remove from messages in any case.
 pub fn redact(text: &str) -> String {
-    static PATTERNS: LazyLock<Vec<Regex>> =
-        LazyLock::new(|| ilios_core::agent::default_redactions().iter().filter_map(|p| Regex::new(p).ok()).collect());
-    PATTERNS.iter().fold(text.to_string(), |t, p| p.replace_all(&t, "[REDACTED]").into_owned())
+    ilios_core::redact::text(text).into_owned()
+}
+
+fn redact_named(name: &str, value: &str) -> String {
+    if ilios_core::redact::is_secret_name(name, true) { ilios_core::redact::REDACTED.into() } else { redact(value) }
 }
 
 /// The event for `m`, which `sender` sent at `received`.
@@ -87,7 +87,7 @@ pub fn build(m: &Message, sender: IpAddr, transport: Transport, received: DateTi
         }
     }
     if !m.data.is_empty() {
-        f.insert("data".into(), m.data.iter().map(|(k, v)| (k.clone(), json!(redact(v)))).collect::<Map<_, _>>().into());
+        f.insert("data".into(), m.data.iter().map(|(k, v)| (k.clone(), json!(redact_named(k, v)))).collect::<Map<_, _>>().into());
     }
     if m.truncated {
         f.insert("truncated".into(), json!(true));
@@ -371,7 +371,9 @@ mod tests {
 
     #[test]
     fn other_messages_and_times() {
-        let e = ev("<131>1 2001-01-01T00:00:00Z ap7 app 9 id [m k=\"token=abcdef\"] login page used password=hunter2 today");
+        let e = ev(
+            "<131>1 2001-01-01T00:00:00Z ap7 app 9 id [m k=\"token=abcdef\" password=\"abcdef\"] login page used password=hunter2 today",
+        );
         assert_eq!((e.category, e.action.as_str(), e.severity), (EventCategory::Log, "log_record", Severity::Medium));
         assert_eq!(e.message, "login page used [REDACTED] today");
         assert!((Utc::now() - e.ts).num_seconds().abs() < 60, "a clock that is years off is not believed");
@@ -381,6 +383,7 @@ mod tests {
             (Some("2001-01-01T00:00:00Z"), Some("ap7"), Some("192.0.2.1"))
         );
         assert_eq!((f["facility"].clone(), f["severity"].clone(), f["data"]["m.k"].clone()), (json!(16), json!(3), json!("[REDACTED]")));
+        assert_eq!(f["data"]["m.password"], "[REDACTED]");
         assert_eq!(e.tags, [TAG]);
 
         let t = Utc::now() - Duration::minutes(30);

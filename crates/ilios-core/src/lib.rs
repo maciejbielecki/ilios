@@ -20,6 +20,7 @@ pub mod module;
 pub mod net;
 pub mod platform;
 pub mod rbac;
+pub mod redact;
 pub mod response;
 pub mod version;
 

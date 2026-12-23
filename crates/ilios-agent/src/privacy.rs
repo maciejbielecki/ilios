@@ -7,15 +7,16 @@
 //! * `collect_cmdline = false` removes `process.cmdline`,
 //!   `process.parent_cmdline` and `auth.command`;
 //! * `collect_raw = false` removes `raw`;
-//! * redaction patterns (case-insensitive) replace matches with `[REDACTED]`
+//! * secrets ([`ilios_core::redact`]) and matches of the policy's own patterns
+//!   (case-insensitive) become `[REDACTED]`
 //!   in free text: the message, command lines (also a service's), failure
 //!   reasons, registry data, metric labels, the raw record and every string
 //!   inside `fields` (recursively). A value whose *name* says that it is a
 //!   secret (`fields.password`, a registry value `DefaultPassword`) is
-//!   replaced as a whole;
+//!   replaced as a whole, also a number or an object;
 //! * paths and names (files, processes, services, registry keys, hosts, …) get
-//!   the same patterns, except that a built-in pattern needs `=` or `:` between
-//!   the word and the secret there: `…\1Password 7\1Password.exe` is a path;
+//!   the same, but only the unmistakable forms of a secret count there:
+//!   `…\1Password 7\1Password.exe` is a path;
 //! * `max_field_len` truncates free text;
 //! * `collect_usernames = false` replaces user names (`actor.user`,
 //!   `process.user`, `auth.user`, `auth.target_user`, `file.owner`,
@@ -24,26 +25,24 @@
 //!   same token on this agent (correlation keeps working) but tokens cannot be
 //!   joined across agents or reversed with a dictionary without the salt.
 
+use std::borrow::Cow;
 use std::path::Path;
 
 use anyhow::{Context, Result};
 use ilios_core::agent::truncate_chars;
+use ilios_core::redact::{self, REDACTED};
 use ilios_core::{
     Actor, AuthInfo, Event, EventSource, FileInfo, MetricSample, NetworkInfo, PrivacyPolicy, ProcessInfo, RegistryInfo, ServiceInfo,
 };
 use regex::Regex;
 use sha2::{Digest, Sha256};
 
-/// Replacement text for redacted matches.
-pub const REDACTED: &str = "[REDACTED]";
-
 /// A compiled privacy policy.
 #[derive(Debug, Clone)]
 pub struct PrivacyFilter {
     policy: PrivacyPolicy,
+    /// Those of the policy; the built-in ones always apply and come first.
     patterns: Vec<Regex>,
-    /// The patterns for paths and names.
-    name_patterns: Vec<Regex>,
     salt: [u8; 32],
     /// Patterns that failed to compile (reported in health).
     pub invalid_patterns: Vec<String>,
@@ -54,38 +53,44 @@ impl PrivacyFilter {
     /// `invalid_patterns` (the rest of the policy still applies).
     pub fn new(policy: PrivacyPolicy, salt: [u8; 32]) -> PrivacyFilter {
         let mut patterns = Vec::new();
-        let mut name_patterns = Vec::new();
         let mut invalid = Vec::new();
-        let compile = |p: &str| {
-            let src = if p.starts_with("(?i)") { p.to_string() } else { format!("(?i){p}") };
-            regex::RegexBuilder::new(&src).size_limit(1 << 20).build()
-        };
-        // The built-in patterns always apply: the policy comes from the server and may add
-        // patterns, but must not be able to make this host send credentials.
-        let builtin = ilios_core::agent::default_redactions();
-        for p in policy.redact_patterns.iter().chain(builtin.iter().filter(|b| !policy.redact_patterns.contains(b))) {
-            match compile(p) {
-                Ok(r) => {
-                    let for_names = if builtin.contains(p) { p.replace(r"(\s*[=:]\s*|\s+)", r"(\s*[=:]\s*)") } else { p.clone() };
-                    name_patterns.push(compile(&for_names).unwrap_or_else(|_| r.clone()));
-                    patterns.push(r);
-                }
+        // The policy comes from the server and may add patterns, but must not be able to make
+        // this host send credentials: the built-in ones do not depend on it. Those of earlier
+        // versions may be stored in it, and would damage ordinary messages.
+        for p in policy.redact_patterns.iter().filter(|p| !redact::SUPERSEDED.contains(&p.as_str())) {
+            let src = if p.starts_with("(?i)") { p.clone() } else { format!("(?i){p}") };
+            match regex::RegexBuilder::new(&src).size_limit(1 << 20).build() {
+                Ok(r) => patterns.push(r),
                 Err(e) => {
                     tracing::warn!(pattern = %p, error = %e, "invalid redaction pattern ignored");
                     invalid.push(p.clone());
                 }
             }
         }
-        PrivacyFilter { policy, patterns, name_patterns, salt, invalid_patterns: invalid }
+        PrivacyFilter { policy, patterns, salt, invalid_patterns: invalid }
     }
 
     pub fn policy(&self) -> &PrivacyPolicy {
         &self.policy
     }
 
+    /// The policy's own patterns; borrowed when nothing matched.
+    fn custom<'a>(&self, mut s: Cow<'a, str>) -> Cow<'a, str> {
+        for r in &self.patterns {
+            if r.is_match(&s) {
+                s = Cow::Owned(r.replace_all(&s, REDACTED).into_owned());
+            }
+        }
+        s
+    }
+
+    fn name<'a>(&self, s: &'a str) -> Cow<'a, str> {
+        self.custom(redact::name(s))
+    }
+
     /// Redact and truncate one string of free text.
     pub fn scrub(&self, s: &str) -> String {
-        truncate_chars(redact(&self.patterns, s).into_owned(), self.policy.max_field_len)
+        truncate_chars(self.custom(redact::text(s)).into_owned(), self.policy.max_field_len)
     }
 
     fn scrub_opt(&self, s: &mut Option<String>) {
@@ -96,7 +101,7 @@ impl PrivacyFilter {
 
     /// Redact a path or name (never truncated: it identifies something).
     fn scrub_name(&self, s: &mut String) {
-        if let std::borrow::Cow::Owned(new) = redact(&self.name_patterns, s) {
+        if let Cow::Owned(new) = self.name(s) {
             *s = new;
         }
     }
@@ -107,13 +112,14 @@ impl PrivacyFilter {
         }
     }
 
-    /// Free text stored under `name`: a secret when the two read as
-    /// `password=…` together.
+    /// Free text stored under `name`: a secret when the name says so, or when
+    /// a pattern of the policy takes the two together.
     fn scrub_named(&self, name: &str, value: &mut String) {
-        let secret = !value.is_empty() && {
+        let together = || {
             let joined = format!("{name}={value}");
-            self.name_patterns.iter().any(|r| r.find_iter(&joined).any(|m| m.start() < name.len() && m.end() > name.len() + 1))
+            self.patterns.iter().any(|r| r.find_iter(&joined).any(|m| m.start() < name.len() && m.end() > name.len() + 1))
         };
+        let secret = !value.is_empty() && (redact::is_secret_name(name, true) || together());
         *value = if secret { REDACTED.to_string() } else { self.scrub(value) };
     }
 
@@ -139,17 +145,30 @@ impl PrivacyFilter {
         }
     }
 
+    fn scrub_keys<M>(&self, map: &mut M)
+    where
+        M: IntoIterator<Item = (String, serde_json::Value)> + FromIterator<(String, serde_json::Value)> + Default,
+        for<'a> &'a M: IntoIterator<Item = (&'a String, &'a serde_json::Value)>,
+    {
+        if (&*map).into_iter().any(|(k, _)| matches!(self.name(k), Cow::Owned(_))) {
+            *map = std::mem::take(map).into_iter().map(|(k, v)| (self.name(&k).into_owned(), v)).collect();
+        }
+    }
+
     fn scrub_json(&self, name: &str, v: &mut serde_json::Value) {
+        use serde_json::Value;
         match v {
-            serde_json::Value::String(s) => self.scrub_named(name, s),
-            serde_json::Value::Array(a) => a.iter_mut().for_each(|x| self.scrub_json(name, x)),
-            serde_json::Value::Object(o) => {
-                if o.keys().any(|k| self.name_patterns.iter().any(|r| r.is_match(k))) {
-                    *o = std::mem::take(o).into_iter().map(|(k, v)| (redact(&self.name_patterns, &k).into_owned(), v)).collect();
-                }
+            Value::String(s) => self.scrub_named(name, s),
+            Value::Array(a) => a.iter_mut().for_each(|x| self.scrub_json(name, x)),
+            // Also its names can be secrets: {"tokens": {"abc": "bob"}}
+            Value::Object(o) if !o.is_empty() && redact::is_secret_name(name, true) => *v = REDACTED.into(),
+            Value::Object(o) => {
+                self.scrub_keys(o);
                 o.iter_mut().for_each(|(k, x)| self.scrub_json(k, x));
             }
-            _ => {}
+            // "tokens": 1500 is an amount.
+            Value::Number(_) if redact::is_secret_name(name, false) => *v = REDACTED.into(),
+            Value::Number(_) | Value::Bool(_) | Value::Null => {}
         }
     }
 
@@ -296,24 +315,11 @@ impl PrivacyFilter {
             self.scrub_name_opt(name);
             self.scrub_name_opt(provider);
         }
-        if fields.keys().any(|k| self.name_patterns.iter().any(|r| r.is_match(k))) {
-            *fields = std::mem::take(fields).into_iter().map(|(k, v)| (redact(&self.name_patterns, &k).into_owned(), v)).collect();
-        }
+        self.scrub_keys(fields);
         fields.iter_mut().for_each(|(k, v)| self.scrub_json(k, v));
         tags.iter_mut().for_each(|t| self.scrub_name(t));
         if p.collect_raw { self.scrub_opt(raw) } else { *raw = None }
     }
-}
-
-/// Borrowed when nothing matched.
-fn redact<'a>(patterns: &[Regex], s: &'a str) -> std::borrow::Cow<'a, str> {
-    let mut out = std::borrow::Cow::Borrowed(s);
-    for r in patterns {
-        if r.is_match(&out) {
-            out = std::borrow::Cow::Owned(r.replace_all(&out, REDACTED).into_owned());
-        }
-    }
-    out
 }
 
 /// Load the per-agent salt from `path`, creating it (32 random bytes,
@@ -419,6 +425,38 @@ mod tests {
     fn builtin_patterns_cannot_be_switched_off() {
         let f = PrivacyFilter::new(PrivacyPolicy { redact_patterns: Vec::new(), ..Default::default() }, [0; 32]);
         assert_eq!(f.scrub("password=hunter2"), "[REDACTED]");
+    }
+
+    /// A policy stored by an earlier server names the patterns of that time.
+    #[test]
+    fn stored_patterns_of_earlier_versions_do_no_harm() {
+        let stored = redact::SUPERSEDED.map(String::from).to_vec();
+        for redact_patterns in [Vec::new(), stored.clone(), [stored, vec!["internal-[0-9]+".into()]].concat()] {
+            let custom = redact_patterns.len() == 4;
+            let f = PrivacyFilter::new(PrivacyPolicy { redact_patterns, ..Default::default() }, [0; 32]);
+            assert_eq!(f.scrub("password changed for user bob"), "password changed for user bob");
+            assert_eq!(f.scrub("Authorization: Bearer abc.def"), REDACTED);
+            assert_eq!(f.scrub("run internal-42") == "run [REDACTED]", custom);
+        }
+    }
+
+    /// The `json` parser puts the whole line into the message when it has none,
+    /// and what was read from it into the fields.
+    #[test]
+    fn a_line_of_json_is_scrubbed_in_both_places() {
+        use ilios_collectors::logparse::{Parser, ParserKind};
+        let line = r#"{"user":"bob","password":"S3CR","pin_token":4711,"token":{"value":"S3CR","n":4711},"auth":{"api_key":4711},
+            "headers":{"Authorization":["Bearer S3CR"]},"body":"{\"secret\":\"S3CR\"}","used_tokens":12,"ok":true}"#;
+        let parsed = Parser::new(ParserKind::Json, None).unwrap().parse(line);
+        assert!(parsed.message.contains("S3CR") && parsed.fields.len() > 5, "{parsed:?}");
+        let mut e = Event::new("t.m", EventCategory::Log, "log_record").message(parsed.message).raw(line);
+        e.fields = parsed.fields.into_iter().collect();
+        PrivacyFilter::new(PrivacyPolicy { collect_raw: true, ..Default::default() }, [1; 32]).apply(&mut e);
+        let all = serde_json::to_string(&e).unwrap();
+        assert!(!all.contains("S3CR") && !all.contains("4711"), "{all}");
+        assert!(e.message.contains(r#""user":"bob""#) && e.message.contains(r#""used_tokens":12"#), "{}", e.message);
+        assert_eq!((&e.fields["used_tokens"], &e.fields["ok"]), (&12.into(), &true.into()));
+        assert_eq!(e.fields["auth"], serde_json::json!({ "api_key": REDACTED }));
     }
 
     /// An event with `marker` in every string there is. Written out without
