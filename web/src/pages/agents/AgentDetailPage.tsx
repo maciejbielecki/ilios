@@ -287,7 +287,7 @@ function CapabilitiesTab({ modules }: { modules: ModuleReport[] }) {
                 cell: (r) =>
                   r.detail ? (
                     <div className="module-detail-cell">
-                      <ErrorDetail raw={agentText(r.detail)} tone={r.status === 'supported' ? 'muted' : 'warn'} compact />
+                      <ErrorDetail raw={r.detail} say={agentText} tone={r.status === 'supported' ? 'muted' : 'warn'} compact />
                     </div>
                   ) : (
                     <span className="muted">—</span>
@@ -326,7 +326,7 @@ function ModuleDetail({ m, health, agentId }: { m: ModuleReport; health: ModuleR
         {/disabled by configuration/i.test(detail) || !detail ? (
           <span className="small muted">{t('Turned off in the module configuration')}</span>
         ) : (
-          <ErrorDetail raw={detail} tone="muted" compact />
+          <ErrorDetail raw={detail} say={agentText} tone="muted" compact />
         )}
         {id ? (
           <Link className="small" to={`/modules?module=${encodeURIComponent(id)}&scope_type=agent&scope_id=${encodeURIComponent(agentId)}`}>
@@ -340,7 +340,7 @@ function ModuleDetail({ m, health, agentId }: { m: ModuleReport; health: ModuleR
   if (health?.state === 'degraded' || health?.state === 'failed' || health?.state === 'unavailable') {
     return (
       <div className="module-detail-cell">
-        <ErrorDetail raw={agentText(detail)} tone={health.state === 'failed' ? 'bad' : 'warn'} compact />
+        <ErrorDetail raw={detail} say={agentText} tone={health.state === 'failed' ? 'bad' : 'warn'} compact />
       </div>
     );
   }
