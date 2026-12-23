@@ -37,3 +37,26 @@ describe('Password reset by an administrator', () => {
     expect(dialog.queryByRole('alert')).not.toBeInTheDocument();
   });
 });
+
+describe('Changing a user', () => {
+  afterEach(() => vi.unstubAllGlobals());
+
+  it('removes the e-mail address and sends nothing that was not changed', async () => {
+    const { calls } = mockServer([
+      { path: '/users', body: { items: [{ ...ann, email: 'ann@example.org' }], total: 1, limit: 500, offset: 0 } },
+      { method: 'PATCH', path: '/users/u2', body: ann },
+    ]);
+    renderPage(<UsersTab />, { url: '/settings?tab=users' });
+    await userEvent.click(await screen.findByText('ann'));
+    const dialog = within(await screen.findByRole('dialog'));
+    expect(dialog.getByRole('button', { name: 'Save changes' })).toBeDisabled();
+    await userEvent.clear(dialog.getByLabelText(/^E-mail/));
+    await userEvent.click(dialog.getByRole('button', { name: 'Save changes' }));
+    await waitFor(() => expect(calls.find((c) => c.method === 'PATCH')?.body).toEqual({ email: '' }));
+  });
+
+  it('shows what the reset of the password changed', async () => {
+    const { calls } = await reset(0);
+    expect(calls.filter((c) => c.method === 'GET' && c.path === '/users')).toHaveLength(2);
+  });
+});

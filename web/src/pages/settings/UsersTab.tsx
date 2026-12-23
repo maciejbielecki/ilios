@@ -90,12 +90,25 @@ function CreateUserDialog({ open, onOpenChange }: { open: boolean; onOpenChange:
   );
 }
 
+interface UserFields {
+  role: string;
+  email: string;
+  display_name: string;
+  disabled: boolean;
+}
+
 function EditUserDialog({ user, onClose, isSelf }: { user: User; onClose: () => void; isSelf: boolean }) {
   const toast = useToast();
-  const [f, setF] = useState({ role: user.role as string, email: user.email ?? '', display_name: user.display_name ?? '', disabled: user.disabled });
+  // only what was changed here is sent: somebody else may have changed the rest since this window was opened
+  const stored: UserFields = { role: user.role, email: user.email ?? '', display_name: user.display_name ?? '', disabled: user.disabled };
+  const [edits, setEdits] = useState<Partial<UserFields>>({});
+  const f = { ...stored, ...edits };
+  const changes = Object.fromEntries(Object.entries(edits).filter(([k, v]) => v !== stored[k as keyof UserFields]));
+  const set = (part: Partial<UserFields>) => setEdits({ ...edits, ...part });
   const [newPw, setNewPw] = useState('');
   const save = useApiMutation(
-    () => api.patch(`/users/${user.id}`, { role: f.role, email: f.email || null, display_name: f.display_name, disabled: f.disabled }),
+    // an empty e-mail address or name removes it
+    () => api.patch(`/users/${user.id}`, changes),
     {
       invalidate: ['/users'],
       onSuccess: () => {
@@ -107,6 +120,7 @@ function EditUserDialog({ user, onClose, isSelf }: { user: User; onClose: () => 
   // passkeys that still open the account after its password was reset
   const [passkeysLeft, setPasskeysLeft] = useState(0);
   const resetPw = useApiMutation(() => api.post<{ passkeys?: number }>(`/users/${user.id}/reset-password`, { new_password: newPw }), {
+    invalidate: ['/users'],
     onSuccess: (r) => {
       toast.success(t('Password reset; the user’s sessions were revoked'));
       setPasskeysLeft(r?.passkeys ?? 0);
@@ -142,7 +156,7 @@ function EditUserDialog({ user, onClose, isSelf }: { user: User; onClose: () => 
           <Button variant="ghost" onClick={onClose}>
             {t('Close')}
           </Button>
-          <Button variant="primary" loading={save.isPending} onClick={() => save.mutate()}>
+          <Button variant="primary" loading={save.isPending} disabled={Object.keys(changes).length === 0} onClick={() => save.mutate()}>
             {t('Save changes')}
           </Button>
         </>
@@ -160,16 +174,16 @@ function EditUserDialog({ user, onClose, isSelf }: { user: User; onClose: () => 
         />
         <div className="form-grid">
           <Field label={t('Role')} htmlFor="eu-role" hint={roleHint(f.role)}>
-            <Select id="eu-role" value={f.role} onChange={(e) => setF({ ...f, role: e.target.value })} options={roleOptions} />
+            <Select id="eu-role" value={f.role} onChange={(e) => set({ role: e.target.value })} options={roleOptions} />
           </Field>
           <Field label={t('Display name')} htmlFor="eu-name">
-            <Input id="eu-name" value={f.display_name} onChange={(e) => setF({ ...f, display_name: e.target.value })} />
+            <Input id="eu-name" value={f.display_name} onChange={(e) => set({ display_name: e.target.value })} />
           </Field>
           <Field label={t('E-mail')} htmlFor="eu-mail">
-            <Input id="eu-mail" type="email" value={f.email} onChange={(e) => setF({ ...f, email: e.target.value })} />
+            <Input id="eu-mail" type="email" value={f.email} onChange={(e) => set({ email: e.target.value })} />
           </Field>
           <div className="field">
-            <Switch checked={f.disabled} onChange={(v) => setF({ ...f, disabled: v })} label={t('Account disabled')} hint={isSelf ? t('You cannot sign in again after disabling your own account.') : undefined} />
+            <Switch checked={f.disabled} onChange={(v) => set({ disabled: v })} label={t('Account disabled')} hint={isSelf ? t('You cannot sign in again after disabling your own account.') : undefined} />
           </div>
         </div>
         {save.error ? <InlineError error={userError(save.error)} /> : null}
@@ -272,7 +286,7 @@ export function UsersTab() {
         {(d) => <DataTable columns={columns} rows={asItems(d)} rowKey={(u) => u.id} onRowClick={setEdit} empty={<span><Plus size={12} />{' '}{t('No users.')}</span>} />}
       </QueryState>
       {creating ? <CreateUserDialog open onOpenChange={setCreating} /> : null}
-      {edit ? <EditUserDialog key={edit.id} user={edit} isSelf={edit.id === me?.id} onClose={() => setEdit(null)} /> : null}
+      {edit ? <EditUserDialog key={edit.id} user={asItems(q.data).find((u) => u.id === edit.id) ?? edit} isSelf={edit.id === me?.id} onClose={() => setEdit(null)} /> : null}
     </Panel>
   );
 }
