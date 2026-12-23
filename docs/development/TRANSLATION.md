@@ -89,6 +89,8 @@ Written for an administrator who is not a security specialist.
 | status: open, investigating, contained, resolved, closed | otwarty, w trakcie analizy, opanowany, rozwiązany, zamknięty | |
 | marked for review | oznaczony do sprawdzenia | |
 | remediation, response action | działanie naprawcze | plural: działania naprawcze |
+| host action, order (to an agent) | działanie agenta, polecenie | „Komputer odmówił”, „polecenie wygasło” |
+| isolate, isolation (of a computer) | odciąć od sieci, odcięcie od sieci | never „izolacja” |
 | to propose, proposal | zaproponować, propozycja | |
 | to approve, approvals | zatwierdzić, do zatwierdzenia | |
 | to reject, to withdraw | odrzucić, wycofać | |

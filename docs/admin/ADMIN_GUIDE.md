@@ -137,8 +137,15 @@ Rules enforced by the server:
   - unlocks the account;
   - revokes the user's sessions and API tokens;
   - sets `must_change_password`.
-- `reset-mfa` removes the user's authenticator app, passkeys and recovery codes. After an account was
-  taken over do both: a password reset alone leaves passkeys, which open the account without a password.
+  - removes the account's link with the login provider (section 2.5) if somebody added it. The answer
+    names the account at the provider; the user can link it again on the profile page. The link of an
+    account that the provider made stays, because it is that account's normal way in: when the account
+    at the provider was stolen, disable it there and disable the user in ILIOS.
+- `reset-mfa` removes the user's authenticator app, passkeys and recovery codes. It leaves a link with
+  the login provider and names it in the answer.
+- After an account was taken over do **both**. A password reset alone leaves passkeys, which open the
+  account without a password; `reset-mfa` alone leaves the password and the link.
+- `must_change_password` is refused (422) for an account without a password.
 - Neither works on your own account (409 `own_account`): change your password and MFA on the
   profile page, which asks for the current ones.
 
@@ -162,8 +169,10 @@ ilios-server admin accept-audit-tail
 - `list-users` prints the columns `USERNAME ROLE DISABLED MFA LOCKED`.
 - `reset-password` unlocks the account and revokes its sessions and, without `--keep-api-tokens`,
   its API tokens. Unlike the API reset it does **not** set `must_change_password`. It does not touch
-  MFA.
-- `reset-mfa` switches MFA off, removes all passkeys, unlocks the account and revokes its sessions. The password stays.
+  MFA. It treats a link with the login provider as section 1.2 describes and prints what it did, and
+  how many passkeys are left.
+- `reset-mfa` switches MFA off, removes all passkeys, unlocks the account and revokes its sessions. The
+  password stays, and so does a link with the login provider; the command warns about it.
 - `accept-audit-tail` is for the time after a database restore; see
   [../install/BACKUP_RESTORE.md](../install/BACKUP_RESTORE.md).
 
@@ -192,14 +201,14 @@ ILIOS server can always get back in:
 |---|---|
 | Password | `admin reset-password --username <U>` |
 | Phone or passkey, and recovery codes | `admin reset-mfa --username <U>`, log in with the password, set MFA up again on the profile page |
-| Both | both commands |
+| Both, or somebody else was in the account | both commands |
 | User name | `admin list-users` |
 
 The server may keep running. Each command is recorded in the audit log as `cli@<host>`. To need this
 less often, keep the recovery codes somewhere other than the phone and create a second administrator.
 
-Status: `create-user`, `reset-mfa` and `accept-audit-tail` are run by the integration tests;
-`reset-password` and `list-users` have not been run end to end.
+Status: `create-user`, `reset-password`, `reset-mfa` and `accept-audit-tail` are run by the
+integration tests; `list-users` has not been run end to end.
 
 ### 1.4 Password policy
 
@@ -256,7 +265,8 @@ From `crates/ilios-server/src/auth/mfa.rs` and `crates/ilios-server/src/api/auth
 
 - RFC 6238 TOTP: SHA-1, 6 digits, 30-second step, ±1 step tolerance.
 - A code is accepted once per step per user. Replay tracking is held in memory per server process.
-- Enabling MFA returns 10 single-use recovery codes in the form `xxxxx-xxxxx`.
+- Enabling MFA returns 10 single-use recovery codes in the form `xxxxx-xxxxx`. Another factor added
+  later brings no new ones: the first ones stay valid. It needs a confirmed session.
 
 | Step | API | UI |
 |---|---|---|
@@ -325,7 +335,8 @@ Some operations need an interactive session. Calls with a token return 403 `sess
 - creating, changing, deleting and resetting users;
 - approving remediations and changing remediation policies;
 - the settings `security.*`, `remediation.*`, `monitoring.*`, `notifications.*`, `retention.*`,
-  `ai.local_only`, `ai.external.*` and `ai.local.*`.
+  `ai.local_only`, `ai.external.*` and `ai.local.*`;
+- adding an AI provider and changing the address, `is_local` or `trusted_endpoint` of one.
 
 Example: a read-only token for a monitoring script.
 
@@ -909,7 +920,8 @@ API: `/collection-profiles`.
 - With the API, look at `POST /collection-profiles/diff` before applying: it shows every value that changes, for how
   many computers, and which individual settings stay.
 - Individual module settings and policies always win over a profile, also global ones over the
-  profile of a single agent.
+  profile of a single agent. The page **Modules** stores only the fields you change; the switch of the
+  module is always stored with them and then no longer follows a profile.
 - Of several profiles only the most specific one counts, as a whole.
 - An applied profile stays as it was after a server upgrade. When the new version has a changed
   one, the page and `newer_version` say so; apply it again to get it.
@@ -1523,7 +1535,10 @@ ordered, and nothing happens without a person's approval. All of this has to be 
 
 1. On the server: `PUT /settings/remediation.host_actions` with `{"value": true}` (admin, in a
    confirmed session: password and code, passkey or login provider).
-2. On each computer where it is wanted, as administrator, in `agent.toml`:
+2. On each computer where it is wanted, as administrator, in `agent.toml`. Change the lines that are
+   already there: a section that is in the file twice is an error, and the agent then does not start.
+   `privilege_mode` stands above the first `[section]`; `[response]` is added at the end only when the
+   file has none yet (lines that start with `#` do not count).
 
    ```toml
    privilege_mode = "separated"
@@ -1533,8 +1548,9 @@ ordered, and nothing happens without a person's approval. All of this has to be 
    actions = ["isolate_host", "release_host", "stop_process"]
    ```
 
-   Restart both services, then run `ilios-agent response check` as root / Administrator. It does two
-   things:
+   Save the file and run `ilios-agent response check` as root / Administrator **before** the restart.
+   It reads the file and reports a mistake in it. Restart both services only when the file has no
+   error; until then the check says that they need the restart. Then run it again. It does two things:
 
    - It looks up the address of the server and stores it for the helper. On many Linux systems the
      helper cannot do that itself, because it has no network access. Until the check has run,
@@ -1590,6 +1606,15 @@ The agent refuses processes of the operating system, of logon sessions and of IL
 
 Isolating and stopping a process are refused while the agent is being updated. Every step is in the
 audit log, on the timeline of the incident and sent to policies with the trigger `system_health`.
+
+UI: the switch is under **Settings → Remediation**, *Let agents act on their computers*. The page of a
+computer has the section *Isolate this computer, stop a process*: it says what is still missing, with the
+lines for `agent.toml` to copy, and lists the latest orders with their result. **Isolate this computer** asks
+for the hours and a reason; while the computer is isolated a banner shows the end and offers **End the
+isolation**. **Stop this process** is on an event that names a process with its pid, start time and program.
+Each of these only proposes; the approval is under **Incidents → Approvals**, where the dialog names the
+computer, the action and the time or the process. What became of an order is on the page of the computer,
+in the incident and under *Recently decided* on the Approvals page.
 
 Try it on a computer you can reach at its console before you rely on it. On Windows the isolation has
 been written against the documentation of the Windows Filtering Platform and has not been run yet.

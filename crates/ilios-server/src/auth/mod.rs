@@ -20,6 +20,7 @@ pub mod passkeys;
 pub mod password;
 pub mod ratelimit;
 pub mod session;
+pub mod sso_link;
 pub mod tokens;
 pub mod unknown;
 pub mod webauthn;
@@ -196,19 +197,21 @@ fn full_path(parts: &Parts) -> String {
 /// Paths a restricted session (password change / MFA enrollment pending) may use.
 fn allowed_when_restricted(path: &str, mfa_enrollment: bool) -> bool {
     let p = path.trim_end_matches('/');
-    let base = ["/api/v1/auth/me", "/api/v1/auth/logout", "/api/v1/auth/password"];
+    // Setting a first password and adding another factor need a recent
+    // confirmation, so that must be possible in every restricted state.
+    let base = [
+        "/api/v1/auth/me",
+        "/api/v1/auth/logout",
+        "/api/v1/auth/password",
+        "/api/v1/auth/confirm",
+        "/api/v1/auth/confirm/passkey/options",
+        "/api/v1/auth/oidc/confirm/start",
+    ];
     if base.contains(&p) {
         return true;
     }
-    // adding a passkey needs a recent confirmation, so that must be possible too
-    let enrollment = [
-        "/api/v1/auth/mfa/setup",
-        "/api/v1/auth/mfa/enable",
-        "/api/v1/auth/passkeys",
-        "/api/v1/auth/passkeys/register/options",
-        "/api/v1/auth/confirm",
-        "/api/v1/auth/oidc/confirm/start",
-    ];
+    let enrollment =
+        ["/api/v1/auth/mfa/setup", "/api/v1/auth/mfa/enable", "/api/v1/auth/passkeys", "/api/v1/auth/passkeys/register/options"];
     mfa_enrollment && enrollment.contains(&p)
 }
 
@@ -422,6 +425,9 @@ mod tests {
     fn restricted_paths() {
         assert!(allowed_when_restricted("/api/v1/auth/password", false));
         assert!(!allowed_when_restricted("/api/v1/auth/mfa/setup", false));
+        assert!(
+            allowed_when_restricted("/api/v1/auth/confirm", false) && allowed_when_restricted("/api/v1/auth/oidc/confirm/start", false)
+        );
         assert!(allowed_when_restricted("/api/v1/auth/mfa/setup", true));
         assert!(allowed_when_restricted("/api/v1/auth/passkeys", true) && !allowed_when_restricted("/api/v1/auth/passkeys", false));
         assert!(!allowed_when_restricted("/api/v1/users", true));

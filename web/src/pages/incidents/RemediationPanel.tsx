@@ -4,16 +4,19 @@
 //
 // Server semantics (pipeline/remediation.rs): every action needs approval; a
 // proposal the policy forbids is stored as `blocked_by_policy`; `server`
-// actions run on approval and record their own result; `manual` actions
-// become operator tasks with per-OS instructions — ILIOS has no command
-// channel to agents, the operator performs them and records the outcome.
+// actions run on approval and record their own result; an approved `agent`
+// action becomes a signed order that the agent on the computer carries out
+// (only isolate, release, stop a process: api/hostActions.ts); `manual`
+// actions become operator tasks with per-OS instructions: the operator
+// performs them and records the outcome.
 
-import { useMemo, useRef, useState } from 'react';
+import { useMemo, useRef, useState, type ReactNode } from 'react';
 import { useElementWidth } from '../../lib/useElementWidth';
 import { Link } from 'react-router';
 import { Check, ClipboardCheck, Loader2, Plus, Wrench, X } from 'lucide-react';
 import { api, asItems } from '../../api/client';
 import { useQueryClient } from '@tanstack/react-query';
+import { HOST_RESPONSE, rowsInterval } from '../../api/hostActions';
 import { invalidatePaths, useApiMutation, useApiQuery } from '../../api/hooks';
 import {
   REMEDIATION_DISTINCT_APPROVER_KEY,
@@ -23,7 +26,6 @@ import {
   type RemediationAction,
   type RemediationCatalogEntry,
   type RemediationPolicy,
-  type RemediationSettings,
 } from '../../api/types';
 import { useAuth } from '../../auth/AuthContext';
 import { OsBadge, Time } from '../../components/badges';
@@ -35,7 +37,11 @@ import { SchemaForm } from '../../components/SchemaForm';
 import { useToast } from '../../components/Toasts';
 import { Badge, Button, Disclosure, Field, KeyValue, Modal, Mono, Panel, Select, Textarea } from '../../components/ui';
 import { humanize, proposerLabel } from '../../lib/format';
+import { computerOf, orderSentences, orderTone, orderWord } from '../../lib/hostOrders';
 import { isOpenManualTask, isWithdrawn } from '../../lib/remediation';
+import { useProposedNotice } from '../agents/HostActionDialogs';
+import { actionPhrase } from '../approvals/approvalModel';
+import { useRemediationSettings } from './remediationSettings';
 import { AgentLink } from './EntityRef';
 import { actionLabel, lowerWord, riskLabel } from './labels';
 import { cleanForSubmit, validateSchema, withDefaults } from '../../lib/schema';
@@ -54,11 +60,6 @@ export function remediationStatusTone(s: string): 'good' | 'bad' | 'warn' | 'inf
 export function riskTone(risk: string | null | undefined): 'bad' | 'warn' | 'neutral' {
   const r = (risk ?? '').toLowerCase();
   return r === 'high' || r === 'critical' ? 'bad' : r === 'medium' ? 'warn' : 'neutral';
-}
-
-/** `GET /remediation/settings` — readable with remediation:read (all roles). */
-export function useRemediationSettings() {
-  return useApiQuery<RemediationSettings>('/remediation/settings', undefined, { staleTime: 60_000 });
 }
 
 /** The row is a user proposal made by `userId` (pipeline/remediation.rs `is_self_approval`). */
@@ -105,15 +106,27 @@ export function DecisionControls({ r, onDecide }: { r: RemediationAction; onDeci
 
 export { isOpenManualTask };
 
+/** Who carries the action out, for a badge. */
+export function executorWord(executor: string): string {
+  return executor === 'manual' ? t('manual task') : executor === 'agent' ? t('agent on the computer') : t('server');
+}
+
 /** One-line status text including the policy reason / manual task state. */
 export function remediationStatusText(r: RemediationAction): string {
   if (r.status === 'blocked_by_policy') return r.policy_decision.reason ? tServer(r.policy_decision.reason) : t('blocked by policy');
   if (isOpenManualTask(r)) return t('approved — manual task pending');
   if (isWithdrawn(r)) return t('Withdrawn');
-  return humanize(r.status);
+  return r.order ? orderSentences(r.order).join(' ') : humanize(r.status);
 }
 
 export function RemediationStatus({ r }: { r: RemediationAction }) {
+  if (r.order) {
+    return (
+      <Badge tone={orderTone(r.order)} title={orderSentences(r.order).join(' ')}>
+        {orderWord(r.order)}
+      </Badge>
+    );
+  }
   return (
     <Badge
       tone={isWithdrawn(r) ? 'muted' : remediationStatusTone(r.status)}
@@ -126,7 +139,7 @@ export function RemediationStatus({ r }: { r: RemediationAction }) {
 
 export function RemediationPanel({ incident }: { incident: Incident }) {
   const { can } = useAuth();
-  const q = useApiQuery<ListResponse<RemediationAction>>(`/incidents/${incident.id}/remediations`, { limit: 200 }, { placeholderData: undefined });
+  const q = useApiQuery<ListResponse<RemediationAction>>(`/incidents/${incident.id}/remediations`, { limit: 200 }, { placeholderData: undefined, refetchInterval: rowsInterval });
   const [proposing, setProposing] = useState(false);
   const [deciding, setDeciding] = useState<{ action: RemediationAction; kind: 'approve' | 'reject' } | null>(null);
   const [recording, setRecording] = useState<RemediationAction | null>(null);
@@ -147,18 +160,20 @@ export function RemediationPanel({ incident }: { incident: Incident }) {
       header: t('Action'),
       cell: (r) => (
         <div style={{ minWidth: 0 }}>
-          <div className="truncate">{actionLabel(r)}</div>
+          {r.executor === 'agent' ? <div style={{ overflowWrap: 'anywhere' }}>{actionPhrase(r)}</div> : <div className="truncate">{actionLabel(r)}</div>}
           <span className="row" style={{ gap: 4 }}>
             <span className="mono small faint">{r.action_type}</span>
-            {r.executor ? <Badge tone="muted">{r.executor === 'manual' ? t('manual task') : t('server')}</Badge> : null}
+            {r.executor ? <Badge tone="muted">{executorWord(r.executor)}</Badge> : null}
           </span>
+          {/* the state of an order needs more words than the badge has */}
+          {r.order ? <span className="small muted" style={{ display: 'block', whiteSpace: 'normal', overflowWrap: 'anywhere' }}>{orderSentences(r.order).join(' ')}</span> : null}
         </div>
       ),
     },
     { id: 'agent', header: t('Target agent'), width: 150, hideBelow: 'md', cell: (r) => <AgentLink id={r.agent_id} name={r.agent_name} os={r.os_family} /> },
     { id: 'status', header: t('Status'), width: 130, nowrap: true, cell: (r) => <RemediationStatus r={r} /> },
     { id: 'by', header: t('Proposed by'), width: 110, hideBelow: 'lg', cell: (r) => <span className="small truncate" title={proposerLabel(r)}>{proposerLabel(r)}</span> },
-    { id: 'when', header: t('Proposed'), width: 150, nowrap: true, cell: (r) => <Time value={r.created_at} absolute /> },
+    { id: 'when', header: t('Proposed'), width: 150, nowrap: true, cell: (r) => <Time value={r.created_at} absolute={roomy} /> },
     {
       id: 'act',
       header: '',
@@ -199,6 +214,7 @@ export function RemediationPanel({ incident }: { incident: Incident }) {
       rowKey={(r) => r.id}
       onRowClick={(r) => setDetailId(r.id)}
       dense
+      stackOnPhone
       pageSize={10}
       empty={t('No remediation proposed. Every action goes through the remediation policy and needs approval.')}
     />
@@ -332,6 +348,8 @@ export function ManualInstructions({
   );
 }
 
+const ORDER_BANNER = { good: 'banner-good', bad: 'banner-error', warn: 'banner-warn', info: 'banner-info', muted: 'banner-info' } as const;
+
 export function RemediationDetail({ r, incidentOs, incidentHost }: { r: RemediationAction; incidentOs?: OsFamily | null; incidentHost?: string | null }) {
   const res = r.result;
   const outcome = res.outcome;
@@ -342,7 +360,7 @@ export function RemediationDetail({ r, incidentOs, incidentHost }: { r: Remediat
         cols={2}
         items={[
           [t('Action'), <Mono>{r.action_type}</Mono>],
-          [t('Executor'), r.executor === 'manual' ? t('Manual task (performed by an operator)') : r.executor === 'server' ? t('ILIOS server') : null],
+          [t('Executor'), r.executor === 'manual' ? t('Manual task (performed by an operator)') : r.executor === 'server' ? t('ILIOS server') : r.executor === 'agent' ? t('The agent on the computer, by a signed order') : null],
           [t('Risk'), r.risk ? <Badge tone={riskTone(r.risk)}>{lowerWord(riskLabel(r.risk))}</Badge> : null],
           [t('Status'), <RemediationStatus r={r} />],
           [t('Target agent'), r.agent_id ? <AgentLink id={r.agent_id} name={r.agent_name} os={r.os_family} /> : null],
@@ -359,7 +377,15 @@ export function RemediationDetail({ r, incidentOs, incidentHost }: { r: Remediat
       ) : null}
       {r.executor === 'manual' && r.status === 'approved' ? (
         <div className="banner banner-warn">
-          {t('This is an operator task. Perform the steps below on the host, then record the outcome. ILIOS has no remote command channel to agents.')}
+          {t('This is an operator task. Perform the steps below on the host, then record the outcome. ILIOS does not do this one itself.')}
+        </div>
+      ) : null}
+      {r.order ? (
+        <div className={`banner ${ORDER_BANNER[orderTone(r.order)]}`}>
+          <strong>{orderWord(r.order)}</strong>
+          {orderSentences(r.order).map((s) => (
+            <div key={s} style={{ overflowWrap: 'anywhere' }}>{s}</div>
+          ))}
         </div>
       ) : null}
       <ManualInstructions r={r} incidentOs={incidentOs} incidentHost={incidentHost} />
@@ -387,10 +413,11 @@ export function RemediationDetail({ r, incidentOs, incidentHost }: { r: Remediat
 }
 
 function ProposeModal({ incident, onClose }: { incident: Incident; onClose: () => void }) {
-  const toast = useToast();
   const catalog = useApiQuery<RemediationCatalogEntry[]>('/remediation/catalog', undefined, { staleTime: 300_000 });
   const policies = useApiQuery<ListResponse<RemediationPolicy>>('/remediation/policies', undefined, { staleTime: 30_000 });
-  const entries = asItems(catalog.data);
+  // a process is stopped from the event that shows it: nobody can type which one is meant
+  const entries = asItems(catalog.data).filter((e) => e.action_type !== 'agent_stop_process');
+  const proposed = useProposedNotice();
   const policyBy = new Map(asItems(policies.data).map((p) => [p.action_type, p]));
   const [actionType, setActionType] = useState('');
   const [agentId, setAgentId] = useState(incident.agent_id ?? '');
@@ -417,10 +444,9 @@ function ProposeModal({ incident, onClose }: { incident: Incident; onClose: () =
         rationale,
       }),
     {
-      invalidate: ['/incidents', '/remediations'],
+      invalidate: ['/incidents', '/remediations', HOST_RESPONSE],
       onSuccess: (r) => {
-        if (r.status === 'blocked_by_policy') toast.error(t('Proposal blocked by policy'), r.policy_decision.reason && tServer(r.policy_decision.reason));
-        else toast.success(t('Remediation proposed'), t('It now needs approval by a user with remediation:approve.'));
+        proposed(r);
         onClose();
       },
       onError: (e) => {
@@ -477,7 +503,7 @@ function ProposeModal({ incident, onClose }: { incident: Incident; onClose: () =
                     const why = blockedReason(e);
                     return {
                       value: e.action_type,
-                      label: `${[actionLabel(e), e.executor === 'manual' ? t('manual task') : t('server'), t('risk {risk}', { risk: lowerWord(riskLabel(e.risk)) })].join(' · ')}${why ? ` (${why})` : ''}`,
+                      label: `${[actionLabel(e), executorWord(e.executor), t('risk {risk}', { risk: lowerWord(riskLabel(e.risk)) })].join(' · ')}${why ? ` (${why})` : ''}`,
                       disabled: why !== null,
                     };
                   })}
@@ -498,6 +524,11 @@ function ProposeModal({ incident, onClose }: { incident: Incident; onClose: () =
                     {t('Manual task: after approval ILIOS shows step-by-step instructions; an operator performs them on the host and records the outcome.')}
                   </div>
                 ) : null}
+                {entry.executor === 'agent' ? (
+                  <div className="banner banner-info">
+                    <T text="The agent on the computer does this after the approval. The computer has to allow it: <a>its page</a> says whether it does. To stop a process, open the event that shows it." tags={{ a: (c) => (agentId ? <Link to={`/agents/${agentId}`}>{c}</Link> : c) }} />
+                  </div>
+                ) : null}
                 <SchemaForm schema={entry.params_schema} value={params} onChange={setParams} errors={errors} idPrefix="rm-params" />
               </>
             ) : null}
@@ -512,6 +543,30 @@ function ProposeModal({ incident, onClose }: { incident: Incident; onClose: () =
   );
 }
 
+/** What is about to be ordered, so that nobody approves the wrong computer or process. */
+function HostActionFacts({ action, approving }: { action: RemediationAction; approving: boolean }) {
+  const p = action.params;
+  return (
+    <>
+      <KeyValue
+        items={[
+          [t('Computer'), <strong>{computerOf(action)}</strong>],
+          [t('Action'), <strong style={{ overflowWrap: 'anywhere' }}>{actionPhrase(action)}</strong>],
+          ...(typeof p.start_time === 'string' ? ([[t('Started'), <Time value={p.start_time} absolute />]] satisfies [string, ReactNode][]) : []),
+        ]}
+      />
+      {approving && action.action_type === 'agent_isolate_host' ? (
+        <div className="banner banner-warn" style={{ margin: 0 }}>
+          {t('The computer loses its network at once: remote desktop, SSH and file shares stop, also for people working on it now. Only the ILIOS server, DNS and DHCP stay reachable. It ends by itself after the time above.')}
+        </div>
+      ) : approving && action.action_type === 'agent_stop_process' ? (
+        <div className="banner banner-warn" style={{ margin: 0 }}>{t('The process is ended at once if it is still the same one. What was not saved in it is lost.')}</div>
+      ) : null}
+      {approving ? <p className="small muted" style={{ margin: 0 }}>{t('The agent on the computer gets a signed order and reports the result. Without an answer the order expires after 15 minutes.')}</p> : null}
+    </>
+  );
+}
+
 export function DecideModal({ action, kind, onClose }: { action: RemediationAction; kind: 'approve' | 'reject'; onClose: () => void }) {
   const toast = useToast();
   const { user } = useAuth();
@@ -520,7 +575,7 @@ export function DecideModal({ action, kind, onClose }: { action: RemediationActi
   const verb = kind === 'approve' ? t('Approve') : own ? t('Withdraw') : t('Reject');
   const [note, setNote] = useState('');
   const m = useApiMutation(() => api.post<RemediationAction>(`/remediations/${action.id}/${kind}`, note ? { note } : {}), {
-    invalidate: ['/incidents', '/remediations'],
+    invalidate: ['/incidents', '/remediations', HOST_RESPONSE],
     // a refused self-approval means the cached four-eyes setting was stale
     onError: (e) => {
       if (e.code === 'self_approval_forbidden') void invalidatePaths(qc, ['/remediation/settings']);
@@ -528,6 +583,7 @@ export function DecideModal({ action, kind, onClose }: { action: RemediationActi
     onSuccess: (r) => {
       if (kind === 'reject') toast.success(own ? t('Proposal withdrawn') : t('Remediation rejected'));
       else if (r.status === 'approved' && r.executor === 'manual') toast.success(t('Approved — manual task created'), t('Follow the instructions and record the outcome.'));
+      else if (r.order) toast.success(t('Approved: the order waits for the computer'), t('The computer gets it with its next report. The result appears here and on the page of the computer.'));
       else if (r.status === 'succeeded') toast.success(t('Remediation approved and executed'));
       else if (r.status === 'failed') toast.error(t('Approved, but execution failed'), r.result.error);
       else toast.success(t('Remediation {status}', { status: humanize(r.status) }));
@@ -550,7 +606,7 @@ export function DecideModal({ action, kind, onClose }: { action: RemediationActi
             disabled={m.error?.code === 'self_approval_forbidden'}
             onClick={() => m.mutate()}
           >
-            {verb}
+            {kind === 'approve' && action.executor === 'agent' ? t('Approve and send the order') : verb}
           </Button>
         </>
       }
@@ -561,15 +617,16 @@ export function DecideModal({ action, kind, onClose }: { action: RemediationActi
             {t('You proposed this action. Withdrawing takes it back; nothing is executed.')}
           </p>
         ) : null}
-        {action.rationale ? <p style={{ margin: 0 }}>{action.rationale}</p> : null}
-        {kind === 'approve' ? (
+        {action.executor === 'agent' ? <HostActionFacts action={action} approving={kind === 'approve'} /> : null}
+        {action.rationale ? <p style={{ margin: 0 }}>{action.executor === 'agent' ? t('Why: {rationale}', { rationale: action.rationale }) : action.rationale}</p> : null}
+        {kind === 'approve' && action.executor !== 'agent' ? (
           <p className="small muted" style={{ margin: 0 }}>
             {action.executor === 'server'
               ? t('ILIOS executes this action immediately after approval.')
               : t('This creates an operator task with instructions; ILIOS does not execute it.')}
           </p>
         ) : null}
-        <JsonView value={action.params} maxHeight={200} />
+        {action.executor === 'agent' ? null : <JsonView value={action.params} maxHeight={200} />}
         <Field label={t('Note')} htmlFor="rm-note">
           <Textarea id="rm-note" rows={3} value={note} onChange={(e) => setNote(e.target.value)} />
         </Field>

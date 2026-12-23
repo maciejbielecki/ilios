@@ -3,6 +3,7 @@
 // `area.object.verb`, e.g. `notification.channel.update`, `auth.login`).
 
 import type { AuditEntry } from '../../api/types';
+import { orderKind } from '../../lib/hostOrders';
 import { language, t, tid, tn, type Values } from '../../i18n';
 
 /** Actions about an object: the sentence with its name, and the one for an object whose name is not known. */
@@ -30,6 +31,12 @@ const ABOUT: Record<string, (v: Values) => readonly [named: string, unnamed: str
   'ai.provider.test': (v) => [t("{actor} tested the AI provider '{name}'", v), t('{actor} tested an AI provider', v)],
   'ai.provider.update': (v) => [t("{actor} changed the AI provider '{name}'", v), t('{actor} changed an AI provider', v)],
   'ai.route.update': (v) => [t("{actor} changed the AI route '{name}'", v), t('{actor} changed an AI route', v)],
+  'auth.passkey_add': (v) => [t("{actor} added the passkey '{name}' to their account", v), t('{actor} added a passkey to their account', v)],
+  'auth.passkey_remove': (v) => [t("{actor} removed the passkey '{name}' from their account", v), t('{actor} removed a passkey from their account', v)],
+  'auth.passkey_rename': (v) => [t("{actor} gave a passkey the name '{name}'", v), t('{actor} renamed a passkey', v)],
+  'device.create': (v) => [t("{actor} added the device '{name}'", v), t('{actor} added a device', v)],
+  'device.delete': (v) => [t("{actor} deleted the device '{name}'", v), t('{actor} deleted a device', v)],
+  'device.update': (v) => [t("{actor} changed the device '{name}'", v), t('{actor} changed a device', v)],
   'enrollment_token.create': (v) => [t("{actor} created the enrollment token '{name}'", v), t('{actor} created an enrollment token', v)],
   'enrollment_token.revoke': (v) => [t("{actor} revoked the enrollment token '{name}'", v), t('{actor} revoked an enrollment token', v)],
   'incident.assign': (v) => [t("{actor} assigned the incident '{name}'", v), t('{actor} assigned an incident', v)],
@@ -84,6 +91,11 @@ const ABOUT: Record<string, (v: Values) => readonly [named: string, unnamed: str
   'threat_indicator.create': (v) => [t("{actor} created the threat indicator '{name}'", v), t('{actor} created a threat indicator', v)],
   'threat_indicator.delete': (v) => [t("{actor} deleted the threat indicator '{name}'", v), t('{actor} deleted a threat indicator', v)],
   'threat_indicator.update': (v) => [t("{actor} changed the threat indicator '{name}'", v), t('{actor} changed a threat indicator', v)],
+  'threat_list.create': (v) => [t("{actor} added the threat list '{name}'", v), t('{actor} added a threat list', v)],
+  'threat_list.delete': (v) => [t("{actor} deleted the threat list '{name}'", v), t('{actor} deleted a threat list', v)],
+  'threat_list.run': (v) => [t("{actor} started the download of the threat list '{name}'", v), t('{actor} started the download of a threat list', v)],
+  'threat_list.sync': (v) => [t("{actor} updated the entries of the threat list '{name}'", v), t('{actor} updated the entries of a threat list', v)],
+  'threat_list.update': (v) => [t("{actor} changed the threat list '{name}'", v), t('{actor} changed a threat list', v)],
   'user.create': (v) => [t("{actor} created the user '{name}'", v), t('{actor} created a user', v)],
   'user.delete': (v) => [t("{actor} deleted the user '{name}'", v), t('{actor} deleted a user', v)],
   'user.reset_mfa': (v) => [t("{actor} reset the two-step sign-in of the user '{name}'", v), t('{actor} reset the two-step sign-in of a user', v)],
@@ -107,7 +119,7 @@ const SIMPLE: Record<string, (v: Values) => string> = {
   'collection_profile.apply': (v) => t('{actor} applied a collection profile', v),
   'summary.send': (v) => t('{actor} sent the summary', v),
   'summary.update': (v) => t('{actor} changed the regular summary', v),
-  'auth.confirm': (v) => t('{actor} confirmed their password', v),
+  'auth.confirm': (v) => t('{actor} confirmed that it is them', v),
   'auth.logout': (v) => t('{actor} signed out', v),
   'auth.mfa_disable': (v) => t('{actor} turned off two-step sign-in', v),
   'auth.mfa_enable': (v) => t('{actor} turned on two-step sign-in', v),
@@ -115,14 +127,27 @@ const SIMPLE: Record<string, (v: Values) => string> = {
   'auth.mfa_verify': (v) => t('{actor} verified a two-step code', v),
   'auth.password_change': (v) => t('{actor} changed their password', v),
   'auth.session_revoke': (v) => t('{actor} ended a session', v),
+  'auth.sso_link': (v) => t('{actor} linked their account with the login provider', v),
+  'auth.sso_unlink': (v) => t('{actor} unlinked their account from the login provider', v),
   'auth.token_create': (v) => t('{actor} created an API token', v),
   'auth.token_revoke': (v) => t('{actor} revoked an API token', v),
+  'rule.import': (v) => t('{actor} imported detection rules', v),
   'setup.complete': (v) => t('{actor} completed the first-run setup', v),
+  'sso.provider_delete': (v) => t('{actor} removed the login provider', v),
+  'sso.provider_test': (v) => t('{actor} tested the login provider', v),
+  'sso.provider_update': (v) => t('{actor} saved the login provider', v),
   'threat_indicator.import': (v) => t('{actor} imported threat indicators', v),
+  'threat_list.preview': (v) => t('{actor} checked the address of a threat list', v),
   'vulnerability.import': (v) => t('{actor} imported vulnerability data', v),
+  'vulnerability.sync': (v) => t('{actor} updated the downloaded vulnerability data', v),
+  'vulnerability.sync_run': (v) => t('{actor} started the download of vulnerability data', v),
+  'vulnerability.sync_settings': (v) => t('{actor} changed the download of vulnerability data', v),
 };
 
-const FAILED_SIGNIN = new Set(['auth.login', 'auth.login_password', 'auth.mfa_verify']);
+const FAILED_SIGNIN = new Set(['auth.login', 'auth.login_password', 'auth.mfa_verify', 'auth.sso_login']);
+
+/** Successful entries that changed nothing: leaving, confirming a password or passkey, and trying something out. */
+const NO_CHANGE = new Set(['auth.logout', 'auth.session_revoke', 'auth.confirm', 'sso.provider_test', 'threat_list.preview']);
 
 export function isSignIn(e: Pick<AuditEntry, 'action'>): boolean {
   return FAILED_SIGNIN.has(e.action);
@@ -154,9 +179,33 @@ export function httpAction(action: string): { method: string; route: string } | 
 
 const isAnon = (e: AuditEntry) => e.actor_name === 'anonymous' || (!e.actor_id && !e.actor_name);
 
+/** Orders to agents (`response.*`): what was ordered, and what the computer made of it. */
+function hostActionSentence(e: AuditEntry, actor: string): string {
+  const d = e.details ?? {};
+  const v: Values = { actor, what: typeof d.action === 'string' ? orderKind(d.action) : '' };
+  switch (e.action) {
+    case 'response.order':
+      return t('{actor} approved an order for a computer: {what}', v);
+    case 'response.released':
+      return t('{actor} reported that its isolation has ended', v);
+    default:
+      switch (d.state) {
+        case 'executed':
+          return t('{actor} carried out an order: {what}', v);
+        case 'refused':
+          return t('{actor} refused an order: {what}', v);
+        case 'expired':
+          return t('An order expired because the computer did not answer: {what}', v);
+        default:
+          return t('{actor} could not carry out an order: {what}', v);
+      }
+  }
+}
+
 /** Known actions as a sentence; anything else names the action as it is written in the log. */
 function whatHappened(e: AuditEntry, actor: string): string {
   if (e.action === 'auth.login' || e.action === 'auth.login_password') return t('{actor} signed in', { actor });
+  if (e.action.startsWith('response.')) return hostActionSentence(e, actor);
   const simple = SIMPLE[e.action];
   if (simple) return simple({ actor });
   const name = auditSubject(e);
@@ -185,7 +234,10 @@ export function auditSentence(e: AuditEntry): string {
   if ((e.action === 'auth.login' || e.action === 'auth.login_password') && e.outcome !== 'success') {
     return e.outcome === 'denied' ? t('{actor} could not sign in (denied)', { actor }) : t('{actor} could not sign in', { actor });
   }
+  // the server writes this entry only for a refused sign-in, and then without a name
+  if (e.action === 'auth.sso_login') return e.outcome === 'success' ? t('{actor} signed in', { actor }) : t('A sign-in through the login provider was refused');
   const sentence = http ? t('{actor} called {call}', { actor, call }) : whatHappened(e, actor);
+  if (e.action === 'response.result') return sentence;
   if (e.outcome === 'failure') return t('{sentence} (it failed)', { sentence });
   return e.outcome === 'denied' ? t('{sentence} (denied: not allowed)', { sentence }) : sentence;
 }
@@ -206,7 +258,7 @@ export function auditStats(entries: readonly AuditEntry[]): AuditStats {
       if (e.outcome !== 'success') failedSignIns++;
       continue;
     }
-    if (e.action === 'auth.logout' || e.action === 'auth.session_revoke') continue;
+    if (NO_CHANGE.has(e.action)) continue;
     if (e.outcome === 'success') {
       changes++;
       if (e.actor_type === 'user') people.add(e.actor_name || e.actor_id || '?');

@@ -21,6 +21,7 @@ import { useUrlState } from '../../lib/urlState';
 import { ModuleConfigEditor } from './ModuleConfigEditor';
 import { LAYER_NOTE, ScopeBar } from './ScopeBar';
 import { buildCoverage, catalogHealth, catalogManifest, entryForAgents, type HealthContext, HOST_COLUMNS_MAX } from './health';
+import { useAppliedProfiles } from './layers';
 import { effectiveEnabled, levelState, levelText, scopeName } from './levels';
 import { t, tc, tid } from '../../i18n';
 import { T } from '../../i18n/T';
@@ -64,6 +65,7 @@ export function AgentModulesTab({ canWrite }: { canWrite: boolean }) {
   const entries = asItems(catQ.data);
   const cfgQ = useApiQuery<ListResponse<ModuleConfig>>('/module-configs', { limit: 500 });
   const allConfigs = useMemo(() => asItems(cfgQ.data), [cfgQ.data]);
+  const applied = useAppliedProfiles().data;
   const selected = entries.find((e) => catalogManifest(e).id === u.module) ?? null;
 
   // The health line looks at the reports of the agents in view: one agent, the agents of one system, or
@@ -97,7 +99,7 @@ export function AgentModulesTab({ canWrite }: { canWrite: boolean }) {
     scopeActive && (detailUsable || scopedAgentCount === 0) ? entryForAgents(e, catalogManifest(e).id, scopedAgents) : e;
   const healthCtx = (e: ModuleCatalogEntry): HealthContext | undefined | 'pending' => {
     const m = catalogManifest(e);
-    const eff = effectiveEnabled(m.id, viewType, scopeId, allConfigs, agents, m.enabled_by_default);
+    const eff = effectiveEnabled(m.id, viewType, scopeId, allConfigs, agents, m.enabled_by_default, applied);
     const ctx: HealthContext = { enabled: eff.enabled, onElsewhere: eff.onElsewhere };
     if (viewType === 'global' && agQ.isPending) return 'pending';
     if (scoped || (viewType === 'global' && fleetSize > 0 && fleetSize <= DETAIL_AGENTS_MAX && detailIds.length > 0)) {
@@ -125,7 +127,7 @@ export function AgentModulesTab({ canWrite }: { canWrite: boolean }) {
     })),
   });
   const reportMap = new Map<string, ModuleReport[] | undefined>(mapIds.map((id, i) => [id, mapQs[i]?.data?.modules]));
-  const coverage = buildCoverage(entries, agents, reportMap, allConfigs, systems);
+  const coverage = buildCoverage(entries, agents, reportMap, allConfigs, systems, applied);
   const covSummary = coverageSummary(coverage.rows, coverage.columns);
   const [fixFor, setFixFor] = useState<string | null>(null);
   const clearFix = useCallback(() => setFixFor(null), []);
@@ -189,7 +191,7 @@ export function AgentModulesTab({ canWrite }: { canWrite: boolean }) {
       header: t('At this level'),
       cell: (e) => {
         if (scopeType !== 'global' && !scopeId) return <span className="faint small">—</span>;
-        const st = levelState(catalogManifest(e).id, scopeType, scopeId, allConfigs, agents, systems);
+        const st = levelState(catalogManifest(e).id, scopeType, scopeId, allConfigs, agents, systems, applied);
         const w = levelText(st, scopeType, catalogManifest(e).enabled_by_default);
         return st.kind === 'custom' ? <Badge tone="accent" title={w.title}>{w.label}</Badge> : <span className="faint small" title={w.title}>{w.label}</span>;
       },

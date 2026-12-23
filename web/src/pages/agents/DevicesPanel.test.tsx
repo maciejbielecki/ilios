@@ -83,6 +83,18 @@ describe('Devices without an agent', () => {
     expect(calls.find((c) => c.method === 'PATCH')?.body).toMatchObject({ enabled: false, silence_minutes: null });
   });
 
+  it('keeps the section with a wrong number open, so that the reason for the disabled button is in sight', async () => {
+    open({ items: [], listeners: on }, [{ method: 'POST', path: '/devices', status: 201, body: device({}) }]);
+    await userEvent.click(await screen.findByRole('button', { name: /^Register 192\.168\.1\.9/ }));
+    const form = within(await screen.findByRole('dialog'));
+    await userEvent.click(form.getByRole('button', { name: 'More settings' }));
+    await userEvent.clear(form.getByLabelText(/^Most messages per minute/));
+    await userEvent.click(form.getByRole('button', { name: 'More settings' }));
+    expect(form.getByText('Enter a number.')).toBeInTheDocument();
+    await userEvent.type(form.getByLabelText(/^Most messages per minute/), '100');
+    expect(form.getByLabelText(/^Most messages per minute/)).toHaveValue('100');
+  });
+
   it('a viewer sees the devices but no senders and no buttons', async () => {
     const { calls } = open({ items: [device({})], listeners: on }, [], { role: 'viewer' });
     expect(await screen.findByText('Office router')).toBeInTheDocument();

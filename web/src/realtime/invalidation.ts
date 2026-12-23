@@ -4,6 +4,7 @@
 // many agents coming back at once) cause at most one refetch per prefix
 // per interval.
 
+import { HOST_RESPONSE } from '../api/hostActions';
 import type { WsFrame } from '../api/types';
 
 function str(v: unknown): string | null {
@@ -28,7 +29,7 @@ export function invalidationsForFrame(frame: WsFrame): string[] {
     case 'agent_offline':
     case 'agent_enrolled':
     case 'agent_updated':
-      return ['/agents', '/dashboard', '/systems', '/module-catalog', ...(frame.type === 'agent_enrolled' ? ['/enrollment-tokens'] : [])];
+      return ['/agents', HOST_RESPONSE, '/dashboard', '/systems', '/module-catalog', ...(frame.type === 'agent_enrolled' ? ['/enrollment-tokens'] : [])];
     case 'incident_created':
       return ['/incidents', '/dashboard', '/systems', '/detections'];
     case 'incident_updated':
@@ -37,7 +38,7 @@ export function invalidationsForFrame(frame: WsFrame): string[] {
       return ['/ai/analyses', '/ai/status', '/incidents'];
     case 'remediation_proposed':
     case 'remediation_decided':
-      return ['/remediations', '/incidents'];
+      return ['/remediations', '/incidents', HOST_RESPONSE];
     case 'notification_delivery':
       return ['/notifications/deliveries', '/notifications/channels'];
     default:

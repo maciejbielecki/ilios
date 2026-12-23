@@ -284,8 +284,13 @@ async fn locality_rules(
     let url = cfg.effective_base_url();
     let url_changed = old.is_some_and(|(o, _)| o.effective_base_url() != url);
     let (mut trusted, mut reset) = (old_trusted, false);
+    // where the data goes is a person's decision, whatever the token may do
+    if old.is_none_or(|(o, _)| url_changed || o.is_local != cfg.is_local) || b.trusted_endpoint.is_some_and(|t| t != old_trusted) {
+        auth.require_session()?;
+    }
     match b.trusted_endpoint {
-        Some(t) if t != old_trusted && !may_trust => {
+        // trust given to one address is not trust in another
+        Some(t) if (t != old_trusted || (t && url_changed)) && !may_trust => {
             return Err(ApiError::new(
                 StatusCode::FORBIDDEN,
                 "forbidden",

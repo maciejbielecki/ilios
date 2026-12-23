@@ -66,6 +66,22 @@ describe('Settings, login provider', () => {
     expect(screen.getByRole('button', { name: 'Save' })).toBeDisabled();
   });
 
+  it('can remove the stored secret', async () => {
+    let removed = false;
+    const now = () => ({ ...stored, has_client_secret: !removed });
+    const { calls } = mockServer([
+      { method: 'PUT', path: '/auth/oidc/provider', body: () => ((removed = true), now()) },
+      { path: '/auth/oidc/provider', body: now },
+    ]);
+    renderPage(<LoginProviderTab />, { url: '/settings?tab=login' });
+    await userEvent.click(await screen.findByRole('checkbox', { name: /^Remove the stored secret/ }));
+    expect(screen.getByLabelText(/^Client secret/)).toBeDisabled();
+    await userEvent.click(screen.getByRole('button', { name: 'Save' }));
+    await screen.findByText('Login provider saved');
+    expect(calls.find((c) => c.method === 'PUT')?.body).toMatchObject({ client_secret: '' });
+    await waitFor(() => expect(screen.queryByRole('checkbox', { name: /^Remove the stored secret/ })).not.toBeInTheDocument());
+  });
+
   it('shows what the server refuses at the field, and what the test found', async () => {
     open(stored, [
       { method: 'POST', path: '/auth/oidc/provider/test', body: { ok: false, problem: 'description of the provider: HTTP 404' } },

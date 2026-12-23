@@ -25,7 +25,7 @@ export function IncidentPane({ id }: { id: string }) {
   const q = useApiQuery<Incident>(`/incidents/${id}`, undefined, { placeholderData: undefined });
   const { can } = useAuth();
   const [dialog, setDialog] = useState<'resolve' | 'escalate' | 'quiet' | null>(null);
-  if (q.isError) return <ErrorPanel error={q.error} compact onRetry={() => void q.refetch()} />;
+  if (q.isError && !q.data) return <ErrorPanel error={q.error} compact onRetry={() => void q.refetch()} />;
   if (!q.data) return <Skeleton rows={8} />;
   const inc = q.data;
   const finished = TERMINAL_STATUSES.includes(inc.status);

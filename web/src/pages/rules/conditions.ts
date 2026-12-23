@@ -58,6 +58,12 @@ export function fromPattern(value: string): { mode: MatchMode; text: string } | 
   return { mode: starts && ends ? 'contains' : starts ? 'ends' : ends ? 'starts' : 'is', text };
 }
 
+/** The field that stands in more than one line. The server keeps one value per field, so one line would be lost. */
+export function repeatedField(rows: readonly ConditionRow[]): string | null {
+  const keys = rows.map((c) => c.key.trim()).filter(Boolean);
+  return keys.find((k, i) => keys.indexOf(k) !== i) ?? null;
+}
+
 /** Whether the simple form can show a condition without losing anything. */
 export function isSimple(c: ConditionRow): boolean {
   return PICK_FIELDS.some((f) => f.path === c.key) && fromPattern(c.value) !== null;

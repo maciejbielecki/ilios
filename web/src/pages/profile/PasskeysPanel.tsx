@@ -240,19 +240,3 @@ export function PasskeysPanel({ onAdded }: { onAdded?: () => void }) {
     </Panel>
   );
 }
-
-/** After a password change: passkeys stay valid, also one that somebody else may have added. */
-export function PasskeyCheck({ onDone }: { onDone: () => void }) {
-  const q = useApiQuery<PasskeyList>('/auth/passkeys');
-  return (
-    <div className="stack-sm">
-      <p style={{ margin: 0 }}>{t('Your new password is set. These passkeys still let their owner in without it. Remove every one that you do not know.')}</p>
-      <QueryState query={q}>{(d) => (d.items.length ? <PasskeyRows items={d.items} /> : <p className="muted">{t('There are no passkeys any more.')}</p>)}</QueryState>
-      <div className="form-actions">
-        <Button variant="primary" onClick={onDone}>
-          {t('I know all of them')}
-        </Button>
-      </div>
-    </div>
-  );
-}

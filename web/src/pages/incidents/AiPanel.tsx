@@ -317,7 +317,7 @@ export function AiPanel({ incident }: { incident: Incident }) {
         ) : null}
 
         <Disclosure title={t('History')} count={analyses.data ? list.length : undefined}>
-          {analyses.isError ? (
+          {analyses.isError && !analyses.data ? (
             <ErrorPanel error={analyses.error} compact onRetry={() => void analyses.refetch()} />
           ) : analyses.isPending ? (
             <Skeleton rows={3} />

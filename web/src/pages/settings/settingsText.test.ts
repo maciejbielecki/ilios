@@ -71,6 +71,13 @@ describe('remediationFlow', () => {
     expect(f.nodes[1]!.tone).toBeUndefined();
   });
 
+  it('an action of an agent: a person proposes it, the computer has to allow it', () => {
+    const f = remediationFlow({ ...kill, action_type: 'agent_isolate_host', label: 'Isolate host (by the agent)', executor: 'agent', risk: 'high' }, pol(), undefined);
+    expect(f.nodes[0]!.title).toBe('Proposed by a signed-in user, never by a rule or the AI.');
+    expect(f.nodes[4]).toMatchObject({ value: 'The agent', sublabel: 'if the computer allows it' });
+    expect(f.sentence).toContain('the agent on the computer carries it out');
+  });
+
   it('a disabled action is never run: the stages after the policy are off and dashed', () => {
     const f = remediationFlow(kill, pol({ enabled: false }), undefined);
     expect(f.nodes[2]).toMatchObject({ value: 'Never', tone: 'off' });

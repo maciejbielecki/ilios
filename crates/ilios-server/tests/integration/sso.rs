@@ -13,6 +13,7 @@ use sha2::Digest as _;
 
 use crate::authenticator::b64;
 use crate::common::{ADMIN_USER, Client, TestServer, eventually, totp};
+use crate::hardening::{cli, cli_with};
 use crate::jwt::Signer;
 use crate::server;
 
@@ -470,5 +471,121 @@ async fn hostile_answers_outage_and_key_change() {
     let log: Vec<String> = sqlx::query_scalar("SELECT details::text FROM audit_log").fetch_all(&srv.state.db).await.unwrap();
     assert!(log.iter().any(|l| l.contains("sso_failed")));
     assert!(!log.iter().any(|l| l.contains("code-") || l.contains("eyJ") || l.contains("s3cret")), "{log:?}");
+    srv.stop().await;
+}
+
+/// The attack: a stolen password, the thief links an account of
+/// their own at the provider, and the owner's account is then recovered.
+#[tokio::test]
+async fn recovery_ends_a_link_somebody_added() {
+    let Some(srv) = server!() else { return };
+    let (admin, p) = configured(&srv, json!({ "auto_create": "all" })).await;
+    let id = |me: Value| me["user"]["id"].as_str().unwrap().to_string();
+    let link = async |c: Client, sub: &str| {
+        let b = Browser::of(c);
+        let who = json!({ "sub": sub, "preferred_username": sub, "auth_time": now() });
+        assert_eq!(b.trip(&p, "/auth/oidc/link/start", who).await, "/profile?sso=linked");
+        b
+    };
+
+    // a reset by an administrator
+    let vera = link(srv.user(&admin, "vera", "analyst").await, "thief-1").await;
+    let path = format!("/users/{}", id(vera.me().await));
+    let (s, r) = admin.post(&format!("{path}/reset-mfa"), json!({})).await;
+    assert_eq!((s, &r["sso"]["account"], &r["sso"]["removed"]), (StatusCode::OK, &json!("thief-1"), &json!(false)), "{r}");
+    let (s, r) = admin.post(&format!("{path}/reset-password"), json!({ "new_password": "Another-Pass-2025" })).await;
+    assert_eq!((s, &r["sso"]["account"], &r["sso"]["removed"]), (StatusCode::OK, &json!("thief-1"), &json!(true)), "{r}");
+    let t = Browser::new(&srv);
+    t.login(&p, json!({ "sub": "thief-1" })).await;
+    assert_ne!(t.me().await["user"]["username"], "vera", "the thief is back in the account");
+
+    // the same on the command line
+    let walt = link(srv.user(&admin, "walt", "analyst").await, "thief-2").await;
+    let (n, out) = cli(&srv, &["admin", "reset-mfa", "--username", "walt"]).await;
+    assert!(n == 0 && out.contains("\"thief-2\" at the login provider still opens the account"), "{out}");
+    let (n, out) = cli_with(&srv, &["admin", "reset-password", "--username", "walt"], "Another-Pass-2025\n").await;
+    assert!(n == 0 && out.contains("the link with \"thief-2\" at the login provider is removed"), "{out}");
+    assert_eq!(walt.c.get("/auth/me").await.0, StatusCode::UNAUTHORIZED);
+    let t = Browser::new(&srv);
+    t.login(&p, json!({ "sub": "thief-2" })).await;
+    assert_ne!(t.me().await["user"]["username"], "walt", "the thief is back in the account");
+
+    // the owner is told about the link, with the day it was made
+    let xena = link(srv.user(&admin, "xena", "analyst").await, "xena@example.org").await;
+    xena.me().await;
+    let (s, r) =
+        xena.c.post("/auth/password", json!({ "current_password": "Unrelated-Pass-2024", "new_password": "Another-Pass-2025" })).await;
+    assert_eq!((s, &r["sso"]["account"], &r["sso"]["removed"]), (StatusCode::OK, &json!("xena@example.org"), &json!(false)), "{r}");
+    assert!(r["sso"]["linked_at"].is_string(), "{r}");
+
+    srv.stop().await;
+}
+
+/// An account the provider made has no other way in: neither a forced password
+/// change nor a recovery may close it.
+#[tokio::test]
+async fn account_without_a_password_is_not_locked_out() {
+    let Some(srv) = server!() else { return };
+    let (admin, p) = configured(&srv, json!({ "auto_create": "all" })).await;
+    let own = json!({ "sub": "own", "preferred_username": "yuri", "auth_time": now() });
+    let y = Browser::new(&srv);
+    assert_eq!(y.login(&p, own.clone()).await, "/?sso=ok");
+    let path = format!("/users/{}", y.me().await["user"]["id"].as_str().unwrap());
+    // also with a role given by hand, which ends the role from the provider
+    assert_eq!(admin.patch(&path, json!({ "role": "analyst" })).await.0, StatusCode::OK);
+    // it has no password that could be changed: asking for that would lock it out
+    let (s, r) = admin.patch(&path, json!({ "must_change_password": true })).await;
+    assert_eq!((s, r["error"]["details"]["fields"]["must_change_password"].is_string()), (StatusCode::UNPROCESSABLE_ENTITY, true), "{r}");
+    assert_eq!(admin.patch(&path, json!({ "must_change_password": false })).await.0, StatusCode::OK);
+    // and where it was asked before, there is a way through
+    sqlx::query("UPDATE users SET must_change_password = true WHERE username = 'yuri'").execute(&srv.state.db).await.unwrap();
+    sqlx::query("UPDATE sessions SET confirmed_until = NULL WHERE user_id = (SELECT id FROM users WHERE username = 'yuri')")
+        .execute(&srv.state.db)
+        .await
+        .unwrap();
+    let new = json!({ "new_password": "Another-Pass-2025" });
+    assert_eq!(y.c.post("/auth/password", new.clone()).await.1["error"]["code"], "reauth_required");
+    assert_eq!(y.trip(&p, "/auth/oidc/confirm/start", own.clone()).await, "/profile?sso=confirmed");
+    assert_eq!(y.c.post("/auth/password", new).await.0, StatusCode::OK);
+    let (s, r) = admin.post(&format!("{path}/reset-password"), json!({ "new_password": "Third-Pass-2026" })).await;
+    assert_eq!((s, &r["sso"]["account"], &r["sso"]["removed"]), (StatusCode::OK, &json!("yuri"), &json!(false)), "{r}");
+    let again = Browser::new(&srv);
+    assert_eq!(again.login(&p, own).await, "/?sso=ok");
+    assert_eq!(again.me().await["user"]["username"], "yuri");
+    srv.stop().await;
+}
+
+/// A code after a login at the provider says nothing about how old that login is.
+#[tokio::test]
+async fn second_factor_does_not_refresh_an_old_provider_login() {
+    let Some(srv) = server!() else { return };
+    let (admin, p) = configured(&srv, json!({})).await;
+    let a = Browser::of(admin);
+    let who = json!({ "sub": "abc", "preferred_username": ADMIN_USER });
+    assert_eq!(a.trip(&p, "/auth/oidc/link/start", merge(who.clone(), json!({ "auth_time": now() }))).await, "/profile?sso=linked");
+    a.me().await;
+    let secret = a.c.post("/auth/mfa/setup", json!({})).await.1["secret"].as_str().unwrap().to_string();
+    let codes = a.c.post("/auth/mfa/enable", json!({ "code": totp(&secret) })).await.1["recovery_codes"].clone();
+
+    let cases = [
+        (json!({}), 0),
+        (json!({ "auth_time": now() - 86_400 }), 0),
+        (json!({ "auth_time": now() - 300 }), 300),
+        (json!({ "auth_time": now() }), 600),
+    ];
+    for (i, (x, secs)) in cases.into_iter().enumerate() {
+        let b = Browser::new(&srv);
+        assert_eq!(b.login(&p, merge(who.clone(), x.clone())).await, "/login?sso=second_factor");
+        let (s, r) = b.c.post("/auth/mfa/verify", json!({ "code": codes[i] })).await;
+        assert_eq!(s, StatusCode::OK, "{r}");
+        let left =
+            b.me().await["confirmed_until"].as_str().map_or(0, |t| chrono::DateTime::parse_from_rfc3339(t).unwrap().timestamp() - now());
+        assert!((secs - 60..=secs).contains(&left), "{x}: {left} s instead of {secs}");
+    }
+    // after the password the code completes a full confirmation, as before
+    let c = srv.client();
+    c.login(ADMIN_USER, crate::common::ADMIN_PASS).await;
+    assert_eq!(c.post("/auth/mfa/verify", json!({ "code": codes[4] })).await.0, StatusCode::OK);
+    assert!(c.get("/auth/me").await.1["confirmed_until"].is_string());
     srv.stop().await;
 }

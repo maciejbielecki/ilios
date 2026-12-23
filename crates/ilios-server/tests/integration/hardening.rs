@@ -185,6 +185,53 @@ async fn tokens_cannot_change_egress_security_or_approve() {
     }
     let (_, r) = weak.put("/settings/ai.local_only", json!({ "value": false })).await;
     assert_eq!(r["error"]["details"]["required"], json!("ai:egress"), "{r}");
+    // where an AI provider is: neither a new one, nor another address, nor trust in one
+    let ai = |n: &str, url: &str, x: Value| {
+        let mut b = json!({ "name": n, "kind": "openai_compatible", "base_url": url });
+        b.as_object_mut().unwrap().extend(x.as_object().unwrap().clone());
+        b
+    };
+    let public = "http://203.0.113.5:8000/v1";
+    let trusted = json!({ "is_local": true, "trusted_endpoint": true });
+    let mut ids = Vec::new();
+    for b in [
+        ai("local", "http://127.0.0.1:9/v1", json!({ "is_local": true })),
+        ai("trusted", public, trusted.clone()),
+        ai("external", public, json!({ "is_local": false })),
+    ] {
+        let (s, r) = admin.post("/ai/providers", b).await;
+        assert_eq!(s, StatusCode::CREATED, "{r}");
+        ids.push(format!("/ai/providers/{}", r["id"].as_str().unwrap()));
+    }
+    let (local, tr, external) = (&ids[0], &ids[1], &ids[2]);
+    let elsewhere = json!("http://203.0.113.66/v1");
+    let mut take_over = trusted.clone();
+    take_over["base_url"] = elsewhere.clone();
+    let (ai_tok, _) = token(&srv, &admin, json!({ "name": "ai", "scopes": ["ai:read", "ai:write", "ai:egress"] })).await;
+    for (m, p, b) in [
+        (Method::PATCH, local, take_over),
+        (Method::PATCH, local, json!({ "base_url": "http://10.0.0.66/v1" })),
+        (Method::PATCH, tr, json!({ "base_url": elsewhere })),
+        (Method::PATCH, tr, json!({ "base_url": elsewhere, "trusted_endpoint": true })),
+        (Method::PATCH, tr, json!({ "trusted_endpoint": false })),
+        (Method::PATCH, external, json!({ "is_local": true, "base_url": "http://10.0.0.66/v1" })),
+        (Method::PATCH, external, json!({ "base_url": "http://10.0.0.66/v1" })),
+        (Method::PATCH, external, json!({ "base_url": elsewhere })),
+        (Method::POST, &"/ai/providers".to_string(), ai("own", "http://203.0.113.66/v1", trusted)),
+        (Method::POST, &"/ai/providers".to_string(), ai("own", "http://203.0.113.66/v1", json!({}))),
+    ] {
+        let (s, r) = ai_tok.call(m, p, Some(b.clone())).await;
+        assert_eq!((s, code(&r)), (StatusCode::FORBIDDEN, "session_required"), "{p} {b}: {r}");
+    }
+    assert_eq!(admin.get(tr).await.1["base_url"], public);
+    // everything else about a provider stays available to scripts, also when the form sends all fields
+    let (s, r) = ai_tok.patch(tr, json!({ "timeout_secs": 7, "base_url": public, "is_local": true, "trusted_endpoint": true })).await;
+    assert_eq!(s, StatusCode::OK, "{r}");
+    // an operator does not take the trust along by repeating it
+    let op = srv.user(&admin, "oper1", "operator").await;
+    let (s, r) = op.patch(tr, json!({ "base_url": elsewhere, "trusted_endpoint": true })).await;
+    assert_eq!((s, r["error"]["details"]["required"].clone()), (StatusCode::FORBIDDEN, json!("ai:egress")), "{r}");
+
     // other settings stay available to scripts
     let (s, r) = tok.put("/settings/agents.offline_after_secs", json!({ "value": 200 })).await;
     assert_eq!(s, StatusCode::OK, "{r}");
@@ -482,19 +529,28 @@ async fn reports_are_deleted_by_their_author() {
 }
 
 pub async fn cli(srv: &TestServer, args: &[&str]) -> (i32, String) {
+    cli_with(srv, args, "").await
+}
+
+/// The same with `input` on standard input.
+pub async fn cli_with(srv: &TestServer, args: &[&str], input: &str) -> (i32, String) {
     let cfg = crate::common::test_config(&srv.db.url, srv.dir.path());
     let path = srv.dir.path().join("cli.toml");
     std::fs::write(&path, toml::to_string(&cfg).unwrap()).unwrap();
-    let out = tokio::process::Command::new(env!("CARGO_BIN_EXE_ilios-server"))
+    let mut child = tokio::process::Command::new(env!("CARGO_BIN_EXE_ilios-server"))
         .arg("--config")
         .arg(&path)
         .args(args)
         .env_remove("ILIOS_CONFIG")
         .env_remove("ILIOS_MASTER_KEY")
-        .stdin(std::process::Stdio::null())
-        .output()
-        .await
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
         .unwrap();
+    // a command that asks for nothing may have ended already
+    let _ = child.stdin.take().unwrap().write_all(input.as_bytes()).await;
+    let out = child.wait_with_output().await.unwrap();
     let text = String::from_utf8_lossy(&out.stdout).into_owned() + &String::from_utf8_lossy(&out.stderr);
     (out.status.code().unwrap_or(-1), text)
 }

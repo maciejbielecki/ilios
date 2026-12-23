@@ -118,6 +118,20 @@ describe('request wrapper', () => {
     expect(handler).not.toHaveBeenCalled();
   });
 
+  it.each([
+    ['unauthenticated', true],
+    ['mfa_required', true],
+    ['invalid_credentials', false],
+    ['invalid_code', false],
+    ['passkey_rejected', false],
+  ])('takes a 401 with the code %s for the end of the session: %s', async (code, over) => {
+    const handler = vi.fn();
+    setUnauthorizedHandler(handler);
+    fetchMock.mockImplementation(async () => jsonResponse(401, { error: { code, message: 'no' } }));
+    await expect(api.post('/auth/password')).rejects.toMatchObject({ status: 401, code });
+    expect(handler).toHaveBeenCalledTimes(over ? 1 : 0);
+  });
+
   it('turns network failures into a status-0 ApiError', async () => {
     fetchMock.mockRejectedValue(new TypeError('Failed to fetch'));
     const e = (await api.get('/health').catch((x: unknown) => x)) as ApiError;

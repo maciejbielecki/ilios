@@ -51,10 +51,12 @@ describe('invalidationsForFrame', () => {
     expect(invalidationsForFrame({ type: 'remediation_proposed', data: { remediation_id: 'r', incident_id: null } })).toEqual([
       '/remediations',
       '/incidents',
+      '/host-response',
     ]);
     expect(invalidationsForFrame({ type: 'remediation_decided', data: { remediation_id: 'r' } })).toEqual([
       '/remediations',
       '/incidents',
+      '/host-response',
     ]);
     expect(invalidationsForFrame({ type: 'notification_delivery', data: { delivery_id: 'd' } })).toEqual([
       '/notifications/deliveries',

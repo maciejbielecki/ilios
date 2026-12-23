@@ -113,7 +113,7 @@ export function getCsrfToken(): string | null {
   return csrfToken;
 }
 
-/** Called for every 401 except on requests flagged `skipAuthRedirect`. */
+/** Called when the server says that the session is not valid, except on requests flagged `skipAuthRedirect`. */
 export function setUnauthorizedHandler(fn: ((path: string) => void) | null): void {
   unauthorizedHandler = fn;
 }
@@ -181,8 +181,19 @@ const PLAIN_MESSAGE: Record<string, string> = {
   sso_required: t('This account signs in through the login provider, not with a password.'),
   sso_unavailable: t('The login provider does not answer. Try again later or use your password.'),
   sso_off: t('Sign-in through a login provider is not set up on this server.'),
+  // host actions; `host_action_unavailable` says itself what is missing
+  host_actions_disabled: t('Actions of agents on their computers are switched off on this server. An administrator can turn them on in Settings, Remediation.'),
+  host_action_not_allowed: t('This computer does not allow this action. Its page in the console says what is missing.'),
+  agent_not_active: t('The agent of this computer is disabled or revoked, so it gets no orders.'),
+  order_pending: t('The computer has not finished an earlier order of this kind yet. Wait until it has answered; after 15 minutes the order expires.'),
+  update_running: t('The agent on this computer is being updated. Try again in a few minutes.'),
   sso_not_linked: t('Your account is not linked with the login provider.'),
 };
+
+/** The words for an error code that needs no details of the server; null for others. */
+export function plainMessage(code: string | null | undefined): string | null {
+  return (code && PLAIN_MESSAGE[code]) || null;
+}
 
 async function parseError(res: Response, path: string): Promise<ApiError> {
   let code = `http_${res.status}`;
@@ -206,9 +217,18 @@ async function parseError(res: Response, path: string): Promise<ApiError> {
   }
   // signing in is limited per address against guessing: that is not a busy server
   const guessing = code === 'rate_limited' && /^\/(auth|setup)\b/.test(path);
-  message = guessing ? t('Too many attempts. Wait a moment and try again.') : (PLAIN_MESSAGE[code] ?? tServer(message));
+  message = guessing ? t('Too many attempts. Wait a moment and try again.') : (plainMessage(code) ?? tServer(message));
   const after = Number.parseInt(res.headers.get('retry-after') ?? '', 10);
   return new ApiError(res.status, code, message, details, envelope, Number.isNaN(after) ? null : after);
+}
+
+/**
+ * Whether an answer means "you are not signed in". The server also answers 401 inside a valid session when a typed
+ * password, code or passkey is wrong (`invalid_credentials`, `invalid_code`, `passkey_rejected`): then the person
+ * stays where they are. `http_401` is an answer without a code, for example from a proxy in front of ILIOS.
+ */
+function sessionOver(e: ApiError): boolean {
+  return e.status === 401 && ['unauthenticated', 'mfa_required', 'http_401'].includes(e.code);
 }
 
 export async function request<T>(method: string, path: string, opts: RequestOptions = {}): Promise<T> {
@@ -243,7 +263,7 @@ export async function request<T>(method: string, path: string, opts: RequestOpti
       if (!opts.skipReauth && (await confirmPassword(err))) return request<T>(method, path, { ...opts, skipReauth: true });
       throw err;
     }
-    if (res.status === 401 && !opts.skipAuthRedirect) unauthorizedHandler?.(path);
+    if (sessionOver(err) && !opts.skipAuthRedirect) unauthorizedHandler?.(path);
     throw err;
   }
   if (res.status === 204 || res.status === 205) return undefined as T;
@@ -292,7 +312,7 @@ export async function downloadFile(path: string, query?: QueryParams, fallbackNa
   }
   if (!res.ok) {
     const err = await parseError(res, path);
-    if (res.status === 401) unauthorizedHandler?.(path);
+    if (sessionOver(err)) unauthorizedHandler?.(path);
     throw err;
   }
   const blob = await res.blob();

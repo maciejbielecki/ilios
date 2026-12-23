@@ -3,6 +3,7 @@
 import type { Agent, ModuleConfig, ScopeType, SystemRecord } from '../../api/types';
 import { shortId } from '../../lib/format';
 import { t } from '../../i18n';
+import { type AppliedProfiles, profileAt, profilesOfModule } from './layers';
 
 export function scopeLabel(scope: string, id: string | null, systems: SystemRecord[], agents: Agent[]): string {
   if (scope === 'global') return t('All agents');
@@ -19,9 +20,9 @@ export function scopeName(scope: string, id: string | null, systems: SystemRecor
   return a ? a.name || a.hostname : shortId(id);
 }
 
-export type LevelKind = 'default' | 'inherited' | 'custom';
+export type LevelKind = 'default' | 'profile' | 'inherited' | 'custom';
 /**
- * How a module is configured at the chosen level: untouched ("Default"),
+ * How a module is configured at the chosen level: untouched ("Default"), set by the collection profile,
  * set at a broader level ("Inherited from …") or set right here.
  */
 export function levelState(
@@ -31,6 +32,7 @@ export function levelState(
   configs: ModuleConfig[],
   agents: Agent[],
   systems: SystemRecord[] = [],
+  applied?: AppliedProfiles,
 ): { kind: LevelKind; label: string } {
   const mine = configs.filter((c) => c.module_id === moduleId);
   const at = (scope: ScopeType, id: string | null) => mine.some((c) => c.scope_type === scope && (scope === 'global' ? !c.scope_id : c.scope_id === id));
@@ -43,6 +45,8 @@ export function levelState(
     }
   }
   if (scopeType !== 'global' && at('global', null)) return { kind: 'inherited', label: t('Inherited from all agents') };
+  const profile = profileAt(moduleId, scopeType, scopeId, agents, applied);
+  if (profile) return { kind: 'profile', label: t('From the profile {name}', { name: profile.name }) };
   return { kind: 'default', label: t('Default') };
 }
 
@@ -68,13 +72,16 @@ export function levelText(st: { kind: LevelKind; label: string }, scopeType: Sco
   if (st.kind === 'inherited') {
     return { label: st.label, title: t('Nothing is saved for this level; the setting of a broader level applies.') };
   }
+  if (st.kind === 'profile') {
+    return { label: st.label, title: t('Nothing was saved here or at a broader level; the collection profile sets this module.') };
+  }
   return {
     label: t('Default'),
     title: defaultTitle(scopeType === 'global', enabledByDefault),
   };
 }
 
-/** Whether a module is on at the chosen level: the narrowest saved setting wins, else the manifest default. */
+/** Whether a module is on at the chosen level: the narrowest saved setting wins, then the collection profile, else the manifest default. */
 export function effectiveEnabled(
   moduleId: string,
   scopeType: ScopeType,
@@ -82,6 +89,7 @@ export function effectiveEnabled(
   configs: ModuleConfig[],
   agents: Agent[],
   enabledByDefault: boolean,
+  applied?: AppliedProfiles,
 ): { enabled: boolean; onElsewhere: number } {
   const mine = configs.filter((c) => c.module_id === moduleId);
   const at = (scope: ScopeType, id: string | null) => mine.find((c) => c.scope_type === scope && (scope === 'global' ? !c.scope_id : c.scope_id === id));
@@ -92,7 +100,11 @@ export function effectiveEnabled(
     at('global', null),
   ];
   const hit = chain.find((c) => c !== undefined);
-  const enabled = hit ? hit.enabled : enabledByDefault;
-  const narrower = scopeType === 'global' ? mine.filter((c) => c.scope_type !== 'global') : scopeType === 'system' ? mine.filter((c) => c.scope_type === 'agent' && agents.find((a) => a.id === c.scope_id)?.system_id === scopeId) : [];
-  return { enabled, onElsewhere: enabled ? 0 : narrower.filter((c) => c.enabled).length };
+  const enabled = hit ? hit.enabled : (profileAt(moduleId, scopeType, scopeId, agents, applied)?.module.enabled ?? enabledByDefault);
+  const below = (scope: ScopeType, id: string | null) =>
+    scopeType === 'global' ? scope !== 'global' : scopeType === 'system' && scope === 'agent' && agents.find((a) => a.id === id)?.system_id === scopeId;
+  // a saved setting wins over every profile, also over a narrower one
+  const byProfile = hit ? [] : profilesOfModule(moduleId, applied).filter((p) => p.module.enabled && below(p.assignment.scope_type, p.assignment.scope_id));
+  const narrower = mine.filter((c) => c.enabled && below(c.scope_type, c.scope_id));
+  return { enabled, onElsewhere: enabled ? 0 : narrower.length + byProfile.length };
 }

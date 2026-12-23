@@ -405,4 +405,12 @@ export const common: Dictionary = {
   'analysis|Enabled': 'Włączona',
   'analysis|Disabled': 'Wyłączona',
   'task|Enabled': 'Włączone',
+  'The rule behind this incident could not be loaded, so its known harmless reasons are missing here.': 'Nie udało się wczytać reguły, która wykryła ten incydent, więc brakuje tu znanych niegroźnych powodów.',
+  'Try the failed ones again': 'Ponów nieudane',
+  'This stage waits for these computers': 'Ten etap czeka na te komputery',
+  'switched off': 'wyłączony',
+  'There may be more: the list ends after 50.': 'Może być ich więcej: lista kończy się na 50.',
+  'Channels that do not deliver': 'Kanały, które nie dostarczają wiadomości',
+  'fails since {time}': 'nie działa od: {time}',
+  'last attempt {time}': 'ostatnia próba: {time}',
 };

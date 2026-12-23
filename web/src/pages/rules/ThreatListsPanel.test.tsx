@@ -42,6 +42,43 @@ describe('Threat lists', () => {
     expect(calls.find((c) => c.method === 'POST' && c.path === '/threat-lists')?.body).toMatchObject({ name: 'Spamhaus DROP', kind: 'ip', format: 'text', enabled: true, interval_hours: 24, keep_days: 14, max_entries: 200000 });
   });
 
+  it('does not call a list usable that is longer than allowed, and leads to the number', async () => {
+    const { calls } = open([], [
+      { method: 'POST', path: '/threat-lists/preview', body: { ok: true, entries: 300000, invalid: 0, excluded: 0, samples: [], left_out: [] } },
+      { method: 'POST', path: '/threat-lists', status: 201, body: list({}) },
+    ]);
+    await userEvent.click(await screen.findByRole('button', { name: 'Add a list' }));
+    await userEvent.click(await screen.findByRole('button', { name: 'Choose Spamhaus DROP' }));
+    await userEvent.click(screen.getByRole('button', { name: 'Check the list' }));
+    expect(await screen.findByText(/longer than “Most entries” allows/)).toBeInTheDocument();
+    expect(screen.queryByText(/The list works/)).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Add and switch on' })).toBeDisabled();
+    const most = screen.getByLabelText(/^Most entries/);
+    expect(screen.getByText(/The list has 300,?000 entries/)).toBeInTheDocument();
+    await userEvent.clear(most);
+    await userEvent.type(most, '400000');
+    expect(await screen.findByText(/The list works/)).toBeInTheDocument();
+    await userEvent.click(screen.getByRole('button', { name: 'Add and switch on' }));
+    await waitFor(() => expect(calls.find((c) => c.method === 'POST' && c.path === '/threat-lists')?.body).toMatchObject({ max_entries: 400000 }));
+  });
+
+  it('shows the answer to the newest question, not an older refusal', async () => {
+    let checks = 0;
+    open([], [
+      { method: 'POST', path: '/threat-lists/preview', status: () => (++checks === 1 ? 200 : 422), body: () => (checks === 1 ? { ok: true, entries: 5, invalid: 0, excluded: 0, samples: [], left_out: [] } : apiError('validation_failed', 'the second answer')) },
+      { method: 'POST', path: '/threat-lists', status: 409, body: apiError('conflict', 'the first answer') },
+    ]);
+    await userEvent.click(await screen.findByRole('button', { name: 'Add a list' }));
+    await userEvent.click(await screen.findByRole('button', { name: 'Choose Spamhaus DROP' }));
+    await userEvent.click(screen.getByRole('button', { name: 'Check the list' }));
+    await userEvent.click(await screen.findByRole('button', { name: 'Add and switch on' }));
+    expect(await screen.findByText('the first answer')).toBeInTheDocument();
+    await userEvent.type(screen.getByLabelText(/^Address of the list/), 'x');
+    await userEvent.click(screen.getByRole('button', { name: 'Check the list' }));
+    expect(await screen.findByText('the second answer')).toBeInTheDocument();
+    expect(screen.queryByText('the first answer')).not.toBeInTheDocument();
+  });
+
   it('asks for the key where the address needs one, and says why a list cannot be used', async () => {
     const { calls } = open([], [{ method: 'POST', path: '/threat-lists/preview', body: { ok: false, error: 'the server answered with HTTP status 403 (access denied)' } }]);
     await userEvent.click(await screen.findByRole('button', { name: 'Add a list' }));

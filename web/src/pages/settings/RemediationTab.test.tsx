@@ -113,4 +113,46 @@ describe('Settings → Remediation', () => {
     expect(within(on.closest('tr')!).queryByText(/Applies once/)).not.toBeInTheDocument();
     expect(calls.some((c) => c.method === 'PUT')).toBe(false);
   });
+
+  it('switches the host actions with a confirmation and explains the three locks', async () => {
+    const { calls } = mockServer(
+      routes([
+        { path: '/remediation/settings', body: { require_distinct_approver: true, proposal_expiry_hours: 72, host_actions: false } },
+        { method: 'PUT', path: '/settings/remediation.host_actions', body: {} },
+      ]),
+      { role: 'admin' },
+    );
+    renderPage(<RemediationTab />);
+    const sw = await screen.findByLabelText('Let agents act on their computers');
+    expect(sw).not.toBeChecked();
+    expect(screen.getByText(/Three locks protect the computers.*agent\.toml on each computer.*the approval of every single action/)).toBeInTheDocument();
+    await userEvent.click(sw);
+    expect(calls.some((c) => c.method === 'PUT')).toBe(false);
+    await userEvent.click(within(await screen.findByRole('dialog')).getByRole('button', { name: 'Turn on' }));
+    const put = calls.find((c) => c.method === 'PUT')!;
+    expect(put.path).toBe('/settings/remediation.host_actions');
+    expect(put.body).toEqual({ value: true });
+  });
+
+  it('shows no switch for host actions on a server that has none, and a read-only one without the right', async () => {
+    mockServer(routes([{ path: '/remediation/settings', body: { require_distinct_approver: true, proposal_expiry_hours: 72 } }]), { role: 'admin' });
+    const a = renderPage(<RemediationTab />);
+    await screen.findByLabelText('Require a different approver (four-eyes rule)');
+    expect(screen.queryByLabelText('Let agents act on their computers')).not.toBeInTheDocument();
+    a.unmount();
+    mockServer(routes([{ path: '/remediation/settings', body: { require_distinct_approver: true, proposal_expiry_hours: 72, host_actions: true } }]), { role: 'viewer' });
+    renderPage(<RemediationTab />);
+    expect(await screen.findByLabelText('Let agents act on their computers')).toBeDisabled();
+  });
+
+  it('offers no AI switch for an action of an agent', async () => {
+    const entry = { ...remCatalog[0]!, action_type: 'agent_isolate_host', label: 'Isolate host (by the agent)', executor: 'agent' as const };
+    const policy = { ...remPolicies.items[0]!, action_type: 'agent_isolate_host', enabled: true, allow_ai_proposal: false };
+    mockServer([{ path: '/remediation/catalog', body: [entry] }, { path: '/remediation/policies', body: page([policy]) }, { path: '/remediations', body: page([]) }], { role: 'admin' });
+    renderPage(<RemediationTab />);
+    expect(await screen.findByLabelText('Enabled for agent_isolate_host')).toBeInTheDocument();
+    expect(screen.queryByLabelText('AI may propose agent_isolate_host')).not.toBeInTheDocument();
+    expect(screen.getByText('never')).toBeInTheDocument();
+    expect(screen.getByText('agent on the computer')).toBeInTheDocument();
+  });
 });

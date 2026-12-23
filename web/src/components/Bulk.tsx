@@ -121,9 +121,11 @@ export function BulkDialog({
   const [results, setResults] = useState<BulkResult[]>([]);
   const failed = results.filter((r) => r.error !== null);
 
-  async function start() {
+  /** Everything, or once more what failed. */
+  async function start(what: readonly BulkItem[]) {
     setState('running');
-    await runBulk(targets, run, (r) => setResults((x) => [...x, r]));
+    setResults((x) => x.filter((r) => r.error === null));
+    await runBulk(what, run, (r) => setResults((x) => [...x, r]));
     setState('done');
     for (const p of invalidate) void qc.invalidateQueries({ predicate: (q) => String(q.queryKey[0]).startsWith(p) });
   }
@@ -135,15 +137,18 @@ export function BulkDialog({
       title={title}
       footer={
         state === 'done' ? (
-          <Button variant="primary" onClick={() => onClose(true)}>
-            {t('Close')}
-          </Button>
+          <>
+            {failed.length ? <Button onClick={() => void start(failed)}>{t('Try the failed ones again')}</Button> : null}
+            <Button variant="primary" onClick={() => onClose(true)}>
+              {t('Close')}
+            </Button>
+          </>
         ) : (
           <>
             <Button variant="ghost" disabled={state === 'running'} onClick={() => onClose(false)}>
               {t('Cancel')}
             </Button>
-            <Button variant={danger ? 'danger' : 'primary'} loading={state === 'running'} disabled={!ready} onClick={() => void start()}>
+            <Button variant={danger ? 'danger' : 'primary'} loading={state === 'running'} disabled={!ready} onClick={() => void start(targets)}>
               {confirmLabel}
             </Button>
           </>

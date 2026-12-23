@@ -34,9 +34,12 @@ export function MfaPanel({ onAdded }: { onAdded?: () => void }) {
   });
   const enable = useApiMutation(() => api.post<{ recovery_codes: string[] }>('/auth/mfa/enable', { code: code.trim() }), {
     onSuccess: async (r) => {
-      setRecovery(r?.recovery_codes ?? []);
       setSetup(null);
+      const codes = r?.recovery_codes ?? [];
+      if (codes.length) setRecovery(codes);
+      else toast.success(t('The authenticator app is added'), t('Your recovery codes stay valid. There are no new ones.'));
       await auth.refresh();
+      if (!codes.length) onAdded?.();
     },
   });
   const off = useApiMutation(() => api.post<{ mfa_enabled?: boolean }>('/auth/mfa/disable', hasPassword ? disable : { code: disable.code }), {

@@ -12,7 +12,7 @@ import { useAuth } from '../../auth/AuthContext';
 import { QueryState } from '../../components/QueryState';
 import { Summary } from '../../components/Summary';
 import { useToast } from '../../components/Toasts';
-import { Button, ConfirmButton, CopyButton, Field, IconButton, InlineError, Input, Panel, Select, Switch, Textarea } from '../../components/ui';
+import { Button, Checkbox, ConfirmButton, CopyButton, Field, IconButton, InlineError, Input, Panel, Select, Switch, Textarea } from '../../components/ui';
 import { roleName } from '../../lib/roles';
 import { t, tn, tServer } from '../../i18n';
 import { T } from '../../i18n/T';
@@ -185,6 +185,8 @@ function ProviderForm({ stored }: { stored: LoginProvider }) {
   const fields = save.error instanceof ApiError ? save.error.fieldErrors() : {};
   const wrong = (f: string) => (fields[f] ? tServer(fields[f]) : null);
   const shownInForm = ['name', 'issuer', 'client_id', 'client_secret', 'role_mapping', 'scopes', 'groups_claim', 'ca_pem', 'trusted_mfa'].some((f) => fields[f]);
+  // an empty text removes the stored secret
+  const removeSecret = stored.has_client_secret === true && d.client_secret === '';
   const secretNeeded = d.client_secret === null && !!stored.issuer && d.issuer.trim() !== stored.issuer;
   const problem = stored.redirect_uri_problem ? tServer(stored.redirect_uri_problem) : null;
 
@@ -291,8 +293,12 @@ function ProviderForm({ stored }: { stored: LoginProvider }) {
                 autoComplete="off"
                 value={d.client_secret ?? ''}
                 placeholder={stored.has_client_secret ? t('Stored — leave empty to keep') : undefined}
+                disabled={removeSecret}
                 onChange={(e) => change({ client_secret: e.target.value || (stored.has_client_secret ? null : '') })}
               />
+              {stored.has_client_secret ? (
+                <Checkbox checked={removeSecret} onChange={(v) => change({ client_secret: v ? '' : null })} label={t('Remove the stored secret (only for a provider that asks for none)')} />
+              ) : null}
             </Field>
           </div>
         </Panel>

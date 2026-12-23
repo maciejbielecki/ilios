@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { screen, waitFor, within } from '@testing-library/react';
+import { act, screen, waitFor, within } from '@testing-library/react';
+import type { QueryClient } from '@tanstack/react-query';
 import userEvent from '@testing-library/user-event';
 import { apiError, mockServer, renderPage, type MockRoute } from '../../test/harness';
 import {
@@ -12,6 +13,7 @@ import {
   remPolicies,
 } from '../../test/fixtures/incidents';
 import IncidentDetailPage from './IncidentDetailPage';
+import { IncidentPane } from './IncidentPane';
 
 const UUID = incidentDetail.id;
 
@@ -33,6 +35,13 @@ function routes(extra: MockRoute[] = []): MockRoute[] {
   ];
 }
 
+/** A background refresh of everything, until the page has been drawn with its outcome. */
+const refreshed = (qc: QueryClient) =>
+  act(async () => {
+    await qc.invalidateQueries();
+    await new Promise((r) => setTimeout(r, 20));
+  });
+
 function renderDetail() {
   return renderPage(<IncidentDetailPage />, { url: '/incidents/INC-000001', routePath: '/incidents/:id' });
 }
@@ -52,6 +61,28 @@ describe('IncidentDetailPage (live payloads)', () => {
     expect(screen.queryByText('Previous resolution')).not.toBeInTheDocument();
   });
 
+  it('keeps the page, a comment and an open window when a refresh fails', async () => {
+    let status = 200;
+    const failing = (path: string, body: unknown): MockRoute => ({ path, status: () => status, body: () => (status === 200 ? body : apiError('internal_error', 'boom')) });
+    mockServer(
+      routes([
+        failing('/incidents/INC-000001', incidentDetail),
+        failing(`/incidents/${UUID}/events`, incidentEvents),
+        failing(`/incidents/${UUID}/detections`, incidentDetections),
+      ]),
+      { role: 'admin' },
+    );
+    const { qc } = renderDetail();
+    await userEvent.type(await screen.findByLabelText('Add comment'), 'half a thought');
+    await userEvent.click(screen.getByRole('button', { name: 'Don’t alert again…' }));
+    await userEvent.type(await screen.findByLabelText(/^Why/), 'our backup');
+    status = 500;
+    await refreshed(qc);
+    expect(qc.getQueryState(['/incidents/INC-000001', {}])?.status).toBe('error');
+    expect(screen.getByLabelText(/^Why/)).toHaveValue('our backup');
+    expect(document.getElementById('inc-comment')).toHaveValue('half a thought');
+  });
+
   it('keeps the rarely used facts behind More details', async () => {
     mockServer(routes(), { role: 'admin' });
     renderDetail();
@@ -60,6 +91,17 @@ describe('IncidentDetailPage (live payloads)', () => {
     await userEvent.click(screen.getByRole('button', { name: 'More details' }));
     expect(screen.getByText('First event')).toBeInTheDocument();
     expect(screen.getByText('Incident id')).toBeInTheDocument();
+  });
+
+  it('does not claim that there is no harmless reason when the rule could not be loaded', async () => {
+    let up = false;
+    mockServer(routes([{ path: /^\/rules\//, status: () => (up ? 200 : 500), body: () => (up ? { id: 'x', false_positives: [] } : apiError('internal', 'x')) }]), { role: 'admin' });
+    renderDetail();
+    const text = await screen.findByText(/its known harmless reasons are missing here/);
+    expect(screen.queryByText(/ILIOS knows no typical harmless reason/)).not.toBeInTheDocument();
+    up = true;
+    await userEvent.click(within(text).getByRole('button', { name: 'Try again' }));
+    expect(await screen.findByText(/ILIOS knows no typical harmless reason/)).toBeInTheDocument();
   });
 
   it('opens on the Summary tab: header, assessment, activity; evidence and timeline are other tabs with counts', async () => {
@@ -475,5 +517,20 @@ describe('IncidentDetailPage (live payloads)', () => {
     const panels = screen.queryAllByRole('region');
     expect(panels.every((p) => !within(p).queryByText('Target incident'))).toBe(true);
     expect(screen.queryByLabelText('Target incident')).not.toBeInTheDocument();
+  });
+});
+
+describe('IncidentPane', () => {
+  afterEach(() => vi.unstubAllGlobals());
+
+  it('stays when a refresh fails', async () => {
+    let status = 200;
+    mockServer([{ path: `/incidents/${UUID}`, status: () => status, body: () => (status === 200 ? incidentDetail : apiError('internal_error', 'boom')) }]);
+    const { qc } = renderPage(<IncidentPane id={UUID} />);
+    expect(await screen.findByText(incidentDetail.ref)).toBeInTheDocument();
+    status = 500;
+    await refreshed(qc);
+    expect(qc.getQueryState([`/incidents/${UUID}`, {}])?.status).toBe('error');
+    expect(screen.getByText(incidentDetail.ref)).toBeInTheDocument();
   });
 });

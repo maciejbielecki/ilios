@@ -4,6 +4,7 @@ import { KeyRound, Plus, ShieldOff, Trash2, UserPlus } from 'lucide-react';
 import { api, ApiError, asItems, errorMessage } from '../../api/client';
 import { useApiMutation, useApiQuery } from '../../api/hooks';
 import { ROLES, type ListResponse, type User } from '../../api/types';
+import type { SsoLink } from '../../api/login';
 import { useAuth } from '../../auth/AuthContext';
 import { BoolBadge, Time } from '../../components/badges';
 import { PASSWORD_RULE } from '../../lib/password';
@@ -90,12 +91,44 @@ function CreateUserDialog({ open, onOpenChange }: { open: boolean; onOpenChange:
   );
 }
 
+interface UserFields {
+  role: string;
+  email: string;
+  display_name: string;
+  disabled: boolean;
+}
+
+/** What a reset did to the link with the login provider, which opens the account without a password. */
+function LinkNote({ link, username }: { link: SsoLink & { by: 'password' | 'mfa' }; username: string }) {
+  const { account } = link;
+  if (link.removed) {
+    return (
+      <div className="banner" role="status">
+        {t('The link with the account {account} at the login provider was removed. {username} can make it again on the profile page.', { account, username })}
+      </div>
+    );
+  }
+  return (
+    <div className="banner banner-warn" role="alert">
+      {link.by === 'password'
+        ? t('The account {account} at the login provider still opens this account, because the provider made it. If somebody else may have got in, disable the account at the provider as well.', { account })
+        : t('The account {account} at the login provider still opens this account. Resetting the password removes the link, unless the provider made the account: then disable it there.', { account })}
+    </div>
+  );
+}
+
 function EditUserDialog({ user, onClose, isSelf }: { user: User; onClose: () => void; isSelf: boolean }) {
   const toast = useToast();
-  const [f, setF] = useState({ role: user.role as string, email: user.email ?? '', display_name: user.display_name ?? '', disabled: user.disabled });
+  // only what was changed here is sent: somebody else may have changed the rest since this window was opened
+  const stored: UserFields = { role: user.role, email: user.email ?? '', display_name: user.display_name ?? '', disabled: user.disabled };
+  const [edits, setEdits] = useState<Partial<UserFields>>({});
+  const f = { ...stored, ...edits };
+  const changes = Object.fromEntries(Object.entries(edits).filter(([k, v]) => v !== stored[k as keyof UserFields]));
+  const set = (part: Partial<UserFields>) => setEdits({ ...edits, ...part });
   const [newPw, setNewPw] = useState('');
   const save = useApiMutation(
-    () => api.patch(`/users/${user.id}`, { role: f.role, email: f.email || null, display_name: f.display_name, disabled: f.disabled }),
+    // an empty e-mail address or name removes it
+    () => api.patch(`/users/${user.id}`, changes),
     {
       invalidate: ['/users'],
       onSuccess: () => {
@@ -106,19 +139,25 @@ function EditUserDialog({ user, onClose, isSelf }: { user: User; onClose: () => 
   );
   // passkeys that still open the account after its password was reset
   const [passkeysLeft, setPasskeysLeft] = useState(0);
-  const resetPw = useApiMutation(() => api.post<{ passkeys?: number }>(`/users/${user.id}/reset-password`, { new_password: newPw }), {
+  // what became of the link with the login provider, and by which reset
+  const [link, setLink] = useState<(SsoLink & { by: 'password' | 'mfa' }) | null>(null);
+  const resetPw = useApiMutation(() => api.post<{ passkeys?: number; sso?: SsoLink | null }>(`/users/${user.id}/reset-password`, { new_password: newPw }), {
+    invalidate: ['/users'],
     onSuccess: (r) => {
       toast.success(t('Password reset; the user’s sessions were revoked'));
       setPasskeysLeft(r?.passkeys ?? 0);
+      setLink(r?.sso ? { ...r.sso, by: 'password' } : null);
       setNewPw('');
     },
     onError: (e) => toast.error(t('Password reset failed'), errorMessage(e)),
   });
-  const resetMfa = useApiMutation(() => api.post(`/users/${user.id}/reset-mfa`), {
+  const resetMfa = useApiMutation(() => api.post<{ sso?: SsoLink | null }>(`/users/${user.id}/reset-mfa`), {
     invalidate: ['/users'],
-    onSuccess: () => {
+    onSuccess: (r) => {
       toast.success(t('All second factors of this user are removed'));
       setPasskeysLeft(0);
+      // after a password reset more is known about the link than this answer says
+      if (r?.sso) setLink((old) => old ?? { ...r.sso!, by: 'mfa' });
     },
     onError: (e) => toast.error(t('MFA reset failed'), errorMessage(e)),
   });
@@ -142,7 +181,7 @@ function EditUserDialog({ user, onClose, isSelf }: { user: User; onClose: () => 
           <Button variant="ghost" onClick={onClose}>
             {t('Close')}
           </Button>
-          <Button variant="primary" loading={save.isPending} onClick={() => save.mutate()}>
+          <Button variant="primary" loading={save.isPending} disabled={Object.keys(changes).length === 0} onClick={() => save.mutate()}>
             {t('Save changes')}
           </Button>
         </>
@@ -160,16 +199,16 @@ function EditUserDialog({ user, onClose, isSelf }: { user: User; onClose: () => 
         />
         <div className="form-grid">
           <Field label={t('Role')} htmlFor="eu-role" hint={roleHint(f.role)}>
-            <Select id="eu-role" value={f.role} onChange={(e) => setF({ ...f, role: e.target.value })} options={roleOptions} />
+            <Select id="eu-role" value={f.role} onChange={(e) => set({ role: e.target.value })} options={roleOptions} />
           </Field>
           <Field label={t('Display name')} htmlFor="eu-name">
-            <Input id="eu-name" value={f.display_name} onChange={(e) => setF({ ...f, display_name: e.target.value })} />
+            <Input id="eu-name" value={f.display_name} onChange={(e) => set({ display_name: e.target.value })} />
           </Field>
           <Field label={t('E-mail')} htmlFor="eu-mail">
-            <Input id="eu-mail" type="email" value={f.email} onChange={(e) => setF({ ...f, email: e.target.value })} />
+            <Input id="eu-mail" type="email" value={f.email} onChange={(e) => set({ email: e.target.value })} />
           </Field>
           <div className="field">
-            <Switch checked={f.disabled} onChange={(v) => setF({ ...f, disabled: v })} label={t('Account disabled')} hint={isSelf ? t('You cannot sign in again after disabling your own account.') : undefined} />
+            <Switch checked={f.disabled} onChange={(v) => set({ disabled: v })} label={t('Account disabled')} hint={isSelf ? t('You cannot sign in again after disabling your own account.') : undefined} />
           </div>
         </div>
         {save.error ? <InlineError error={userError(save.error)} /> : null}
@@ -205,6 +244,7 @@ function EditUserDialog({ user, onClose, isSelf }: { user: User; onClose: () => 
             </div>
           </div>
         ) : null}
+        {link ? <LinkNote link={link} username={user.username} /> : null}
         <div className="row">
           <ConfirmButton
             icon={<ShieldOff size={14} />}
@@ -272,7 +312,7 @@ export function UsersTab() {
         {(d) => <DataTable columns={columns} rows={asItems(d)} rowKey={(u) => u.id} onRowClick={setEdit} empty={<span><Plus size={12} />{' '}{t('No users.')}</span>} />}
       </QueryState>
       {creating ? <CreateUserDialog open onOpenChange={setCreating} /> : null}
-      {edit ? <EditUserDialog key={edit.id} user={edit} isSelf={edit.id === me?.id} onClose={() => setEdit(null)} /> : null}
+      {edit ? <EditUserDialog key={edit.id} user={asItems(q.data).find((u) => u.id === edit.id) ?? edit} isSelf={edit.id === me?.id} onClose={() => setEdit(null)} /> : null}
     </Panel>
   );
 }

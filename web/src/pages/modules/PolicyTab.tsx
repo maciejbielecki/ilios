@@ -13,7 +13,9 @@ import { useToast } from '../../components/Toasts';
 import { Button, Disclosure, Field, InlineError, Input, Panel, Select, Textarea } from '../../components/ui';
 import { useUrlState } from '../../lib/urlState';
 import { LAYER_NOTE, ScopeBar } from './ScopeBar';
+import { type AppliedProfiles, countingProfile, useAppliedProfiles } from './layers';
 import { scopeLabel } from './levels';
+import { profileName } from './profileText';
 import { t } from '../../i18n';
 import { T } from '../../i18n/T';
 
@@ -81,7 +83,8 @@ const BUILTIN = t('the built-in default');
 const BUILTIN_PRIVACY: Record<string, boolean | number> = { collect_cmdline: true, collect_raw: false, collect_usernames: true, max_field_len: 8192 };
 
 /**
- * What an empty ("inherit") field resolves to: the nearest broader level that sets the key, else the built-in default.
+ * What an empty ("inherit") field resolves to: the nearest broader level that sets the key, then the collection
+ * profile, else the built-in default.
  * `value` is undefined when nothing is known (no broader level and no documented default).
  */
 export function inheritedPolicyValue(
@@ -92,6 +95,7 @@ export function inheritedPolicyValue(
   policies: AgentPolicy[],
   agents: Agent[],
   systems: SystemRecord[],
+  applied?: AppliedProfiles,
 ): { value: boolean | number | undefined; from: string } {
   const sysId = scopeType === 'agent' ? (agents.find((a) => a.id === scopeId)?.system_id ?? null) : scopeType === 'system' ? scopeId : null;
   const levels: { t: ScopeType; id: string | null; from: string }[] = [];
@@ -103,6 +107,9 @@ export function inheritedPolicyValue(
     const v = src[key];
     if (typeof v === 'boolean' || typeof v === 'number') return { value: v, from: l.from };
   }
+  const profile = countingProfile(scopeType, scopeId, agents, applied);
+  const set = ((section === 'privacy' ? profile?.policy.privacy : profile?.policy) as Record<string, unknown> | undefined)?.[key];
+  if (profile && (typeof set === 'boolean' || typeof set === 'number')) return { value: set, from: t('profile {name}', { name: profileName(profile.id, profile.name) }) };
   return { value: section === 'privacy' ? BUILTIN_PRIVACY[key] : undefined, from: BUILTIN };
 }
 
@@ -114,6 +121,7 @@ function AgentPolicyEditor({ scopeType, scopeId, canWrite }: { scopeType: ScopeT
   const allPolQ = useApiQuery<ListResponse<AgentPolicy>>(disabledScope ? null : '/agent-policies', { limit: 500 });
   const sysQ = useApiQuery<ListResponse<SystemRecord>>('/systems', { limit: 500 });
   const agQ = useApiQuery<ListResponse<Agent>>('/agents', { limit: 500 });
+  const applied = useAppliedProfiles().data;
   const [f, setF] = useState<PolicyFormState>(() => policyToForm(current?.policy));
   const k = `${scopeType}|${scopeId}|${current?.id ?? ''}|${current?.updated_at ?? ''}`;
   const lastK = useRef(k);
@@ -136,7 +144,7 @@ function AgentPolicyEditor({ scopeType, scopeId, canWrite }: { scopeType: ScopeT
   if (disabledScope) return <div className="banner banner-info">{scopeType === 'system' ? t('Choose a system above to edit its privacy and agent policy.') : t('Choose an agent above to edit its privacy and agent policy.')}</div>;
   const dis = !canWrite;
   const inh = (key: string, section: 'privacy' | 'top') =>
-    inheritedPolicyValue(key, section, scopeType, scopeId, asItems(allPolQ.data), asItems(agQ.data), asItems(sysQ.data));
+    inheritedPolicyValue(key, section, scopeType, scopeId, asItems(allPolQ.data), asItems(agQ.data), asItems(sysQ.data), applied);
   const triInherit = (key: string) => {
     const r = inh(key, 'privacy');
     if (typeof r.value !== 'boolean') return undefined;

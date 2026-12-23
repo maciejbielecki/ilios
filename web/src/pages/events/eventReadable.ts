@@ -8,6 +8,13 @@ import { language, t, tc, tid } from '../../i18n';
 
 /** Friendly singular label per action (the raw `action` id stays available as a tooltip / small text). */
 export const ACTION_LABEL: Record<string, string> = {
+  response_isolated: t('Computer isolated from the network'),
+  response_released: t('Isolation of the computer ended'),
+  response_process_stopped: t('Process stopped by order'),
+  response_executed: t('Order of the server carried out'),
+  response_refused: t('Order of the server refused'),
+  response_failed: t('Order of the server failed'),
+  update_delayed: t('Agent update delayed'),
   process_start: t('Process started'),
   process_stop: t('Process ended'),
   privilege_change: t('Privileges changed'),

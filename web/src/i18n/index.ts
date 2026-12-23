@@ -142,11 +142,14 @@ function pattern(en: string, translated: string): [RegExp, string, string[]] {
   return [new RegExp(`^${source}$`), translated, names];
 }
 
-/** A whole sentence written by the server, for example why it refused a request; unchanged when it is not known. */
+/**
+ * A whole sentence written by the server, for example why it refused a request; unchanged when it is not known.
+ * `{why}` stands for another sentence of the server or an agent and is translated as well.
+ */
 export function tServer(sentence: string): string {
   for (const [re, translated, names] of sentences) {
     const m = re.exec(sentence);
-    if (m) return fill(translated, Object.fromEntries(names.map((name, i) => [name, m[i + 1]!])));
+    if (m) return fill(translated, Object.fromEntries(names.map((name, i) => [name, name === 'why' ? tServer(m[i + 1]!) : m[i + 1]!])));
   }
   return sentence;
 }

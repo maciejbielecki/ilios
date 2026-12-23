@@ -54,6 +54,15 @@ describe('System status', () => {
     expect(screen.getAllByText('What to do:')).toHaveLength(2);
   });
 
+  it('names the channels that do not deliver, since when and why', async () => {
+    const failing_channels = [{ id: 'c1', name: 'Team mail', since: '2026-12-22T08:00:00Z', last_failure_at: '2026-12-22T09:30:00Z', error: 'connect: os error 10061' }];
+    open(systemStatus({ notifications: { state: 'warning', detail: 'The latest message to these channels did not arrive: Team mail. This ends when a message arrives; a test message counts.', data: { failing_channels } } }));
+    const list = within(await row('Notifications')).getByRole('list', { name: 'Channels that do not deliver' });
+    expect(within(list).getByRole('link', { name: 'Team mail' })).toHaveAttribute('href', '/notifications?tab=channels');
+    expect(list).toHaveTextContent(/fails since .*2026.*, last attempt/);
+    expect(list).toHaveTextContent('The target refused the connection');
+  });
+
   it('shows a part this console does not know, with the words of the server', async () => {
     const s = systemStatus();
     open({ ...s, state: 'warning', components: [...s.components, { id: 'queue', name: 'Message queue', state: 'warning', detail: 'It is slow.', data: {} }] });
