@@ -93,6 +93,17 @@ describe('IncidentDetailPage (live payloads)', () => {
     expect(screen.getByText('Incident id')).toBeInTheDocument();
   });
 
+  it('does not claim that there is no harmless reason when the rule could not be loaded', async () => {
+    let up = false;
+    mockServer(routes([{ path: /^\/rules\//, status: () => (up ? 200 : 500), body: () => (up ? { id: 'x', false_positives: [] } : apiError('internal', 'x')) }]), { role: 'admin' });
+    renderDetail();
+    const text = await screen.findByText(/its known harmless reasons are missing here/);
+    expect(screen.queryByText(/ILIOS knows no typical harmless reason/)).not.toBeInTheDocument();
+    up = true;
+    await userEvent.click(within(text).getByRole('button', { name: 'Try again' }));
+    expect(await screen.findByText(/ILIOS knows no typical harmless reason/)).toBeInTheDocument();
+  });
+
   it('opens on the Summary tab: header, assessment, activity; evidence and timeline are other tabs with counts', async () => {
     const { calls } = mockServer(routes(), { role: 'admin' });
     renderDetail();

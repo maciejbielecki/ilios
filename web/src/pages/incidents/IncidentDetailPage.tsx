@@ -508,6 +508,13 @@ function Narrative({ inc }: { inc: Incident }) {
             </>
           ) : rule.isFetching ? (
             <Skeleton rows={2} />
+          ) : rule.isError && !rule.data ? (
+            <p className="muted small">
+              {t('The rule behind this incident could not be loaded, so its known harmless reasons are missing here.')}{' '}
+              <Button size="sm" onClick={() => void rule.refetch()}>
+                {t('Try again')}
+              </Button>
+            </p>
           ) : (
             <p className="muted small">{t('ILIOS knows no typical harmless reason for this. Treat it as a real problem until you have checked.')}</p>
           )}
