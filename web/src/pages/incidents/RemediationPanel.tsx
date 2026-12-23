@@ -10,7 +10,7 @@
 // actions become operator tasks with per-OS instructions: the operator
 // performs them and records the outcome.
 
-import { useMemo, useRef, useState } from 'react';
+import { useMemo, useRef, useState, type ReactNode } from 'react';
 import { useElementWidth } from '../../lib/useElementWidth';
 import { Link } from 'react-router';
 import { Check, ClipboardCheck, Loader2, Plus, Wrench, X } from 'lucide-react';
@@ -160,7 +160,7 @@ export function RemediationPanel({ incident }: { incident: Incident }) {
       header: t('Action'),
       cell: (r) => (
         <div style={{ minWidth: 0 }}>
-          <div className="truncate">{actionLabel(r)}</div>
+          {r.executor === 'agent' ? <div style={{ overflowWrap: 'anywhere' }}>{actionPhrase(r)}</div> : <div className="truncate">{actionLabel(r)}</div>}
           <span className="row" style={{ gap: 4 }}>
             <span className="mono small faint">{r.action_type}</span>
             {r.executor ? <Badge tone="muted">{executorWord(r.executor)}</Badge> : null}
@@ -173,7 +173,7 @@ export function RemediationPanel({ incident }: { incident: Incident }) {
     { id: 'agent', header: t('Target agent'), width: 150, hideBelow: 'md', cell: (r) => <AgentLink id={r.agent_id} name={r.agent_name} os={r.os_family} /> },
     { id: 'status', header: t('Status'), width: 130, nowrap: true, cell: (r) => <RemediationStatus r={r} /> },
     { id: 'by', header: t('Proposed by'), width: 110, hideBelow: 'lg', cell: (r) => <span className="small truncate" title={proposerLabel(r)}>{proposerLabel(r)}</span> },
-    { id: 'when', header: t('Proposed'), width: 150, nowrap: true, cell: (r) => <Time value={r.created_at} absolute /> },
+    { id: 'when', header: t('Proposed'), width: 150, nowrap: true, cell: (r) => <Time value={r.created_at} absolute={roomy} /> },
     {
       id: 'act',
       header: '',
@@ -214,6 +214,7 @@ export function RemediationPanel({ incident }: { incident: Incident }) {
       rowKey={(r) => r.id}
       onRowClick={(r) => setDetailId(r.id)}
       dense
+      stackOnPhone
       pageSize={10}
       empty={t('No remediation proposed. Every action goes through the remediation policy and needs approval.')}
     />
@@ -551,7 +552,7 @@ function HostActionFacts({ action, approving }: { action: RemediationAction; app
         items={[
           [t('Computer'), <strong>{computerOf(action)}</strong>],
           [t('Action'), <strong style={{ overflowWrap: 'anywhere' }}>{actionPhrase(action)}</strong>],
-          [t('Started'), typeof p.start_time === 'string' ? <Time value={p.start_time} absolute /> : null],
+          ...(typeof p.start_time === 'string' ? ([[t('Started'), <Time value={p.start_time} absolute />]] satisfies [string, ReactNode][]) : []),
         ]}
       />
       {approving && action.action_type === 'agent_isolate_host' ? (

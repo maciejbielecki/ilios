@@ -11,7 +11,7 @@ import { IncidentRef } from '../../components/refs';
 import { AgentLink } from '../incidents/EntityRef';
 import { JsonView } from '../../components/JsonView';
 import { Modal } from '../../components/ui';
-import { actionSentence } from './approvalModel';
+import { actionPhrase, actionSentence } from './approvalModel';
 import type { RemediationAction } from '../../api/types';
 import { proposerLabel } from '../../lib/format';
 import { orderSentences } from '../../lib/hostOrders';
@@ -66,11 +66,12 @@ export function RemediationQueue({
       id: 'action',
       header: t('Action'),
       className: 'cell-grow',
-      maxWidth: variant === 'decided' ? undefined : 700,
+      // a capped column takes the width of its longest sentence: only where that leaves the buttons in view
+      maxWidth: variant !== 'decided' && wide ? 700 : undefined,
       cell: (a) =>
         variant === 'decided' ? (
           <div style={{ minWidth: 0 }}>
-            <div className="truncate">{actionLabel(a)}</div>
+            {a.executor === 'agent' ? <div style={{ overflowWrap: 'anywhere' }}>{actionPhrase(a)}</div> : <div className="truncate">{actionLabel(a)}</div>}
             <span className="mono small faint">{a.action_type}</span>
             {a.order ? <div className="small muted" style={{ whiteSpace: 'normal', overflowWrap: 'anywhere' }}>{orderSentences(a.order).join(' ')}</div> : null}
           </div>
@@ -133,7 +134,7 @@ export function RemediationQueue({
 
   return (
     <>
-      <DataTable columns={columns} rows={rows} rowKey={(a) => a.id} onRowClick={(a) => (onSelect ? onSelect(a) : setDetailId(a.id))} activeKey={selectedId} empty={empty} pageSize={25} />
+      <DataTable columns={columns} rows={rows} rowKey={(a) => a.id} onRowClick={(a) => (onSelect ? onSelect(a) : setDetailId(a.id))} activeKey={selectedId} empty={empty} pageSize={25} stackOnPhone />
       {modal?.kind === 'outcome' ? <RecordOutcomeModal action={modal.action} onClose={() => setModal(null)} /> : null}
       {modal && modal.kind !== 'outcome' ? <DecideModal action={modal.action} kind={modal.kind} onClose={() => setModal(null)} /> : null}
       <Modal open={detail !== null} onOpenChange={(o) => !o && setDetailId(null)} title={detail ? actionLabel(detail) : t('Remediation')} wide>
