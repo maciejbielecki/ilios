@@ -463,12 +463,13 @@ async fn login(
     let pending = user.mfa_enabled && !provider_mfa;
     let s = session::create(&mut tx, st, user_id, !pending, ip.as_deref(), ua.as_deref()).await?;
     // The provider may let somebody in who typed the password yesterday: only a
-    // fresh login there counts as a confirmation here.
+    // fresh login there counts as a confirmation here. A pending session hands
+    // the limit on to the one after the second factor.
     sqlx::query(
         "UPDATE sessions SET provider_mfa = $2,
                 confirmed_until = CASE WHEN $3::bigint IS NULL THEN NULL
                     ELSE LEAST(confirmed_until, to_timestamp($3::bigint) + make_interval(mins => $4)) END
-         WHERE id = $1 AND mfa_verified",
+         WHERE id = $1",
     )
     .bind(s.id)
     .bind(provider_mfa)

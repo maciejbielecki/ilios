@@ -137,8 +137,15 @@ Rules enforced by the server:
   - unlocks the account;
   - revokes the user's sessions and API tokens;
   - sets `must_change_password`.
-- `reset-mfa` removes the user's authenticator app, passkeys and recovery codes. After an account was
-  taken over do both: a password reset alone leaves passkeys, which open the account without a password.
+  - removes the account's link with the login provider (section 2.5) if somebody added it. The answer
+    names the account at the provider; the user can link it again on the profile page. The link of an
+    account that the provider made stays, because it is that account's normal way in: when the account
+    at the provider was stolen, disable it there and disable the user in ILIOS.
+- `reset-mfa` removes the user's authenticator app, passkeys and recovery codes. It leaves a link with
+  the login provider and names it in the answer.
+- After an account was taken over do **both**. A password reset alone leaves passkeys, which open the
+  account without a password; `reset-mfa` alone leaves the password and the link.
+- `must_change_password` is refused (422) for an account without a password.
 - Neither works on your own account (409 `own_account`): change your password and MFA on the
   profile page, which asks for the current ones.
 
@@ -162,8 +169,10 @@ ilios-server admin accept-audit-tail
 - `list-users` prints the columns `USERNAME ROLE DISABLED MFA LOCKED`.
 - `reset-password` unlocks the account and revokes its sessions and, without `--keep-api-tokens`,
   its API tokens. Unlike the API reset it does **not** set `must_change_password`. It does not touch
-  MFA.
-- `reset-mfa` switches MFA off, removes all passkeys, unlocks the account and revokes its sessions. The password stays.
+  MFA. It treats a link with the login provider as section 1.2 describes and prints what it did, and
+  how many passkeys are left.
+- `reset-mfa` switches MFA off, removes all passkeys, unlocks the account and revokes its sessions. The
+  password stays, and so does a link with the login provider; the command warns about it.
 - `accept-audit-tail` is for the time after a database restore; see
   [../install/BACKUP_RESTORE.md](../install/BACKUP_RESTORE.md).
 
@@ -192,14 +201,14 @@ ILIOS server can always get back in:
 |---|---|
 | Password | `admin reset-password --username <U>` |
 | Phone or passkey, and recovery codes | `admin reset-mfa --username <U>`, log in with the password, set MFA up again on the profile page |
-| Both | both commands |
+| Both, or somebody else was in the account | both commands |
 | User name | `admin list-users` |
 
 The server may keep running. Each command is recorded in the audit log as `cli@<host>`. To need this
 less often, keep the recovery codes somewhere other than the phone and create a second administrator.
 
-Status: `create-user`, `reset-mfa` and `accept-audit-tail` are run by the integration tests;
-`reset-password` and `list-users` have not been run end to end.
+Status: `create-user`, `reset-password`, `reset-mfa` and `accept-audit-tail` are run by the
+integration tests; `list-users` has not been run end to end.
 
 ### 1.4 Password policy
 
@@ -256,7 +265,8 @@ From `crates/ilios-server/src/auth/mfa.rs` and `crates/ilios-server/src/api/auth
 
 - RFC 6238 TOTP: SHA-1, 6 digits, 30-second step, ±1 step tolerance.
 - A code is accepted once per step per user. Replay tracking is held in memory per server process.
-- Enabling MFA returns 10 single-use recovery codes in the form `xxxxx-xxxxx`.
+- Enabling MFA returns 10 single-use recovery codes in the form `xxxxx-xxxxx`. Another factor added
+  later brings no new ones: the first ones stay valid. It needs a confirmed session.
 
 | Step | API | UI |
 |---|---|---|
@@ -325,7 +335,8 @@ Some operations need an interactive session. Calls with a token return 403 `sess
 - creating, changing, deleting and resetting users;
 - approving remediations and changing remediation policies;
 - the settings `security.*`, `remediation.*`, `monitoring.*`, `notifications.*`, `retention.*`,
-  `ai.local_only`, `ai.external.*` and `ai.local.*`.
+  `ai.local_only`, `ai.external.*` and `ai.local.*`;
+- adding an AI provider and changing the address, `is_local` or `trusted_endpoint` of one.
 
 Example: a read-only token for a monitoring script.
 

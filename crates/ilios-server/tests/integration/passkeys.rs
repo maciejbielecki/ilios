@@ -166,6 +166,7 @@ async fn passkey_next_to_an_authenticator_app_and_recovery() {
     let admin = srv.admin().await;
     set_address(&admin, ADDRESS).await;
     let bob = srv.user(&admin, "bob", "admin").await;
+    let ola = srv.user(&admin, "ola", "admin").await;
     let id = bob.get("/auth/me").await.1["user"]["id"].as_str().unwrap().to_string();
 
     // a passkey satisfies the requirement for administrators
@@ -177,13 +178,29 @@ async fn passkey_next_to_an_authenticator_app_and_recovery() {
     let codes = add(&bob, &mut key, "Laptop").await["recovery_codes"].clone();
     assert_eq!(bob.get("/users").await.0, StatusCode::OK);
 
+    // a screen left open is not enough to add an app next to the passkey
+    let confirmed = async |on: bool| {
+        let to = if on { "now() + interval '5 minutes'" } else { "NULL" };
+        sqlx::query(sqlx::AssertSqlSafe(format!("UPDATE sessions SET confirmed_until = {to}"))).execute(&srv.state.db).await.unwrap();
+    };
+    confirmed(false).await;
+    assert_eq!(code(&bob.post("/auth/mfa/setup", json!({})).await.1), "reauth_required");
+    // but the first factor, which administrators are sent to add here, needs no more than the login
+    let secret = ola.post("/auth/mfa/setup", json!({})).await.1["secret"].as_str().unwrap().to_string();
+    let (s, b) = ola.post("/auth/mfa/enable", json!({ "code": totp(&secret) })).await;
+    assert_eq!((s, b["recovery_codes"].as_array().unwrap().len()), (StatusCode::OK, 10));
+    confirmed(true).await;
+
     // the app can be added and removed while the passkey stays
     let secret = bob.post("/auth/mfa/setup", json!({})).await.1["secret"].as_str().unwrap().to_string();
     let (s, b) = bob.post("/auth/mfa/disable", json!({ "password": "Unrelated-Pass-2024", "code": codes[0] })).await;
     assert_eq!((s, code(&b)), (StatusCode::CONFLICT, "no_authenticator_app"));
+    confirmed(false).await;
+    assert_eq!(code(&bob.post("/auth/mfa/enable", json!({ "code": totp(&secret) })).await.1), "reauth_required");
+    confirmed(true).await;
+    // the codes that came with the passkey stay valid (used below), so there are no new ones
     let (s, b) = bob.post("/auth/mfa/enable", json!({ "code": totp(&secret) })).await;
-    assert_eq!(s, StatusCode::OK, "{b}");
-    let codes = b["recovery_codes"].clone();
+    assert_eq!((s, &b["recovery_codes"]), (StatusCode::OK, &json!([])), "{b}");
     assert_eq!(bob.get("/auth/me").await.1["second_factors"], json!(["totp", "passkey", "recovery_code"]));
     let (s, b) = bob.post("/auth/mfa/disable", json!({ "password": "Unrelated-Pass-2024", "code": codes[0] })).await;
     assert_eq!((s, &b["mfa_enabled"]), (StatusCode::OK, &json!(true)), "{b}");
