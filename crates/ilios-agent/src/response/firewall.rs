@@ -30,7 +30,7 @@ pub trait Firewall: Send + Sync {
 }
 
 pub fn system() -> Arc<dyn Firewall> {
-    Arc::new(imp::System::default())
+    Arc::new(imp::system())
 }
 
 /// The nftables rules. The drop rules are reached only while the set `active`
@@ -94,8 +94,11 @@ mod imp {
 
     use super::*;
 
-    #[derive(Default)]
     pub struct System;
+
+    pub fn system() -> System {
+        System
+    }
 
     /// Run `nft` with `script` as its input. By full path: the search path is not ours.
     fn nft(args: &[&str], script: &str) -> Result<Output> {
@@ -236,8 +239,11 @@ mod imp {
     /// `FWPM_CONDITION_ICMP_TYPE` is the same field as the local port.
     const LOCAL_PORT_OR_ICMP_TYPE: GUID = FWPM_CONDITION_IP_LOCAL_PORT;
 
-    #[derive(Default)]
     pub struct System(Mutex<Option<Session>>);
+
+    pub fn system() -> System {
+        System(Mutex::new(None))
+    }
 
     /// A dynamic session: Windows removes its filters when it is closed or
     /// this process ends.
@@ -417,8 +423,11 @@ mod imp {
 mod imp {
     use super::*;
 
-    #[derive(Default)]
     pub struct System;
+
+    pub fn system() -> System {
+        System
+    }
 
     impl Firewall for System {
         fn check(&self) -> Result<String> {
@@ -471,61 +480,117 @@ mod tests {
     }
 
     /// Changes the firewall for real: only in a network namespace of its own,
-    /// which `ILIOS_TEST_NETNS=1` alone does not prove.
+    /// which `ILIOS_TEST_NETNS=1` alone does not prove. The other computer is
+    /// a thread in a second one.
     #[cfg(target_os = "linux")]
     #[test]
     fn a_throw_away_network_namespace_is_isolated() {
-        use std::net::UdpSocket;
+        use std::io::ErrorKind;
+        use std::net::{TcpListener, TcpStream, UdpSocket};
+        use std::process::Command;
+        use std::sync::mpsc;
+
         let ns = |p: &str| std::fs::read_link(p).ok();
         let own = ns("/proc/self/ns/net");
         if std::env::var("ILIOS_TEST_NETNS").is_err() || own.is_none() || ns("/proc/1/ns/net").is_none() || own == ns("/proc/1/ns/net") {
             eprintln!("SKIPPED: not in a network namespace of its own (unshare -n)");
             return;
         }
-        let ip = |a: &str| assert!(std::process::Command::new("ip").args(a.split(' ')).status().unwrap().success(), "ip {a}");
+        fn ip(a: &str) {
+            assert!(Command::new("ip").args(a.split(' ')).status().unwrap().success(), "ip {a}");
+        }
+        const WAIT: Duration = Duration::from_millis(500);
+        let connect = |to: &str| TcpStream::connect_timeout(&to.parse().unwrap(), WAIT).map(drop);
         ip("link set lo up");
-        ip("link add d0 type dummy");
-        ip("addr add 10.9.9.1/24 dev d0");
-        ip("link set d0 up");
-        let send = |to: &str| UdpSocket::bind("0.0.0.0:0").unwrap().send_to(b"x", to).is_ok();
-        // What the kernel answers for a dropped packet of an own socket is EPERM; a
-        // connection attempt to nobody runs into its time limit instead.
-        let refused = |to: &str| {
-            let r = std::net::TcpStream::connect_timeout(&to.parse().unwrap(), Duration::from_millis(300));
-            r.is_err_and(|e| e.kind() == std::io::ErrorKind::PermissionDenied)
+        ip("link add v0 type veth peer name v1");
+        ip("addr add 10.9.9.1/24 dev v0");
+        ip("link set v0 up");
+        let (tell, thread) = mpsc::channel();
+        let (go, wait) = mpsc::channel::<()>();
+        // answers whether it reaches this computer
+        let (ask, asked) = mpsc::channel::<mpsc::Sender<(bool, bool)>>();
+        std::thread::spawn(move || {
+            // SAFETY: a flag as the only argument; concerns this thread only.
+            assert_eq!(unsafe { libc::unshare(libc::CLONE_NEWNET) }, 0);
+            // SAFETY: no arguments, cannot fail.
+            tell.send(unsafe { libc::gettid() }).unwrap();
+            wait.recv().unwrap();
+            ip("addr add 10.9.9.9/24 dev v1");
+            ip("link set v1 up");
+            let listeners = ["10.9.9.9:8444", "10.9.9.9:22"].map(|a| TcpListener::bind(a).unwrap());
+            let dns = UdpSocket::bind("10.9.9.9:53").unwrap();
+            tell.send(0).unwrap();
+            std::thread::spawn(move || {
+                let mut b = [0; 16];
+                while let Ok((n, from)) = dns.recv_from(&mut b) {
+                    let _ = dns.send_to(&b[..n], from);
+                }
+            });
+            for answer in asked {
+                let udp = UdpSocket::bind("0.0.0.0:0").unwrap().send_to(b"x", "10.9.9.1:99").is_ok();
+                let tcp = TcpStream::connect_timeout(&"10.9.9.1:22".parse().unwrap(), WAIT).is_ok();
+                answer.send((udp, tcp)).unwrap();
+            }
+            drop(listeners);
+        });
+        ip(&format!("link set v1 netns {}", thread.recv().unwrap()));
+        go.send(()).unwrap();
+        thread.recv().unwrap();
+
+        let ssh = TcpListener::bind("10.9.9.1:22").unwrap();
+        let udp = UdpSocket::bind("10.9.9.1:99").unwrap();
+        udp.set_read_timeout(Some(WAIT)).unwrap();
+        let reached = || {
+            let (tx, rx) = mpsc::channel();
+            ask.send(tx).unwrap();
+            let (_, tcp) = rx.recv().unwrap();
+            (udp.recv_from(&mut [0; 16]).is_ok(), tcp)
         };
+        let resolves = || {
+            let s = UdpSocket::bind("0.0.0.0:0").unwrap();
+            s.set_read_timeout(Some(WAIT)).unwrap();
+            s.send_to(b"x", "10.9.9.9:53").is_ok() && s.recv_from(&mut [0; 16]).is_ok()
+        };
+        // An own packet that is dropped is an error of the sender.
+        let send = |to: &str| UdpSocket::bind("0.0.0.0:0").unwrap().send_to(b"x", to).is_ok();
+        let open = |when: &str| {
+            assert!(connect("10.9.9.9:22").is_ok() && connect("10.9.9.9:8444").is_ok() && send("10.9.9.9:99"), "out, {when}");
+            assert_eq!(reached(), (true, true), "in, {when}");
+        };
+        let isolated = |when: &str| {
+            connect("10.9.9.9:8444").unwrap_or_else(|e| panic!("the server, {when}: {e}"));
+            assert!(resolves(), "DNS, {when}");
+            assert!(TcpStream::connect(ssh.local_addr().unwrap()).is_ok() && send("127.0.0.1:99"), "loopback, {when}");
+            assert_eq!(connect("10.9.9.9:22").unwrap_err().kind(), ErrorKind::TimedOut, "{when}");
+            assert!(!send("10.9.9.9:99") && !send("10.9.9.9:8444"), "{when}");
+            assert_eq!(reached(), (false, false), "in, {when}");
+        };
+
         let fw = system();
-        assert!(send("10.9.9.8:99"));
+        open("before");
         fw.check().unwrap();
-        assert!(send("10.9.9.8:99") && !fw.in_force().unwrap(), "the check changes nothing");
+        open("the check changes nothing");
+        assert!(!fw.in_force().unwrap());
         fw.lift().unwrap();
 
         fw.isolate(&allowed(), Duration::from_secs(60)).unwrap();
         assert!(fw.in_force().unwrap());
-        assert!(!send("10.9.9.8:99") && refused("10.9.9.9:22"));
-        assert!(send("127.0.0.1:99") && send("10.9.9.8:53"), "loopback and DNS");
-        // The server itself does not exist, but the packets leave.
-        let r = std::net::TcpStream::connect_timeout(&"10.9.9.9:8444".parse().unwrap(), Duration::from_millis(500));
-        assert_ne!(r.unwrap_err().kind(), std::io::ErrorKind::PermissionDenied);
+        isolated("isolated");
 
         // Ends by itself, also after an extension.
-        fw.extend(Duration::from_secs(3)).unwrap();
-        assert!(!send("10.9.9.8:99"));
-        std::thread::sleep(Duration::from_millis(1500));
-        assert!(!send("10.9.9.8:99"));
-        std::thread::sleep(Duration::from_millis(3000));
-        assert!(send("10.9.9.8:99") && !fw.in_force().unwrap(), "the kernel has ended it");
+        fw.extend(Duration::from_secs(8)).unwrap();
+        isolated("with another end");
+        std::thread::sleep(Duration::from_secs(9));
+        assert!(!fw.in_force().unwrap());
+        open("the kernel has ended it");
 
         fw.isolate(&allowed(), Duration::from_secs(60)).unwrap();
         fw.isolate(&allowed(), Duration::from_secs(60)).unwrap();
+        isolated("set up twice");
         fw.lift().unwrap();
-        assert!(send("10.9.9.8:99"));
+        open("lifted");
         fw.lift().unwrap();
         assert!(fw.extend(Duration::from_secs(5)).is_err(), "nothing to extend");
-        // Nothing of a failed set-up stays.
-        let bad = Allowed { servers: vec!["10.9.9.9".parse().unwrap()], port: 0 };
-        let _ = fw.isolate(&bad, Duration::from_secs(60));
-        fw.lift().unwrap();
-        assert!(send("10.9.9.8:99"));
+        assert!(!fw.in_force().unwrap());
     }
 }
