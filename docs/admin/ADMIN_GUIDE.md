@@ -1864,7 +1864,7 @@ mail service has been tested ([../status/notify.md](../status/notify.md)).
 - `smtp` with several recipients: one that the mail server refuses does not keep the message from the
   others. An address refused for now (4xx) is tried again within the same delivery, without those who
   have the message. The delivery fails only when nobody was accepted. Refused addresses are in the
-  answer to the channel test and, as a warning, in the server log; the delivery log shows `sent`.
+  answer to the channel test, in the server log and in the delivery log, where the message counts as `sent`.
 - A public ntfy topic can be read by anyone who knows its name.
 
 ### 9.2 Policies and triggers

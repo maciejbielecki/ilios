@@ -171,6 +171,6 @@ impl Channel for TelegramChannel {
         let body = self.payload(n);
         let (reply, attempts) = self.http.send(&self.url, |c| c.post(self.url.clone()).json(&body), classify).await?;
         let id = reply.json().and_then(|j| j.pointer("/result/message_id").map(|v| v.to_string()));
-        Ok(DeliveryReceipt { attempts, detail: "message sent".into(), provider_message_id: id })
+        Ok(DeliveryReceipt { attempts, detail: "message sent".into(), provider_message_id: id, ..Default::default() })
     }
 }

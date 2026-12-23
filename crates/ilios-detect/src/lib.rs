@@ -307,7 +307,7 @@ pub use engine::{Engine, EngineConfig, EngineLimits, EngineStats, RuleLoadError}
 pub use field::{FieldPath, KNOWN_PATHS, Scalar};
 pub use modules::detection_modules;
 pub use rule::{Absence, Detect, MAX_WINDOW_SECS, Rule, RuleTest, Sequence, SequenceStep, Threshold, validate};
-pub use sigma::{MAX_SIGMA_DOCUMENTS, SigmaDocument, convert_sigma};
+pub use sigma::{MAX_SIGMA_DOCUMENTS, SigmaBudget, SigmaDocument, convert_sigma, convert_sigma_within};
 pub use suppress::{Suppression, SuppressionSet};
 pub use template::{CONTEXT_NAMES, Template};
 pub use testing::{TestFailure, run_rule_tests, test_rule};

@@ -157,6 +157,6 @@ impl Channel for MatrixChannel {
         let body = self.payload(n);
         let (reply, attempts) = self.http.send(&url, |c| c.put(url.clone()).bearer_auth(&self.token).json(&body), classify).await?;
         let id = reply.json().and_then(|j| j.get("event_id").and_then(Value::as_str).map(str::to_string));
-        Ok(DeliveryReceipt { attempts, detail: "event sent".into(), provider_message_id: id })
+        Ok(DeliveryReceipt { attempts, detail: "event sent".into(), provider_message_id: id, ..Default::default() })
     }
 }

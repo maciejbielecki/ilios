@@ -141,6 +141,6 @@ impl Channel for DiscordChannel {
         let body = self.payload(n);
         let (reply, attempts) = self.http.send(&self.url, |c| c.post(self.url.clone()).json(&body), classify_status).await?;
         let id = reply.json().and_then(|j| j.get("id").and_then(Value::as_str).map(str::to_string));
-        Ok(DeliveryReceipt { attempts, detail: "message posted".into(), provider_message_id: id })
+        Ok(DeliveryReceipt { attempts, detail: "message posted".into(), provider_message_id: id, ..Default::default() })
     }
 }

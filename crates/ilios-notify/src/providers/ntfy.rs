@@ -181,7 +181,7 @@ impl Channel for NtfyChannel {
         };
         let (reply, attempts) = self.http.send(&self.url, build, classify_status).await?;
         let id = reply.json().and_then(|j| j.get("id").and_then(Value::as_str).map(str::to_string));
-        Ok(DeliveryReceipt { attempts, detail: "message published".into(), provider_message_id: id })
+        Ok(DeliveryReceipt { attempts, detail: "message published".into(), provider_message_id: id, ..Default::default() })
     }
 }
 

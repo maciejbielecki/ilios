@@ -212,6 +212,46 @@ async fn broken_sources_and_permissions() {
     srv.stop().await;
 }
 
+/// One line of the index with a time in the far future does not end the
+/// synchronisation, and a server that stored such a time recovers.
+#[tokio::test]
+async fn a_change_from_the_future_does_not_hide_the_others() {
+    let Some(srv) = TestServer::start().await else { return };
+    let admin = srv.admin().await;
+    let (mirror, base) = Mirror::start().await;
+    let (old, new) = ("2026-01-01T00:00:00Z", "2026-02-02T00:00:00Z");
+    let first = advisory("DSA-1", old, "Debian:12", "openssl", "3.0.11-1");
+    mirror.put("Debian/all.zip", archive(std::slice::from_ref(&first), false));
+    mirror.put("Debian/modified_id.csv", format!("9999-01-01T00:00:00Z,DSA-X\n{old},DSA-1\n"));
+    after(&admin, admin.put("/vulnerabilities/sync", json!({ "enabled": true, "base_url": base, "ecosystems": ["Debian"] }))).await;
+    mirror.asked();
+    let until = || async {
+        sqlx::query_scalar::<_, Option<chrono::DateTime<chrono::Utc>>>("SELECT changed_until FROM osv_ecosystems")
+            .fetch_one(&srv.state.db)
+            .await
+            .unwrap()
+            .map(|t| t.to_rfc3339_opts(chrono::SecondsFormat::Secs, true))
+    };
+    assert_eq!(until().await.as_deref(), Some(old));
+
+    mirror.put("Debian/DSA-2.json", advisory("DSA-2", new, "Debian:12", "openssl", "3.0.12-1").to_string());
+    mirror.put("Debian/modified_id.csv", format!("9999-01-01T00:00:00Z,DSA-X\n{new},DSA-2\n{old},DSA-1\n"));
+    let v = after(&admin, admin.post("/vulnerabilities/sync/run", json!({}))).await;
+    assert_eq!(v["ecosystems"][0]["last_counts"]["stored"], json!(1), "{v}");
+    assert_eq!(until().await.as_deref(), Some(new));
+
+    // stored by an earlier version: everything is read once more, although
+    // the archive is the one that was read before
+    sqlx::query("UPDATE osv_ecosystems SET changed_until = '9999-01-01T00:00:00Z'").execute(&srv.state.db).await.unwrap();
+    sqlx::query("DELETE FROM vulnerability_advisories").execute(&srv.state.db).await.unwrap();
+    mirror.asked();
+    let v = after(&admin, admin.post("/vulnerabilities/sync/run", json!({}))).await;
+    assert_eq!(v["ecosystems"][0]["last_counts"]["stored"], json!(1), "{v}");
+    assert!(mirror.asked().iter().any(|p| p.ends_with("all.zip")));
+    assert_eq!(until().await.as_deref(), Some(new));
+    srv.stop().await;
+}
+
 /// The import and a matching report meet: whoever stores a finding first, the
 /// import counts it and the report does not mark it as fixed.
 #[tokio::test]

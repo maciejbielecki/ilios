@@ -626,7 +626,7 @@ token counts estimated (chars/3); no streaming; circuit breaker state in memory;
 implemented, not verified.
 
 **Notifications** ([notify](status/notify.md)): no real third-party service contacted; built-in SMTP client
-without SMTPUTF8/PIPELINING/CRAM-MD5/XOAUTH2; throttle and dedup state in memory; DNS rebinding residual
+without SMTPUTF8/PIPELINING/CRAM-MD5/XOAUTH2; DNS rebinding residual
 risk for the private-address check; retries after a timeout may duplicate messages (except Matrix).
 
 **Plugins** ([plugin](status/plugin.md)): wasmi interpreter (slower than JIT), fuel only, no wall-clock

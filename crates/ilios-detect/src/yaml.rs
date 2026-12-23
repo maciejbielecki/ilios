@@ -8,6 +8,8 @@
 //! more than [`MAX_NODES`] nodes are rejected. Aliases are rejected (they are
 //! never needed in rules and enable "billion laughs" expansion).
 
+use std::collections::HashMap;
+
 use yaml_rust2::parser::{Event as YEvent, Parser};
 use yaml_rust2::scanner::TScalarStyle;
 
@@ -142,9 +144,16 @@ fn parse_number(s: &str) -> Option<f64> {
     t.parse::<f64>().ok().filter(|f| f.is_finite())
 }
 
+/// A mapping being read, with the line of each key.
+#[derive(Default)]
+struct Map {
+    entries: Vec<(Node, Node)>,
+    lines: HashMap<String, usize>,
+}
+
 enum Frame {
     Seq(Vec<Node>, usize, usize),
-    Map(Vec<(Node, Node)>, Option<Node>, usize, usize),
+    Map(Map, Option<Node>, usize, usize),
 }
 
 /// Parse a single YAML document into a [`Node`] tree.
@@ -202,7 +211,7 @@ pub(crate) fn parse(src: &str) -> Result<Node, Vec<Diagnostic>> {
                     diags.err(line, col, format!("nesting deeper than {MAX_DEPTH} levels"));
                     return Err(diags.into_sorted());
                 }
-                stack.push(Frame::Map(Vec::new(), None, line, col));
+                stack.push(Frame::Map(Map::default(), None, line, col));
                 None
             }
             YEvent::SequenceEnd => match stack.pop() {
@@ -213,7 +222,7 @@ pub(crate) fn parse(src: &str) -> Result<Node, Vec<Diagnostic>> {
                 }
             },
             YEvent::MappingEnd => match stack.pop() {
-                Some(Frame::Map(entries, None, l, c)) => Some(Node { kind: NodeKind::Map(entries), line: l, col: c }),
+                Some(Frame::Map(map, None, l, c)) => Some(Node { kind: NodeKind::Map(map.entries), line: l, col: c }),
                 _ => {
                     diags.err(line, col, "internal YAML structure error");
                     return Err(diags.into_sorted());
@@ -235,20 +244,25 @@ pub(crate) fn parse(src: &str) -> Result<Node, Vec<Diagnostic>> {
                 root = Some(node);
             }
             Some(Frame::Seq(items, ..)) => items.push(node),
-            Some(Frame::Map(entries, pending, ..)) => match pending.take() {
+            Some(Frame::Map(map, pending, ..)) => match pending.take() {
                 None => {
                     if !matches!(node.kind, NodeKind::Scalar(..)) {
                         diags.err(node.line, node.col, "mapping keys must be plain strings");
                         return Err(diags.into_sorted());
                     }
-                    if let Some(key) = node.as_str()
-                        && let Some((prev, _)) = entries.iter().find(|(k, _)| k.as_str() == Some(key))
-                    {
-                        diags.err(node.line, node.col, format!("duplicate key {key:?} (first defined on line {})", prev.line));
+                    if let Some(key) = node.as_str() {
+                        match map.lines.get(key) {
+                            Some(first) => {
+                                diags.err(node.line, node.col, format!("duplicate key {key:?} (first defined on line {first})"));
+                            }
+                            None => {
+                                map.lines.insert(key.to_string(), node.line);
+                            }
+                        }
                     }
                     *pending = Some(node);
                 }
-                Some(key) => entries.push((key, node)),
+                Some(key) => map.entries.push((key, node)),
             },
         }
     }

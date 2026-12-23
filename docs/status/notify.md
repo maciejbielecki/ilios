@@ -92,7 +92,7 @@ error with code), 2 = usage/config error. The sample notification contains
 * Webhook signature covers the body only (as specified); replay protection
   relies on the receiver checking the timestamp header and the body's `id`/`ts`.
   The webhook `url` is not a secret field — secrets belong in headers or `secret`.
-* Throttle and dedup state is in memory and lost on restart. Throttling is per
+* The server stores throttle and dedup state in the database; it survives a restart. Throttling is per
   channel (limits taken from the policy that routed the alert); each channel
   gets a notification at most once per dispatch even if several policies match.
   Dedup subject is `incident_id`, else `system_id`; without both, no dedup.
