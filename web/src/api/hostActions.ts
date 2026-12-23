@@ -52,7 +52,8 @@ export interface HostResponse {
   /** Setting `remediation.host_actions`. */
   host_actions: boolean;
   /** What agent.toml on the computer allows; null when the agent says nothing about it. */
-  reported: { enabled: boolean; actions: string[]; unavailable: Record<string, string> } | null;
+  /** `unavailable`: allowed, but not possible now, with the reason; left out when there is nothing. */
+  reported: { enabled: boolean; actions: string[]; unavailable?: Record<string, string> } | null;
   actions: HostActionState[];
   isolation: HostIsolation | null;
   /** The latest 20. */

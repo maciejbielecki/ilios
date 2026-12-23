@@ -37,7 +37,7 @@ describe('Host actions on the page of a computer', () => {
   it('says what is missing and gives the exact lines to copy', async () => {
     open(switchedOff());
     const p = await panel();
-    expect(await within(p).findByText(/ILIOS cannot isolate this computer now: Actions of agents on their computers are switched off on this server/)).toBeInTheDocument();
+    expect(await within(p).findByText(/ILIOS cannot isolate this computer now. Actions of agents on their computers are switched off on this server/)).toBeInTheDocument();
     expect(within(p).queryByRole('button', { name: 'Isolate this computer' })).not.toBeInTheDocument();
     await userEvent.click(within(p).getByRole('button', { name: /What is missing/ }));
     expect(within(p).getByRole('link', { name: 'Settings, Remediation' })).toHaveAttribute('href', '/settings?tab=remediation');

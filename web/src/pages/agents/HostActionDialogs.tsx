@@ -13,6 +13,7 @@ import { Time } from '../../components/badges';
 import { useToast } from '../../components/Toasts';
 import { Button, Field, InlineError, Input, KeyValue, Modal, Mono, Textarea } from '../../components/ui';
 import { useRemediationSettings } from '../incidents/remediationSettings';
+import { endSentence, sentenceCase } from '../modules/englishReason';
 import { t, tServer } from '../../i18n';
 import { T } from '../../i18n/T';
 
@@ -24,7 +25,7 @@ export function obstacle(resp: HostResponse, type: HostActionType): string | nul
 
 export function obstacleText(a: HostActionState): string {
   if (a.code === 'host_action_not_allowed') return t('This computer does not allow this action.');
-  return plainMessage(a.code) ?? tServer(a.reason ?? '');
+  return plainMessage(a.code) ?? endSentence(sentenceCase(tServer(a.reason ?? '')));
 }
 
 /** Says after a proposal that nothing has happened yet, who decides and where. */

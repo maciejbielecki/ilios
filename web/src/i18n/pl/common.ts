@@ -62,6 +62,10 @@ export const common: Dictionary = {
   'This server does not provide this function yet (HTTP {status}). It will appear here once the server supports it.': 'Ten serwer nie ma jeszcze tej funkcji (HTTP {status}). Pojawi się tutaj, gdy serwer zacznie ją obsługiwać.',
   'Busy, not loaded yet': 'Serwer zajęty, jeszcze nie wczytano',
   'Try again': 'Spróbuj ponownie',
+  'This page could not be shown': 'Nie udało się pokazać tej strony',
+  'The console has a fault here, or the server was updated since you opened it. Reload the page first. If that does not help, report the message below to whoever runs ILIOS.':
+    'Konsola ma tu błąd albo serwer zaktualizowano, odkąd ją otwarto. Najpierw odśwież stronę. Jeśli to nie pomoże, przekaż poniższy komunikat osobie, która zarządza ILIOS.',
+  'Reload the page': 'Odśwież stronę',
   'Retry': 'Ponów',
   'Not found': 'Nie znaleziono',
   'Request failed': 'Żądanie nie powiodło się',

@@ -6,6 +6,7 @@ import { useApiQuery } from '../api/hooks';
 import type { ListResponse, RemediationAction } from '../api/types';
 import { useAuth } from '../auth/AuthContext';
 import { Logo } from '../components/Logo';
+import { PageBoundary } from '../components/PageBoundary';
 import { SourceLink } from '../components/SourceLink';
 import { Skeleton, cx } from '../components/ui';
 import { roleName } from '../lib/roles';
@@ -218,9 +219,11 @@ export function AppShell() {
           </button>
         </header>
         <main id="main" className="content" tabIndex={-1}>
-          <Suspense fallback={<Skeleton rows={8} />}>
-            <Outlet />
-          </Suspense>
+          <PageBoundary key={loc.pathname}>
+            <Suspense fallback={<Skeleton rows={8} />}>
+              <Outlet />
+            </Suspense>
+          </PageBoundary>
         </main>
       </div>
     </div>

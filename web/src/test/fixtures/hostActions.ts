@@ -11,7 +11,7 @@ const soon = (minutes: number) => new Date(Date.now() + minutes * 60_000).toISOS
 export function hostResponse(o: Partial<HostResponse> = {}, not?: { code: string; reason: string }): HostResponse {
   return {
     host_actions: true,
-    reported: { enabled: true, actions: [...KINDS], unavailable: {} },
+    reported: { enabled: true, actions: [...KINDS] },
     actions: KINDS.map((k) => ({ action_type: `agent_${k}`, label: LABELS[k], possible: !not, code: not?.code ?? null, reason: not?.reason ?? null })),
     isolation: null,
     orders: [],
@@ -20,7 +20,7 @@ export function hostResponse(o: Partial<HostResponse> = {}, not?: { code: string
 }
 
 export const switchedOff = () =>
-  hostResponse({ host_actions: false, reported: { enabled: false, actions: [], unavailable: {} } }, { code: 'host_actions_disabled', reason: 'host actions are switched off on the server (setting remediation.host_actions)' });
+  hostResponse({ host_actions: false, reported: { enabled: false, actions: [] } }, { code: 'host_actions_disabled', reason: 'host actions are switched off on the server (setting remediation.host_actions)' });
 
 export function hostOrder(state: OrderState, o: Partial<HostOrder> = {}): HostOrder {
   return {

@@ -135,7 +135,7 @@ export function HostLocks({ data, os }: { data: HostResponse; os: Agent['os_fami
   const { can } = useAuth();
   const r = data.reported;
   const missing = r?.enabled ? KINDS.filter((k) => !r.actions.includes(k.kind)) : KINDS;
-  const unavailable = KINDS.flatMap((k) => (r?.unavailable[k.kind] ? [{ name: k.name, why: tServer(r.unavailable[k.kind]!) }] : []));
+  const unavailable = KINDS.flatMap((k) => (r?.unavailable?.[k.kind] ? [{ name: k.name, why: tServer(r.unavailable[k.kind]!) }] : []));
   // one reason for several actions is said once
   const reasons = [...new Set(unavailable.map((u) => u.why))].map((why) => ({ why, names: unavailable.filter((u) => u.why === why).map((u) => u.name) }));
   const allowed = missing.length === 0;
@@ -255,7 +255,7 @@ export function HostActionsPanel({ agent, q }: { agent: Agent; q: HostQuery }) {
       <div className="stack">
         {why ? (
           <p style={{ margin: 0 }}>
-            {isolated ? t('A longer isolation is not possible now: {reason}', { reason: why }) : t('ILIOS cannot isolate this computer now: {reason}', { reason: why })}
+            {isolated ? t('A longer isolation is not possible now. {reason}', { reason: why }) : t('ILIOS cannot isolate this computer now. {reason}', { reason: why })}
           </p>
         ) : (
           <p className="muted" style={{ margin: 0 }}>
