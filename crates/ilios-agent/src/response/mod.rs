@@ -384,19 +384,23 @@ impl Responder {
         // The record first: whatever happens next, it is ended by it.
         let done = self.save_isolation(&saved).and_then(|()| self.tools.firewall.isolate(&allowed, CHECK_TIME + CHECK_MARGIN));
         st.active = Some(Active { saved, ends: now.mono + time, check_by: Some(now.mono + CHECK_TIME) });
+        let mut events = Vec::new();
+        if let Some(b) = before {
+            let why = "replaced by a newer order to isolate";
+            events.push(match b.check_by {
+                Some(_) => self.finish(st, b.saved.order_id, OrderState::Failed, why, now),
+                None => released(&b.saved, why),
+            });
+        }
         if let Err(e) = done {
             self.lift(st, now);
-            let mut events = Vec::new();
-            if let Some(b) = before {
-                events.push(released(&b.saved, "a new isolation could not be set up"));
-            }
             let why = format!("the isolation could not be set up and was undone: {e:#}");
             events.push(self.finish(st, order.id, OrderState::Failed, &why, now));
             return events;
         }
         tracing::warn!(servers = ?allowed.servers, port = allowed.port, "this computer is isolated; waiting for an answer of the server");
         // The result follows when the server has answered, or has not.
-        Vec::new()
+        events
     }
 
     /// The server has answered a request sent after the isolation `order`.

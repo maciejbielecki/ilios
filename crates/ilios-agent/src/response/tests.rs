@@ -223,6 +223,21 @@ fn a_failed_set_up_is_undone() {
 }
 
 #[test]
+fn a_newer_isolation_takes_the_place_of_the_older_one() {
+    let mut c = Computer::new();
+    let (r, _) = c.start();
+    let first = c.isolate(&r, 1);
+    r.answered(first, c.now);
+    let o = c.order(ResponseAction::IsolateHost { hours: 3 });
+    let ev = c.give(&r, &o);
+    assert_eq!(actions(&ev), ["response_released"]);
+    assert_eq!(ev[0].fields["isolation_order_id"], first.to_string());
+    assert_eq!(actions(&r.answered(o.id, c.now)), ["response_isolated"]);
+    c.pass(2 * 3600);
+    assert!(r.tick(c.now).is_empty() && c.fw.get().is_some(), "the end of the first one does not count any more");
+}
+
+#[test]
 fn rules_that_cannot_be_removed_are_tried_again() {
     let mut c = Computer::new();
     let (r, _) = c.start();
