@@ -117,7 +117,7 @@ export const login: Dictionary = {
   ],
   'If somebody else may have got into the account, remove them. This also removes the authenticator app and the recovery codes, and the user sets up the second step again.': 'Jeśli na konto mógł się dostać ktoś obcy, usuń je. Znikną też aplikacja uwierzytelniająca i kody odzyskiwania, a użytkownik ustawi drugi krok od nowa.',
   'Remove all second factors': 'Usuń wszystkie drugie kroki',
-  'Remove the authenticator app, all passkeys and the recovery codes of {username}? The password alone is then enough to sign in, until the user sets up a second step again.': 'Usunąć aplikację uwierzytelniającą, wszystkie klucze dostępu i kody odzyskiwania użytkownika {username}? Do zalogowania wystarczy wtedy samo hasło, dopóki użytkownik nie ustawi drugiego kroku od nowa.',
+  'Remove the authenticator app, all passkeys and the recovery codes of {username}? The user is signed out everywhere. The password alone is then enough to sign in, until the user sets up a second step again.': 'Usunąć aplikację uwierzytelniającą, wszystkie klucze dostępu i kody odzyskiwania użytkownika {username}? Zostanie on wszędzie wylogowany. Do zalogowania wystarczy wtedy samo hasło, dopóki użytkownik nie ustawi drugiego kroku od nowa.',
 
   // settings: the login provider
   'Whether people can sign in with an account they already have, for example at Microsoft Entra ID, Keycloak or Google, and which role they get.': 'Czy można się logować kontem, które ludzie już mają, na przykład w Microsoft Entra ID, Keycloak lub Google, i jaką rolę wtedy dostają.',

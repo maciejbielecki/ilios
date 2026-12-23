@@ -250,7 +250,7 @@ function EditUserDialog({ user, onClose, isSelf }: { user: User; onClose: () => 
             icon={<ShieldOff size={14} />}
             disabled={isSelf || (!user.mfa_enabled && passkeysLeft === 0)}
             title={t('Reset MFA')}
-            message={t('Remove the authenticator app, all passkeys and the recovery codes of {username}? The password alone is then enough to sign in, until the user sets up a second step again.', { username: user.username })}
+            message={t('Remove the authenticator app, all passkeys and the recovery codes of {username}? The user is signed out everywhere. The password alone is then enough to sign in, until the user sets up a second step again.', { username: user.username })}
             confirmLabel={t('Remove all second factors')}
             onConfirm={() => resetMfa.mutateAsync()}
           >
