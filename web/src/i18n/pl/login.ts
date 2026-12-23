@@ -203,4 +203,19 @@ export const login: Dictionary = {
   'Not saved. The field that has to be corrected is marked above.': 'Nie zapisano. Pole do poprawienia jest zaznaczone powyżej.',
   'Remove the login provider': 'Usuń dostawcę logowania',
   'Nobody can sign in through {name} any more. Users without an ILIOS password then need one from you. The links stay stored: they work again when you enter the same provider again.': 'Nikt już nie zaloguje się przez: {name}. Użytkownicy bez hasła do ILIOS będą go wtedy potrzebować od Ciebie. Połączenia zostają zapisane i zadziałają znowu, gdy wpiszesz tego samego dostawcę.',
+
+  // the audit log about signing in
+  'A sign-in through the login provider was refused': 'Odrzucono logowanie przez dostawcę logowania',
+  '{actor} confirmed that it is them': '{actor}: potwierdzenie tożsamości',
+  '{actor} added the passkey \'{name}\' to their account': '{actor}: dodanie klucza dostępu „{name}” do swojego konta',
+  '{actor} added a passkey to their account': '{actor}: dodanie klucza dostępu do swojego konta',
+  '{actor} removed the passkey \'{name}\' from their account': '{actor}: usunięcie klucza dostępu „{name}” ze swojego konta',
+  '{actor} removed a passkey from their account': '{actor}: usunięcie klucza dostępu ze swojego konta',
+  '{actor} gave a passkey the name \'{name}\'': '{actor}: zmiana nazwy klucza dostępu na „{name}”',
+  '{actor} renamed a passkey': '{actor}: zmiana nazwy klucza dostępu',
+  '{actor} linked their account with the login provider': '{actor}: połączenie swojego konta z dostawcą logowania',
+  '{actor} unlinked their account from the login provider': '{actor}: odłączenie swojego konta od dostawcy logowania',
+  '{actor} saved the login provider': '{actor}: zapisanie ustawień dostawcy logowania',
+  '{actor} removed the login provider': '{actor}: usunięcie dostawcy logowania',
+  '{actor} tested the login provider': '{actor}: sprawdzenie dostawcy logowania',
 };

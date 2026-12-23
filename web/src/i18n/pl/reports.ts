@@ -315,7 +315,6 @@ export const reports: Dictionary = {
   '{actor} rebuilt the hash chain of the audit log': '{actor}: przebudowa łańcucha skrótów dziennika audytu',
   '{actor} created the mark of the newest audit entry': '{actor}: utworzenie znacznika najnowszego wpisu audytu',
   '{actor} accepted the current end of the audit log': '{actor}: uznanie obecnego końca dziennika audytu',
-  '{actor} confirmed their password': '{actor}: potwierdzenie hasła',
   '{actor} signed out': '{actor}: wylogowanie',
   '{actor} turned off two-step sign-in': '{actor}: wyłączenie logowania dwuetapowego',
   '{actor} turned on two-step sign-in': '{actor}: włączenie logowania dwuetapowego',
