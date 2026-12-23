@@ -30,6 +30,7 @@ const Approvals = lazy(() => import('./pages/approvals/ApprovalsPage'));
 const Integrations = lazy(() => import('./pages/integrations/IntegrationsPage'));
 const Modules = lazy(() => import('./pages/modules/ModulesPage'));
 const Rules = lazy(() => import('./pages/rules/RulesPage'));
+const SigmaImport = lazy(() => import('./pages/rules/SigmaImportPage'));
 const RuleEditor = lazy(() => import('./pages/rules/RuleEditorPage'));
 const Audit = lazy(() => import('./pages/audit/AuditPage'));
 const Settings = lazy(() => import('./pages/settings/SettingsPage'));
@@ -126,6 +127,7 @@ export function App() {
         <Route path="integrations" element={<IntegrationsRedirect />} />
         <Route path="modules" element={<P perm="modules:read"><Modules /></P>} />
         <Route path="rules" element={<P perm="rules:read"><Rules /></P>} />
+        <Route path="rules/import-sigma" element={<P perm="rules:read"><SigmaImport /></P>} />
         <Route path="rules/new" element={<P perm="rules:write"><RuleEditor /></P>} />
         <Route path="rules/:id" element={<P perm="rules:read"><RuleEditor /></P>} />
         <Route path="audit" element={<P perm="audit:read"><Audit /></P>} />

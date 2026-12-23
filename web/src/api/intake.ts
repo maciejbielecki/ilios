@@ -160,9 +160,10 @@ export interface SigmaFile {
 }
 
 export interface SigmaItem {
-  file: string | null;
+  /** empty for pasted text */
+  file: string;
   line: number;
-  title: string;
+  title: string | null;
   sigma_id: string | null;
   status: 'ready' | 'imported' | 'refused' | 'exists' | 'duplicate' | 'skipped';
   rule_id: string | null;

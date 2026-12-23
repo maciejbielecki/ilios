@@ -359,6 +359,7 @@ export default function RulesPage() {
         actions={
           <>
           <PageGuideTrigger id="page-rules" />
+          {can('rules:write') ? <Link className="btn" to="/rules/import-sigma">{t('Import Sigma rules')}</Link> : null}
           {can('rules:write') ? (
             <Button variant="primary" icon={<Plus size={14} />} onClick={() => navigate('/rules/new', { state: { rulesSearch: location.search } })}>
               {t('New rule')}
