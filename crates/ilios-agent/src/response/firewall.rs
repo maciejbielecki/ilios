@@ -485,7 +485,7 @@ mod tests {
     #[cfg(target_os = "linux")]
     #[test]
     fn a_throw_away_network_namespace_is_isolated() {
-        use std::io::ErrorKind;
+        use std::io::{ErrorKind, Read as _, Write as _};
         use std::net::{TcpListener, TcpStream, UdpSocket};
         use std::process::Command;
         use std::sync::mpsc;
@@ -526,6 +526,18 @@ mod tests {
                     let _ = dns.send_to(&b[..n], from);
                 }
             });
+            // like a proxy with an open connection to a server on this computer
+            std::thread::spawn(|| {
+                let mut proxy = loop {
+                    match TcpStream::connect("10.9.9.1:22") {
+                        Ok(s) => break s,
+                        Err(_) => std::thread::sleep(Duration::from_millis(50)),
+                    }
+                };
+                while proxy.write_all(b"x").is_ok() {
+                    std::thread::sleep(Duration::from_millis(50));
+                }
+            });
             for answer in asked {
                 let udp = UdpSocket::bind("0.0.0.0:0").unwrap().send_to(b"x", "10.9.9.1:99").is_ok();
                 let tcp = TcpStream::connect_timeout(&"10.9.9.1:22".parse().unwrap(), WAIT).is_ok();
@@ -538,6 +550,8 @@ mod tests {
         thread.recv().unwrap();
 
         let ssh = TcpListener::bind("10.9.9.1:22").unwrap();
+        let (mut proxied, _) = ssh.accept().unwrap();
+        proxied.set_read_timeout(Some(WAIT)).unwrap();
         let udp = UdpSocket::bind("10.9.9.1:99").unwrap();
         udp.set_read_timeout(Some(WAIT)).unwrap();
         let reached = || {
@@ -576,6 +590,9 @@ mod tests {
         fw.isolate(&allowed(), Duration::from_secs(60)).unwrap();
         assert!(fw.in_force().unwrap());
         isolated("isolated");
+        // What came before is read first.
+        while proxied.read(&mut [0; 4096]).is_ok_and(|n| n == 4096) {}
+        assert!(proxied.read(&mut [0; 16]).is_err(), "a connection from outside that was open before");
 
         // Ends by itself, also after an extension.
         fw.extend(Duration::from_secs(8)).unwrap();

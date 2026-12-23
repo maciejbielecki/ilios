@@ -352,6 +352,7 @@ fn real_main(cli: Cli) -> Result<i32> {
             let ident = Identity::load(&cfg.state_dir)?;
             let id = ilios_agent::trust::pin(&cfg.helper_dir(), &ident)?;
             println!("updates and allowed host actions are now accepted from {} (key {id})", ident.server_url);
+            ilios_agent::response::cli::server_pinned(&cfg);
             Ok(0)
         }
         Cmd::Status { json } => status(&cfg, &cfg_path, json),

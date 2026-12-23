@@ -8,17 +8,21 @@
 //!
 //! ```text
 //! <helper dir>/update.pub               key of the server ([`crate::trust`])
-//! <helper dir>/server.json              id of this agent, address of the server
+//! <helper dir>/server.json              id of this agent, address of the server,
+//!                                       and what an administrator's lookup of it found
 //! <helper dir>/response/orders.json     orders seen; an id is used once
 //! <helper dir>/response/isolation.json  isolation in force, with its end
 //! <helper dir>/response/release         an administrator asked to end it
+//! <helper dir>/response/recheck         an administrator asks what is possible
+//! <helper dir>/response/status.json     what the helper found possible
 //! ```
 
 pub mod cli;
 pub mod firewall;
+pub mod network;
 pub mod process;
 
-use std::net::{IpAddr, ToSocketAddrs as _};
+use std::net::IpAddr;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
@@ -36,6 +40,7 @@ use uuid::Uuid;
 use crate::config::{AgentConfig, ResponseConfig};
 use crate::runtime::agent_event;
 use firewall::{Allowed, Firewall};
+use network::Network;
 use process::Processes;
 
 /// The server has to answer within this time after isolating.
@@ -47,6 +52,8 @@ const CHECK_MARGIN: Duration = Duration::from_secs(60);
 pub const TICK: Duration = Duration::from_secs(5);
 /// How often it is looked at whether the allowed actions are possible.
 const SETTINGS_INTERVAL: Duration = Duration::from_secs(600);
+/// The same while one of them is not: the network may only be starting.
+const UNAVAILABLE_INTERVAL: Duration = Duration::from_secs(60);
 /// Used ids are kept this long after the order expired.
 const KEEP_DAYS: i64 = 90;
 const MAX_ORDERS: usize = 5000;
@@ -92,6 +99,24 @@ struct Isolation {
     port: u16,
 }
 
+/// `status.json`: what the helper itself found, for `ilios-agent response
+/// check`, which runs outside of its sandbox and would find something else.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct Status {
+    at: DateTime<Utc>,
+    /// The content of `recheck` that this answers.
+    asked: Option<Uuid>,
+    actions: Vec<Finding>,
+}
+
+/// Whether an allowed action would work, and how or why not.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+struct Finding {
+    action: ResponseKind,
+    possible: bool,
+    text: String,
+}
+
 #[derive(Debug, Clone)]
 struct Active {
     saved: Isolation,
@@ -122,12 +147,13 @@ pub struct Report {
 pub struct Tools {
     pub firewall: Arc<dyn Firewall>,
     pub processes: Arc<dyn Processes>,
+    pub network: Arc<dyn Network>,
 }
 
 impl Tools {
     /// Those of the operating system.
     pub fn system() -> Tools {
-        Tools { firewall: firewall::system(), processes: process::system() }
+        Tools { firewall: firewall::system(), processes: process::system(), network: network::system() }
     }
 }
 
@@ -365,7 +391,7 @@ impl Responder {
     }
 
     fn isolate(&self, st: &mut Inner, order: &ResponseOrder, hours: u8, now: Now) -> Vec<Event> {
-        let allowed = match self.server().and_then(|a| self.tools.firewall.check().map(|_| a)) {
+        let allowed = match self.server().and_then(|(a, _)| self.tools.firewall.check().map(|_| a)) {
             Ok(a) => a,
             Err(e) => return vec![self.finish(st, order.id, OrderState::Refused, &format!("{e:#}"), now)],
         };
@@ -472,7 +498,9 @@ impl Responder {
                 }
             }
         }
-        if self.cfg.enabled && st.settings_checked.is_none_or(|t| now.mono.duration_since(t) >= SETTINGS_INTERVAL) {
+        let interval = if self.report.borrow().settings.unavailable.is_empty() { SETTINGS_INTERVAL } else { UNAVAILABLE_INTERVAL };
+        let due = self.cfg.enabled && st.settings_checked.is_none_or(|t| now.mono.duration_since(t) >= interval);
+        if due || self.dir.join("recheck").exists() {
             self.check_settings(&mut st, now);
         }
         self.publish(&st);
@@ -575,11 +603,14 @@ impl Responder {
 
     fn check_settings(&self, st: &mut Inner, now: Now) {
         st.settings_checked = Some(now.mono);
-        let mut unavailable = std::collections::BTreeMap::new();
-        for (kind, r) in self.possible() {
-            if let Err(e) = r {
-                unavailable.insert(kind.as_str().to_string(), format!("{e:#}"));
-            }
+        let recheck = self.dir.join("recheck");
+        let asked = std::fs::read_to_string(&recheck).ok().and_then(|s| s.parse().ok());
+        let _ = std::fs::remove_file(&recheck);
+        let actions = self.possible();
+        let unavailable = actions.iter().filter(|f| !f.possible).map(|f| (f.action.as_str().to_string(), f.text.clone())).collect();
+        let status = serde_json::to_vec(&Status { at: now.utc, asked, actions }).map_err(anyhow::Error::from);
+        if let Err(e) = status.and_then(|s| crate::fsutil::write_atomic(&self.dir.join("status.json"), &s)) {
+            tracing::error!(error = %format!("{e:#}"), "what is possible on this computer cannot be stored for `response check`");
         }
         self.report.send_if_modified(|r| {
             let changed = r.settings.unavailable != unavailable;
@@ -590,7 +621,7 @@ impl Responder {
 
     /// For every allowed action whether it would work, without changing
     /// anything.
-    pub fn possible(&self) -> Vec<(ResponseKind, Result<String>)> {
+    fn possible(&self) -> Vec<Finding> {
         let ready = || -> Result<()> {
             if crate::platform::privilege() != ilios_core::PrivilegeLevel::Full {
                 bail!("the agent helper does not run as root / LocalSystem");
@@ -601,15 +632,19 @@ impl Responder {
             ready()?;
             match k {
                 ResponseKind::IsolateHost => {
-                    let a = self.server()?;
+                    let (a, source) = self.server()?;
                     let how = self.tools.firewall.check()?;
                     let list: Vec<String> = a.servers.iter().map(IpAddr::to_string).collect();
-                    Ok(format!("{how}; the server stays reachable at {}, port {}", list.join(", "), a.port))
+                    Ok(format!("{how}; the server stays reachable at {}, port {} ({source})", list.join(", "), a.port))
                 }
                 ResponseKind::ReleaseHost | ResponseKind::StopProcess => Ok("possible".into()),
             }
         };
-        self.cfg.allowed().into_iter().map(|k| (k, one(k))).collect()
+        let finding = |action| match one(action) {
+            Ok(text) => Finding { action, possible: true, text },
+            Err(e) => Finding { action, possible: false, text: format!("{e:#}") },
+        };
+        self.cfg.allowed().into_iter().map(finding).collect()
     }
 
     fn identified(&self) -> Result<()> {
@@ -619,34 +654,90 @@ impl Responder {
         Ok(())
     }
 
-    /// Where the ILIOS server is. The main process is not asked: it could name
-    /// any address to keep a way out.
-    fn server(&self) -> Result<Allowed> {
+    fn target(&self) -> Result<crate::transport::conn::Target> {
         let url = match &self.server_url {
             Some(u) => u.clone(),
             None => crate::trust::pinned_server(&self.helper_dir)?.context("the address of the server is not pinned")?.server_url,
         };
-        let t = crate::transport::conn::parse_url(&url)?;
-        let mut servers = self.cfg.server_addresses.clone();
-        if servers.is_empty() {
-            servers = match t.host.parse::<IpAddr>() {
-                Ok(ip) => vec![ip],
-                // The helper has no network of its own; whether this works depends on how the system resolves names.
-                Err(_) => (t.host.as_str(), t.port).to_socket_addrs().map(|a| a.map(|a| a.ip()).collect()).unwrap_or_default(),
-            };
-        }
-        servers.iter_mut().for_each(|a| *a = a.to_canonical());
-        servers.retain(|a| !a.is_unspecified() && !a.is_multicast());
-        servers.sort();
-        servers.dedup();
+        crate::transport::conn::parse_url(&url)
+    }
+
+    /// Where the ILIOS server is, and how that is known. The main process is
+    /// not asked: it could name any address to keep a way out.
+    fn server(&self) -> Result<(Allowed, String)> {
+        let t = self.target()?;
+        let (known, source) = self.known_addresses(&t.host)?;
+        let named = usable(self.cfg.server_addresses.clone());
+        // Also where the name leads: `server_addresses` may hide that it is this computer.
+        self.refuse_own_server(named.iter().chain(&known))?;
+        let (servers, source) = if named.is_empty() { (known, source) } else { (named, "server_addresses in agent.toml".into()) };
         if servers.is_empty() {
             return Err(anyhow!(
-                "the address of the server {:?} cannot be found out; name it in agent.toml: [response] server_addresses = [\"…\"]",
+                "the address of the server {:?} cannot be found out; run `ilios-agent response check` as administrator, which stores it, \
+                 or name it in agent.toml: [response] server_addresses = [\"…\"]",
                 t.host
             ));
         }
-        Ok(Allowed { servers, port: t.port })
+        Ok((Allowed { servers, port: t.port }, source))
     }
+
+    /// Without `server_addresses`: a literal address, the helper's own lookup,
+    /// or what an administrator's command found.
+    fn known_addresses(&self, host: &str) -> Result<(Vec<IpAddr>, String)> {
+        if let Ok(ip) = host.parse::<IpAddr>() {
+            return Ok((usable(vec![ip]), "from the address of the server".into()));
+        }
+        let own = usable(self.tools.network.lookup(host));
+        if !own.is_empty() {
+            return Ok((own, format!("looked up for {host}")));
+        }
+        let stored = crate::trust::pinned_server(&self.helper_dir)?.and_then(|p| p.found).filter(|f| f.host.eq_ignore_ascii_case(host));
+        Ok(stored.map_or_else(Default::default, |f| {
+            (usable(f.addresses), format!("stored for {host} by an administrator's command on {}", f.at.format("%Y-%m-%d %H:%M UTC")))
+        }))
+    }
+
+    /// Look the server up with the rights of an administrator's command and
+    /// store what is found for the helper. Returns the name and the addresses;
+    /// `None` when the server is configured by address.
+    fn store_addresses(&self) -> Result<Option<(String, Vec<IpAddr>)>> {
+        let host = self.target()?.host;
+        if host.parse::<IpAddr>().is_ok() {
+            return Ok(None);
+        }
+        let addresses = usable(self.tools.network.lookup(&host));
+        // Without an answer the earlier ones stay.
+        if !addresses.is_empty() {
+            let found = crate::trust::FoundAddresses { host: host.clone(), addresses: addresses.clone(), at: Utc::now() };
+            crate::trust::remember_addresses(&self.helper_dir, found)?;
+        }
+        Ok(Some((host, addresses)))
+    }
+
+    /// Isolating the computer of the ILIOS server would cut off the console
+    /// and all other agents, while its own agent still reaches it and confirms
+    /// the isolation. Without the addresses of this computer it is refused:
+    /// an isolation that does not happen is reported and can be done by hand.
+    fn refuse_own_server<'a>(&self, servers: impl Iterator<Item = &'a IpAddr>) -> Result<()> {
+        let own = usable(self.tools.network.own());
+        for s in servers {
+            if s.is_loopback() || own.contains(s) {
+                bail!("the ILIOS server runs on this computer ({s}); isolating it would cut off the console and all other agents");
+            }
+        }
+        if own.is_empty() {
+            bail!("the addresses of this computer cannot be found out, so the ILIOS server may be running on it");
+        }
+        Ok(())
+    }
+}
+
+fn usable(mut addresses: Vec<IpAddr>) -> Vec<IpAddr> {
+    addresses.iter_mut().for_each(|a| *a = a.to_canonical());
+    addresses.retain(|a| !a.is_unspecified() && !a.is_multicast());
+    addresses.sort();
+    addresses.dedup();
+    addresses
 }
 
 struct Refusal {

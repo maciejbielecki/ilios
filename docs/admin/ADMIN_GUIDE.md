@@ -1503,6 +1503,12 @@ remediation they proposed themselves:
 - In the UI, **Approve** is disabled for one's own proposal, with an explanation (implemented; not
   yet verified in a browser).
 
+Only `admin` holds `remediation:approve`. A site with a single administrator must either create a
+second administrator account for approvals or turn the setting off; the first-run setup in the
+browser asks about this. The rule does not stop one
+person who holds two accounts, or an administrator who creates a second account or turns the
+setting off; each of those steps is in the audit log.
+
 ### 7.5 Host actions: isolate a computer, stop a process
 
 An agent can isolate its computer, end the isolation and stop one process. Nothing else can be
@@ -1520,10 +1526,22 @@ ordered, and nothing happens without a person's approval. All of this has to be 
    actions = ["isolate_host", "release_host", "stop_process"]
    ```
 
-   Restart both services, then run `ilios-agent response check`. It says for each action whether it
-   would work, without doing it. Linux needs the package `nftables`. When the check cannot find
-   out the address of the server, name it in `server_addresses`. After enrolling with another
-   server run `ilios-agent pin-update-key`.
+   Restart both services, then run `ilios-agent response check` as root / Administrator. It does two
+   things:
+
+   - It looks up the address of the server and stores it for the helper. On many Linux systems the
+     helper cannot do that itself, because it has no network access. Until the check has run,
+     `isolate_host` is shown as unavailable there.
+   - It asks the running helper what would work and shows its answer, without doing anything. When
+     the helper does not answer, it says so.
+
+   Linux needs the package `nftables`. When no address is found, name it in `server_addresses`.
+   After enrolling with another server run `ilios-agent pin-update-key`; it looks the new address up
+   as well.
+
+   **When the server gets another address, run `ilios-agent response check` again.** With an old
+   address nothing worse happens than an isolation that fails: the agent does not reach the server,
+   and the isolation is lifted after 2 minutes.
 3. A user proposes the action (`POST /agents/{id}/response`, or for an incident), and **another
    user** approves it in a confirmed session (section 7.4).
 
@@ -1542,6 +1560,17 @@ shares do not. It ends:
 On Windows it also ends while the service `ilios-agent-helper` is stopped, and it is set up again when
 that starts. On Linux the kernel keeps it when the helper stops.
 
+**The computer of the ILIOS server is not isolated.** That would cut off the console and all other agents
+for hours. The helper refuses it, and the console shows the reason, when an address of the server is
+one of this computer. It cannot see this when the server is reached at an address that is not one of this
+computer. Do not allow `isolate_host` on the computer of the server in these cases:
+
+- The server is behind a reverse proxy, a load balancer or a port forwarding on another machine. The
+  proxy loses its connection to the server as well, so the isolation should be lifted after 2 minutes;
+  until then nobody reaches the server.
+- The server runs in a container or a virtual machine on this computer and the agent uses the address
+  of that container or machine. Here the isolation stays until its end.
+
 **Stopping a process.** The process has to be the one of the event: same pid, start time and executable.
 The agent refuses processes of the operating system, of logon sessions and of ILIOS.
 
@@ -1550,12 +1579,6 @@ audit log, on the timeline of the incident and sent to policies with the trigger
 
 Try it on a computer you can reach at its console before you rely on it. On Windows the isolation has
 been written against the documentation of the Windows Filtering Platform and has not been run yet.
-
-Only `admin` holds `remediation:approve`. A site with a single administrator must either create a
-second administrator account for approvals or turn the setting off; the first-run setup in the
-browser asks about this. The rule does not stop one
-person who holds two accounts, or an administrator who creates a second account or turns the
-setting off; each of those steps is in the audit log.
 
 All statuses: `proposed`, `blocked_by_policy`, `approved`, `rejected`, `executing`, `succeeded`,
 `failed`, `expired`.

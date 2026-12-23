@@ -1074,7 +1074,25 @@ The helper takes the key, the agent id and the address of the server from its
 own folder, which only administrators can change. They are pinned together (see
 section 5); `ilios-agent pin-update-key` replaces all of them after a new enrollment.
 
-**`isolate_host`.** Allowed remain: loopback, TCP to the pinned address and port of
+When the address of the server is a name, the helper needs its IP addresses. It
+takes the first of these that gives any: `server_addresses` in `agent.toml`, its own
+lookup, the addresses stored in `server.json`. The last ones are needed on Linux,
+where the sandbox of the helper has no internet sockets, so a lookup over plain DNS
+fails. They are found and stored only by `ilios-agent response check` and
+`pin-update-key`, which an administrator runs outside of the sandbox. The main
+process is never asked: an address it names would stay open in an isolation.
+`response check` shows what the running helper has found (`response/status.json`
+in its folder), not what the command itself could do.
+
+**`isolate_host`.** It is refused, and reported as unavailable, when one of
+the server's addresses is loopback or an address of this computer: the agent there
+would reach the server and confirm the isolation while the console and all other agents
+are cut off. The name of the server is looked at too when `server_addresses` is
+set. When the helper cannot find out the addresses of the computer, it refuses as
+well: an isolation that does not happen is visible and can be done by hand, a server
+that is cut off cannot be used to undo it.
+
+Allowed remain: loopback, TCP to the addresses (above) and port of
 the ILIOS server, DNS (port 53), DHCP and the neighbour discovery of IPv6.
 Everything else is dropped in both directions, including forwarded traffic of
 containers on Linux. Existing rules and profiles of the firewall are not touched:
@@ -1109,7 +1127,8 @@ of the incident, and sent as a `system_health` notification.
 Verified: `response::tests::*`, `response::process::tests::*` (Windows and
 Linux, with a child process of the test), `tests/host_actions.rs`; the nftables rules in a
 network namespace (`a_throw_away_network_namespace_is_isolated`, needs
-`ILIOS_TEST_NETNS=1` and `unshare -n`). Implemented, not verified: the filters on Windows (never
+`ILIOS_TEST_NETNS=1` and `unshare -n`); lookups and reports of the helper in a
+transient unit with the sandbox of its service (Ubuntu, `hosts: files dns`, 2026-12-23). Implemented, not verified: the filters on Windows (never
 run), an isolation through the installed services.
 
 **What is not closed:**
@@ -1120,6 +1139,16 @@ run), an isolation through the installed services.
   attacker can install any program with full rights anyway. Host actions
   add a risk of their own only on computers that do not take updates.
 * DNS stays open during an isolation and can be used as a slow tunnel.
+* The computer of the ILIOS server is recognised only by its addresses. It is not
+  when agents reach the server through a reverse proxy, a load balancer or a
+  port forwarding on another machine: the isolation cuts the proxy off too, so it should be lifted
+  after the 2 minutes. Nor is it when the server runs in a container or a virtual
+  machine of that computer and the agent uses that one's address: the isolation
+  is then confirmed and stays. Do not allow `isolate_host` on such a computer.
+* Whoever can falsify DNS answers when an administrator runs `response check`, or
+  when the helper looks the name up, chooses an address that stays open on
+  the port of the server. The agent does not accept another server there (mutual TLS), so
+  the isolation is lifted after 2 minutes unless the real address is among them.
 * On Windows, traffic that the computer only forwards (virtual machines, shared
   connections) is not covered.
 * The result is what the computer says. A compromised agent account cannot

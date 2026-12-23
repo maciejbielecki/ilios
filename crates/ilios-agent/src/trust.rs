@@ -25,9 +25,11 @@
 //! an administrator confirms the new key with `ilios-agent pin-update-key`.
 
 use std::io::{Read as _, Write as _};
+use std::net::IpAddr;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, anyhow, bail};
+use chrono::{DateTime, Utc};
 use ilios_pki::secure_fs;
 use serde::{Deserialize, Serialize};
 
@@ -41,6 +43,17 @@ const SERVER_FILE: &str = "server.json";
 pub struct PinnedServer {
     pub agent_id: uuid::Uuid,
     pub server_url: String,
+    /// For a helper that cannot look names up itself.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub found: Option<FoundAddresses>,
+}
+
+/// What an administrator's command found for the name of the server.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FoundAddresses {
+    pub host: String,
+    pub addresses: Vec<IpAddr>,
+    pub at: DateTime<Utc>,
 }
 
 /// Create the helper's directory; refuses one prepared by somebody else.
@@ -77,9 +90,20 @@ pub fn pinned_server(helper_dir: &Path) -> Result<Option<PinnedServer>> {
 /// previous ones). Administrators only.
 pub fn pin(helper_dir: &Path, ident: &Identity) -> Result<String> {
     let id = pin_key(helper_dir, &ident.update_public_key)?;
-    let s = PinnedServer { agent_id: ident.agent_id, server_url: ident.server_url.clone() };
-    secure_fs::write_private_file(&helper_dir.join(SERVER_FILE), &serde_json::to_vec(&s)?).context("cannot store the pinned server")?;
+    let s = PinnedServer { agent_id: ident.agent_id, server_url: ident.server_url.clone(), found: None };
+    write_server(helper_dir, &s)?;
     Ok(id)
+}
+
+fn write_server(helper_dir: &Path, s: &PinnedServer) -> Result<()> {
+    secure_fs::write_private_file(&helper_dir.join(SERVER_FILE), &serde_json::to_vec(s)?).context("cannot store the pinned server")
+}
+
+/// Store `found` with the pinned server. Administrators only, and never with
+/// addresses that the main process named: they stay reachable in an isolation.
+pub fn remember_addresses(helper_dir: &Path, found: FoundAddresses) -> Result<()> {
+    let s = pinned_server(helper_dir)?.ok_or_else(|| anyhow!("no server is pinned; run `ilios-agent pin-update-key` as administrator"))?;
+    write_server(helper_dir, &PinnedServer { found: Some(found), ..s })
 }
 
 /// Helper start: adopt the enrolled key when none is pinned yet; report a
@@ -285,6 +309,20 @@ mod tests {
         pin_key(&helper, &k2).unwrap();
         assert_eq!(pinned_key(&helper).unwrap(), Some(k2));
         assert!(pin_key(&helper, "junk").is_err());
+    }
+
+    #[test]
+    fn addresses_are_kept_with_the_pinned_server() {
+        let d = tempfile::tempdir().unwrap();
+        let found = FoundAddresses { host: "h".into(), addresses: vec!["192.0.2.1".parse().unwrap()], at: Utc::now() };
+        assert!(remember_addresses(d.path(), found.clone()).is_err(), "nothing is pinned");
+        // As an earlier version wrote it.
+        let id = uuid::Uuid::new_v4();
+        std::fs::write(d.path().join(SERVER_FILE), format!(r#"{{"agent_id":"{id}","server_url":"https://h:1"}}"#)).unwrap();
+        let old = pinned_server(d.path()).unwrap().unwrap();
+        assert_eq!((old.agent_id, &old.found), (id, &None));
+        remember_addresses(d.path(), found.clone()).unwrap();
+        assert_eq!(pinned_server(d.path()).unwrap(), Some(PinnedServer { found: Some(found), ..old }));
     }
 
     #[test]

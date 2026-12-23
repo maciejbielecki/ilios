@@ -72,6 +72,20 @@ impl Processes for FakeProcesses {
     }
 }
 
+pub struct FakeNetwork {
+    names: Mutex<HashMap<String, Vec<IpAddr>>>,
+    own: Mutex<Vec<IpAddr>>,
+}
+
+impl Network for FakeNetwork {
+    fn lookup(&self, host: &str) -> Vec<IpAddr> {
+        self.names.lock().unwrap().get(host).cloned().unwrap_or_default()
+    }
+    fn own(&self) -> Vec<IpAddr> {
+        self.own.lock().unwrap().clone()
+    }
+}
+
 /// A computer with an enrolled agent whose configuration allows everything.
 pub struct Computer {
     dir: tempfile::TempDir,
@@ -80,6 +94,7 @@ pub struct Computer {
     secret: String,
     fw: Arc<FakeFirewall>,
     processes: Arc<FakeProcesses>,
+    net: Arc<FakeNetwork>,
     now: Now,
 }
 
@@ -109,13 +124,14 @@ impl Computer {
             secret: secret.to_string(),
             fw: Arc::default(),
             processes: Arc::default(),
+            net: Arc::new(FakeNetwork { names: Mutex::default(), own: Mutex::new(vec![ip("10.9.9.1"), ip("2001:db8::1")]) }),
             now: Now { utc: now, mono: Instant::now() },
         }
     }
 
     /// (Re)start the helper.
     pub fn start(&self) -> (Responder, Vec<Event>) {
-        let tools = Tools { firewall: self.fw.clone(), processes: self.processes.clone() };
+        let tools = Tools { firewall: self.fw.clone(), processes: self.processes.clone(), network: self.net.clone() };
         let r = Responder::new(&self.cfg, &self.cfg.helper_dir(), tools);
         let events = r.start(self.now);
         (r, events)
@@ -153,6 +169,10 @@ impl Computer {
     fn file(&self, name: &str) -> PathBuf {
         self.cfg.helper_dir().join("response").join(name)
     }
+}
+
+fn ip(s: &str) -> IpAddr {
+    s.parse().unwrap()
 }
 
 fn actions(events: &[Event]) -> Vec<&str> {
@@ -439,11 +459,11 @@ fn a_computer_without_host_actions_has_no_trace_of_them() {
 #[test]
 fn the_server_stays_reachable_at_its_pinned_address() {
     let mut c = Computer::new();
-    let addresses = |c: &Computer| c.start().0.server().map(|a| (a.servers, a.port));
+    let addresses = |c: &Computer| c.start().0.server().map(|(a, _)| (a.servers, a.port));
     assert_eq!(addresses(&c).unwrap(), (vec!["10.9.9.9".parse().unwrap()], 8444));
     // An administrator can name another one, nobody else.
-    c.cfg.server_url = Some("https://[2001:db8::1]:9000".into());
-    assert_eq!(addresses(&c).unwrap(), (vec!["2001:db8::1".parse().unwrap()], 9000));
+    c.cfg.server_url = Some("https://[2001:db8::9]:9000".into());
+    assert_eq!(addresses(&c).unwrap(), (vec![ip("2001:db8::9")], 9000));
     c.cfg.response.server_addresses = vec!["192.0.2.7".parse().unwrap(), "0.0.0.0".parse().unwrap()];
     assert_eq!(addresses(&c).unwrap(), (vec!["192.0.2.7".parse().unwrap()], 9000));
     c.cfg.response.server_addresses.clear();
@@ -452,4 +472,95 @@ fn the_server_stays_reachable_at_its_pinned_address() {
     let (r, _) = c.start();
     let o = c.order(ResponseAction::IsolateHost { hours: 1 });
     assert_eq!(actions(&c.give(&r, &o)), ["response_refused"], "rather not than without the server");
+}
+
+#[test]
+fn a_name_is_looked_up_by_the_helper_or_by_an_administrator() {
+    let mut c = Computer::new();
+    c.cfg.server_url = Some("https://ilios.example:8444".into());
+    let servers = |r: &Responder| r.server().map(|(a, _)| a.servers);
+    let set = |a: &[&str]| c.net.names.lock().unwrap().insert("ilios.example".into(), a.iter().map(|a| ip(a)).collect());
+    let (helper, _) = c.start();
+    assert!(servers(&helper).unwrap_err().to_string().contains("response check"));
+
+    // The command is outside of the sandbox, the helper is not.
+    set(&["192.0.2.7", "0.0.0.0"]);
+    let (command, _) = c.start();
+    assert_eq!(command.store_addresses().unwrap(), Some(("ilios.example".into(), vec![ip("192.0.2.7")])));
+    set(&[]);
+    assert_eq!(servers(&helper).unwrap(), [ip("192.0.2.7")]);
+    // A failed lookup later takes nothing away; the helper's own one comes first.
+    assert_eq!(command.store_addresses().unwrap(), Some(("ilios.example".into(), vec![])));
+    assert_eq!(servers(&helper).unwrap(), [ip("192.0.2.7")]);
+    set(&["192.0.2.8"]);
+    assert_eq!(servers(&helper).unwrap(), [ip("192.0.2.8")]);
+    set(&[]);
+
+    // Not for another name.
+    c.cfg.server_url = Some("https://other.example:8444".into());
+    let (other, _) = c.start();
+    assert!(servers(&other).is_err());
+}
+
+#[test]
+fn what_is_possible_is_looked_at_again_when_asked_or_missing() {
+    let mut c = Computer::new();
+    let (r, _) = c.start();
+    let at = |c: &Computer| read_json::<Status>(&c.file("status.json")).unwrap().unwrap().at;
+    let started = at(&c);
+    c.pass(5);
+    r.tick(c.now);
+    assert_eq!(at(&c), started);
+    std::fs::write(c.file("recheck"), b"").unwrap();
+    r.tick(c.now);
+    assert!(at(&c) == c.now.utc && !c.file("recheck").exists());
+    let asked = at(&c);
+    r.report.send_modify(|r| r.settings.unavailable = Default::default());
+    c.pass(61);
+    r.tick(c.now);
+    assert_eq!(at(&c), asked);
+    r.report.send_modify(|r| _ = r.settings.unavailable.insert("isolate_host".into(), "no address".into()));
+    r.tick(c.now);
+    assert_eq!(at(&c), c.now.utc);
+}
+
+#[test]
+fn the_computer_of_the_server_is_not_isolated() {
+    let mut c = Computer::new();
+    let refused = |c: &Computer| {
+        let (r, _) = c.start();
+        let ev = c.give(&r, &c.order(ResponseAction::IsolateHost { hours: 1 }));
+        assert!(c.fw.get().is_none());
+        assert_eq!(actions(&ev), ["response_refused"]);
+        // The other actions stay possible.
+        assert_eq!(actions(&c.give(&r, &c.order(ResponseAction::ReleaseHost {}))), ["response_executed"]);
+        ev[0].fields["detail"].as_str().unwrap().to_string()
+    };
+    for own in [
+        "https://127.0.0.1:8444",
+        "https://[::1]:8444",
+        "https://10.9.9.1:8444",
+        "https://[2001:db8::1]:8444",
+        "https://[::ffff:10.9.9.1]:1",
+    ] {
+        c.cfg.server_url = Some(own.into());
+        assert!(refused(&c).starts_with("the ILIOS server runs on this computer"), "{own}");
+    }
+    // As Debian writes the own name into /etc/hosts; one of several addresses is enough.
+    c.cfg.server_url = Some("https://here:8444".into());
+    c.net.names.lock().unwrap().insert("here".into(), vec![ip("192.0.2.7"), ip("127.0.1.1")]);
+    assert!(refused(&c).contains("127.0.1.1"));
+    // server_addresses does not hide it, and is looked at as well.
+    c.cfg.response.server_addresses = vec![ip("192.0.2.7")];
+    assert!(refused(&c).contains("127.0.1.1"));
+    c.net.names.lock().unwrap().clear();
+    c.cfg.response.server_addresses = vec![ip("192.0.2.7"), ip("10.9.9.1")];
+    assert!(refused(&c).contains("10.9.9.1"));
+
+    c.cfg.response.server_addresses.pop();
+    c.net.own.lock().unwrap().clear();
+    assert!(refused(&c).contains("cannot be found out"), "rather not when it is not known");
+    *c.net.own.lock().unwrap() = vec![ip("10.9.9.1")];
+    let (r, _) = c.start();
+    c.isolate(&r, 1);
 }

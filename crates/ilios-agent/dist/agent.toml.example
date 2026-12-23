@@ -56,10 +56,13 @@ package = "binary"
 # computer, each one approved by hand (docs/admin/ADMIN_GUIDE.md section 7).
 # Off unless enabled here: the server cannot change this section, and there are
 # no environment variables for it. Needs privilege_mode = "separated".
-# `ilios-agent response check` says what would work, `ilios-agent response
-# release` ends an isolation. Restart the services after a change.
+# After a change restart the services, then run `ilios-agent response check` as
+# administrator: it stores the address of the server for the helper and says
+# what would work. Run it again when the server gets another address.
+# `ilios-agent response release` ends an isolation. Do not allow isolate_host on
+# the computer that runs the ILIOS server.
 # [response]
 # enabled = true
 # actions = ["isolate_host", "release_host", "stop_process"]
-# Only when the check cannot find out the address of the server:
+# Only when the check finds no address of the server:
 # server_addresses = ["192.0.2.10"]
