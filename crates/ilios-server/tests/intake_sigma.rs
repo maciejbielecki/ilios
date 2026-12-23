@@ -54,13 +54,23 @@ fn curl(cmdline: &str) -> Event {
     e
 }
 
+/// The tests of this file run at the same time and share the one conversion
+/// slot of the process; a client that finds it busy tries again.
+async fn sigma(c: &Client, what: &str, body: Value) -> (StatusCode, Value) {
+    wait_for(20, "a free conversion slot", || async {
+        let (s, b) = c.post(&format!("/rules/sigma/{what}"), body.clone()).await;
+        (s != StatusCode::TOO_MANY_REQUESTS).then_some((s, b))
+    })
+    .await
+}
+
 #[tokio::test]
 async fn preview_import_and_use() {
     let Some(srv) = TestServer::start().await else { return };
     let admin = srv.admin().await;
     let body = json!({ "files": [{ "name": "two.yml", "content": TWO_RULES }, { "name": "again.yml", "content": TWO_RULES.split("---").next() }] });
 
-    let (s, p) = admin.post("/rules/sigma/preview", body.clone()).await;
+    let (s, p) = sigma(&admin, "preview", body.clone()).await;
     assert_eq!(s, StatusCode::OK, "{p}");
     assert_eq!(p["counts"], json!({ "ready": 1, "refused": 1, "duplicate": 1 }), "{p}");
     let (first, second) = (&p["items"][0], &p["items"][1]);
@@ -78,15 +88,15 @@ async fn preview_import_and_use() {
 
     // reading rules is enough for a preview, not for an import
     let viewer = srv.user(&admin, "guest", "viewer").await;
-    assert_eq!(viewer.post("/rules/sigma/preview", body.clone()).await.0, StatusCode::OK);
-    assert_eq!(viewer.post("/rules/sigma/import", body.clone()).await.0, StatusCode::FORBIDDEN);
+    assert_eq!(sigma(&viewer, "preview", body.clone()).await.0, StatusCode::OK);
+    assert_eq!(sigma(&viewer, "import", body.clone()).await.0, StatusCode::FORBIDDEN);
 
     let mut other = body.clone();
     other["rule_ids"] = json!(["sigma-something-else"]);
-    let (_, r) = admin.post("/rules/sigma/import", other).await;
+    let (_, r) = sigma(&admin, "import", other).await;
     assert_eq!(r["counts"], json!({ "skipped": 2, "refused": 1 }), "{r}");
 
-    let (s, r) = admin.post("/rules/sigma/import", body.clone()).await;
+    let (s, r) = sigma(&admin, "import", body.clone()).await;
     assert_eq!(s, StatusCode::OK, "{r}");
     assert_eq!(r["counts"], json!({ "imported": 1, "refused": 1, "duplicate": 1 }), "{r}");
     let (_, rule) = admin.get(&format!("/rules/{RULE_ID}")).await;
@@ -104,7 +114,7 @@ async fn preview_import_and_use() {
     wait_for(20, "the detection", || async { (hits().await == 1).then_some(()) }).await;
 
     // a second import leaves the rule and its state alone
-    let (_, r) = admin.post("/rules/sigma/import", body).await;
+    let (_, r) = sigma(&admin, "import", body).await;
     assert_eq!(r["counts"], json!({ "exists": 1, "refused": 1, "duplicate": 1 }), "{r}");
     assert_eq!(admin.get(&format!("/rules/{RULE_ID}")).await.1["enabled"], json!(true));
 }
@@ -122,10 +132,10 @@ async fn limits_and_unusable_input() {
         ),
         (json!({ "files": [{ "content": "x".repeat(3_000_000) }] }), StatusCode::PAYLOAD_TOO_LARGE),
     ] {
-        let (s, b) = admin.post("/rules/sigma/preview", body).await;
+        let (s, b) = sigma(&admin, "preview", body).await;
         assert_eq!(s, status, "{b}");
     }
-    let (s, b) = admin.post("/rules/sigma/preview", json!({ "files": [{ "content": "\u{0}\u{1}: [" }, { "content": "" }] })).await;
+    let (s, b) = sigma(&admin, "preview", json!({ "files": [{ "content": "\u{0}\u{1}: [" }, { "content": "" }] })).await;
     assert_eq!(s, StatusCode::OK, "{b}");
     assert_eq!(b["counts"], json!({ "refused": 2 }), "{b}");
 }

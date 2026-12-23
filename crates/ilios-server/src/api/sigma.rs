@@ -1,5 +1,5 @@
 //! Import of Sigma rules (`/rules/sigma/*`). The conversion itself is
-//! [`ilios_detect::convert_sigma`]; here converted rules are shown or stored
+//! [`ilios_detect::convert_sigma_within`]; here converted rules are shown or stored
 //! as drafts, which means as disabled custom rules.
 
 use std::collections::HashSet;
@@ -7,9 +7,10 @@ use std::collections::HashSet;
 use axum::extract::State;
 use axum::routing::post;
 use axum::{Json as Answer, Router};
-use ilios_detect::{SigmaDocument, convert_sigma};
+use ilios_detect::{SigmaBudget, SigmaDocument, convert_sigma_within};
 use serde::Deserialize;
 use serde_json::{Value, json};
+use tokio::sync::Semaphore;
 
 use super::rules::{diag_json, insert_custom, reload};
 use crate::audit;
@@ -44,25 +45,32 @@ struct Item {
     doc: SigmaDocument,
 }
 
-/// Convert off the async threads and one request at a time: every rule is
-/// compiled, and everyone who may read rules may ask.
+/// One request at a time: every rule is compiled, and everyone who may read
+/// rules may ask.
+static SLOT: Semaphore = Semaphore::const_new(1);
+
+/// Convert off the async threads. Nobody waits for the slot: a request that
+/// timed out would go on waiting.
 async fn convert(files: Vec<File>) -> ApiResult<Vec<Item>> {
-    static SLOT: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(1);
     if files.is_empty() {
         return Err(ApiError::validation("files", "at least one file is needed"));
     }
     if files.len() > MAX_FILES {
         return Err(ApiError::validation("files", format!("at most {MAX_FILES} files at once")));
     }
-    let slot = SLOT.acquire().await.map_err(ApiError::internal)?;
+    let slot = SLOT.try_acquire().map_err(|_| ApiError::rate_limited(5))?;
     tokio::task::spawn_blocking(move || {
         let _slot = slot;
         let mut items: Vec<Item> = Vec::new();
+        let mut budget = SigmaBudget::default();
         for f in files {
             let name: String = f.name.chars().filter(|c| !c.is_control()).take(200).collect();
-            let docs = convert_sigma(&f.content).unwrap_or_else(|problem| {
+            let docs = convert_sigma_within(&f.content, &mut budget).unwrap_or_else(|problem| {
                 vec![SigmaDocument { line: 1, title: None, sigma_id: None, converted: None, problems: vec![problem], notes: Vec::new() }]
             });
+            if budget.is_exhausted() {
+                return Err(ApiError::validation("files", "the rules are too many or too complex for one request, send them in several"));
+            }
             if items.len() + docs.len() > MAX_RULES {
                 return Err(ApiError::validation("files", format!("at most {MAX_RULES} rules at once")));
             }
@@ -159,4 +167,32 @@ async fn import(auth: Authorized<perm::RulesWrite>, State(st): State<AppState>, 
         reload(&st).await;
     }
     Ok(answer(out))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn file(values: usize) -> File {
+        let list: String = (0..values).map(|i| format!("            - 'a{i}'\n")).collect();
+        let content = format!(
+            "title: t\nlogsource:\n    category: process_creation\ndetection:\n    s:\n        CommandLine|re:\n{list}    condition: s\n"
+        );
+        File { name: "a.yml".into(), content }
+    }
+
+    /// One test, because there is one slot in the process.
+    #[tokio::test]
+    async fn a_busy_slot_and_too_much_work_are_refused() {
+        let busy = SLOT.try_acquire().unwrap();
+        let answer = tokio::time::timeout(std::time::Duration::from_secs(5), convert(vec![file(1)])).await;
+        let e = answer.expect("answered at once").err().expect("refused");
+        assert_eq!((e.status, e.code), (axum::http::StatusCode::TOO_MANY_REQUESTS, "rate_limited"));
+        drop(busy);
+        assert!(convert(vec![file(1)]).await.is_ok_and(|v| v[0].doc.converted.is_some()));
+
+        let e = convert((0..100).map(|_| file(60)).collect()).await.err().expect("refused");
+        assert_eq!(e.status, axum::http::StatusCode::UNPROCESSABLE_ENTITY);
+        assert!(SLOT.try_acquire().is_ok(), "the slot is free again");
+    }
 }

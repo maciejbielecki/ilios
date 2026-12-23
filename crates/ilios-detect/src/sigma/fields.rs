@@ -4,9 +4,9 @@
 
 use ilios_core::OsFamily;
 
-use super::emit::Cond;
+use super::emit::{Cond, TEST_WORK};
 use super::pattern::{self, Pattern, Tok};
-use super::{Compare, Modifiers};
+use super::{Budget, Compare, Modifiers};
 use crate::yaml::Node;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -308,8 +308,9 @@ pub(super) enum Target {
 }
 
 impl Target {
-    /// The condition for one value.
-    pub fn test(&self, v: &Node, m: &Modifiers) -> Result<Cond, String> {
+    /// The condition for one value. The cost of its variants is taken from
+    /// `budget` before they are made.
+    pub fn test(&self, v: &Node, m: &Modifiers, budget: &mut Budget) -> Result<Cond, String> {
         let text = v.as_str().unwrap_or_default();
         let path = match self {
             Target::Path(p) => p.as_str(),
@@ -364,6 +365,13 @@ impl Target {
             Some(Compare::EndsWith) => p.suffixed(),
             _ => p,
         };
+        let variants = if m.windash { p.windash_count()? } else { 1 };
+        // see registry_path()
+        let places = match self {
+            Target::RegistryPath => 1 + p.0.iter().filter(|t| !matches!(t, Tok::Lit(c) if *c != '\\')).count(),
+            _ => 1,
+        };
+        budget.spend(variants.saturating_mul(places).saturating_mul(p.0.len() + TEST_WORK))?;
         let variants = if m.windash { p.windash()? } else { vec![p] };
         variants.iter().map(|p| self.pattern(path, p, m.cased)).collect::<Result<Vec<_>, _>>().map(Cond::any)
     }

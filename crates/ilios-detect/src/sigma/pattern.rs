@@ -2,6 +2,11 @@
 
 use super::emit::Cond;
 
+/// What Windows programs accept in front of an option.
+const DASHES: [char; 5] = ['-', '/', '\u{2013}', '\u{2014}', '\u{2015}'];
+/// Characters of a value with `windash`, which stands for up to 125 values.
+const MAX_WINDASH: usize = 2000;
+
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(super) enum Tok {
     Lit(char),
@@ -116,10 +121,11 @@ impl Pattern {
         Cond::test(key("|glob"), glob.collect::<String>())
     }
 
-    /// `|windash`: the dash or slash that introduces an option may be any of
-    /// the characters Windows programs accept for it.
-    pub fn windash(self) -> Result<Vec<Pattern>, String> {
-        const DASHES: [char; 5] = ['-', '/', '\u{2013}', '\u{2014}', '\u{2015}'];
+    /// Where a dash or slash introduces an option.
+    fn options(&self) -> Result<Vec<usize>, String> {
+        if self.0.len() > MAX_WINDASH {
+            return Err(format!("a value longer than {MAX_WINDASH} characters with 'windash' cannot be translated"));
+        }
         let word = |t: Option<&Tok>| matches!(t, Some(Tok::Lit(c)) if c.is_alphanumeric() || *c == '_');
         let t = &self.0;
         let at: Vec<usize> =
@@ -127,6 +133,18 @@ impl Pattern {
         if at.len() > 3 {
             return Err("more than three options in one value with 'windash' cannot be translated".into());
         }
+        Ok(at)
+    }
+
+    /// How many patterns [`Pattern::windash`] will return.
+    pub fn windash_count(&self) -> Result<usize, String> {
+        Ok(DASHES.len().pow(self.options()?.len() as u32))
+    }
+
+    /// `|windash`: the dash or slash that introduces an option may be any of
+    /// the characters Windows programs accept for it.
+    pub fn windash(self) -> Result<Vec<Pattern>, String> {
+        let at = self.options()?;
         let mut out = vec![self];
         for i in at {
             out = out
@@ -178,5 +196,7 @@ mod tests {
         assert_eq!(parse("a-b").windash().unwrap().len(), 1);
         assert_eq!(parse("-a -b").windash().unwrap().len(), 25);
         assert!(parse("-a -b -c -d").windash().is_err());
+        assert_eq!(parse("-a -b").windash_count(), Ok(25));
+        assert!(parse(&format!("-a{}", "x".repeat(2000))).windash().is_err());
     }
 }

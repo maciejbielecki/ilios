@@ -376,3 +376,219 @@ fn garbage_is_survived() {
         let _ = convert_sigma(&chars.into_iter().collect::<String>());
     }
 }
+
+/// The size counted before the condition is built, and the real one.
+fn sizes(src: &str) -> (usize, usize) {
+    let root = yaml::parse(src).unwrap();
+    let mut c = Converter::new(MAX_WORK);
+    let source = c.source(root.get("logsource").unwrap()).unwrap();
+    let (cond, counted) = c.detection(root.get("detection").unwrap(), &source).unwrap_or_else(|| panic!("{:?}\n{src}", c.problems));
+    (counted, cond.size())
+}
+
+#[test]
+fn the_size_is_known_before_the_rule_is_built() {
+    for (logsource, detection, size) in [
+        (PROC, "s:\n    Image|endswith: '\\a.exe'\ncondition: s", 3),
+        (
+            PROC,
+            "s:\n    Image|endswith:\n        - '\\a.exe'\n        - '\\b.exe'\n    CommandLine|contains|all:\n        - ' -x'\n        - 'y'\nf:\n    User: null\ncondition: s and not f",
+            8,
+        ),
+        // tests of one field become one list, alone or inside `any`
+        (PROC, "a:\n    Image|endswith: '\\a.exe'\nb:\n    Image|endswith: '\\b.exe'\ncondition: 1 of them", 4),
+        (PROC, "a:\n    Image|endswith: '\\a.exe'\nb:\n    Image|endswith: '\\b.exe'\nc:\n    User: x\ncondition: a or b or c", 6),
+        (
+            PROC,
+            "a:\n    - Image|endswith: '\\a.exe'\n    - CommandLine|contains: x\nb:\n    Image|endswith: '\\b.exe'\ncondition: (a or b) and not (a and b)",
+            12,
+        ),
+        // used twice, counted twice
+        (PROC, "a:\n    Image: x\n    User: y\nb:\n    CommandLine: z\nc:\n    CommandLine: q\ncondition: (a and b) or (a and c)", 11),
+        (PROC, "s:\n    CommandLine|windash|contains: ' -enc'\nt:\n    User: x\ncondition:\n    - s\n    - t", 9),
+        (
+            "category: registry_set\nproduct: windows",
+            "s:\n    TargetObject|endswith: '\\Run\\*'\n    Details: 'DWORD (0x00000001)'\ncondition: s",
+            0,
+        ),
+        (
+            "product: windows\nservice: security",
+            "s:\n    EventID: [4624, 4625]\n    LogonType: 3\nf:\n    IpAddress|cidr: 10.0.0.0/8\ncondition: s and not 1 of f*",
+            8,
+        ),
+        ("product: linux\nservice: sshd", "k:\n    - Failed password\n    - 'Invalid user'\ncondition: k", 6),
+    ] {
+        let (counted, real) = sizes(&rule_with(logsource, detection));
+        assert_eq!(counted, real, "{detection}");
+        if size > 0 {
+            assert_eq!(real, size, "{detection}");
+        }
+    }
+    // a repetition is left out when the rule is built
+    let (counted, real) = sizes(&rule_with(PROC, "a:\n    Image: x\ncondition: a and a"));
+    assert!(counted > real, "{counted} {real}");
+}
+
+/// Rules put together at random: never larger than counted.
+#[test]
+fn no_rule_is_larger_than_counted() {
+    let mut seed = 0x2545_f491_u64;
+    let mut next = |n: usize| {
+        seed ^= seed << 13;
+        seed ^= seed >> 7;
+        seed ^= seed << 17;
+        (seed % n as u64) as usize
+    };
+    let fields = [
+        "Image",
+        "Image|endswith",
+        "CommandLine|contains",
+        "CommandLine|contains|all",
+        "CommandLine|windash|contains",
+        "User",
+        "CommandLine|re",
+    ];
+    let values = ["'a'", "' -b'", "'*c*d'", "'\\e'", "f", "'/g -h'"];
+    let names = ["sel_a", "sel_b", "sel_c", "flt_d"];
+    let mut dump = String::new();
+    for _ in 0..1500 {
+        let mut det = String::new();
+        for n in names {
+            det += &format!("{n}:\n");
+            let list = next(3) == 0;
+            let first = next(fields.len());
+            for i in 0..=next(3) {
+                det += if list { "    - " } else { "    " };
+                det += &format!("{}: [", fields[(first + i) % fields.len()]);
+                for j in 0..=next(3) {
+                    det += &format!("{}{}", if j > 0 { ", " } else { "" }, values[next(values.len())]);
+                }
+                det += "]\n";
+            }
+        }
+        let mut cond = String::new();
+        let mut open = 0;
+        for i in 0..=next(5) {
+            if i > 0 {
+                cond += [" and ", " or "][next(2)];
+            }
+            if next(4) == 0 {
+                cond += "not ";
+            }
+            if next(4) == 0 {
+                cond += "(";
+                open += 1;
+            }
+            cond += [names[0], names[1], names[2], names[3], "1 of sel_*", "all of sel_*", "1 of them"][next(7)];
+            if open > 0 && next(2) == 0 {
+                cond += ")";
+                open -= 1;
+            }
+        }
+        cond += &")".repeat(open);
+        let src = rule_with(PROC, &format!("{det}condition: {cond}"));
+        let (counted, real) = sizes(&src);
+        assert!(counted >= real, "{counted} < {real}\n{src}");
+        let d = one(&src);
+        dump += &d.converted.map_or_else(|| format!("{:?}", d.problems), |(_, y)| y);
+    }
+    if let Ok(f) = std::env::var("SIGMA_DUMP") {
+        std::fs::write(f, dump).unwrap();
+    }
+}
+
+/// Small sources that stand for very large rules are refused without the
+/// work they ask for.
+#[test]
+fn rules_that_would_grow_out_of_bounds_are_refused_at_once() {
+    let list = |n: usize, f: &dyn Fn(usize) -> String| (0..n).map(|i| format!("        - {}\n", f(i))).collect::<String>();
+    let registry = "category: registry_set\nproduct: windows";
+    let long = "x".repeat(300_000);
+    for (what, src) in [
+        (
+            "a large selection used a thousand times",
+            rule_with(PROC, &format!("s:\n    Image:\n{}condition: {}", list(50_000, &|i| format!("v{i}")), vec!["s"; 1000].join(" or "))),
+        ),
+        (
+            "a selection below the limit used a thousand times",
+            rule_with(
+                PROC,
+                &format!("s:\n    Image:\n{}condition: {}", list(4000, &|i| format!("v{i}")), vec!["not s"; 600].join(" and ")),
+            ),
+        ),
+        (
+            "every name in every place",
+            rule_with(
+                PROC,
+                &format!(
+                    "{}condition: {}",
+                    (0..500).map(|i| format!("x{i}:\n    Image: v{i}\n")).collect::<String>(),
+                    vec!["1 of x*"; 450].join(" and ")
+                ),
+            ),
+        ),
+        ("a long value used often", rule_with(PROC, &format!("s:\n    Image: {long}\ncondition: {}", vec!["not s"; 600].join(" and ")))),
+        ("conditions without end", rule_with(PROC, &format!("s:\n    Image: a\ncondition:\n{}", list(60_000, &|_| "s".into())))),
+        ("long values with windash", rule_with(PROC, &format!("s:\n    CommandLine|windash: '-a -b -c {long}'\ncondition: s"))),
+        (
+            "many values with windash",
+            rule_with(
+                PROC,
+                &format!("s:\n    CommandLine|windash:\n{}condition: s", list(4000, &|i| format!("'-a{i} -b -c {}'", "y".repeat(200)))),
+            ),
+        ),
+        (
+            "a registry path of backslashes",
+            rule_with(registry, &format!("s:\n    TargetObject: '{}'\ncondition: s", "\\a".repeat(200_000))),
+        ),
+        ("a long name", rule_with(PROC, &format!("s:\n    {}: a\ncondition: s", "x".repeat(1000)))),
+        (
+            "mappings of many keys",
+            rule_with(PROC, &format!("s:\n{}condition: s", (0..50_000).map(|i| format!("    a{i}: b\n")).collect::<String>())),
+        ),
+    ] {
+        let start = std::time::Instant::now();
+        let problems = refused(&src);
+        let took = start.elapsed();
+        assert!(took.as_secs() < 5, "{what}: {took:?}");
+        assert!(problems.len() <= MAX_PROBLEMS, "{what}: {}", problems.len());
+        println!("{what}: {took:?} {}", truncate(&problems[0], 200));
+    }
+    // just below the limits, everything is still converted, and in time
+    let start = std::time::Instant::now();
+    let rule = ok(&rule_with(PROC, &format!("s:\n    Image:\n{}condition: s", list(4900, &|i| format!("'C:\\tool{i}.exe'")))));
+    assert_eq!(rule.id, "sigma-example");
+    println!("4900 values: {:?}", start.elapsed());
+}
+
+#[test]
+fn the_work_for_several_files_together_is_limited() {
+    let regexes = |n: usize| (0..n).map(|i| format!("        - 'a{i}'\n")).collect::<String>();
+    let file = rule_with(PROC, &format!("s:\n    CommandLine|re:\n{}condition: s", regexes(60)));
+    let mut budget = SigmaBudget::default();
+    let done = (0..100).take_while(|_| convert_sigma_within(&file, &mut budget).is_ok()).count();
+    assert!(budget.is_exhausted());
+    assert!((3..20).contains(&done), "{done}");
+    // a rule that is too large by itself does not count as that
+    let mut budget = SigmaBudget::default();
+    let large = rule_with(
+        PROC,
+        &format!("s:\n    Image: a\ncondition: {}", vec!["1 of them"; 600].join(" and "))
+            .replace("1 of them", "s and not s or s and not s or s and not s or s and not s or s"),
+    );
+    assert!(convert_sigma_within(&large, &mut budget).unwrap()[0].converted.is_none());
+    assert!(!budget.is_exhausted());
+}
+
+/// What compiling costly expressions takes, to see whether `REGEX_WORK` fits.
+#[test]
+#[ignore = "a measurement, run it in a release build"]
+fn costly_expressions() {
+    for re in [r"\w{25}", r"\w{35}", r"\w{45}", r"[^a]{300}", r"[^a]{600}", r"[^a]{900}", r"(a|b|\d){0,300}x", "abc.*def[0-9]+"] {
+        let values: String = (0..60).map(|i| format!("        - '{re}{i}'\n")).collect();
+        let src = rule_with(PROC, &format!("s:\n    CommandLine|re|all:\n{values}condition: s"));
+        let start = std::time::Instant::now();
+        let d = one(&src);
+        println!("{re}: {:?} for 60, converted: {}", start.elapsed(), d.converted.is_some());
+    }
+}

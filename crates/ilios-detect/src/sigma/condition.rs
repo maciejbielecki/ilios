@@ -3,6 +3,8 @@
 /// Nesting of parentheses and `not`.
 const MAX_DEPTH: usize = 20;
 const MAX_TOKENS: usize = 2000;
+/// Bytes of one condition.
+const MAX_TEXT: usize = 32 * 1024;
 
 #[derive(Debug, Clone, PartialEq)]
 pub(super) enum Expr {
@@ -23,7 +25,12 @@ impl Expr {
 }
 
 /// Parse a condition; `names` are the search identifiers of the detection.
-pub(super) fn parse(text: &str, names: &[&str]) -> Result<Expr, String> {
+/// `refs` is how many times they may still be used: `1 of x*` stands for one
+/// use of every name that fits.
+pub(super) fn parse(text: &str, names: &[&str], refs: &mut usize) -> Result<Expr, String> {
+    if text.len() > MAX_TEXT {
+        return Err("it is too long".into());
+    }
     if text.contains('|') {
         return Err("counting and other aggregations over several events ('|') cannot be translated".into());
     }
@@ -35,7 +42,7 @@ pub(super) fn parse(text: &str, names: &[&str]) -> Result<Expr, String> {
     if tokens.len() > MAX_TOKENS {
         return Err("it is too long".into());
     }
-    let mut p = Parser { tokens, pos: 0, names };
+    let mut p = Parser { tokens, pos: 0, names, refs };
     let e = p.or(0)?;
     match p.tokens.get(p.pos) {
         None => Ok(e),
@@ -47,9 +54,15 @@ struct Parser<'a> {
     tokens: Vec<&'a str>,
     pos: usize,
     names: &'a [&'a str],
+    refs: &'a mut usize,
 }
 
 impl<'a> Parser<'a> {
+    fn reference(&mut self, name: &str) -> Result<Expr, String> {
+        *self.refs = self.refs.checked_sub(1).ok_or("it uses too many parts of the detection")?;
+        Ok(Expr::Ref(name.to_string()))
+    }
+
     fn word(&self, w: &str) -> bool {
         self.tokens.get(self.pos).is_some_and(|t| t.eq_ignore_ascii_case(w))
     }
@@ -97,7 +110,7 @@ impl<'a> Parser<'a> {
             return self.of(token);
         }
         if self.names.contains(&token) {
-            return Ok(Expr::Ref(token.to_string()));
+            return self.reference(token);
         }
         Err(match token.to_ascii_lowercase().as_str() {
             "near" => "'near' (several events together) cannot be translated".into(),
@@ -115,10 +128,11 @@ impl<'a> Parser<'a> {
             return Err("it ends too early".into());
         };
         self.pos += 1;
+        let names = self.names;
         let hits: Vec<Expr> = if pattern.eq_ignore_ascii_case("them") {
-            self.names.iter().filter(|n| !n.starts_with('_')).map(|n| Expr::Ref((*n).to_string())).collect()
+            names.iter().filter(|n| !n.starts_with('_')).map(|n| self.reference(n)).collect::<Result<_, _>>()?
         } else if pattern.contains('*') {
-            self.names.iter().filter(|n| like(pattern, n)).map(|n| Expr::Ref((*n).to_string())).collect()
+            names.iter().filter(|n| like(pattern, n)).map(|n| self.reference(n)).collect::<Result<_, _>>()?
         } else if !self.names.contains(&pattern) {
             Vec::new()
         } else if all {
@@ -126,7 +140,7 @@ impl<'a> Parser<'a> {
             // identifier as a whole.
             return Err(format!("'all of {pattern}' without a wildcard has two meanings and cannot be translated"));
         } else {
-            vec![Expr::Ref(pattern.to_string())]
+            vec![self.reference(pattern)?]
         };
         if hits.is_empty() {
             return Err(format!("nothing in the detection matches {pattern:?}"));
@@ -166,7 +180,7 @@ mod tests {
     #[test]
     fn precedence_and_quantifiers() {
         let names = ["sel_a", "sel_b", "filter", "_private"];
-        let p = |t: &str| parse(t, &names);
+        let p = |t: &str| parse(t, &names, &mut 100);
         assert_eq!(
             p("sel_a or sel_b and not filter").unwrap(),
             Expr::Or(vec![r("sel_a"), Expr::And(vec![r("sel_b"), Expr::Not(Box::new(r("filter")))])])
@@ -194,6 +208,8 @@ mod tests {
         }
         assert!(p(&"(".repeat(5000)).is_err());
         assert!(p(&"not ".repeat(1500)).is_err());
+        assert!(parse("1 of them or 1 of them", &names, &mut 6).is_ok());
+        assert!(parse("1 of them or 1 of them", &names, &mut 5).is_err());
     }
 
     #[test]
