@@ -1,6 +1,7 @@
 //! PostgreSQL pools, embedded migrations and event partitions. The periodic
 //! work (retention, settings refresh) is in [`maintenance`].
 
+pub mod instance;
 pub mod limits;
 pub mod maintenance;
 pub mod search_index;

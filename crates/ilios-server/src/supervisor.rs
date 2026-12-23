@@ -146,6 +146,13 @@ impl Supervisor {
         lock(&self.0.stats).clone()
     }
 
+    /// End the server with an error.
+    pub fn give_up(&self, reason: String) {
+        tracing::error!("{reason}; stopping the server");
+        lock(&self.0.reason).get_or_insert(reason);
+        self.0.fatal.cancel();
+    }
+
     /// Resolves with the reason once a task has failed for good.
     pub async fn failed(&self) -> String {
         self.0.fatal.cancelled().await;

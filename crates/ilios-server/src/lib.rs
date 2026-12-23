@@ -140,6 +140,7 @@ pub struct App {
     https: Option<SharedTls>,
     grpc_tls: SharedTls,
     ingest_rx: mpsc::Receiver<Arc<IngestedBatch>>,
+    lock: db::instance::InstanceLock,
 }
 
 impl App {
@@ -150,7 +151,8 @@ impl App {
     }
 
     /// Like [`App::build`], but wait up to `db_wait` for a database that does
-    /// not answer yet (after a reboot PostgreSQL may start later).
+    /// not answer yet (after a reboot PostgreSQL may start later). Another
+    /// server on the same database gets a minute to end.
     pub async fn build_waiting(config: Config, db_wait: Duration) -> anyhow::Result<App> {
         config.validate().map_err(|e| anyhow::anyhow!("{e}"))?;
         let http_bind = config.http_bind().map_err(|e| anyhow::anyhow!("{e}"))?;
@@ -169,6 +171,7 @@ impl App {
         let _starting = service::extend_start_timeout();
         db::wait_until_reachable(&config.database, db_wait).await?;
         let db::Pools { api: db, work: db_work } = db::connect_pools(&config).await?;
+        let lock = db::instance::acquire(&config.database, db::instance::WAIT).await?;
         db::migrate(&db_work).await?;
         // before anything can append: load the audit key, convert a legacy chain once
         audit::install_key(&db, audit_key).await.context("loading the audit key")?;
@@ -226,7 +229,7 @@ impl App {
             trusted_proxies,
             started_at: Utc::now(),
         }));
-        Ok(App { state, http_listener, grpc_listener, http_addr, grpc_addr, https, grpc_tls, ingest_rx })
+        Ok(App { state, http_listener, grpc_listener, http_addr, grpc_addr, https, grpc_tls, ingest_rx, lock })
     }
 
     /// Shared state (for tests and embedding).
@@ -251,7 +254,8 @@ impl App {
 
     /// Run until `shutdown` completes, then stop gracefully.
     pub async fn run(self, shutdown: impl Future<Output = ()> + Send + 'static) -> anyhow::Result<()> {
-        let App { state, http_listener, grpc_listener, http_addr, grpc_addr, https, grpc_tls, ingest_rx } = self;
+        let App { state, http_listener, grpc_listener, http_addr, grpc_addr, https, grpc_tls, ingest_rx, lock } = self;
+        let lock = Arc::new(lock);
         // an aborted server must not leave workers behind
         let _abort = state.tasks.abort_guard();
         let cancel = CancellationToken::new();
@@ -266,6 +270,10 @@ impl App {
         state.settings.register(db::maintenance::setting_definitions());
         state.settings.register(rollouts::setting_definitions());
         state.settings.register(host_actions::setting_definitions());
+        {
+            let (st, lock) = (state.clone(), lock.clone());
+            state.tasks.spawn("database.lock", move || db::instance::keep(st.clone(), lock.clone()));
+        }
         // the certificate for listeners other than HTTP, which may be plain
         let server_tls = match &https {
             Some(t) => t.clone(),
@@ -385,6 +393,7 @@ impl App {
         state.tasks.shutdown(SHUTDOWN_DRAIN).await;
         state.db.close().await;
         state.db_work.close().await;
+        lock.release().await;
         tracing::info!("stopped");
         result
     }

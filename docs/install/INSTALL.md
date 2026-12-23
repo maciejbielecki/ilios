@@ -720,7 +720,7 @@ effective values with secrets masked.
 | `server.hostnames` | `["localhost"]` | DNS names / IPs that agents and browsers use. SANs of the server certificate; it is re-issued when the list changes. ASCII only (use punycode). |
 | `server.public_grpc_url` | `https://localhost:8444` | URL embedded in enrollment bundles; must match a hostname and the reachable gRPC port. |
 | `database.url` | `postgres://ilios:change-me@127.0.0.1:5432/ilios` (example) | PostgreSQL connection URL. Keep it out of the file with `ILIOS_DATABASE__URL`. |
-| `database.max_connections` | `20` | Connections in total: two fifths for events, detection and notifications, the rest for the API and the UI (at least two each). |
+| `database.max_connections` | `20` | Connections in total: two fifths for events, detection and notifications, the rest for the API and the UI (at least two each). One more reserves the database for this server. |
 | `database.connect_timeout_secs` | `10` | Connection timeout. A starting server waits up to 5 minutes for a database that does not answer yet. |
 | `http.bind` | `0.0.0.0:8443` | REST API, WebSocket and UI listener. |
 | `http.tls` | `internal` | `internal`: certificate from the ILIOS CA. `files`: `cert_file`/`key_file` (PEM; chain may hold intermediates) — implemented, not verified. `off`: plain HTTP, only behind a TLS-terminating reverse proxy or for development (no HSTS, cookie without `Secure`). |
