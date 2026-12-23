@@ -586,6 +586,9 @@ threshold:
 - The notification triggers `agent_offline` and `agent_online` follow what has been reported, which
   is stored: an agent that disappears while the server is down is reported after the start, and
   "back online" is sent only for an agent that was reported offline.
+- Every outage that lasts is reported. After one was reported, the next one of the same computer is
+  reported 15 minutes later at the earliest, and only if it is still away then, so that a computer
+  that goes on and off does not send a message each time. The same goes for devices (syslog).
 - After a start or a database outage the agents first get `agents.offline_grace_secs` (at least the
   offline threshold) to send a heartbeat.
 - For a computer that is often switched off (a laptop), the switch **Often switched off** on the
@@ -646,10 +649,14 @@ agent version"), or choose **In stages** for one upload, and a build goes to a f
 - Stages: an optional test group (chosen agents or a system), then 10 %, then 50 %, then all
   computers that can install the build. Computers that are online come first.
 - The next stage begins by itself when the updated computers of the current one have worked for an
-  hour. Computers that are switched off are not waited for.
+  hour. Computers that are switched off are not waited for once one computer of the stage has worked
+  with the build; before that, up to 24 hours. One that went off in the middle of the update is
+  waited for up to 45 minutes, because the update may be the reason.
+- When the build has worked nowhere for 24 hours because all computers of the stage are off or do not
+  take it, a `system_health` notification says for whom the rollout waits.
 - The rollout stops, and nobody else is offered the build, when more than 10 % of the computers it
   reached undo or refuse the update, fail to install it, run more failed modules than before, or are
-  not heard of for 45 minutes. With few computers one failure is enough. You get a `system_health`
+  not heard of for 45 minutes while the server was running. With few computers one failure is enough. You get a `system_health`
   notification with their names.
 - **Settings → Agent updates** shows each open rollout: its stage, how many computers updated, and the
   computers with a problem and why. Administrators can press **Pause**, **Continue** or **Give up**
@@ -1842,7 +1849,8 @@ Upgraded installations keep the policies they have.
 **Deduplication:**
 
 - A repeat notification for the same channel, incident and trigger within `dedup_window_secs` is
-  held back, unless the severity rose.
+  held back, unless the severity rose. Changes of the status, recurrences and computers going
+  offline or coming back are news each time and are never held back as a repeat.
 - `0` disables deduplication.
 
 The state of both is stored in the database and survives a restart.
@@ -2172,6 +2180,12 @@ read the certificate file.
 - When events arrive faster than they are evaluated, they wait in the database and are caught up
   later. `/system/status` shows the backlog and reports it when the oldest event waits longer than
   10 minutes.
+- **Notification channels:** `/system/status` reports every enabled channel whose latest message did
+  not arrive, until one arrives. Send a test message after a repair.
+- **One server per database:** a second `ilios-server` on the same database waits a minute for the
+  first one to end and then stops with `another ILIOS server uses this database`. A server that loses
+  the connection to the database goes on; only if another server has taken its place meanwhile does it
+  end. `ilios-server admin` and `migrate` work beside a running server.
 - **External monitor:** ILIOS cannot report its own death. Set `monitoring.heartbeat_url`
   (**Settings → System status**) to an address of a monitoring service that raises the alarm when requests stop ("dead man's switch").
   The server requests it with GET every minute while no component has failed. This is outgoing
@@ -2224,6 +2238,7 @@ Messages below are quoted from the code.
 | 409 `ai_disabled` / `no_route` | Analyze button | Enable AI (`ai.enabled`) and route `investigation` or `classification` to a model. |
 | Notification not received | Notifications → Delivery log | Check the status: `failed` (see the error, use the channel test), `throttled` or `deduplicated` (policy windows, section 9.2). |
 | Event timestamps look shifted | Events | Agent clocks ahead of the server by more than `ingest.max_future_skew_secs` are clamped; fix time synchronisation on the host. |
+| `another ILIOS server uses this database (connected from ...)` | server start | Only one server may use a database. Stop the other one, or give this one its own (`database.url`). |
 | `/api/v1/health/ready` returns 503 | probes | The database is unreachable or migrations are pending (`ilios-server migrate`). |
 
 Useful commands:

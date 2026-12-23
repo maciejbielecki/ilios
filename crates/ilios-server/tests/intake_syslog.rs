@@ -301,5 +301,13 @@ async fn silence_is_reported_only_when_asked_for() {
     check(60).await.unwrap();
     assert_eq!(reported().await.last(), Some(&("agent_online".to_string(), watched_id)));
     assert_eq!(reported().await.len(), 2);
+    // silent again soon after: reported when it lasts, not each time
+    seen(30).await;
+    check(60).await.unwrap();
+    assert_eq!(reported().await.len(), 2);
+    sqlx::query("UPDATE agents SET offline_reported_at = now() - interval '16 minutes'").execute(db).await.unwrap();
+    check(60).await.unwrap();
+    assert_eq!(reported().await.last(), Some(&("agent_offline".to_string(), watched_id)));
+    assert_eq!(reported().await.len(), 3);
     srv.stop().await;
 }
