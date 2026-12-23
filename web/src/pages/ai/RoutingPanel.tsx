@@ -8,7 +8,7 @@ import { QueryState } from '../../components/QueryState';
 import { useToast } from '../../components/Toasts';
 import { Badge, Button, Checkbox, IconButton, Input, Select, Switch, Term, cx } from '../../components/ui';
 import { applyOneModel, dirtyRoutes, formatTemperature, modelLabel, parseTemperature, routeChanged, taskName, taskWord, verificationConflicts } from './routing';
-import { t, tn } from '../../i18n';
+import { t, tc, tn } from '../../i18n';
 import { T } from '../../i18n/T';
 
 interface SaveOutcome {
@@ -345,7 +345,7 @@ export function RoutingPanel({ canWrite, localOnly, verifyDifferent = false }: {
               <thead>
                 <tr>
                   <th>{t('Task')}</th>
-                  <th>{t('Enabled')}</th>
+                  <th>{tc('task', 'Enabled')}</th>
                   <th>{t('Model')}</th>
                   <th>{t('Fallbacks (in order)')}</th>
                   <th>

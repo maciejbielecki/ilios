@@ -25,7 +25,10 @@ import { useElementWidth } from '../lib/useElementWidth';
 import { useIsWide } from '../lib/useMediaQuery';
 import { CHART_INK, OS_COLORS, OTHER_COLOR, SERIES, SEVERITY_COLORS, useResolvedTheme, type ResolvedTheme } from '../lib/theme';
 import { IconButton } from './ui';
-import { t } from '../i18n';
+import { language, t } from '../i18n';
+
+/** Pixels more for the axis: "600 tys." and "1,2 mln" are longer than "600K" and "1.2M". */
+const LONGER_NUMBERS = language() === 'pl' ? 16 : 0;
 
 export type GroupBy = 'category' | 'severity' | 'system' | 'os' | string | undefined;
 
@@ -215,7 +218,7 @@ export function TimeSeriesChart({
         axisLine={false}
         tickFormatter={(v) => formatCompact(Number(v))}
         allowDecimals={false}
-        width={48}
+        width={48 + LONGER_NUMBERS}
       />
       <Tooltip
         cursor={{ fill: ink.grid, opacity: 0.5 }}
@@ -394,7 +397,7 @@ export function MetricChart({
             tickLine={false}
             axisLine={false}
             tickFormatter={(v) => fmt(Number(v))}
-            width={52}
+            width={52 + LONGER_NUMBERS}
           />
           <Tooltip
             contentStyle={{ background: ink.surface, border: `1px solid ${ink.grid}`, borderRadius: 6, fontSize: type.tooltip }}

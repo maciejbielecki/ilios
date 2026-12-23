@@ -31,7 +31,7 @@ import { EGRESS_POLICY_FIELDS, policyBody, type AiPolicyPatch } from './policyBo
 import { RoutingPanel } from './RoutingPanel';
 import { routeBody, taskName } from './routing';
 import { SetupGuide } from './SetupGuide';
-import { t, tid } from '../../i18n';
+import { t, tc, tid } from '../../i18n';
 
 // ---------------------------------------------------------------------------
 // Status
@@ -45,7 +45,7 @@ function StatusPanel() {
         <div className="grid-stats">
           <Stat
             label={t('AI analysis')}
-            value={!s.service_running ? t('Not running') : s.enabled ? t('Enabled') : t('Disabled')}
+            value={!s.service_running ? t('Not running') : s.enabled ? tc('analysis', 'Enabled') : tc('analysis', 'Disabled')}
             tone={!s.service_running ? 'bad' : s.enabled ? 'good' : 'default'}
             hint={s.local_only ? <Badge tone="accent">{t('Local-only mode')}</Badge> : <span>{t('External providers allowed')}</span>}
           />

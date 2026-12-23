@@ -15,7 +15,7 @@ import { Button, Field, Input, Panel } from '../../components/ui';
 import { settingError } from '../settings/settingsText';
 import { adviceFor, componentName, heartbeatState, levelOf, statusSentence, useSystemStatus } from './systemStatus';
 import '../../styles/settings.css';
-import { t } from '../../i18n';
+import { t, tServer } from '../../i18n';
 import { T } from '../../i18n/T';
 
 export const HEARTBEAT_KEY = 'monitoring.heartbeat_url';
@@ -104,7 +104,7 @@ function ComponentRows({ status }: { status: SystemStatus }) {
               <span className="small muted">{level.word}</span>
             </div>
             <div className="status-text">
-              <p>{c.detail}</p>
+              <p>{tServer(c.detail)}</p>
               {advice ? (
                 <p className="status-advice">
                   <strong>{t('What to do:')}</strong> {advice.text} {advice.link && can(advice.link.perm) ? <Link to={advice.link.to}>{advice.link.label}</Link> : null}
@@ -128,7 +128,7 @@ function HeartbeatLine({ status }: { status: SystemStatus }) {
     case 'refused':
       return (
         <Summary tone="warn">
-          <T text="The monitor did not accept the last sign of life ({time}):" values={{ time: <Time value={h?.last_at} /> }} />{' '}{h?.last_error}
+          <T text="The monitor did not accept the last sign of life ({time}):" values={{ time: <Time value={h?.last_at} /> }} />{' '}{tServer(h?.last_error ?? '')}
         </Summary>
       );
     case 'waiting':

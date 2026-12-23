@@ -30,7 +30,7 @@ import { actionName, catalogHint, remediationFlow, riskWord } from './settingsTe
 import { useRemediationSettings, riskTone } from '../incidents/RemediationPanel';
 import { useApprovalQueues } from '../approvals/useApprovalQueues';
 import '../../styles/settings.css';
-import { t } from '../../i18n';
+import { t, tc } from '../../i18n';
 import { T, TN } from '../../i18n/T';
 
 type PolicyChange = Pick<RemediationPolicy, 'action_type'> & Partial<Pick<RemediationPolicy, 'enabled' | 'allow_ai_proposal'>>;
@@ -75,7 +75,7 @@ function Policies() {
     { id: 'risk', header: t('Risk'), width: 80, cell: (c) => <Badge tone={riskTone(c.risk)}>{riskWord(c.risk)}</Badge> },
     {
       id: 'enabled',
-      header: t('Enabled'),
+      header: tc('task', 'Enabled'),
       width: 110,
       cell: (c) => {
         const p = byType.get(c.action_type);

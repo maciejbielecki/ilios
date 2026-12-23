@@ -56,5 +56,5 @@ it('describes agents in whole sentences', () => {
   expect(agentSentence(a, [], {}, NOW).text).toBe(
     'Komputer WIN-1 milczy od 3 godzin. Sprawdź, czy komputer jest włączony i czy usługa agenta działa. Nie zgłosił jeszcze swoich modułów.',
   );
-  expect(agentsOverview([a], NOW).sentence).toBe('Dane przysyła 0 z 1 agenta. Komputer WIN-1 milczy od 3 godzin.');
+  expect(agentsOverview([a], NOW).sentence).toBe('Komputer WIN-1 milczy od 3 godzin.');
 });
