@@ -439,8 +439,8 @@ export const agents: Dictionary = {
   'A label for the Systems list and its filter. You can change it later.': 'Oznaczenie na liście systemów i w jej filtrze. Możesz je później zmienić.',
   Options: 'Opcje',
   'Valid for (hours)': 'Ważność (w godzinach)',
-  'After this the code stops working. Allow more time for many computers: 168 hours are 7 days.':
-    'Po tym czasie kod przestaje działać. Przy wielu komputerach ustaw dłuższy czas: 168 godzin to 7 dni.',
+  'After this the code stops working. Allow more time for many computers: 168 hours are 7 days. Left empty, the lifetime from the settings applies (24 hours, unless somebody changed it).':
+    'Po tym czasie kod przestaje działać. Przy wielu komputerach ustaw dłuższy czas: 168 godzin to 7 dni. Puste pole oznacza czas z ustawień (24 godziny, o ile nikt go nie zmienił).',
   Label: 'Etykieta',
   'Optional note to recognise this code later, for example the computer’s name.':
     'Notatka, dzięki której rozpoznasz później ten kod, na przykład nazwa komputera. Nieobowiązkowa.',

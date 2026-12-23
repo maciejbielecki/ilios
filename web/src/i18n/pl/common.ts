@@ -405,4 +405,6 @@ export const common: Dictionary = {
   'analysis|Enabled': 'Włączona',
   'analysis|Disabled': 'Wyłączona',
   'task|Enabled': 'Włączone',
+  'The rule behind this incident could not be loaded, so its known harmless reasons are missing here.': 'Nie udało się wczytać reguły, która wykryła ten incydent, więc brakuje tu znanych niegroźnych powodów.',
+  'Try the failed ones again': 'Ponów nieudane',
 };

@@ -66,6 +66,9 @@ export default function ChangePasswordPage({ forced }: { forced?: boolean }) {
         <Field label={t('Confirm new password')} htmlFor="cp-confirm" required error={mismatch ? t('Passwords do not match.') : null}>
           <Input id="cp-confirm" type="password" autoComplete="new-password" value={confirm} onChange={(e) => setConfirm(e.target.value)} required />
         </Field>
+        <p className="muted small" style={{ margin: 0 }}>
+          {t('If you have API tokens, this revokes all of them. Programs that use one need a new one, which you create on your profile page.')}
+        </p>
         {error ? (
           <div className="inline-error" role="alert">
             {error}

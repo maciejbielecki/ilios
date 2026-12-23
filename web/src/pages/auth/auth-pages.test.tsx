@@ -9,6 +9,8 @@ import { AuthProvider } from '../../auth/AuthContext';
 import { ToastProvider } from '../../components/Toasts';
 import { RealtimeProvider } from '../../realtime/RealtimeProvider';
 import { passwordProblem } from '../../lib/password';
+import { mockServer, renderPage } from '../../test/harness';
+import ChangePasswordPage from './ChangePasswordPage';
 import { groupFingerprint, sameFingerprint } from './TrustPage';
 
 const FP = 'ab'.repeat(32);
@@ -110,6 +112,14 @@ describe('pages before signing in', () => {
     await userEvent.clear(field);
     await userEvent.type(field, 'cd'.repeat(32));
     expect(screen.getByText(/The fingerprints are different/)).toBeInTheDocument();
+  });
+});
+
+describe('forced password change', () => {
+  it('says that API tokens are revoked', async () => {
+    mockServer([], { role: 'viewer' });
+    renderPage(<ChangePasswordPage forced />, { url: '/' });
+    expect(await screen.findByText(/If you have API tokens, this revokes all of them/)).toBeInTheDocument();
   });
 });
 

@@ -47,7 +47,8 @@ function PasswordPanel() {
   const auth = useAuth();
   const hasPassword = auth.me?.has_password !== false;
   const [check, setCheck] = useState(false);
-  const tokens = activeTokens(asItems(useApiQuery<ListResponse<ApiToken>>('/auth/tokens').data));
+  const tokensQ = useApiQuery<ListResponse<ApiToken>>('/auth/tokens');
+  const tokens = activeTokens(asItems(tokensQ.data));
   // the server revokes every token that is not named here: whoever knew the old password may have made one
   const [keep, setKeep] = useState<string[]>([]);
   const [f, setF] = useState({ cur: '', pw: '', confirm: '' });
@@ -89,9 +90,17 @@ function PasswordPanel() {
             <CheckboxGroup columns={1} options={tokens.map((token) => ({ value: token.id, label: token.name }))} value={keep} onChange={setKeep} />
           </Field>
         ) : null}
+        {tokensQ.isError && !tokensQ.data ? (
+          <div className="banner banner-warn" role="alert">
+            <span>{t('Your API tokens could not be loaded, so none can be kept: changing the password now revokes all of them.')}</span>{' '}
+            <Button size="sm" loading={tokensQ.isFetching} onClick={() => void tokensQ.refetch()}>
+              {t('Try again')}
+            </Button>
+          </div>
+        ) : null}
         {m.error ? <InlineError error={m.error} /> : null}
         <div className="form-actions">
-          <Button type="submit" variant="primary" loading={m.isPending} disabled={(hasPassword && !f.cur) || !f.pw || !f.confirm || mismatch}>
+          <Button type="submit" variant="primary" loading={m.isPending} disabled={tokensQ.isPending || (hasPassword && !f.cur) || !f.pw || !f.confirm || mismatch}>
             {hasPassword ? t('Change password') : t('Set a password')}
           </Button>
         </div>

@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it } from 'vitest';
-import { screen } from '@testing-library/react';
+import { screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { mockServer, renderPage } from '../../test/harness';
 import ProfilePage from './ProfilePage';
@@ -49,6 +49,23 @@ describe('API tokens', () => {
   const token = (id: string, more: object = {}) => ({ id, name: id, token_prefix: 'ilt_x', scopes: [], created_at: '2026-01-01T00:00:00Z', expires_at: null, last_used_at: null, revoked_at: null, ...more });
   const sent = (fetchMock: ReturnType<typeof mockServer>['fetchMock'], path: string) =>
     fetchMock.mock.calls.filter(([u, i]) => String(u).endsWith(path) && i?.method === 'POST').map(([, i]) => JSON.parse(String(i?.body)) as unknown);
+
+  it('says that a password change revokes the tokens when their list could not be loaded', async () => {
+    let up = false;
+    mockServer(
+      [
+        { path: '/auth/sessions', body: page([]) },
+        { path: '/auth/tokens', status: () => (up ? 200 : 500), body: () => (up ? page([token('backup')]) : { error: { code: 'internal', message: 'x' } }) },
+      ],
+      { role: 'viewer' },
+    );
+    renderPage(<ProfilePage />, { url: '/profile' });
+    const warning = (await screen.findByText(/changing the password now revokes all of them/)).closest('div')!;
+    up = true;
+    await userEvent.click(within(warning).getByRole('button', { name: 'Try again' }));
+    expect(await screen.findByRole('checkbox', { name: 'backup' })).toBeInTheDocument();
+    expect(screen.queryByText(/changing the password now revokes all of them/)).not.toBeInTheDocument();
+  });
 
   it('a password change keeps only the tokens that were ticked', async () => {
     const { fetchMock } = mockServer(

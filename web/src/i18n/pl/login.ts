@@ -218,4 +218,7 @@ export const login: Dictionary = {
   '{actor} saved the login provider': '{actor}: zapisanie ustawień dostawcy logowania',
   '{actor} removed the login provider': '{actor}: usunięcie dostawcy logowania',
   '{actor} tested the login provider': '{actor}: sprawdzenie dostawcy logowania',
+  'Remove the stored secret (only for a provider that asks for none)': 'Usuń zapisany klucz tajny (tylko gdy dostawca go nie wymaga)',
+  'Your API tokens could not be loaded, so none can be kept: changing the password now revokes all of them.': 'Nie udało się wczytać Twoich tokenów API, więc żadnego nie można zachować: zmiana hasła unieważni teraz wszystkie.',
+  'If you have API tokens, this revokes all of them. Programs that use one need a new one, which you create on your profile page.': 'Jeśli masz tokeny API, zmiana hasła unieważni je wszystkie. Programy, które ich używają, będą potrzebowały nowych. Utworzysz je na stronie swojego profilu.',
 };
