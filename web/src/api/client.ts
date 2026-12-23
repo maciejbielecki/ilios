@@ -113,7 +113,7 @@ export function getCsrfToken(): string | null {
   return csrfToken;
 }
 
-/** Called for every 401 except on requests flagged `skipAuthRedirect`. */
+/** Called when the server says that the session is not valid, except on requests flagged `skipAuthRedirect`. */
 export function setUnauthorizedHandler(fn: ((path: string) => void) | null): void {
   unauthorizedHandler = fn;
 }
@@ -211,6 +211,15 @@ async function parseError(res: Response, path: string): Promise<ApiError> {
   return new ApiError(res.status, code, message, details, envelope, Number.isNaN(after) ? null : after);
 }
 
+/**
+ * Whether an answer means "you are not signed in". The server also answers 401 inside a valid session when a typed
+ * password, code or passkey is wrong (`invalid_credentials`, `invalid_code`, `passkey_rejected`): then the person
+ * stays where they are. `http_401` is an answer without a code, for example from a proxy in front of ILIOS.
+ */
+function sessionOver(e: ApiError): boolean {
+  return e.status === 401 && ['unauthenticated', 'mfa_required', 'http_401'].includes(e.code);
+}
+
 export async function request<T>(method: string, path: string, opts: RequestOptions = {}): Promise<T> {
   const headers: Record<string, string> = { Accept: 'application/json', ...opts.headers };
   let body: BodyInit | undefined;
@@ -243,7 +252,7 @@ export async function request<T>(method: string, path: string, opts: RequestOpti
       if (!opts.skipReauth && (await confirmPassword(err))) return request<T>(method, path, { ...opts, skipReauth: true });
       throw err;
     }
-    if (res.status === 401 && !opts.skipAuthRedirect) unauthorizedHandler?.(path);
+    if (sessionOver(err) && !opts.skipAuthRedirect) unauthorizedHandler?.(path);
     throw err;
   }
   if (res.status === 204 || res.status === 205) return undefined as T;
@@ -292,7 +301,7 @@ export async function downloadFile(path: string, query?: QueryParams, fallbackNa
   }
   if (!res.ok) {
     const err = await parseError(res, path);
-    if (res.status === 401) unauthorizedHandler?.(path);
+    if (sessionOver(err)) unauthorizedHandler?.(path);
     throw err;
   }
   const blob = await res.blob();

@@ -199,3 +199,30 @@ it('deviceName reads the kind of device', () => {
   expect(deviceName('Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X)')).toBe('iPhone');
   expect(deviceName('something')).toBe('');
 });
+
+describe('A mistyped code or password', () => {
+  it('leaves the picture for the app on screen while an administrator has to set up a second step', async () => {
+    server({ second_factors: [], mfa_enrollment_required: true }, [
+      { method: 'POST', path: '/auth/mfa/setup', body: { secret: 'JBSWY3DP', otpauth_url: 'otpauth://totp/x?secret=JBSWY3DP' } },
+      { method: 'POST', path: '/auth/mfa/enable', status: 401, body: apiError('invalid_code', 'invalid verification code') },
+    ]);
+    renderPage(<App />, { url: '/' });
+    await userEvent.click(await screen.findByRole('button', { name: 'Set up two-factor authentication' }));
+    await userEvent.type(await screen.findByLabelText(/^Code from your app/), '000000');
+    await userEvent.click(screen.getByRole('button', { name: 'Enable MFA' }));
+    expect(await screen.findByRole('alert')).toHaveTextContent('invalid verification code');
+    expect(screen.getByText('JBSWY3DP')).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Sign in' })).not.toBeInTheDocument();
+  });
+
+  it('leaves the form for a new password as it was', async () => {
+    server({}, [{ method: 'POST', path: '/auth/password', status: 401, body: apiError('invalid_credentials', 'the current password is wrong') }]);
+    renderPage(<ProfilePage />, { url: '/profile' });
+    await userEvent.type(await screen.findByLabelText(/^Current password/), 'wrong');
+    await userEvent.type(screen.getByLabelText(/^New password/), 'a-long-new-password');
+    await userEvent.type(screen.getByLabelText(/^Confirm new password/), 'a-long-new-password');
+    await userEvent.click(screen.getByRole('button', { name: 'Change password' }));
+    expect(await screen.findByRole('alert')).toHaveTextContent('the current password is wrong');
+    expect(screen.getByLabelText(/^New password/)).toHaveValue('a-long-new-password');
+  });
+});
