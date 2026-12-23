@@ -164,6 +164,11 @@ impl PrivacyFilter {
             Value::Object(o) if !o.is_empty() && redact::is_secret_name(name, true) => *v = REDACTED.into(),
             Value::Object(o) => {
                 self.scrub_keys(o);
+                // {"name": "password", "value": "x"}
+                let named = ["name", "key"].iter().find_map(|k| o.get(*k)?.as_str()).is_some_and(|n| redact::is_secret_name(n, false));
+                if let Some(v @ (Value::String(_) | Value::Number(_))) = o.get_mut("value").filter(|_| named) {
+                    *v = REDACTED.into();
+                }
                 o.iter_mut().for_each(|(k, x)| self.scrub_json(k, x));
             }
             // "tokens": 1500 is an amount.
@@ -446,7 +451,7 @@ mod tests {
     fn a_line_of_json_is_scrubbed_in_both_places() {
         use ilios_collectors::logparse::{Parser, ParserKind};
         let line = r#"{"user":"bob","password":"S3CR","pin_token":4711,"token":{"value":"S3CR","n":4711},"auth":{"api_key":4711},
-            "headers":{"Authorization":["Bearer S3CR"]},"body":"{\"secret\":\"S3CR\"}","used_tokens":12,"ok":true}"#;
+            "headers":{"Authorization":["Bearer S3CR"]},"body":"{\"secret\":\"S3CR\"}","env":[{"name":"DB_PASSWORD","value":"S3CR"}],"pass":"S3CR","used_tokens":12,"ok":true}"#;
         let parsed = Parser::new(ParserKind::Json, None).unwrap().parse(line);
         assert!(parsed.message.contains("S3CR") && parsed.fields.len() > 5, "{parsed:?}");
         let mut e = Event::new("t.m", EventCategory::Log, "log_record").message(parsed.message).raw(line);
