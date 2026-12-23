@@ -1139,6 +1139,10 @@ A search of all non-test Rust sources for hard-coded outbound URLs finds only:
 * default API endpoints of notification kinds (Telegram, Slack, ntfy) in
   `crates/ilios-notify/src/providers/`, used only when an administrator
   creates such a channel;
+* the default address of the OSV advisories (`https://storage.googleapis.com/osv-vulnerabilities`),
+  used only while the synchronisation is switched on;
+* the suggested threat lists (`intake/threat_lists.rs`), shown in the UI and
+  contacted only when somebody checks or adds one;
 * documentation links and XML/JSON-Schema namespace identifiers, which are
   never fetched.
 
@@ -1148,6 +1152,9 @@ The outbound connections ILIOS makes are therefore:
 |---|---|---|
 | Server | LLM providers | only if configured and AI is enabled |
 | Server | notification services | only if a channel is configured |
+| Server | the addresses of threat lists | only for lists that somebody switched on or checks before adding; the request contains nothing but the address, with the list's key if it needs one |
+| Server | OSV advisories, or a mirror (`base_url`) | only while the synchronisation is on; names the chosen ecosystems, never the inventory |
+| Server | `monitoring.heartbeat_url` | every minute while the server is healthy, only if set; a request without data |
 | Server | PostgreSQL | always (`database.url`) |
 | Agent | its own server (`server_url`) | always, after enrollment |
 | Agent (`agent.healthcheck`) | the HTTP/TCP targets an administrator configured | only if that module is configured |
