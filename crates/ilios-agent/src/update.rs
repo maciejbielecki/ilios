@@ -295,6 +295,11 @@ impl RetryLog {
         (next > now && next - now <= chrono::Duration::seconds(Backoff::APPLY.1)).then_some(next)
     }
 
+    /// Failed attempts so far.
+    pub fn failures(&self, key: &str) -> u32 {
+        self.attempts.get(key).map_or(0, |a| a.failures)
+    }
+
     /// Note a failure (or the start of an installer) and return the time of
     /// the next attempt.
     pub fn failed(&mut self, key: &str, b: Backoff, now: DateTime<Utc>, state_dir: &Path) -> DateTime<Utc> {

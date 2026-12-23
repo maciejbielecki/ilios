@@ -57,7 +57,8 @@ A token is refused while its owner must change the password
 **Confirmation (`reauth_required`).** Routes that could hand the account or the
 server to somebody else also need the caller's own password again, not older
 than **10 minutes**: the five user routes above, `POST /auth/tokens`, adding and
-removing passkeys, linking with a login provider and configuring one. A login (with its second factor) counts as such a confirmation. Later the route answers
+removing passkeys, linking with a login provider and configuring one, approving a host action, changing `remediation.host_actions` and
+switching `remediation.require_distinct_approver` off. A login (with its second factor) counts as such a confirmation. Later the route answers
 
 ```json
 HTTP 403
@@ -645,7 +646,7 @@ The five routes that change something need a confirmed session (403
 | GET | `/agents/{id}/software?q=` | `agents:read` | | paginated `{name, version, vendor, source, arch, first_seen, last_seen}` |
 | GET | `/agents/{id}/metrics?names=a,b&range=&from=&to=&bucket=` | `agents:read` | at most 50 names | `{from, to, bucket_secs, series:[{name, labels, points:[[ts, avg]]}], truncated}` (at most 200 series) |
 
-Agent summary: `{id, system_id, system_name, name, hostname, os_family, os_name, os_version, kernel, arch, machine_id, ip_addresses, agent_version, status (active|disabled|revoked), online, privilege_level, privilege_separated, config_version, applied_config_version, remote_addr, enrolled_at, last_seen_at, last_hello_at, last_event_at, created_at, updated_at, often_off}`.
+Agent summary: `{id, system_id, system_name, name, hostname, os_family, os_name, os_version, kernel, arch, machine_id, ip_addresses, agent_version, status (active|disabled|revoked), online, privilege_level, privilege_separated, config_version, applied_config_version, remote_addr, enrolled_at, last_seen_at, last_hello_at, last_event_at, created_at, updated_at, often_off, update_package, updates_itself}`. `updates_itself` is false when the configuration on the computer does not let the agent install updates, null when the agent does not report it (0.1.x).
 `online` = status `active` and last contact within setting
 `agents.offline_after_secs` (0 = 3 × the agent's heartbeat interval).
 
@@ -744,7 +745,7 @@ healthy. Computers that are switched off, or that do not take the build within
   "stage": 1,
   "stages": [{"test_group": true, "percent": null}, {"test_group": false, "percent": 50}, {"test_group": false, "percent": 100}],
   "stage_started_at": "2026-05-04T10:00:00Z",
-  "counts": {"waiting": 1, "installing": 0, "updated": 0, "healthy": 1, "failed": 1, "silent": 0, "total": 3},
+  "counts": {"waiting": 1, "installing": 0, "updated": 0, "healthy": 1, "failed": 1, "silent": 0, "manual": 0, "total": 3},
   "test_agents": ["0197…"], "test_system_id": null, "soak_minutes": 60, "max_failed_percent": 10,
   "created_by": "0197…", "created_at": "2026-05-04T08:00:00Z", "updated_at": "2026-05-04T10:20:00Z",
   "agents": [{"agent_id": "0197…", "name": "db-2", "agent_version": "0.1.0", "stage": 1, "state": "failed",
@@ -759,7 +760,12 @@ it to everybody. `agents` lists at most 1000 members, problems first. Member
 `state`: `waiting` (offered), `installing` (downloaded), `updated` (runs the
 version, not long enough yet), `healthy`, `failed` (undone, refused, installer
 error, old version 24 hours after the download, or more failed modules than before), `silent` (not heard of for 45
-minutes since the download or update). A stop sends the `system_health`
+minutes since the download or update), `manual` (the configuration on the
+computer does not let the agent install the build; it counts neither as failed
+nor for the percentage of failures and holds nothing up). For `waiting` and
+`installing`, `detail` is what the agent says about the update, for example why
+the last attempt did not succeed; it counts as failed after five attempts to
+download it or three to start it. A stop sends the `system_health`
 notification. Later versions are not affected by a stopped or aborted rollout.
 
 ### Agent module configuration and policies (`api/module_config.rs`)
@@ -1081,16 +1087,16 @@ longer chosen stay stored and are not updated.
 
 | Method | Path | Perm | Request | Response / errors |
 |---|---|---|---|---|
-| GET | `/remediations?status=&incident_id=&agent_id=&action_type=` | `remediation:read` | statuses: `proposed, approved, rejected, executing, succeeded, failed, expired, blocked_by_policy` | paginated rows `{id, incident_id, incident_ref, action_type, label, executor, risk, agent_id, agent_name, os_family, params, rationale, status, policy_decision, proposed_by, proposed_by_type, proposed_by_name, decided_by, decided_by_name, decision_note, decided_at, result, expires_at, created_at, updated_at}` |
+| GET | `/remediations?status=&incident_id=&agent_id=&action_type=` | `remediation:read` | statuses: `proposed, approved, rejected, executing, succeeded, failed, expired, blocked_by_policy` | paginated rows `{id, incident_id, incident_ref, action_type, label, executor, risk, agent_id, agent_name, os_family, params, rationale, status, policy_decision, proposed_by, proposed_by_type, proposed_by_name, decided_by, decided_by_name, decision_note, decided_at, result, order, expires_at, created_at, updated_at}`; `order` is described under *Host actions* |
 | GET | `/remediations/{id}` | `remediation:read` | | row |
-| POST | `/remediations/{id}/approve` | `remediation:approve` (session only) | optional `{note?}` (empty body allowed) | row; server actions run, manual actions become `approved` with `result.instructions`. 409 `invalid_state`, `expired`, `unknown_action`, `blocked_by_policy`, `self_approval_forbidden` (see below) |
+| POST | `/remediations/{id}/approve` | `remediation:approve` (session only) | optional `{note?}` (empty body allowed) | row; server actions run, manual actions become `approved` with `result.instructions`. 409 `invalid_state`, `expired`, `unknown_action`, `blocked_by_policy`, `self_approval_forbidden` (see below). Host actions: a signed order is made (`executing`); also 403 `reauth_required` and the 409 codes under *Host actions* |
 | POST | `/remediations/{id}/reject` | `remediation:approve` | optional `{note?}` | row; 409 `invalid_state`, `expired` |
 | POST | `/remediations/{id}/result` | `remediation:propose` | `{status: succeeded\|failed, note?}` | row; manual actions only: 409 `not_manual`, `invalid_state` |
-| GET | `/remediation/catalog` | `remediation:read` | | bare array of 13 actions `{action_type, label, description, params_schema, os, risk, executor: server\|manual, requires_agent, requires_incident}` |
+| GET | `/remediation/catalog` | `remediation:read` | | bare array of 16 actions `{action_type, label, description, params_schema, os, risk, executor: server\|manual\|agent, requires_agent, requires_incident}` |
 | GET | `/remediation/policies` | `remediation:read` | | `{items:[{action_type, enabled, require_approval, allow_ai_proposal, max_auto_severity, label, executor, risk, in_catalog, updated_by, updated_at}], ...}` |
 | GET | `/remediation/policies/{action_type}` | `remediation:read` | | policy |
-| PUT | `/remediation/policies/{action_type}` | `settings:write` (session only) | `{enabled?, allow_ai_proposal?, require_approval?, max_auto_severity?}` | policy. 422 if `require_approval:false` or a non-null `max_auto_severity` (automatic remediation is not supported) |
-| GET | `/remediation/settings` | `remediation:read` | | `{require_distinct_approver, proposal_expiry_hours}` — the remediation settings the UI needs, readable without `settings:read` |
+| PUT | `/remediation/policies/{action_type}` | `settings:write` (session only) | `{enabled?, allow_ai_proposal?, require_approval?, max_auto_severity?}` | policy. 422 if `require_approval:false` or a non-null `max_auto_severity` (automatic remediation is not supported), or `allow_ai_proposal:true` for a host action |
+| GET | `/remediation/settings` | `remediation:read` | | `{require_distinct_approver, proposal_expiry_hours, host_actions}` — the remediation settings the UI needs, readable without `settings:read` |
 
 Every remediation row (`/remediations`, `/remediations/{id}`, the
 approve/reject/result answers and `/incidents/{id}/remediations`) carries
@@ -1101,6 +1107,7 @@ identifier they recorded, e.g. the AI model, or null) and `proposed_by_name`: th
 **Four-eyes approval.** While the setting
 `remediation.require_distinct_approver` is true (the default; boolean, changed
 with `PUT /settings/remediation.require_distinct_approver`, `settings:write`,
+403 `reauth_required` for switching it off without a confirmed session,
 audited as `settings.update`), a user cannot approve a remediation they
 proposed themselves (`proposed_by_type: "user"` and `proposed_by` = the
 caller's id): `POST /remediations/{id}/approve` answers 409
@@ -1116,8 +1123,51 @@ before. The UI should hide or disable Approve when
 Server-executed actions: `disable_agent`, `revoke_agent`, `create_suppression`,
 `add_threat_indicator`, `mark_false_positive`. Manual (tracked operator task):
 `isolate_host`, `kill_process`, `disable_user_account`, `block_ip`,
-`stop_service`, and others listed by `/remediation/catalog`. ILIOS has no
-remote command channel to agents.
+`stop_service`, and others listed by `/remediation/catalog`. Carried out by an
+agent: the three host actions below; there is no general command channel to agents.
+
+### Host actions (`api/response.rs`)
+
+`agent_isolate_host` (`{hours?: 1..72}`, default 4), `agent_release_host` (`{}`) and
+`agent_stop_process` (`{event_id}`: an event of that computer with a process;
+`pid`, `start_time` and `exe` are filled in by the server). They work only when the
+setting `remediation.host_actions` is on (default off; changing it needs a
+session confirmed with `POST /auth/confirm`) and `[response]` in `agent.toml` on the
+computer allows them. How they are secured: SECURITY.md section 13.
+
+| Method | Path | Perm | Request | Response / errors |
+|---|---|---|---|---|
+| GET | `/agents/{id}/response` | `remediation:read` | | below; 404 for a device or an unknown agent |
+| POST | `/agents/{id}/response` | `remediation:propose` (session only) | `{action_type, params?, rationale?}` | 201 remediation row (`proposed`), without an incident. For an incident use `POST /incidents/{id}/remediations` with the same action types (session only as well) |
+
+```json
+{"host_actions": true,
+ "reported": {"enabled": true, "actions": ["isolate_host", "release_host", "stop_process"],
+              "unavailable": {"isolate_host": "nft is missing; install the package nftables"}},
+ "actions": [{"action_type": "agent_isolate_host", "label": "Isolate host (by the agent)", "possible": false,
+              "code": "host_action_unavailable", "reason": "the agent cannot do this now: nft is missing; …"}],
+ "isolation": {"order_id": "0197…", "since": "…", "until": "…", "confirmed": true},
+ "orders": [{"id": "0197…", "remediation_id": "0197…", "action": "isolate_host", "params": {"hours": 4},
+             "approved_by": "admin", "state": "executed", "detail": "isolated until 2026-12-23 14:00 UTC",
+             "created_at": "…", "expires_at": "…", "delivered_at": "…", "finished_at": "…",
+             "released_at": null, "released_reason": null}]}
+```
+
+`reported` is `null` when the agent does not report host actions (older version, or its
+helper is not running). `isolation` is what the last heartbeat said, or `null`.
+`orders` holds the latest 20; the same object without `remediation_id`, `params` and
+`approved_by` is `order` in every remediation row (`null` when there is none).
+
+Order states: `waiting` (for the agent), `running`, `executed`, `refused` (nothing was
+done, `detail` says why), `failed` (tried and undone), `expired` (no answer within
+15 minutes). The remediation is `executing` meanwhile, then `succeeded`, `failed` or
+`expired`. A late answer of the agent corrects `expired`.
+
+Proposing and approving answer 409 with one of these codes when the action is
+not possible now; a proposal stays `proposed`: `host_actions_disabled`,
+`host_action_not_allowed`, `host_action_unavailable`, `agent_not_active`,
+`order_pending` (one open order of a kind for a computer), `update_running`. An API
+token gets 403 `session_required`.
 
 ### AI (`api/ai.rs`)
 

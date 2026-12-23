@@ -58,6 +58,8 @@ exit 0
 
 %preun
 if [ "$1" -eq 0 ] && [ -d /run/systemd/system ]; then
+  # an isolation ordered by the server would otherwise last until its end
+  /usr/bin/ilios-agent response release >/dev/null 2>&1 || :
   systemctl disable --now ilios-agent.service ilios-agent-helper.service >/dev/null 2>&1 || :
 fi
 exit 0

@@ -38,7 +38,7 @@ pub fn router() -> Router<AppState> {
 const COLUMNS: &str = "a.id, a.system_id, s.name AS system_name, a.name, a.hostname, a.os_family, a.os_name, a.os_version, a.kernel,
     a.arch, a.machine_id, a.ip_addresses, a.agent_version, a.status, a.privilege_level, a.privilege_separated, a.config_version,
     a.applied_config_version, a.remote_addr, a.enrolled_at, a.last_seen_at, a.last_hello_at, a.last_event_at, a.created_at, a.updated_at,
-    a.often_off";
+    a.often_off, a.update_package, a.update_enabled AND (a.update_package = 'binary' OR a.update_packages_allowed) AS updates_itself";
 
 /// Summary JSON of an agent row selected with [`COLUMNS`].
 pub fn summary_json(st: &AppState, r: &PgRow) -> Result<Value, sqlx::Error> {
@@ -73,6 +73,8 @@ pub fn summary_json(st: &AppState, r: &PgRow) -> Result<Value, sqlx::Error> {
         "created_at": r.try_get::<DateTime<Utc>, _>("created_at")?,
         "updated_at": r.try_get::<DateTime<Utc>, _>("updated_at")?,
         "often_off": r.try_get::<bool, _>("often_off")?,
+        "update_package": r.try_get::<Option<String>, _>("update_package")?,
+        "updates_itself": r.try_get::<Option<bool>, _>("updates_itself")?,
     }))
 }
 

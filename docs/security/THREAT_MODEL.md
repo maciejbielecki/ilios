@@ -203,11 +203,39 @@ key (or the running server process) can sign any build. The agent-local
 switches `update.enabled` and `allow_package_updates` are the defence on
 hosts where that is not acceptable.
 
+### 4.12 Host actions (`isolate_host`, `release_host`, `stop_process`)
+
+Off by default, in two places. How an order looks and where it is checked:
+SECURITY.md section 13. On a computer without `[response] enabled = true` none
+of the four attackers below gets anything done with an order.
+
+| Stolen | Can | Cannot |
+|---|---|---|
+| **Session of an administrator** | Propose host actions. While the session counts as confirmed (up to 10 minutes after a login or `POST /auth/confirm`): approve those of somebody else, or switch the four-eyes rule off and approve its own; both are audited. Reject proposals. See which computers allow what | Approve its own proposals while the four-eyes rule is on. Without confirming again after these 10 minutes (password and second factor, passkey or login provider): approve, switch `remediation.host_actions` on, or switch the four-eyes rule off. Allow anything on a computer that does not allow it. Send anything but the three actions; isolate longer than 72 hours; stop a process that is in no event, or one of the system. |
+| **Server** (its process, or database and master key) | Sign any of the three orders for every computer that allows them, without approval and unseen in the audit log. Isolate again and again. Send agent updates, which is worse: they run any program with full rights where `update.enabled = true` | Run a command or a script by an order. Change `[response]` on a computer. Isolate a computer for longer than 72 hours with one order, or against `ilios-agent response release`. Stop processes that the helper protects |
+| **Main process of an agent** (the unprivileged account) | Hold orders back. Say that the server answers when it does not, so a legitimate isolation stays until its end although the server is unreachable; or not say it, so an isolation is lifted after 2 minutes. Report false results. Pass the same order again (refused: used id) | Make an order, change one, or use one made for another computer or one that has expired: signature, agent id, time window and used ids are checked by the helper with data this account cannot write. Name another address as the ILIOS server. Change `[response]` |
+| **Signing key alone** (without a way to the agents) | Sign valid orders and updates | Deliver them: an agent takes orders only from the server it is connected to with mutual TLS. Together with a compromised main process on a computer: the three actions there |
+
+Replay: an order names one agent, is valid for 15 minutes and its id is accepted once; ids are kept on
+disk for 90 days, so a clock that was set back does not make an old order valid again soon.
+
+Denial of service: isolation is itself one. It ends by itself (kernel timeout on
+Linux, end of the helper process on Windows, the stored end time on both), is
+undone when the server cannot be reached with it, and can be ended locally.
+
+Residual risk: the signing key is shared with agent updates. A separate key for orders would not help
+while both are kept by the same server.
+*Operator:* allow host actions only on computers where they are wanted; keep
+`remediation.require_distinct_approver` on; watch the audit entries `response.*`
+and the event `response_refused` with `high` severity (an order with a wrong
+signature reached a computer).
+
 ## 5. Residual risks and gaps
 
 **Remediation four-eyes: mitigated, residual risk remains.** With
 `remediation.require_distinct_approver = true` (default; changing it needs
-`settings:write`, admin only, audited) a user cannot approve a remediation
+`settings:write`, admin only, audited, and to switch it off a confirmed
+session) a user cannot approve a remediation
 they proposed (409 `self_approval_forbidden`, audited as denied;
 `pipeline/remediation.rs`, test `remediation_self_approval_is_refused`).
 Rejecting one's own proposal is allowed; AI and rule proposals are not

@@ -37,6 +37,7 @@ pub mod error;
 pub mod fsutil;
 pub mod grpc;
 pub mod healthcheck;
+pub mod host_actions;
 pub mod http;
 pub mod ingest;
 pub mod intake;
@@ -264,6 +265,7 @@ impl App {
 
         state.settings.register(db::maintenance::setting_definitions());
         state.settings.register(rollouts::setting_definitions());
+        state.settings.register(host_actions::setting_definitions());
         // the certificate for listeners other than HTTP, which may be plain
         let server_tls = match &https {
             Some(t) => t.clone(),

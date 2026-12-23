@@ -49,6 +49,10 @@ pub struct Computer {
     pub version: String,
     /// Package that the agent installs its updates from, once it has asked.
     pub package: Option<String>,
+    /// Whether it installs updates without somebody at the computer; `None`: not reported.
+    pub updates_itself: Option<bool>,
+    /// The update it is busy with, as of the last heartbeat.
+    pub update: Option<ilios_core::UpdateState>,
     /// `None`: enrolled, but never reported.
     pub last_seen: Option<DateTime<Utc>>,
     /// Often switched off, like a laptop.
@@ -67,7 +71,8 @@ impl Computer {
 /// the rollout of agent updates.
 pub async fn computers(db: impl sqlx::PgExecutor<'_>) -> Result<Vec<Computer>, sqlx::Error> {
     sqlx::query(
-        "SELECT id, system_id, name, os_family, arch, agent_version, update_package, last_seen_at, often_off,
+        "SELECT id, system_id, name, os_family, arch, agent_version, update_package, last_seen_at, often_off, health->'update' AS update,
+                update_enabled AND (update_package = 'binary' OR update_packages_allowed) AS updates_itself,
                 (SELECT count(*) FROM jsonb_each(CASE jsonb_typeof(health->'modules') WHEN 'object' THEN health->'modules' ELSE '{}' END) m
                  WHERE m.value->>'state' = 'failed')::int AS failed_modules
          FROM agents WHERE status = 'active' AND kind = 'agent'
@@ -85,6 +90,8 @@ pub async fn computers(db: impl sqlx::PgExecutor<'_>) -> Result<Vec<Computer>, s
             arch: r.try_get("arch")?,
             version: r.try_get("agent_version")?,
             package: r.try_get("update_package")?,
+            updates_itself: r.try_get("updates_itself")?,
+            update: r.try_get::<Option<serde_json::Value>, _>("update")?.and_then(|v| serde_json::from_value(v).ok()),
             last_seen: r.try_get("last_seen_at")?,
             often_off: r.try_get("often_off")?,
             failed_modules: r.try_get("failed_modules")?,

@@ -5,8 +5,11 @@
 //!
 //! The signals are those that every agent gives anyway: the version of its
 //! Hello, its heartbeats, the failed modules in its health, the download of
-//! the build, and the events `update_rolled_back`, `update_failed` and
-//! `update_rejected` ([`note_reports`]).
+//! the build, and the events `update_rolled_back`, `update_failed`,
+//! `update_rejected` and `update_delayed` ([`note_reports`]).
+//!
+//! A computer whose own configuration does not let it install the build is a
+//! member with the state `manual`: it neither fails nor holds anything up.
 //!
 //! Every build is looked at by itself: a rollout that was stopped keeps
 //! nobody from getting a later version.
@@ -49,6 +52,10 @@ const PROVEN_MINUTES: i64 = 5;
 /// (updates switched off on the computer, or installed by hand). One that took
 /// it and still runs the old version after this time has failed.
 const PATIENCE_HOURS: i64 = 24;
+/// Attempts to download or to start an update after which it counts as failed.
+/// Both take about a quarter of an hour ([`note_reports`]).
+const DOWNLOAD_ATTEMPTS: u64 = 5;
+const START_ATTEMPTS: u64 = 3;
 /// Failed computers named in a notification.
 const NAMED: usize = 5;
 
@@ -125,8 +132,7 @@ pub async fn create(conn: &mut PgConnection, update: Uuid, p: &Plan, by: Uuid) -
 /// Remember reports about updates that did not work. Part of the ingest
 /// transaction; only versions that were published here are kept.
 pub async fn note_reports(conn: &mut PgConnection, agent: Uuid, events: &[Event]) -> Result<(), sqlx::Error> {
-    let failures = ["update_rolled_back", "update_failed", "update_rejected"];
-    for e in events.iter().filter(|e| e.module == "agent.core" && failures.contains(&e.action.as_str())) {
+    for e in events.iter().filter(|e| e.module == "agent.core" && is_failure(e)) {
         let Some(version) = e.fields.get("version").and_then(|v| v.as_str()) else { continue };
         sqlx::query(
             "INSERT INTO agent_update_reports (agent_id, version, action, detail)
@@ -141,6 +147,19 @@ pub async fn note_reports(conn: &mut PgConnection, agent: Uuid, events: &[Event]
         .await?;
     }
     Ok(())
+}
+
+/// Does the event say that an update will not work? One attempt that did not
+/// succeed is no failure yet, the agent tries again.
+fn is_failure(e: &Event) -> bool {
+    match e.action.as_str() {
+        "update_rolled_back" | "update_failed" | "update_rejected" => true,
+        "update_delayed" => {
+            let enough = if e.fields.get("step").and_then(|v| v.as_str()) == Some("download") { DOWNLOAD_ATTEMPTS } else { START_ATTEMPTS };
+            e.fields.get("attempts").and_then(|v| v.as_u64()).is_some_and(|n| n >= enough)
+        }
+        _ => false,
+    }
 }
 
 /// Follow the rollouts.
@@ -267,6 +286,9 @@ fn judge(m: &Member, r: &Rollout, c: &Computer, online: bool, report: Option<&st
     } else if m.updated_at.is_some() {
         n.detail = format!("went back to version {}", c.version);
         "failed"
+    } else if c.updates_itself == Some(false) {
+        n.detail = "does not install updates itself (configuration on the computer), install it there by hand".into();
+        "manual"
     } else if online && m.started_at.is_some_and(|t| minutes(t) >= PATIENCE_HOURS * 60) {
         n.detail = "still runs the old version a day after the download".into();
         "failed"
@@ -280,18 +302,25 @@ fn judge(m: &Member, r: &Rollout, c: &Computer, online: bool, report: Option<&st
     } else {
         "waiting"
     };
+    if matches!(state, "waiting" | "installing")
+        && let Some(u) = c.update.as_ref().filter(|u| u.version == r.version)
+    {
+        n.detail = clip(&u.detail, 500);
+    }
     n.state = state.to_string();
     n
 }
 
-/// Does the current stage work, so that the next one may begin?
-fn complete(stage: &[(&Member, bool)], now: DateTime<Utc>) -> bool {
+/// Does the current stage work, so that the next one may begin? `proven`: the
+/// build works on some computer, of whatever stage.
+fn complete(stage: &[(&Member, bool)], proven: bool, now: DateTime<Utc>) -> bool {
     let holds_up = |(m, online): &(&Member, bool)| match m.state.as_str() {
         "installing" | "updated" => true,
         "waiting" => *online && !m.retried && (now - m.offered_at).num_hours() < PATIENCE_HOURS,
         _ => false,
     };
-    stage.is_empty() || (stage.iter().any(|(m, _)| m.state == "healthy") && !stage.iter().any(holds_up))
+    let nobody_can = proven && stage.iter().all(|(m, _)| m.state == "manual");
+    stage.is_empty() || nobody_can || (stage.iter().any(|(m, _)| m.state == "healthy") && !stage.iter().any(holds_up))
 }
 
 /// A fixed but different order of the computers for every rollout.
@@ -308,7 +337,7 @@ fn choose<'a>(r: &Rollout, n: i32, all: &'a [Computer], members: &HashSet<Uuid>,
         return free;
     };
     // those that can tell soon whether it works come first
-    free.sort_by_cached_key(|c| (!online(c), c.often_off, draw(r.id, c.id)));
+    free.sort_by_cached_key(|c| (c.updates_itself == Some(false), !online(c), c.often_off, draw(r.id, c.id)));
     let wanted = (fitting.len() * percent.max(0) as usize).div_ceil(100);
     let have = fitting.len() - free.len();
     free.truncate(wanted.saturating_sub(have));
@@ -398,8 +427,9 @@ async fn follow(state: &AppState, id: Uuid, all: &[Computer]) -> Result<(), sqlx
     let mut woken = false;
     if r.state == "running" {
         let bad: Vec<&Member> = members.iter().filter(|m| matches!(m.state.as_str(), "failed" | "silent")).collect();
-        if bad.len() * 100 > members.len() * r.max_failed_percent.max(0) as usize {
-            stop(&mut tx, &r, &bad, members.len(), &by_id).await?;
+        let able = members.iter().filter(|m| m.state != "manual").count();
+        if bad.len() * 100 > able * r.max_failed_percent.max(0) as usize {
+            stop(&mut tx, &r, &bad, able, &by_id).await?;
             woken = true;
         } else {
             advance(&mut tx, &mut r, &members, all, &by_id, now, online).await?;
@@ -458,7 +488,8 @@ async fn advance(
     if r.stage >= 0 && r.stage == r.stages() - 1 {
         joining = choose(r, r.stage, all, &ids, &online);
     }
-    if joining.is_empty() && complete(&current, now) {
+    let proven = members.iter().any(|m| m.state == "healthy");
+    if joining.is_empty() && complete(&current, proven, now) {
         // stages without a computer are passed over
         while joining.is_empty() && r.stage < r.stages() {
             r.stage += 1;
@@ -537,6 +568,8 @@ mod tests {
             arch: "x86_64".into(),
             version: version.into(),
             package: None,
+            updates_itself: None,
+            update: None,
             last_seen: Some(Utc::now() - chrono::Duration::minutes(seen_minutes_ago)),
             often_off: false,
             failed_modules: 0,
@@ -595,6 +628,28 @@ mod tests {
         assert_eq!(state(&m(Some(9), Some(7)), &broken, true, None), "updated");
         assert_eq!(state(&m(Some(90), Some(70)), &broken, true, None), "failed");
         assert_eq!(state(&Member { failed_modules_before: 1, ..m(Some(90), Some(70)) }, &broken, true, None), "healthy");
+        let by_hand = Computer { updates_itself: Some(false), ..computer("1.0.0", 0) };
+        assert_eq!(state(&m(None, None), &by_hand, true, None), "manual");
+        assert_eq!(state(&m(Some(25 * 60), None), &by_hand, true, None), "manual", "neither failed nor silent");
+        assert_eq!(state(&m(Some(60), None), &Computer { last_seen: ago(600), ..by_hand.clone() }, false, None), "manual");
+        assert_eq!(state(&m(None, None), &by_hand, true, Some("undone")), "failed");
+        assert_eq!(state(&m(None, None), &Computer { version: "2.0.0".into(), ..by_hand }, true, None), "updated", "somebody installed it");
+        let update = Some(ilios_core::UpdateState {
+            version: "2.0.0".into(),
+            phase: ilios_core::UpdatePhase::Delayed,
+            detail: "no space left".into(),
+        });
+        let busy = Computer { update, ..computer("1.0.0", 0) };
+        assert_eq!(judge(&m(Some(5), None), &r, &busy, true, None, now).detail, "no space left");
+    }
+
+    #[test]
+    fn a_single_failed_attempt_is_no_failure() {
+        let e = |action: &str, step: &str, attempts: u64| {
+            is_failure(&Event::new("agent.core", ilios_core::EventCategory::Agent, action).field("step", step).field("attempts", attempts))
+        };
+        assert!(e("update_failed", "", 0) && e("update_delayed", "start", 3) && e("update_delayed", "download", 5));
+        assert!(!e("update_delayed", "start", 1) && !e("update_delayed", "download", 3) && !e("update_installed", "", 9));
     }
 
     #[test]
@@ -602,11 +657,15 @@ mod tests {
         let now = Utc::now();
         let m = |s: &str| Member { state: s.into(), offered_at: now, ..Default::default() };
         let (ok, wait, inst, bad) = (m("healthy"), m("waiting"), m("installing"), m("failed"));
-        assert!(complete(&[], now) && complete(&[(&ok, true)], now) && complete(&[(&ok, true), (&bad, true)], now));
-        assert!(complete(&[(&ok, true), (&wait, false)], now), "a computer that is switched off does not hold it up");
-        assert!(!complete(&[(&wait, false)], now) && !complete(&[(&ok, true), (&wait, true)], now));
-        assert!(!complete(&[(&ok, true), (&inst, true)], now));
+        assert!(complete(&[], false, now) && complete(&[(&ok, true)], false, now) && complete(&[(&ok, true), (&bad, true)], false, now));
+        assert!(complete(&[(&ok, true), (&wait, false)], false, now), "a computer that is switched off does not hold it up");
+        assert!(!complete(&[(&wait, false)], false, now) && !complete(&[(&ok, true), (&wait, true)], false, now));
+        assert!(!complete(&[(&ok, true), (&inst, true)], false, now));
+        let manual = m("manual");
+        assert!(complete(&[(&ok, true), (&manual, true)], true, now));
+        assert!(complete(&[(&manual, true)], true, now), "nobody here can try it");
+        assert!(!complete(&[(&manual, true)], false, now), "it has not worked anywhere yet");
         let long = Member { offered_at: now - chrono::Duration::hours(25), ..wait };
-        assert!(complete(&[(&ok, true), (&long, true)], now));
+        assert!(complete(&[(&ok, true), (&long, true)], false, now));
     }
 }

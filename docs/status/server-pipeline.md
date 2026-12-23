@@ -66,7 +66,7 @@ All routes under `/api/v1`, permission guard on each, every state change audited
 * `POST /rules/test {yaml|rule_id, range|from|to, system_id?, agent_id?, limit?}` → `{events_scanned, truncated, detection_count, detections[≤1000], duration_ms}`; window ≤ `rules.test_max_range_days` (7), events ≤ `rules.test_max_events` (50 000), 60 s timeout.
 * `POST /threat-indicators/import {kind, source, severity?, description?, expires_at?, values}` → `{total, imported, duplicates, invalid, skipped, results:[{line,value,status: imported|duplicate|invalid,message?,id?}]}`; ≤ 100 000 lines.
 * `POST /vulnerabilities/advisories/import` body = OSV object or array → `{imported, findings_created, errors}`. `PATCH /vulnerabilities/findings/{id} {status: open|accepted|fixed}`.
-* Remediation: `GET /remediation/catalog` (13 actions: `action_type,label,description,params_schema,os,risk,executor,requires_agent,requires_incident`); `GET /remediation/policies`, `PUT /remediation/policies/{action}` (settings:write; `require_approval:false` → 422). `POST /incidents/{id}/remediations {action_type, agent_id?, params, rationale}` → 201 row (`status` proposed or blocked_by_policy, `policy_decision`, `expires_at`). `POST /remediations/{id}/approve|reject {note?}` (remediation:approve). **Additions:** `GET /remediations/{id}`, `POST /remediations/{id}/result {status: succeeded|failed, note}` (remediation:propose; manual tasks only). Manual approvals return `status: approved`, `result{executor:"manual", executed_by_system:false, task_status:"pending", instructions:{<os>:[steps]}}`.
+* Remediation: `GET /remediation/catalog` (16 actions: `action_type,label,description,params_schema,os,risk,executor,requires_agent,requires_incident`); `GET /remediation/policies`, `PUT /remediation/policies/{action}` (settings:write; `require_approval:false` → 422). `POST /incidents/{id}/remediations {action_type, agent_id?, params, rationale}` → 201 row (`status` proposed or blocked_by_policy, `policy_decision`, `expires_at`). `POST /remediations/{id}/approve|reject {note?}` (remediation:approve). **Additions:** `GET /remediations/{id}`, `POST /remediations/{id}/result {status: succeeded|failed, note}` (remediation:propose; manual tasks only). Manual approvals return `status: approved`, `result{executor:"manual", executed_by_system:false, task_status:"pending", instructions:{<os>:[steps]}}`.
 
 ## Overload behaviour
 
@@ -81,7 +81,7 @@ and `engine_ms_last`. Shedding was not provoked in a test.
 
 * Behaviour baselines are saved periodically only (no shutdown hook); a stop loses ≤ 5 min of learning.
 * After a merge, new detections of the merged incident's group key open a new incident (no alias).
-* Manual remediation actions are operator tasks; ILIOS has no remote command channel to agents.
+* Manual remediation actions are operator tasks. Only the three host actions (`src/host_actions.rs`, off by default) are carried out by an agent.
 * Automatic (approval-free) remediation is not supported; `max_auto_severity` must stay null.
 * `disable_agent`/`revoke_agent` call `api::agents::set_status` (now `pub(crate)`), the same code as `POST /agents/{id}/disable|revoke`; the agent audit record does not carry the remediation id (the `remediation.execute` record does).
 * Threshold extensions fire at doubling milestones (10, 20, 40 …), so later hits attach at those points.

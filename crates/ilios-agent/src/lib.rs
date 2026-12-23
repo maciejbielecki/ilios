@@ -22,6 +22,7 @@ pub mod logging;
 pub mod outbox;
 pub mod platform;
 pub mod privacy;
+pub mod response;
 pub mod rollback;
 pub mod runtime;
 pub mod secure_state;

@@ -450,16 +450,18 @@ pub async fn ingest(state: &AppState, agent: &AgentIdentity, envelopes: Vec<(Str
             }
         }
     }
-    let (stored, queue_id) = if valid.is_empty() {
-        (Vec::new(), None)
+    let (stored, queue_id, remediations) = if valid.is_empty() {
+        (Vec::new(), None, Vec::new())
     } else {
         let mut tx = state.db_work.begin().await?;
         let stored = store(&mut tx, agent, &valid, limits.retention_days).await?;
         let queue_id = enqueue_detection(&mut tx, agent, &stored).await?;
         crate::rollouts::note_reports(&mut tx, agent.agent_id, &stored).await?;
+        let remediations = crate::host_actions::note_events(&mut tx, agent.agent_id, &stored).await?;
         tx.commit().await?;
-        (stored, queue_id)
+        (stored, queue_id, remediations)
     };
+    crate::host_actions::announce(state, &remediations);
     out.accepted = stored.len() as u32;
     out.duplicates = valid.len() as u32 - out.accepted + in_batch_dups;
 

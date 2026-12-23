@@ -67,6 +67,12 @@ enum Cmd {
     /// server this agent is enrolled with (as administrator, after enrolling
     /// with another server).
     PinUpdateKey,
+    /// Host actions ordered by the server (`[response]` in agent.toml), as
+    /// administrator: say what would work on this computer, or end an isolation.
+    Response {
+        #[arg(value_parser = ["check", "release"])]
+        action: String,
+    },
     /// Manage the system service(s).
     Service {
         #[arg(value_parser = ["install", "uninstall", "start", "stop"])]
@@ -344,8 +350,8 @@ fn real_main(cli: Cli) -> Result<i32> {
                 bail!("run this command as root / Administrator");
             }
             let ident = Identity::load(&cfg.state_dir)?;
-            let id = ilios_agent::trust::pin_key(&cfg.helper_dir(), &ident.update_public_key)?;
-            println!("updates are now accepted from {} (key {id})", ident.server_url);
+            let id = ilios_agent::trust::pin(&cfg.helper_dir(), &ident)?;
+            println!("updates and allowed host actions are now accepted from {} (key {id})", ident.server_url);
             Ok(0)
         }
         Cmd::Status { json } => status(&cfg, &cfg_path, json),
@@ -356,6 +362,10 @@ fn real_main(cli: Cli) -> Result<i32> {
         Cmd::Collect { module, seconds, settings } => {
             init_logging(&AgentConfig { log_level: "warn".into(), ..cfg.clone() }, None);
             runtime()?.block_on(collect(&cfg, &module, seconds, settings))
+        }
+        Cmd::Response { action } => {
+            init_logging(&AgentConfig { log_level: "error".into(), ..cfg.clone() }, None);
+            if action == "check" { ilios_agent::response::cli::check(&cfg) } else { ilios_agent::response::cli::release(&cfg) }
         }
         Cmd::Service { action } => service(&cfg, &action),
     }

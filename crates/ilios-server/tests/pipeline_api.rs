@@ -360,12 +360,12 @@ async fn remediation_policy_approval_execution_and_manual_tasks() {
     let (s, cat) = viewer.get("/remediation/catalog").await;
     assert_eq!(s, StatusCode::OK, "{cat}");
     let cat = cat.as_array().unwrap();
-    assert_eq!(cat.len(), 13);
+    assert_eq!(cat.len(), 16);
     let da = cat.iter().find(|c| c["action_type"] == "disable_agent").unwrap();
     assert_eq!((da["executor"].clone(), da["params_schema"]["type"].clone()), (json!("server"), json!("object")));
     assert_eq!(cat.iter().find(|c| c["action_type"] == "isolate_host").unwrap()["executor"], "manual");
     let (_, pol) = viewer.get("/remediation/policies").await;
-    assert_eq!(pol["total"], json!(13), "one policy row per action: {pol}");
+    assert_eq!(pol["total"], json!(16), "one policy row per action: {pol}");
 
     // disabled by default → blocked_by_policy
     let path = format!("/incidents/{iid}/remediations");
@@ -591,6 +591,17 @@ async fn remediation_self_approval_is_refused() {
     // only settings:write (admin) switches the rule; the change is audited
     let key = "/settings/remediation.require_distinct_approver";
     assert_eq!(operator.put(key, json!({ "value": false })).await.0, StatusCode::FORBIDDEN);
+    // switching it off needs a confirmed session, switching it on does not
+    let confirmed = async |until: &str| {
+        sqlx::query("UPDATE sessions SET confirmed_until = now() + $1::interval").bind(until).execute(&srv.state.db).await.unwrap();
+    };
+    confirmed("-1 second").await;
+    let (s, b) = admin.put(key, json!({ "value": false })).await;
+    assert_eq!((s, b["error"]["code"].clone()), (StatusCode::FORBIDDEN, json!("reauth_required")), "{b}");
+    assert_eq!(viewer.get("/remediation/settings").await.1["require_distinct_approver"], json!(true));
+    let (s, b) = admin.put(key, json!({ "value": true })).await;
+    assert_eq!(s, StatusCode::OK, "{b}");
+    confirmed("10 minutes").await;
     let (s, b) = admin.put(key, json!({ "value": false })).await;
     assert_eq!((s, b["value"].clone()), (StatusCode::OK, json!(false)), "{b}");
     assert_eq!(viewer.get("/remediation/settings").await.1["require_distinct_approver"], json!(false));
@@ -603,7 +614,7 @@ async fn remediation_self_approval_is_refused() {
     .fetch_one(&srv.state.db)
     .await
     .unwrap();
-    assert_eq!(n, 1);
+    assert_eq!(n, 2, "on (unchanged) and off");
     assert_eq!(denied().await, 1);
     srv.stop().await;
 }

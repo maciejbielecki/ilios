@@ -1315,7 +1315,7 @@ async fn propose(
         proposed_by_type: "user",
         proposed_by: Some(auth.user_id.to_string()),
     };
-    let id = rem::propose(&mut tx, &input, &Actor::from_auth(&auth)).await?;
+    let id = rem::propose(&mut tx, &st.settings, &input, &Actor::from_auth(&auth)).await?;
     let status: String = sqlx::query_scalar("SELECT status FROM remediation_actions WHERE id = $1").bind(id).fetch_one(&mut *tx).await?;
     audit::append(
         &mut tx,

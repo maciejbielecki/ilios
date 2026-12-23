@@ -168,6 +168,50 @@ pub struct ModuleReport {
     pub health: ModuleHealth,
 }
 
+/// What the local configuration of an agent says about updates. The server
+/// cannot change it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UpdateSettings {
+    /// `binary`, `msi`, `deb` or `rpm`.
+    pub package: String,
+    pub enabled: bool,
+    /// Package installers may be started (needed for all but `binary`).
+    pub allow_package_updates: bool,
+}
+
+impl UpdateSettings {
+    /// Whether the agent installs updates without somebody at the computer.
+    pub fn updates_itself(&self) -> bool {
+        self.enabled && (self.package == "binary" || self.allow_package_updates)
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum UpdatePhase {
+    Downloading,
+    /// Being installed, or the agent restarts with it.
+    Installing,
+    /// The last attempt did not succeed, there will be another one.
+    Delayed,
+    /// Not installed again: undone on this computer, or not what the server announced.
+    Refused,
+    /// Has to be installed by hand.
+    Manual,
+    /// Of a newer agent.
+    #[serde(other)]
+    Other,
+}
+
+/// The update an agent is busy with.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UpdateState {
+    pub version: String,
+    pub phase: UpdatePhase,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub detail: String,
+}
+
 /// Sent by the agent in `Hello` after every (re)connect.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct AgentHello {
@@ -179,6 +223,13 @@ pub struct AgentHello {
     #[serde(default)]
     pub privilege_separated: bool,
     pub modules: Vec<ModuleReport>,
+    /// Absent: an agent before 0.2.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub update: Option<UpdateSettings>,
+    /// Host actions allowed on the computer. Absent: an older agent, or its
+    /// helper is not running.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub response: Option<crate::response::ResponseSettings>,
 }
 
 /// Sent by the agent with every heartbeat.
@@ -206,6 +257,12 @@ pub struct AgentHealth {
     /// Module id → health.
     #[serde(default)]
     pub modules: BTreeMap<String, ModuleHealth>,
+    /// Present while an update is known that is not installed yet.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub update: Option<UpdateState>,
+    /// Host actions: isolation in force, results of the latest orders.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub response: Option<crate::response::ResponseState>,
 }
 
 #[cfg(test)]
@@ -220,6 +277,22 @@ mod tests {
         assert!(c.privacy.collect_cmdline);
         assert!(!c.privacy.collect_raw);
         assert!(!c.privacy.redact_patterns.is_empty());
+    }
+
+    #[test]
+    fn update_reports_are_optional_and_open() {
+        let h: AgentHealth =
+            serde_json::from_str(r#"{"uptime_secs":1,"buffered_events":0,"buffer_bytes":0,"dropped_events":0,"sent_events":0}"#).unwrap();
+        assert_eq!(h.update, None);
+        let json = serde_json::to_string(&h).unwrap();
+        assert!(!json.contains("update\"") && !json.contains("response"), "nothing new for an old server");
+        let s: UpdateState = serde_json::from_str(r#"{"version":"9","phase":"of_a_newer_agent"}"#).unwrap();
+        assert_eq!(s.phase, UpdatePhase::Other);
+        let u = |package: &str, enabled, allow_package_updates| {
+            UpdateSettings { package: package.into(), enabled, allow_package_updates }.updates_itself()
+        };
+        assert!(u("binary", true, false) && u("deb", true, true));
+        assert!(!u("deb", true, false) && !u("binary", false, false) && !u("msi", false, true));
     }
 
     #[test]

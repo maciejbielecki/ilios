@@ -17,9 +17,10 @@ use std::time::{Duration, Instant};
 
 use anyhow::Result;
 use chrono::{DateTime, Utc};
+use ilios_core::response::{ResponseSettings, ResponseState};
 use ilios_core::{
     AgentHealth, AgentHello, AgentRuntimeConfig, Capability, DeliveryTracker, Event, HealthState, HostInfo, ModuleHealth, ModuleManifest,
-    ModuleReport, PrivilegeLevel, Severity,
+    ModuleReport, PrivilegeLevel, Severity, UpdateSettings, UpdateState,
 };
 use tokio::sync::{Notify, mpsc, watch};
 use tokio_util::sync::CancellationToken;
@@ -82,6 +83,8 @@ pub struct LinkState {
     pub rejected_events: u64,
     pub clock_skew_ms: Option<i64>,
     pub update_status: Option<String>,
+    /// The same for the server.
+    pub update: Option<UpdateState>,
     pub server_url: Option<String>,
     pub batches: u64,
 }
@@ -119,6 +122,8 @@ pub struct Shared {
     /// Updates that this process applied itself (without a helper).
     pub rollback: rollback::Store,
     pub contact: Arc<ServerContact>,
+    /// Signalled when the helper reports something new about host actions.
+    pub response_changed: Arc<Notify>,
     apply_lock: tokio::sync::Mutex<()>,
 }
 
@@ -215,6 +220,26 @@ impl Shared {
             privilege,
             privilege_separated: self.privilege_separated(),
             modules,
+            update: Some(UpdateSettings {
+                package: self.cfg.update.package.clone(),
+                enabled: self.cfg.update.enabled,
+                allow_package_updates: self.cfg.update.allow_package_updates,
+            }),
+            response: self.response_settings(),
+        }
+    }
+
+    /// What is reported about host actions: what the helper says, which is
+    /// the one that decides. Nothing while it is not there.
+    pub fn response_settings(&self) -> Option<ResponseSettings> {
+        match &self.helper {
+            Some(h) => h.state().response.filter(|_| h.connected()).map(|r| r.settings),
+            None => {
+                let why = "host actions need the privileged helper (privilege_mode = \"separated\")";
+                let actions: Vec<String> = self.cfg.response.allowed().iter().map(|k| k.to_string()).collect();
+                let unavailable = actions.iter().map(|a| (a.clone(), why.to_string())).collect();
+                Some(ResponseSettings { enabled: self.cfg.response.enabled, actions, unavailable })
+            }
         }
     }
 
@@ -240,6 +265,14 @@ impl Shared {
             applied_config_version: self.applied_version(),
             last_error,
             modules: self.module_health().await,
+            update: link.update,
+            response: self
+                .helper
+                .as_ref()
+                .filter(|h| h.connected())
+                .and_then(|h| h.state().response)
+                .filter(|r| r.settings.enabled || r.state != ResponseState::default())
+                .map(|r| r.state),
         }
     }
 
@@ -578,11 +611,18 @@ pub async fn run(opts: AgentOptions, cancel: CancellationToken) -> Result<i32> {
     let helper_cancel = CancellationToken::new();
     let restart = CancellationToken::new();
     let contact: Arc<ServerContact> = Arc::default();
+    let response_changed: Arc<Notify> = Arc::default();
     let (helper_tx, helper_rx) = mpsc::channel(4);
     // The helper stops its modules with the same grace period, then waits for acknowledgements.
     let helper_drain = Duration::from_secs(cfg.shutdown_timeout_secs) + crate::helper::ACK_WAIT + Duration::from_secs(2);
     let helper = (cfg.privilege_mode == PrivilegeMode::Separated).then(|| {
-        let out = Outputs { events: tx.clone(), batches: helper_tx, restart: restart.clone(), contact: contact.clone() };
+        let out = Outputs {
+            events: tx.clone(),
+            batches: helper_tx,
+            restart: restart.clone(),
+            contact: contact.clone(),
+            response: response_changed.clone(),
+        };
         HelperLink::spawn(cfg.ipc_endpoint.clone(), helper_reg.ids().cloned().collect(), out, helper_drain, helper_cancel.clone())
     });
     let (privacy_tx, privacy_rx) = watch::channel(Arc::new(PrivacyFilter::new(cached.privacy.clone(), salt)));
@@ -614,6 +654,7 @@ pub async fn run(opts: AgentOptions, cancel: CancellationToken) -> Result<i32> {
         binary_check: opts.binary_check.clone(),
         rollback: rollback::Store::new(&state_dir),
         contact,
+        response_changed,
         apply_lock: tokio::sync::Mutex::new(()),
     });
 

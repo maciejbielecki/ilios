@@ -103,7 +103,7 @@ fn row_json(r: &PgRow) -> Result<Value, sqlx::Error> {
     let found: Value = r.try_get("counts")?;
     let mut counts = serde_json::Map::new();
     let mut total = 0;
-    for s in ["waiting", "installing", "updated", "healthy", "failed", "silent"] {
+    for s in ["waiting", "installing", "updated", "healthy", "failed", "silent", "manual"] {
         let n = found.get(s).and_then(Value::as_i64).unwrap_or(0);
         total += n;
         counts.insert(s.into(), json!(n));
@@ -143,7 +143,7 @@ async fn detail(st: &AppState, update: Uuid) -> ApiResult<Value> {
     let rows = sqlx::query(
         "SELECT m.*, a.name, a.agent_version FROM agent_rollout_members m JOIN agent_rollouts r ON r.id = m.rollout_id
          JOIN agents a ON a.id = m.agent_id WHERE r.update_id = $1
-         ORDER BY array_position(ARRAY['failed', 'silent', 'installing', 'updated', 'waiting', 'healthy'], m.state), a.name, a.id LIMIT 1000",
+         ORDER BY array_position(ARRAY['failed', 'silent', 'installing', 'updated', 'waiting', 'manual', 'healthy'], m.state), a.name, a.id LIMIT 1000",
     )
     .bind(update)
     .fetch_all(&st.db)
