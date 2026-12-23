@@ -20,6 +20,7 @@ pub mod module;
 pub mod net;
 pub mod platform;
 pub mod rbac;
+pub mod response;
 pub mod version;
 
 pub use agent::{

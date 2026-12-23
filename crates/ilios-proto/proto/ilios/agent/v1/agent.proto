@@ -124,6 +124,18 @@ message HeartbeatResponse {
   bool update_available = 4;
   // True when the server wants a fresh Hello (e.g. after a server restart).
   bool resend_hello = 5;
+  // Approved host actions for this agent, repeated until their result is
+  // known. An agent that does not know the field ignores it.
+  repeated SignedOrder orders = 6;
+}
+
+// An order for a host action. The agent passes both fields on unchanged; its
+// privileged helper verifies them (docs/security/SECURITY.md section 13).
+message SignedOrder {
+  // JSON: ilios_core::response::ResponseOrder; the signature covers these bytes.
+  bytes document = 1;
+  // Ed25519, base64.
+  string signature = 2;
 }
 
 message EventEnvelope {

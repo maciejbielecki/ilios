@@ -138,6 +138,25 @@ pub fn verify_update(public_b64: &str, info: &UpdateInfo<'_>, sha256: &[u8; 32],
     UnparsedPublicKey::new(&ED25519, &pk[..]).verify(&update_message(info, sha256), &sig).map_err(|_| Error::BadSignature)
 }
 
+/// `"ILIOS-RESPONSE-V1" || 0x00 || document`.
+fn order_message(document: &[u8]) -> Vec<u8> {
+    let mut m = b"ILIOS-RESPONSE-V1\0".to_vec();
+    m.extend_from_slice(document);
+    m
+}
+
+/// Signs an order for a host action: the exact bytes of `document`.
+pub fn sign_order(secret_b64: &str, document: &[u8]) -> Result<String> {
+    Ok(STANDARD.encode(keypair(secret_b64)?.sign(&order_message(document)).as_ref()))
+}
+
+/// Verifies a signature made by [`sign_order`].
+pub fn verify_order(public_b64: &str, document: &[u8], signature_b64: &str) -> Result<()> {
+    let pk = decode_fixed::<32>(public_b64, "public key")?;
+    let sig = STANDARD.decode(signature_b64.trim()).map_err(|_| Error::BadSignature)?;
+    UnparsedPublicKey::new(&ED25519, &pk[..]).verify(&order_message(document), &sig).map_err(|_| Error::BadSignature)
+}
+
 /// Streams `r` through SHA-256 (64 KiB buffer); for large artifacts.
 pub fn sha256_reader(mut r: impl Read) -> io::Result<[u8; 32]> {
     let mut hasher = Sha256::new();
@@ -229,6 +248,26 @@ mod tests {
         assert!(verify_update(&pk, &i, &digest(b"other"), &sig).is_err());
         let v1 = sign_digest(&sk, Context::AgentUpdate, &d).unwrap();
         assert!(verify_update(&pk, &i, &d, &v1).is_err(), "a V1 signature does not cover the version");
+    }
+
+    #[test]
+    fn order_signatures_are_a_domain_of_their_own() {
+        let (sk, pk) = generate_keypair();
+        // a document of the length of a digest: only the prefix tells them apart
+        let doc = [b'x'; 32];
+        let sig = sign_order(&sk, &doc).unwrap();
+        verify_order(&pk, &doc, &sig).unwrap();
+        assert!(verify_order(&pk, &[b'y'; 32], &sig).is_err());
+        assert!(verify_order(&pk, &doc[..31], &sig).is_err());
+        assert!(verify_order(&generate_keypair().1, &doc, &sig).is_err());
+        assert!(verify_order(&pk, &doc, "").is_err());
+        for ctx in [Context::AgentUpdate, Context::PluginPackage] {
+            assert!(verify_digest(&pk, ctx, &doc, &sig).is_err());
+            assert!(verify_order(&pk, &doc, &sign_digest(&sk, ctx, &doc).unwrap()).is_err());
+        }
+        let i = UpdateInfo { version: "1", os: "linux", arch: "x86_64", package: "deb" };
+        assert!(verify_update(&pk, &i, &doc, &sig).is_err());
+        assert!(verify_order(&pk, &doc, &sign_update(&sk, &i, &doc).unwrap()).is_err());
     }
 
     #[test]

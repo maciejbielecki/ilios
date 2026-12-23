@@ -226,6 +226,10 @@ pub struct AgentHello {
     /// Absent: an agent before 0.2.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub update: Option<UpdateSettings>,
+    /// Host actions allowed on the computer. Absent: an older agent, or its
+    /// helper is not running.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub response: Option<crate::response::ResponseSettings>,
 }
 
 /// Sent by the agent with every heartbeat.
@@ -256,6 +260,9 @@ pub struct AgentHealth {
     /// Present while an update is known that is not installed yet.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub update: Option<UpdateState>,
+    /// Host actions: isolation in force, results of the latest orders.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub response: Option<crate::response::ResponseState>,
 }
 
 #[cfg(test)]
@@ -277,7 +284,8 @@ mod tests {
         let h: AgentHealth =
             serde_json::from_str(r#"{"uptime_secs":1,"buffered_events":0,"buffer_bytes":0,"dropped_events":0,"sent_events":0}"#).unwrap();
         assert_eq!(h.update, None);
-        assert!(!serde_json::to_string(&h).unwrap().contains("update\""), "nothing new for an old server");
+        let json = serde_json::to_string(&h).unwrap();
+        assert!(!json.contains("update\"") && !json.contains("response"), "nothing new for an old server");
         let s: UpdateState = serde_json::from_str(r#"{"version":"9","phase":"of_a_newer_agent"}"#).unwrap();
         assert_eq!(s.phase, UpdatePhase::Other);
         let u = |package: &str, enabled, allow_package_updates| {
