@@ -645,7 +645,18 @@ async fn attacks_on_ilios_become_incidents() {
         .execute(&srv.state.db)
         .await
         .unwrap();
-    assert!(admin.post(&format!("/users/{bob}/reset-mfa"), json!({})).await.0.is_success());
+    // whoever is logged in could set up a second factor of their own afterwards
+    let thief = srv.client();
+    let id: Uuid = bob.parse().unwrap();
+    sqlx::query("UPDATE users SET mfa_enabled = false WHERE id = $1").bind(id).execute(&srv.state.db).await.unwrap();
+    thief.login("bob", PW).await;
+    sqlx::query("UPDATE users SET mfa_enabled = true WHERE id = $1").bind(id).execute(&srv.state.db).await.unwrap();
+    assert_eq!(thief.get("/auth/me").await.0, StatusCode::OK);
+    let (s, r) = admin.post(&format!("/users/{bob}/reset-mfa"), json!({})).await;
+    assert_eq!((s, r["sessions_revoked"].clone()), (StatusCode::OK, json!(1)), "{r}");
+    assert_eq!(thief.get("/auth/me").await.0, StatusCode::UNAUTHORIZED, "the session is over");
+    let (_, log) = admin.get("/audit?action=user.reset_mfa").await;
+    assert_eq!(log["items"][0]["details"]["sessions_revoked"], json!(1), "{log}");
     for _ in 0..4 {
         srv.client().post("/auth/login", json!({ "username": "bob", "password": "wrong-wrong" })).await;
     }

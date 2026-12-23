@@ -377,13 +377,16 @@ async fn reset_mfa(auth: Authorized<perm::UsersManage>, State(st): State<AppStat
     let mut tx = st.db.begin().await?;
     let cur = load(&mut tx, id).await?;
     let n = passkeys::reset_mfa(&mut tx, id).await?;
+    // Whoever is logged in could set up a second factor of their own now.
+    let revoked = session::revoke_all(&mut tx, id, None).await?;
     let sso = sso_link::get(&mut tx, id).await?.map(|l| l.to_json(false));
-    audit::append(&mut tx, &auth.audit("user.reset_mfa").target("user", id).details(json!({ "passkeys_removed": n, "sso": sso }))).await?;
+    let details = json!({ "was_enabled": cur.mfa_enabled, "passkeys_removed": n, "sessions_revoked": revoked, "sso": sso });
+    audit::append(&mut tx, &auth.audit("user.reset_mfa").target("user", id).details(details)).await?;
     tx.commit().await?;
     if cur.mfa_enabled {
         alerts::raise(&st, SelfAlert::MfaReset { username: cur.username, by: auth.username.clone() });
     }
-    Ok(axum::Json(json!({ "ok": true, "sso": sso })))
+    Ok(axum::Json(json!({ "ok": true, "sessions_revoked": revoked, "sso": sso })))
 }
 
 #[cfg(test)]
