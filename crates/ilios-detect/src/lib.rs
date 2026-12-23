@@ -218,9 +218,10 @@
 //! ```
 //!
 //! Fires when a `trigger` event is not followed by an `expected` event with
-//! the same key (and host) within `within`. The deadline is evaluated against
-//! the newest event time seen minus the out-of-order tolerance, or by
-//! [`Engine::tick`].
+//! the same key (and host) within `within`. Every host is looked at by itself:
+//! the detection comes when the host's own events are past the deadline by the
+//! out-of-order tolerance, or from [`Engine::tick`] when the deadline has
+//! passed by that much and nothing has arrived from the host for that long.
 //!
 //! ## Templates
 //!

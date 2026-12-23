@@ -80,9 +80,10 @@ Nothing was installed in WSL for this package.
 
 * Sequence rules keep one active run per correlation key (a new first step
   while a run is in progress does not start a parallel run).
-* The absence watermark is global per engine (newest event time seen), so an
-  agent that sends very old events late can make absences of other hosts fire
-  only after `tick(now)`; deadlines are evaluated with `out_of_order_tolerance_secs`.
+* An absence is judged by the events of its own host, or by `tick(now)` once
+  nothing has arrived from the host for `out_of_order_tolerance_secs`. A host
+  that pauses longer than that in the middle of a late backlog can still cause
+  a false one.
 * Engine state (threshold groups, sequence runs, pending absences) is in
   memory only; behaviour state is exportable, rule state is not (a server
   restart restarts counting windows).
