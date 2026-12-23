@@ -16,11 +16,12 @@ use futures::StreamExt as _;
 use futures::future::BoxFuture;
 use futures::stream::FuturesUnordered;
 use ilios_core::{Capability, Event, HealthState, ModuleHealth, ModuleSettings, PrivacyPolicy, PrivilegeLevel, Severity};
-use tokio::sync::{mpsc, oneshot, watch};
+use tokio::sync::{Notify, mpsc, oneshot, watch};
 use tokio_util::sync::CancellationToken;
 
 use crate::ipc::transport::IpcStream;
 use crate::ipc::{FromHelper, IPC_VERSION, ToHelper, write_frame};
+use crate::response::Report;
 use crate::rollback::{Contact, REPORT_INTERVAL, ServerContact};
 use crate::runtime::{agent_event, backoff_delay};
 
@@ -37,6 +38,8 @@ pub struct HelperState {
     pub sessions: u64,
     /// `version:sha256` of updates the helper has undone.
     pub refused_updates: Vec<String>,
+    /// Host actions, from the current or the last session.
+    pub response: Option<Report>,
 }
 
 type Connector = Arc<dyn Fn() -> BoxFuture<'static, Result<IpcStream>> + Send + Sync>;
@@ -58,6 +61,8 @@ pub struct Outputs {
     pub restart: CancellationToken,
     /// Reported to the helper, which decides about a pending update.
     pub contact: Arc<ServerContact>,
+    /// Signalled when the helper reports something new about host actions.
+    pub response: Arc<Notify>,
 }
 
 type InstallReq = (ToHelper, oneshot::Sender<Result<String>>);
@@ -68,6 +73,8 @@ pub struct HelperLink {
     state: Arc<Mutex<HelperState>>,
     config: watch::Sender<(BTreeMap<String, ModuleSettings>, PrivacyPolicy)>,
     install: mpsc::Sender<InstallReq>,
+    /// Messages without an answer.
+    notes: mpsc::Sender<ToHelper>,
     modules: Arc<Vec<String>>,
     ended: CancellationToken,
 }
@@ -101,12 +108,13 @@ impl HelperLink {
         let state = Arc::new(Mutex::new(st));
         let (config, config_rx) = watch::channel((BTreeMap::new(), PrivacyPolicy::default()));
         let (install, install_rx) = mpsc::channel(1);
+        let (notes, notes_rx) = mpsc::channel(16);
         let ended = CancellationToken::new();
-        let link = HelperLink { state: state.clone(), config, install, modules: Arc::new(modules), ended: ended.clone() };
+        let link = HelperLink { state: state.clone(), config, install, notes, modules: Arc::new(modules), ended: ended.clone() };
         let modules = link.modules.clone();
         tokio::spawn(async move {
             let _ended = ended.drop_guard();
-            link_task(connector, modules, state, config_rx, install_rx, out, drain, cancel).await;
+            link_task(connector, modules, state, config_rx, (install_rx, notes_rx), out, drain, cancel).await;
         });
         link
     }
@@ -147,6 +155,31 @@ impl HelperLink {
         self.lock().connected
     }
 
+    /// Pass on an order of the server. It is dropped when the helper is not
+    /// there: the server repeats it while it is valid.
+    pub fn order(&self, document: String, signature: String) {
+        self.note(ToHelper::Order { document, signature });
+    }
+
+    /// The isolation in force that waits for an answer of the server.
+    pub fn unconfirmed_isolation(&self) -> Option<uuid::Uuid> {
+        let s = self.lock();
+        let i = s.response.as_ref()?.state.isolation.as_ref()?;
+        (s.connected && !i.confirmed).then_some(i.order_id)
+    }
+
+    /// The server has answered a request that was sent after
+    /// [`HelperLink::unconfirmed_isolation`] had named `order`.
+    pub fn answered(&self, order: uuid::Uuid) {
+        self.note(ToHelper::Answered { order });
+    }
+
+    fn note(&self, m: ToHelper) {
+        if !self.connected() || self.notes.try_send(m).is_err() {
+            tracing::warn!("the privileged helper is not available for a message about a host action");
+        }
+    }
+
     /// Ask the helper to verify and install a package. Fails when the helper
     /// is not connected.
     pub async fn install_package(&self, path: String, version: String, kind: String, sha256: String, signature: String) -> Result<String> {
@@ -165,7 +198,7 @@ async fn link_task(
     modules: Arc<Vec<String>>,
     state: Arc<Mutex<HelperState>>,
     mut config_rx: watch::Receiver<(BTreeMap<String, ModuleSettings>, PrivacyPolicy)>,
-    mut install_rx: mpsc::Receiver<InstallReq>,
+    mut requests: (mpsc::Receiver<InstallReq>, mpsc::Receiver<ToHelper>),
     out: Outputs,
     drain: Duration,
     cancel: CancellationToken,
@@ -192,7 +225,7 @@ async fn link_task(
                 }
                 tracing::info!(peer = %stream.peer, "connected to privileged helper");
                 was_connected = true;
-                let r = session(stream, &state, &mut config_rx, &mut install_rx, &out, drain, &cancel).await;
+                let r = session(stream, &state, &mut config_rx, &mut requests, &out, drain, &cancel).await;
                 state.lock().unwrap_or_else(|e| e.into_inner()).connected = false;
                 if cancel.is_cancelled() {
                     break;
@@ -240,7 +273,7 @@ async fn session(
     stream: IpcStream,
     state: &Arc<Mutex<HelperState>>,
     config_rx: &mut watch::Receiver<(BTreeMap<String, ModuleSettings>, PrivacyPolicy)>,
-    install_rx: &mut mpsc::Receiver<InstallReq>,
+    (install_rx, notes_rx): &mut (mpsc::Receiver<InstallReq>, mpsc::Receiver<ToHelper>),
     out: &Outputs,
     drain: Duration,
     cancel: &CancellationToken,
@@ -298,6 +331,9 @@ async fn session(
                 write_frame(&mut wr, &msg).await?;
                 pending_install = Some(reply);
             }
+            Some(note) = notes_rx.recv(), if !stopping => {
+                write_frame(&mut wr, &note).await?;
+            }
             frame = rd.recv(), if held.is_none() => {
                 let Some(frame) = frame? else { break Ok(()) };
                 match frame {
@@ -319,6 +355,10 @@ async fn session(
                         for (k, v) in modules {
                             s.health.insert(k, v);
                         }
+                    }
+                    FromHelper::Response { settings, state: now } => {
+                        state.lock().unwrap_or_else(|e| e.into_inner()).response = Some(Report { settings, state: now });
+                        out.response.notify_one();
                     }
                     FromHelper::Events { seq, events } => {
                         let (done, stored) = oneshot::channel();
@@ -381,7 +421,7 @@ mod tests {
     }
 
     fn to(events: mpsc::Sender<Event>, batches: mpsc::Sender<HelperBatch>) -> Outputs {
-        Outputs { events, batches, restart: CancellationToken::new(), contact: Arc::default() }
+        Outputs { events, batches, restart: CancellationToken::new(), contact: Arc::default(), response: Arc::default() }
     }
 
     const DRAIN: Duration = Duration::from_secs(5);
@@ -403,6 +443,63 @@ mod tests {
                 let _ = serve_session(s, env, CancellationToken::new()).await;
             }
         })
+    }
+
+    /// An order travels to the helper unchanged, and what comes of it back.
+    #[tokio::test]
+    async fn orders_are_passed_on_and_reported_back() {
+        use crate::response::tests::Computer;
+        use ilios_core::response::OrderState;
+        let c = Computer::new();
+        let (responder, _) = c.start();
+        let dir = tempfile::tempdir().unwrap();
+        let ep = endpoint(dir.path());
+        let mut l = IpcListener::bind(&ep, "no-such-user-ilios").await.unwrap();
+        let env = HelperEnv {
+            response: Arc::new(responder),
+            ..HelperEnv::new(Registry::build(vec![]), dir.path().to_path_buf(), Default::default(), Duration::from_secs(1))
+        };
+        let _helper = AbortOnDrop(tokio::spawn(async move {
+            let s = l.accept().await.unwrap();
+            let _ = serve_session(s, env, CancellationToken::new()).await;
+        }));
+        let (tx, mut rx) = mpsc::channel(100);
+        let out = outputs(tx);
+        let changed = out.response.clone();
+        let cancel = CancellationToken::new();
+        let link = HelperLink::spawn(ep, vec![], out, DRAIN, cancel.clone());
+        let wait = async |what: &dyn Fn(&HelperState) -> bool| {
+            tokio::time::timeout(Duration::from_secs(20), async {
+                while !what(&link.state()) {
+                    changed.notified().await;
+                }
+            })
+            .await
+            .unwrap();
+        };
+        wait(&|s| s.response.as_ref().is_some_and(|r| r.settings.enabled && r.settings.actions.len() == 3)).await;
+        assert_eq!(link.unconfirmed_isolation(), None);
+        let (id, document, signature) = c.signed_isolation(2);
+        link.order(document.clone(), signature.clone());
+        wait(&|s| s.response.as_ref().is_some_and(|r| r.state.isolation.is_some())).await;
+        assert_eq!(link.unconfirmed_isolation(), Some(id));
+        link.order(document, signature);
+        link.answered(id);
+        wait(&|s| s.response.as_ref().is_some_and(|r| r.state.orders.iter().any(|o| o.id == id && o.state == OrderState::Executed))).await;
+        assert_eq!(link.unconfirmed_isolation(), None);
+        let ev = tokio::time::timeout(Duration::from_secs(20), async {
+            loop {
+                let ev = rx.recv().await.unwrap();
+                if ev.action.starts_with("response_") {
+                    break ev;
+                }
+            }
+        })
+        .await
+        .unwrap();
+        assert_eq!(ev.action, "response_isolated");
+        cancel.cancel();
+        link.ended().await;
     }
 
     #[tokio::test]

@@ -60,6 +60,17 @@ pub enum ToHelper {
     Contact {
         contact: crate::rollback::Contact,
     },
+    /// An order of the server for a host action, unchanged
+    /// ([`crate::response`]).
+    Order {
+        document: String,
+        signature: String,
+    },
+    /// The server has answered a request sent after the isolation by this
+    /// order was reported.
+    Answered {
+        order: uuid::Uuid,
+    },
     /// Stop all modules, deliver what they still emit and close the session.
     Stop,
 }
@@ -87,6 +98,12 @@ pub enum FromHelper {
     },
     Health {
         modules: BTreeMap<String, ModuleHealth>,
+    },
+    /// Host actions: what is allowed and what is going on. Sent after `Hello`
+    /// and after every change.
+    Response {
+        settings: ilios_core::response::ResponseSettings,
+        state: ilios_core::response::ResponseState,
     },
     InstallResult {
         ok: bool,

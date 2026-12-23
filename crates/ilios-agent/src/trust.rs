@@ -7,6 +7,8 @@
 //!
 //! ```text
 //! <helper dir>/update.pub   update public key, pinned
+//! <helper dir>/server.json  id of this agent and address of its server, pinned
+//!                           with the key (for orders, [`crate::response`])
 //! <helper dir>/logs/        log and start-up error of the helper (Windows)
 //! <helper dir>/modules/     state of the modules running in the helper
 //! <helper dir>/staging/     the helper's own copy of a package while it is
@@ -27,10 +29,19 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, anyhow, bail};
 use ilios_pki::secure_fs;
+use serde::{Deserialize, Serialize};
 
 use crate::identity::Identity;
 
 const KEY_FILE: &str = "update.pub";
+const SERVER_FILE: &str = "server.json";
+
+/// Whose orders the helper carries out, and what stays reachable in an isolation.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PinnedServer {
+    pub agent_id: uuid::Uuid,
+    pub server_url: String,
+}
 
 /// Create the helper's directory; refuses one prepared by somebody else.
 pub fn prepare(helper_dir: &Path) -> Result<()> {
@@ -54,16 +65,38 @@ pub fn pin_key(helper_dir: &Path, key: &str) -> Result<String> {
     Ok(id)
 }
 
+pub fn pinned_server(helper_dir: &Path) -> Result<Option<PinnedServer>> {
+    match std::fs::read(helper_dir.join(SERVER_FILE)) {
+        Ok(b) => Ok(Some(serde_json::from_slice(&b).context("the pinned server is damaged")?)),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e).context("cannot read the pinned server"),
+    }
+}
+
+/// Pin the key, the agent id and the server of an enrollment (replacing
+/// previous ones). Administrators only.
+pub fn pin(helper_dir: &Path, ident: &Identity) -> Result<String> {
+    let id = pin_key(helper_dir, &ident.update_public_key)?;
+    let s = PinnedServer { agent_id: ident.agent_id, server_url: ident.server_url.clone() };
+    secure_fs::write_private_file(&helper_dir.join(SERVER_FILE), &serde_json::to_vec(&s)?).context("cannot store the pinned server")?;
+    Ok(id)
+}
+
 /// Helper start: adopt the enrolled key when none is pinned yet; report a
 /// key that differs from the pinned one.
 pub fn adopt_key_once(helper_dir: &Path, state_dir: &Path) -> Result<()> {
-    let enrolled = Identity::load(state_dir).ok().map(|i| i.update_public_key);
-    match (pinned_key(helper_dir)?, enrolled) {
-        (None, Some(k)) => {
-            let id = pin_key(helper_dir, &k)?;
+    match (pinned_key(helper_dir)?, Identity::load(state_dir).ok()) {
+        (None, Some(i)) => {
+            let id = pin(helper_dir, &i)?;
             tracing::info!(key_id = %id, "update key pinned for the privileged helper");
         }
-        (Some(p), Some(k)) if p != k.trim() => tracing::warn!(
+        // Pinned by a version that did not know the rest yet.
+        (Some(p), Some(i)) if p == i.update_public_key.trim() => {
+            if pinned_server(helper_dir).is_ok_and(|s| s.is_none()) {
+                pin(helper_dir, &i)?;
+            }
+        }
+        (Some(_), Some(_)) => tracing::warn!(
             "identity.json names another update key than the one pinned for the helper; updates are refused until an \
              administrator runs `ilios-agent pin-update-key`"
         ),
@@ -235,7 +268,20 @@ mod tests {
         adopt_key_once(&helper, &state).unwrap();
         write(&k2);
         adopt_key_once(&helper, &state).unwrap();
-        assert_eq!(pinned_key(&helper).unwrap(), Some(k1), "identity.json cannot replace the pinned key");
+        assert_eq!(pinned_key(&helper).unwrap(), Some(k1.clone()), "identity.json cannot replace the pinned key");
+        let first = pinned_server(&helper).unwrap().unwrap();
+        assert_eq!(first.server_url, "https://h:1");
+        write(&k1);
+        adopt_key_once(&helper, &state).unwrap();
+        assert_eq!(pinned_server(&helper).unwrap(), Some(first.clone()), "nor the agent id and the server");
+        // The state of an earlier version: only the key.
+        std::fs::remove_file(helper.join(SERVER_FILE)).unwrap();
+        write(&k2);
+        adopt_key_once(&helper, &state).unwrap();
+        assert_eq!(pinned_server(&helper).unwrap(), None, "not from an identity with another key");
+        write(&k1);
+        adopt_key_once(&helper, &state).unwrap();
+        assert!(pinned_server(&helper).unwrap().is_some_and(|s| s != first));
         pin_key(&helper, &k2).unwrap();
         assert_eq!(pinned_key(&helper).unwrap(), Some(k2));
         assert!(pin_key(&helper, "junk").is_err());

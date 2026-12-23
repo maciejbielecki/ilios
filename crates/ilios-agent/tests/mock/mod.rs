@@ -42,6 +42,8 @@ pub struct State {
     pub renewals: u32,
     pub update: Option<Artifact>,
     pub resend_hello: bool,
+    /// Repeated in every heartbeat answer.
+    pub orders: Vec<ilios_proto::v1::SignedOrder>,
     pub validity_days: u32,
     pub reject_module: Option<String>,
     pub gzip_requests: u64,
@@ -342,6 +344,7 @@ impl AgentLink for Svc {
             renew_certificate: renew,
             update_available: st.update.is_some(),
             resend_hello: st.resend_hello,
+            orders: st.orders.clone(),
         }))
     }
 

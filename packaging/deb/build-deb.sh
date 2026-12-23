@@ -209,6 +209,8 @@ cat > "$R/DEBIAN/prerm" <<'EOF'
 #!/bin/sh
 set -e
 if [ "$1" = remove ] && [ -d /run/systemd/system ]; then
+  # an isolation ordered by the server would otherwise last until its end
+  /usr/bin/ilios-agent response release >/dev/null 2>&1 || true
   systemctl disable --now ilios-agent.service ilios-agent-helper.service >/dev/null 2>&1 || true
 fi
 exit 0

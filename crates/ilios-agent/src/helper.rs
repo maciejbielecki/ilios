@@ -28,6 +28,7 @@ use crate::config::AgentConfig;
 use crate::ipc::transport::IpcListener;
 use crate::ipc::{FromHelper, IPC_VERSION, ToHelper, write_frame};
 use crate::outbox::Outbox;
+use crate::response::{self, Now, Responder};
 use crate::rollback::{self, Verdict, Watch};
 use crate::runtime::{AbortOnDrop, ModuleRuntime, Registry, agent_event, needs_elevation};
 use crate::state_lock::StateLock;
@@ -38,6 +39,8 @@ const BATCH_BYTES: usize = 4 * 1024 * 1024;
 /// Longest time an event waits for others.
 const BATCH_DELAY: Duration = Duration::from_millis(200);
 const HEALTH_INTERVAL: Duration = Duration::from_secs(2);
+/// Messages about host actions waiting; the server repeats its orders.
+const ORDER_QUEUE: usize = 8;
 /// How long the end of a session waits for outstanding acknowledgements.
 pub(crate) const ACK_WAIT: Duration = Duration::from_secs(5);
 
@@ -66,6 +69,8 @@ pub struct HelperEnv {
     pub binary_check: crate::update::BinaryCheck,
     /// Cancelled when the executable was replaced and the helper must restart.
     pub restart: CancellationToken,
+    /// Host actions; [`HelperEnv::new`] sets one that refuses everything.
+    pub response: Arc<Responder>,
 }
 
 impl HelperEnv {
@@ -76,6 +81,7 @@ impl HelperEnv {
             host: crate::platform::host_info(),
             privilege: crate::platform::privilege(),
             module_state: helper_dir.join("modules"),
+            response: Arc::new(Responder::new(&AgentConfig::default(), &helper_dir, response::Tools::system())),
             watch: Arc::new(Mutex::new(Watch::new(rollback::Store::new(&helper_dir).is_pending(), true))),
             helper_dir,
             update,
@@ -96,6 +102,15 @@ impl HelperEnv {
         // What does not fit is counted there.
         let _ = self.outbox.push(vec![ev], 1024);
     }
+
+    /// Run something of the [`Responder`], which may block, and emit its events.
+    async fn respond(&self, f: impl FnOnce(&Responder) -> Vec<Event> + Send + 'static) {
+        let r = self.response.clone();
+        match tokio::task::spawn_blocking(move || f(&r)).await {
+            Ok(events) => events.into_iter().for_each(|ev| self.emit(ev)),
+            Err(e) => tracing::error!(error = %e, "a host action was interrupted"),
+        }
+    }
 }
 
 /// Entry point of `ilios-agent helper`.
@@ -110,7 +125,8 @@ pub async fn run_helper(cfg: AgentConfig, service: bool, lock: Option<StateLock>
     let _lock = StateLock::or_acquire(lock, &helper_dir).await?;
     crate::trust::adopt_key_once(&helper_dir, &cfg.state_dir)?;
     crate::trust::migrate_module_state(&cfg.state_dir.join("helper-modules"), &helper_dir.join("modules"));
-    let env = HelperEnv::new(registry, helper_dir, cfg.update.clone(), Duration::from_secs(cfg.shutdown_timeout_secs));
+    let mut env = HelperEnv::new(registry, helper_dir, cfg.update.clone(), Duration::from_secs(cfg.shutdown_timeout_secs));
+    env.response = Arc::new(Responder::new(&cfg, &env.helper_dir, response::Tools::system()));
     tracing::info!(
         modules = ?env.registry.ids().collect::<Vec<_>>(),
         privilege = ?env.privilege,
@@ -120,6 +136,17 @@ pub async fn run_helper(cfg: AgentConfig, service: bool, lock: Option<StateLock>
     if env.privilege != PrivilegeLevel::Full {
         tracing::warn!("helper is not running with full privileges; privileged modules will report reduced capabilities");
     }
+    // Before anything that can fail: an isolation must not stay longer than ordered.
+    env.respond(|r| r.start(Now::get())).await;
+    let _host_actions = (!env.response.is_idle()).then(|| {
+        let env = env.clone();
+        AbortOnDrop(tokio::spawn(async move {
+            loop {
+                tokio::time::sleep(response::TICK).await;
+                env.respond(|r| r.tick(Now::get())).await;
+            }
+        }))
+    });
     let mut listener = IpcListener::bind(&cfg.ipc_endpoint, &cfg.agent_user).await?;
     crate::service::notify_ready();
     let _housekeeping = AbortOnDrop(tokio::spawn(housekeeping(env.clone(), service)));
@@ -248,6 +275,24 @@ where
         .await
         .ok();
 
+    let mut report = env.response.subscribe();
+    report.mark_changed();
+    // One after the other, and beside the session: stopping a process or resolving a name takes a moment.
+    // Not aborted with the session, so that no result is lost.
+    let (order_tx, mut order_rx) = mpsc::channel::<ToHelper>(ORDER_QUEUE);
+    let orders = env.clone();
+    tokio::spawn(async move {
+        while let Some(m) = order_rx.recv().await {
+            orders
+                .respond(move |r| match m {
+                    ToHelper::Order { document, signature } => r.order(document.as_bytes(), &signature, Now::get()),
+                    ToHelper::Answered { order } => r.answered(order, Now::get()),
+                    _ => Vec::new(),
+                })
+                .await;
+        }
+    });
+
     env.watch().main_connected();
     let lost = env.outbox.take_lost();
     if lost > 0 {
@@ -334,6 +379,10 @@ where
                 let _ = out_tx.send(FromHelper::Restart).await;
                 break Ok(());
             }
+            Ok(()) = report.changed() => {
+                let r = report.borrow_and_update().clone();
+                let _ = out_tx.send(FromHelper::Response { settings: r.settings, state: r.state }).await;
+            }
             _ = health_tick.tick() => {
                 let _ = out_tx.try_send(FromHelper::Health { modules: runtime.health() });
             }
@@ -397,6 +446,11 @@ where
                     }
                     ToHelper::Ack { seq, stored } => ack(seq, stored),
                     ToHelper::Contact { contact } => env.watch().report(contact),
+                    m @ (ToHelper::Order { .. } | ToHelper::Answered { .. }) => {
+                        if order_tx.try_send(m).is_err() {
+                            tracing::warn!("too many orders at once; one is left out until the server repeats it");
+                        }
+                    }
                     ToHelper::Stop => {
                         env.watch().main_stopped();
                         break Ok(());

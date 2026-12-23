@@ -10,9 +10,11 @@
 //! `ILIOS_AGENT_PRIVILEGE_MODE`). The config file itself is chosen with
 //! `--config` or `ILIOS_AGENT_CONFIG`.
 
+use std::net::IpAddr;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, bail};
+use ilios_core::response::ResponseKind;
 use serde::{Deserialize, Serialize};
 
 /// Privilege separation mode (architecture §5).
@@ -65,6 +67,29 @@ impl Default for UpdatePolicy {
     }
 }
 
+/// Host actions that the server may order (`[response]`, see
+/// [`crate::response`]). Only this file can allow them: not the server, and
+/// deliberately no environment variable either.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct ResponseConfig {
+    pub enabled: bool,
+    pub actions: Vec<ResponseKind>,
+    /// Addresses of the server that stay reachable during an isolation, for
+    /// computers where the helper cannot resolve its name.
+    pub server_addresses: Vec<IpAddr>,
+}
+
+impl ResponseConfig {
+    pub fn allows(&self, kind: ResponseKind) -> bool {
+        self.enabled && self.actions.contains(&kind)
+    }
+
+    pub fn allowed(&self) -> Vec<ResponseKind> {
+        ResponseKind::ALL.into_iter().filter(|k| self.allows(*k)).collect()
+    }
+}
+
 /// Contents of `agent.toml`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -95,6 +120,7 @@ pub struct AgentConfig {
     /// Use gzip on the gRPC channel.
     pub compression: bool,
     pub update: UpdatePolicy,
+    pub response: ResponseConfig,
 }
 
 impl Default for AgentConfig {
@@ -112,6 +138,7 @@ impl Default for AgentConfig {
             shutdown_timeout_secs: 10,
             compression: true,
             update: UpdatePolicy::default(),
+            response: ResponseConfig::default(),
         }
     }
 }
@@ -311,6 +338,23 @@ mod tests {
         let c = AgentConfig { server_url: Some("http://x".into()), ..Default::default() };
         assert!(c.validate().is_err());
         assert!(toml::from_str::<AgentConfig>("privilege_mode = \"bogus\"").is_err());
+    }
+
+    #[test]
+    fn host_actions_are_off_unless_the_file_allows_them() {
+        let read = |t: &str| toml::from_str::<AgentConfig>(t);
+        assert_eq!(read("").unwrap().response.allowed(), []);
+        assert_eq!(toml::from_str::<AgentConfig>(AgentConfig::example_toml()).unwrap().response, ResponseConfig::default());
+        assert_eq!(read("[response]\nactions = ['isolate_host']").unwrap().response.allowed(), [], "not enabled");
+        assert_eq!(read("[response]\nenabled = true").unwrap().response.allowed(), [], "nothing named");
+        let mut c = read("[response]\nenabled = true\nactions = ['stop_process', 'isolate_host', 'stop_process']").unwrap();
+        assert_eq!(c.response.allowed(), [ResponseKind::IsolateHost, ResponseKind::StopProcess]);
+        assert!(!c.response.allows(ResponseKind::ReleaseHost));
+        // An unknown word is an error, not something else than was meant.
+        assert!(read("[response]\nactions = ['run_script']").is_err() && read("[response]\nenable = true").is_err());
+        let before = c.clone();
+        c.apply_env(|k| k.contains("RESPONSE").then(|| "true".into())).unwrap();
+        assert_eq!(c, before);
     }
 
     #[test]

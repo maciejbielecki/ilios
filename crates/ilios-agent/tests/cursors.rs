@@ -198,7 +198,7 @@ impl Main {
                 }
             }
         });
-        let out = Outputs { events, batches, restart: CancellationToken::new(), contact: Arc::default() };
+        let out = Outputs { events, batches, restart: CancellationToken::new(), contact: Arc::default(), response: Arc::default() };
         let cancel = CancellationToken::new();
         let link = HelperLink::spawn(ep.to_string(), vec![ID.into()], out, Duration::from_secs(8), cancel.clone());
         link.configure(Default::default(), PrivacyPolicy::default());

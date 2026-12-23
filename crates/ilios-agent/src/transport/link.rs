@@ -14,7 +14,7 @@ use chrono::Utc;
 use ilios_core::{AgentRuntimeConfig, Severity, UpdatePhase, UpdateState};
 use ilios_proto::AgentLinkClient;
 use ilios_proto::v1::{
-    EventBatch, EventEnvelope, GetConfigRequest, HeartbeatRequest, HelloRequest, RenewCertificateRequest, UpdateCheckResponse,
+    EventBatch, EventEnvelope, GetConfigRequest, HeartbeatRequest, HelloRequest, RenewCertificateRequest, SignedOrder, UpdateCheckResponse,
 };
 use tokio_util::sync::CancellationToken;
 use tonic::codec::CompressionEncoding;
@@ -30,6 +30,9 @@ use crate::update::{Backoff, RetryLog};
 
 /// Clock difference that triggers a warning.
 pub const CLOCK_SKEW_WARN_MS: i64 = 30_000;
+
+/// How long the server has for its answer while an isolation waits for it.
+const ISOLATED_ANSWER: Duration = Duration::from_secs(15);
 
 /// Transport tunables (shortened in tests).
 #[derive(Debug, Clone)]
@@ -177,10 +180,12 @@ fn note_clock(shared: &Shared, server_ms: i64) {
 }
 
 async fn send_hello(shared: &Shared, client: &mut Client) -> Result<i64> {
+    let isolation = unconfirmed_isolation(shared);
     let hello = shared.hello().await;
     let resp =
         client.hello(HelloRequest { hello_json: serde_json::to_vec(&hello)? }).await.map_err(|s| status_err("Hello", s))?.into_inner();
     shared.contact.set(Contact::Answered);
+    isolation_answered(shared, isolation);
     note_clock(shared, resp.server_time_unix_ms);
     if resp.contract_version != 0 && resp.contract_version != ilios_core::CONTRACT_VERSION {
         tracing::warn!(server = resp.contract_version, agent = ilios_core::CONTRACT_VERSION, "contract version mismatch");
@@ -225,18 +230,26 @@ async fn session(
     heartbeat.tick().await; // first tick is immediate; Hello just happened
     let mut send_at: Option<tokio::time::Instant> = Some(tokio::time::Instant::now());
     let mut helper_seen = shared.privilege_separated();
+    let mut response_seen = shared.response_settings();
     let mut renew_backoff_until: Option<tokio::time::Instant> = None;
     loop {
         let sleep_until = send_at.unwrap_or_else(|| tokio::time::Instant::now() + Duration::from_secs(3600));
         tokio::select! {
             _ = cancel.cancelled() => return Ok(SessionEnd::Cancelled),
             _ = heartbeat.tick() => {
+                let isolation = unconfirmed_isolation(shared);
                 let health = shared.health().await;
-                let resp = client
-                    .heartbeat(HeartbeatRequest { health_json: serde_json::to_vec(&health)?, agent_time_unix_ms: Utc::now().timestamp_millis() })
-                    .await
-                    .map_err(|s| status_err("Heartbeat", s))?
-                    .into_inner();
+                let req = HeartbeatRequest { health_json: serde_json::to_vec(&health)?, agent_time_unix_ms: Utc::now().timestamp_millis() };
+                let call = client.heartbeat(req);
+                let resp = if isolation.is_some() {
+                    // A connection that the isolation has cut must be noticed while there is time for a new one.
+                    tokio::time::timeout(ISOLATED_ANSWER, call).await.map_err(|_| anyhow!("Heartbeat: no answer after isolating"))?
+                } else {
+                    call.await
+                };
+                let resp = resp.map_err(|s| status_err("Heartbeat", s))?.into_inner();
+                isolation_answered(shared, isolation);
+                pass_on_orders(shared, resp.orders);
                 note_clock(shared, resp.server_time_unix_ms);
                 let mut need_hello = resp.resend_hello;
                 if resp.config_version != shared.applied_version() {
@@ -248,6 +261,11 @@ async fn session(
                         heartbeat = tokio::time::interval(Duration::from_secs(hb_secs as u64));
                         heartbeat.tick().await;
                     }
+                }
+                let response = shared.response_settings();
+                if response != response_seen {
+                    response_seen = response;
+                    need_hello = true;
                 }
                 let sep = shared.privilege_separated();
                 if sep != helper_seen {
@@ -288,6 +306,8 @@ async fn session(
                     });
                 }
             }
+            // An isolation waits for an answer, a result for its report.
+            _ = shared.response_changed.notified() => heartbeat.reset_immediately(),
             _ = shared.buffered.notified() => {
                 if send_at.is_none() {
                     let cfg = shared.runtime_config();
@@ -304,6 +324,27 @@ async fn session(
                 send_at = if more { Some(tokio::time::Instant::now()) } else { None };
             }
         }
+    }
+}
+
+/// Orders of the server for host actions: only passed on (see [`crate::response`]).
+fn pass_on_orders(shared: &Shared, orders: Vec<SignedOrder>) {
+    for o in orders {
+        match (&shared.helper, String::from_utf8(o.document)) {
+            (Some(h), Ok(document)) => h.order(document, o.signature),
+            _ => tracing::warn!("an order of the server cannot be passed on: there is no privileged helper"),
+        }
+    }
+}
+
+fn unconfirmed_isolation(shared: &Shared) -> Option<Uuid> {
+    shared.helper.as_ref()?.unconfirmed_isolation()
+}
+
+/// `isolation`: the one that was in force before the request was sent.
+fn isolation_answered(shared: &Shared, isolation: Option<Uuid>) {
+    if let (Some(h), Some(id)) = (&shared.helper, isolation) {
+        h.answered(id);
     }
 }
 
