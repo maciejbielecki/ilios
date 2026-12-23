@@ -88,12 +88,16 @@ export function Suggestions({ onPick, onOwn }: { onPick: (s: ListSuggestion) => 
   );
 }
 
-function PreviewResult({ p }: { p: ListPreview }) {
+function PreviewResult({ p, tooLong }: { p: ListPreview; tooLong: boolean }) {
   if (!p.ok) return <Summary tone="bad">{t('This list cannot be used: {why}', { why: tServer(p.error) })}</Summary>;
   const left = p.invalid + p.excluded;
   return (
     <div className="stack-sm">
+      {tooLong ? (
+        <Summary tone="bad">{t('The list can be read, but it is longer than “Most entries” allows, so ILIOS would refuse it. Raise the number under “More settings”.')}</Summary>
+      ) : (
       <Summary tone="ok">{tn(p.entries, 'The list works. ILIOS would take {n} entry from it.', 'The list works. ILIOS would take {n} entries from it.')}</Summary>
+      )}
       {p.samples.length ? (
         <p className="small">
           {t('For example:')} <span className="mono break">{p.samples.slice(0, 5).map((s) => s.value).join(', ')}</span>
@@ -153,17 +157,23 @@ export function ThreatListForm({ list, onClose }: { list: ThreatList | null; onC
   /** A change of what is downloaded makes the check worthless. */
   const change = (x: Partial<Draft>, content = false) => {
     setD((old) => ({ ...old, ...x }));
-    if (content) check.reset();
+    if (content) {
+      check.reset();
+      save.reset();
+    }
   };
-  const failed = save.error ?? check.error;
+  // a check is only offered before saving, so its answer is the newer one
+  const failed = check.error ?? save.error;
   const fields = failed instanceof ApiError ? failed.fieldErrors() : {};
   const wrong = (f: string) => (fields[f] ? tServer(fields[f]) : null);
   const isNumber = (v: string) => /^\d+$/.test(v.trim());
   const numberError = (v: string) => (isNumber(v) ? null : t('Enter a number.'));
-  const hidden = ['interval_hours', 'keep_days', 'max_entries', 'description'].some((f) => fields[f]);
+  const more = ['interval_hours', 'keep_days', 'max_entries', 'description'].some((f) => fields[f]) || ![d.interval_hours, d.keep_days, d.max_entries].every(isNumber);
+  const found = check.data?.ok ? check.data.entries : 0;
+  const tooLong = isNumber(d.max_entries) && found > Number(d.max_entries);
   const numbers = [d.interval_hours, d.keep_days, d.max_entries].every(isNumber) && (d.format === 'text' || isNumber(d.csv_column));
   const secretMissing = needsSecret && !d.secret.trim() && !list?.has_secret;
-  const ready = !!d.name.trim() && !!d.url.trim() && !secretMissing && numbers;
+  const ready = !!d.name.trim() && !!d.url.trim() && !secretMissing && numbers && !tooLong;
   const checked = !!list || (check.data?.ok ?? false);
 
   if (!list && !chosen)
@@ -239,7 +249,7 @@ export function ThreatListForm({ list, onClose }: { list: ThreatList | null; onC
         <Field label={t('Severity of a match')} htmlFor="tl-severity" error={wrong('severity')}>
           <Select id="tl-severity" value={d.severity} onChange={(e) => change({ severity: e.target.value as Severity })} options={SEVERITIES.map((s) => ({ value: s, label: SEVERITY_LABEL[s] }))} />
         </Field>
-        <Disclosure key={String(hidden)} title={t('More settings')} id="list-more" defaultOpen={hidden}>
+        <Disclosure title={t('More settings')} id="list-more" problem={more || tooLong}>
           <div className="stack">
             <Field label={t('Download every (hours)')} htmlFor="tl-interval" error={numberError(d.interval_hours) ?? wrong('interval_hours')} hint={t('1 to 168. Most publishers ask for once a day at most.')}>
               <Input id="tl-interval" inputMode="numeric" value={d.interval_hours} onChange={(e) => change({ interval_hours: e.target.value })} />
@@ -247,7 +257,7 @@ export function ThreatListForm({ list, onClose }: { list: ThreatList | null; onC
             <Field label={t('Stop using the entries after (days)')} htmlFor="tl-keep" error={numberError(d.keep_days) ?? wrong('keep_days')} hint={t('When no download works for so long, the entries no longer count: old addresses belong to somebody else by then.')}>
               <Input id="tl-keep" inputMode="numeric" value={d.keep_days} onChange={(e) => change({ keep_days: e.target.value })} />
             </Field>
-            <Field label={t('Most entries')} htmlFor="tl-max" error={numberError(d.max_entries) ?? wrong('max_entries')} hint={t('A longer list is refused as a whole. At most 500000.')}>
+            <Field label={t('Most entries')} htmlFor="tl-max" error={numberError(d.max_entries) ?? (tooLong ? t('The list has {n} entries. Enter at least this number, or ILIOS refuses the list.', { n: formatNumber(found) }) : wrong('max_entries'))} hint={t('A longer list is refused as a whole. At most 500000.')}>
               <Input id="tl-max" inputMode="numeric" value={d.max_entries} onChange={(e) => change({ max_entries: e.target.value })} />
             </Field>
             <Field label={t('Description')} htmlFor="tl-description" error={wrong('description')}>
@@ -255,7 +265,7 @@ export function ThreatListForm({ list, onClose }: { list: ThreatList | null; onC
             </Field>
           </div>
         </Disclosure>
-        {check.data ? <PreviewResult p={check.data} /> : null}
+        {check.data ? <PreviewResult p={check.data} tooLong={tooLong} /> : null}
         {failed && Object.keys(fields).length === 0 ? <InlineError error={failed} /> : null}
       </div>
     </Modal>

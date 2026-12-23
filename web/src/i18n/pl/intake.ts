@@ -275,4 +275,6 @@ export const intake: Dictionary = {
   '{actor} started the download of vulnerability data': '{actor}: uruchomienie pobierania danych o podatnościach',
   '{actor} changed the download of vulnerability data': '{actor}: zmiana pobierania danych o podatnościach',
   '“{field}” stands in more than one line, but a suppression has one value per field. Remove a line, or create a second suppression for the other value.': '„{field}” występuje w więcej niż jednym wierszu, a wyciszenie ma jedną wartość dla każdego pola. Usuń wiersz albo dodaj drugie wyciszenie z drugą wartością.',
+  'The list has {n} entries. Enter at least this number, or ILIOS refuses the list.': 'Liczba wpisów na liście: {n}. Wpisz co najmniej tyle, inaczej ILIOS odrzuci listę.',
+  'The list can be read, but it is longer than “Most entries” allows, so ILIOS would refuse it. Raise the number under “More settings”.': 'Listę da się odczytać, ale jest dłuższa, niż pozwala pole „Najwięcej wpisów”, więc ILIOS by ją odrzucił. Zwiększ liczbę w części „Więcej ustawień”.',
 };

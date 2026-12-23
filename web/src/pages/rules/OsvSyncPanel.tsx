@@ -71,7 +71,6 @@ function SyncForm({ sync, mine, onDone, submitLabel }: { sync: OsvSync; mine: Ma
   const fields = save.error instanceof ApiError ? save.error.fieldErrors() : {};
   const wrong = (f: string) => (fields[f] ? tServer(fields[f]) : null);
   const hoursOk = /^\d+$/.test(hours.trim());
-  const hidden = !!fields.base_url || !!fields.interval_hours;
   const box = (name: string) => (
     <Checkbox
       key={name}
@@ -90,12 +89,12 @@ function SyncForm({ sync, mine, onDone, submitLabel }: { sync: OsvSync; mine: Ma
       <Summary>
         {t('The first download fetches the complete list and needs up to 2 GiB on the disk of the server for a while. After that only changes are fetched. Nothing about your computers is sent anywhere.')}
       </Summary>
-      <Disclosure key={String(hidden)} title={t('More settings')} id="osv-more" defaultOpen={hidden}>
+      <Disclosure title={t('More settings')} id="osv-more" problem={!hoursOk || !url.trim() || !!fields.base_url || !!fields.interval_hours}>
         <div className="stack">
           <Field label={t('Download every (hours)')} htmlFor="osv-hours" error={hoursOk ? wrong('interval_hours') : t('Enter a number.')} hint={t('From 1 to 168.')}>
             <Input id="osv-hours" inputMode="numeric" value={hours} onChange={(e) => setHours(e.target.value)} />
           </Field>
-          <Field label={t('Address of the source')} htmlFor="osv-url" error={wrong('base_url')} hint={t('Change it only when this server has no internet access and you keep a copy in your own network.')}>
+          <Field label={t('Address of the source')} htmlFor="osv-url" error={url.trim() ? wrong('base_url') : t('Enter an address')} hint={t('Change it only when this server has no internet access and you keep a copy in your own network.')}>
             <Input id="osv-url" mono value={url} onChange={(e) => setUrl(e.target.value)} />
           </Field>
           <Field label={t('Other package lists')} hint={t('Agents do not report packages of these kinds, so nothing would be found for your computers.')}>
