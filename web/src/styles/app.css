@@ -2641,4 +2641,9 @@ a.stat:focus-visible {
 .role-rule { flex-wrap: wrap; }
 .role-rule > .input { flex: 1 1 140px; width: auto; min-width: 0; }
 /* explanation above a table that fills its panel */
-.panel-lead { margin: 0; padding: 12px 16px; max-width: var(--measure, 68ch); color: var(--text-muted); }
+.panel-lead { margin: 0; padding: 12px 16px; max-width: var(--measure, 68ch); color: var(--text-2); }
+/* a choice between a few things that need a sentence each */
+.choice-cards { list-style: none; margin: 0; padding: 0; display: grid; gap: 12px; grid-template-columns: repeat(auto-fill, minmax(min(100%, 280px), 1fr)); }
+.choice-cards > li { display: flex; flex-direction: column; align-items: flex-start; gap: 6px; padding: 12px; border: 1px solid var(--border); border-radius: 8px; overflow-wrap: anywhere; }
+.choice-cards p { margin: 0; }
+.choice-cards .btn { margin-top: auto; }

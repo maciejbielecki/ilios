@@ -17,7 +17,7 @@ import { useToast } from '../../components/Toasts';
 import { Badge, Button, ConfirmButton, Disclosure, Drawer, EmptyState, KeyValue, Panel } from '../../components/ui';
 import { formatNumber } from '../../lib/format';
 import { useUrlState } from '../../lib/urlState';
-import { t, tn, tServer } from '../../i18n';
+import { t, tc, tn, tServer } from '../../i18n';
 import { T } from '../../i18n/T';
 import { DeviceForm, type DeviceStart } from './DeviceForm';
 import { SystemLink } from './SystemLink';
@@ -38,7 +38,7 @@ function StateBadge({ device }: { device: Device }) {
     case 'off':
       return <Badge tone="muted">{t('Switched off')}</Badge>;
     case 'silent':
-      return <Badge tone="bad">{t('Silent')}</Badge>;
+      return <Badge tone="bad">{tc('device', 'Silent')}</Badge>;
     case 'losing':
       return <Badge tone="warn">{t('Too many messages')}</Badge>;
     case 'waiting':

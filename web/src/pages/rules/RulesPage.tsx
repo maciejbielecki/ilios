@@ -28,6 +28,7 @@ import { severityRank } from '../../lib/severity';
 import { useKnownTab } from '../agents/useKnownTab';
 import { useUrlState } from '../../lib/urlState';
 import { IndicatorsPanel } from './IndicatorsPanel';
+import { ThreatListsPanel } from './ThreatListsPanel';
 import { SuppressionsPanel } from './SuppressionsPanel';
 import { VulnerabilitiesPanel } from './VulnerabilitiesPanel';
 import { t, tc, tid, tn } from '../../i18n';
@@ -348,7 +349,7 @@ export default function RulesPage() {
   const navigate = useNavigate();
   const location = useLocation();
   const [entry, setT] = useUrlState({ tab: 'rules' });
-  const tab = useKnownTab(entry.tab, can('events:read') ? ['rules', 'suppressions', 'indicators', 'vulns'] : ['rules', 'suppressions', 'indicators'], (v) => setT({ tab: v }));
+  const tab = useKnownTab(entry.tab, can('events:read') ? ['rules', 'suppressions', 'indicators', 'lists', 'vulns'] : ['rules', 'suppressions', 'indicators', 'lists'], (v) => setT({ tab: v }));
   return (
     <>
       <PageHeader
@@ -380,6 +381,7 @@ export default function RulesPage() {
           { value: 'rules', label: t('Rules'), content: <RulesList /> },
           { value: 'suppressions', label: t('Suppressions'), content: <SuppressionsPanel /> },
           { value: 'indicators', label: t('Threat indicators'), content: <IndicatorsPanel /> },
+          { value: 'lists', label: t('Threat lists'), content: <ThreatListsPanel /> },
           // findings and advisories are guarded by events:read on the server
           { value: 'vulns', label: t('Vulnerabilities'), content: <VulnerabilitiesPanel />, hidden: !can('events:read') },
         ]}

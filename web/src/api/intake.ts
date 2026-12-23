@@ -99,7 +99,7 @@ export interface ThreatList {
   last_counts: { added?: number; removed?: number; invalid?: number; excluded?: number } | null;
   failures: number;
   entries: number;
-  active: number;
+  active: boolean;
   valid_until: Timestamp | null;
   next_run_at: Timestamp | null;
   last_attempt_at: Timestamp | null;

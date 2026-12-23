@@ -1,4 +1,5 @@
 import { useState } from 'react';
+import { Link, useSearchParams } from 'react-router';
 import { Plus, Trash2, Upload } from 'lucide-react';
 import { api, asItems, errorMessage, totalOf } from '../../api/client';
 import { useApiMutation, useApiQuery } from '../../api/hooks';
@@ -196,7 +197,9 @@ export function IndicatorsPanel() {
   const { can } = useAuth();
   const toast = useToast();
   const canWrite = can('rules:write');
-  const [filter, setFilter] = useState({ q: '', kind: '', source: '', enabled: '' });
+  // a threat list links to its own entries
+  const [sp] = useSearchParams();
+  const [filter, setFilter] = useState({ q: '', kind: '', source: sp.get('list_source') ?? '', enabled: '' });
   const q = useApiQuery<ListResponse<ThreatIndicator>>('/threat-indicators', { ...filter, limit: 500 });
   const [adding, setAdding] = useState(false);
   const [importing, setImporting] = useState(false);
@@ -246,7 +249,11 @@ export function IndicatorsPanel() {
       width: 90,
       nowrap: true,
       cell: (i) =>
-        canWrite ? (
+        i.list_id ? (
+          <Link className="small" to={`/rules?tab=lists&list=${i.list_id}`} title={t('This entry belongs to a threat list. Switch it off here if it is wrong: it then stays off.')}>
+            {t('from a list')}
+          </Link>
+        ) : canWrite ? (
           <ConfirmButton size="sm" variant="ghost" icon={<Trash2 size={13} />} title={t('Delete indicator')} message={<><T text="Delete indicator {value}?" values={{ value: <code>{i.value}</code> }} /></>} confirmLabel={t('Delete')} onConfirm={() => del.mutateAsync(i.id)}>
             {t('Delete')}
           </ConfirmButton>
@@ -271,6 +278,9 @@ export function IndicatorsPanel() {
         ) : null
       }
     >
+      <p className="panel-lead">
+        <T text="You do not have to enter known dangerous addresses yourself: ILIOS can download <a>threat lists</a> by itself." tags={{ a: (c) => <Link to="/rules?tab=lists">{c}</Link> }} />
+      </p>
       <div style={{ padding: '10px 14px 0' }}>
         <Toolbar>
           <SearchInput value={filter.q} onChange={(v) => setFilter({ ...filter, q: v })} placeholder={t('Search values and descriptions…')} />

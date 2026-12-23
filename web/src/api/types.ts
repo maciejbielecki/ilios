@@ -980,6 +980,8 @@ export interface ThreatIndicator {
   last_hit_at: Timestamp | null;
   created_by: Uuid | null;
   created_at: Timestamp;
+  /** set for the entries of a threat list: they can only be switched off */
+  list_id?: Uuid | null;
 }
 
 /** `POST /threat-indicators/import`. */
