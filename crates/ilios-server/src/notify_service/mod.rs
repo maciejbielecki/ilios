@@ -235,7 +235,6 @@ pub async fn incident_context(state: &AppState, id: Uuid, trigger: Trigger) -> a
     ctx.system_id = Some(r.try_get("system_id")?);
     ctx.category = (!category.is_empty()).then_some(category);
     ctx.dedup_discriminator = match trigger {
-        Trigger::IncidentStatusChanged => Some(status),
         Trigger::IncidentAiAnalyzed => Some(ai_status),
         // each escalation is a new severity level; the library lets escalations through anyway
         Trigger::IncidentEscalated => Some(severity.as_str().to_string()),
@@ -287,8 +286,6 @@ pub async fn agent_context(state: &AppState, id: Uuid, trigger: Trigger) -> anyh
     n.url = deep_link(state, &if device { "/devices".to_string() } else { format!("/agents/{id}") });
     let mut ctx = NotificationContext::new(n);
     ctx.system_id = Some(r.try_get("system_id")?);
-    // dedup per agent, not per system
-    ctx.dedup_discriminator = Some(id.to_string());
     Ok(Some(ctx))
 }
 
@@ -358,11 +355,17 @@ fn system_health_context(state: &AppState, data: &Value) -> NotificationContext 
 
 /// Build the message for an intent; `None` when there is nothing to say any
 /// more (the incident was deleted, the remediation is decided).
+///
+/// Every outage, return, recurrence and change of status has an `intent` of
+/// its own, stored once with the change. It is news even when the same words
+/// were sent a minute ago: dropped as a duplicate, the last message somebody
+/// got would say the opposite of what is true.
 pub async fn context_for(
     state: &AppState,
     trigger: Trigger,
     subject: Option<Uuid>,
     data: &Value,
+    intent: i64,
 ) -> anyhow::Result<Option<NotificationContext>> {
     if trigger == Trigger::SystemHealth {
         return Ok(Some(system_health_context(state, data)));
@@ -374,14 +377,19 @@ pub async fn context_for(
             if let (Some(c), Some(hours)) = (&mut ctx, data.get("recurred_after_hours").and_then(Value::as_i64)) {
                 c.notification.title = format!("Recurred: {}", c.notification.title);
                 c.notification.body = format!("Detected again after {hours} hours without activity.\n{}", c.notification.body);
-                c.dedup_discriminator = Some("recurred".into());
+                c.dedup_discriminator = Some(format!("recurred {intent}"));
             }
             Ok(ctx)
         }
-        Trigger::IncidentEscalated | Trigger::IncidentStatusChanged | Trigger::IncidentAiAnalyzed => {
-            incident_context(state, id, trigger).await
+        Trigger::IncidentEscalated | Trigger::IncidentAiAnalyzed => incident_context(state, id, trigger).await,
+        Trigger::IncidentStatusChanged => Ok(incident_context(state, id, trigger)
+            .await?
+            .map(|c| NotificationContext { dedup_discriminator: Some(intent.to_string()), ..c })),
+        Trigger::AgentOffline | Trigger::AgentOnline => {
+            // per agent, not per system
+            let own = Some(format!("{id} {intent}"));
+            Ok(agent_context(state, id, trigger).await?.map(|c| NotificationContext { dedup_discriminator: own, ..c }))
         }
-        Trigger::AgentOffline | Trigger::AgentOnline => agent_context(state, id, trigger).await,
         Trigger::RemediationPending => remediation_context(state, id).await,
         Trigger::SystemHealth | Trigger::Test | Trigger::ThrottleDigest | Trigger::MaintenanceSummary | Trigger::Summary => Ok(None),
     }
@@ -433,12 +441,6 @@ pub async fn start(state: AppState) -> anyhow::Result<()> {
     }
     state.ext.insert(svc.clone());
 
-    let tap = state.bus.tap(outbox::is_relevant).ok_or_else(|| anyhow::anyhow!("the notification service runs already"))?;
-    let tap = Arc::new(tokio::sync::Mutex::new(tap));
-    {
-        let (st, svc) = (state.clone(), svc.clone());
-        state.tasks.spawn("notify.recorder", move || outbox::recorder(st.clone(), svc.clone(), tap.clone()));
-    }
     {
         let (st, svc) = (state.clone(), svc.clone());
         state.tasks.spawn("notify.planner", move || outbox::planner(st.clone(), svc.clone()));

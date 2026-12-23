@@ -7,6 +7,7 @@ use axum::http::StatusCode;
 use axum::response::IntoResponse;
 use axum::routing::get;
 use ilios_core::response::ResponseKind;
+use ilios_notify::Trigger;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use sqlx::Row;
@@ -17,6 +18,7 @@ use crate::auth::{Authorized, perm};
 use crate::bus::DomainEvent;
 use crate::error::{ApiError, ApiResult, Json, Path};
 use crate::host_actions::{self, ORDER_COLUMNS, order_json};
+use crate::notify_service::outbox;
 use crate::pipeline::remediation::{self as rem, ProposalInput};
 use crate::pipeline::timeline::Actor;
 use crate::state::AppState;
@@ -111,6 +113,7 @@ async fn propose(
             .details(json!({ "incident_id": null, "action_type": input.action_type, "agent_id": id })),
     )
     .await?;
+    outbox::enqueue(&mut tx, Trigger::RemediationPending, rid, json!({})).await?;
     tx.commit().await?;
     st.bus.publish(DomainEvent::RemediationProposed { remediation_id: rid, incident_id: None });
     Ok((StatusCode::CREATED, axum::Json(rem::fetch(&st, rid).await?)))
