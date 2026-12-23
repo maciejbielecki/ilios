@@ -125,6 +125,11 @@ Written for an administrator who is not a security specialist.
 | dashboard, overview | przegląd | |
 | report, narrative | raport, opis | |
 | audit log | dziennik audytu | |
+| passkey, security key | klucz dostępu, klucz sprzętowy | |
+| login provider | dostawca logowania | |
+| second factor | drugi krok logowania | |
+| device without an agent (syslog) | urządzenie bez agenta | its log: dziennik urządzenia |
+| draft (of a rule) | szkic (reguły) | |
 | settings, expert settings | ustawienia, ustawienia dla ekspertów | |
 | retention | czas przechowywania | |
 | queue, backlog | kolejka, zaległości | |

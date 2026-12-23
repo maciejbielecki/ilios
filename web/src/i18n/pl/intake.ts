@@ -72,7 +72,7 @@ export const intake: Dictionary = {
   'The group it belongs to. Incidents and notifications are sorted by it.': 'Grupa, do której należy. Według niej porządkowane są incydenty i powiadomienia.',
   'Tell me when it goes silent': 'Powiadom, gdy zamilknie',
   'Silent after (minutes)': 'Milczy po (minuty)',
-  'Choose a time in which this device always writes something, from 5 minutes to 7 days (10080). The message goes to everybody who is told about agents that are offline.': 'Wybierz czas, w którym to urządzenie zawsze coś zapisuje, od 5 minut do 7 dni (10080). Powiadomienie dostaną wszyscy, którzy dostają wiadomości o agentach offline.',
+  'Choose a time in which this device always writes something, from 5 minutes to 7 days (10080). The message goes to everybody who is told about agents that are offline.': 'Wybierz czas, w którym to urządzenie zawsze coś zapisuje, od 5 minut do 7 dni (10080). Powiadomienie dostaną wszyscy, którzy dostają wiadomości o niepołączonych agentach.',
   'What exceeds it is dropped and counted, so that one device cannot flood ILIOS.': 'Nadmiar jest odrzucany i liczony, żeby jedno urządzenie nie zasypało ILIOS.',
   'Accept messages from this device': 'Przyjmuj komunikaty z tego urządzenia',
 

@@ -333,7 +333,15 @@ Example: a read-only token for a monitoring script.
 curl -s -H "Authorization: Bearer $ILIOS_API_TOKEN" https://ilios.example.org:8443/api/v1/incidents/stats
 ```
 
+```powershell
+Invoke-RestMethod -Headers @{ Authorization = "Bearer $env:ILIOS_API_TOKEN" } -Uri https://ilios.example.org:8443/api/v1/incidents/stats
+```
+
+If the server uses its internal CA, the client must trust that CA. See [../install/INSTALL.md](../install/INSTALL.md).
+
 ### 2.4 Passkeys
+
+UI: **profile page → Passkeys** and the login page.
 
 A passkey is a key kept by a device, a password manager or a security key. It replaces the code after
 the password, or, unlocked with a PIN, fingerprint or face, the whole login. It cannot be guessed and
@@ -365,6 +373,9 @@ some security keys keep went backwards: two devices may hold the same key. The l
 the user, then remove the passkey and add a new one.
 
 ### 2.5 Login through your own login provider (OpenID Connect)
+
+UI: **Settings → Login provider**. The page has the steps for Entra ID, Keycloak and Google, the callback
+address to copy and a test of the provider's address.
 
 Users can log in with the account they already have at Microsoft Entra ID, Keycloak, Authentik,
 Google Workspace or another OpenID Connect provider. One provider can be configured. It is off after
@@ -428,12 +439,6 @@ reason. Codes, tokens and the client secret are never recorded. A reverse proxy 
 log the callback address with the code in it; the code is useless without the cookie of that browser and the client
 secret, and works only once. Verified against a provider in the integration tests, not against the
 products named here.
-
-```powershell
-Invoke-RestMethod -Headers @{ Authorization = "Bearer $env:ILIOS_API_TOKEN" } -Uri https://ilios.example.org:8443/api/v1/incidents/stats
-```
-
-If the server uses its internal CA, the client must trust that CA. See [../install/INSTALL.md](../install/INSTALL.md).
 
 ---
 
@@ -742,6 +747,8 @@ Module ids differ per platform; `ilios-agent modules` lists the ones present on 
 
 ### 3.8 Devices without an agent (syslog)
 
+UI: **Agents → Devices without an agent**.
+
 Routers, firewalls and NAS boxes can send their log to ILIOS. The messages become events like those
 of agents: they can be searched, are checked by the rules and are deleted with the other events.
 
@@ -757,8 +764,8 @@ of agents: they can be searched, are checked by the rules and are deleted with t
    the device offers them. Ports below 1024 need an extra right on Linux, see the head of
    `ilios-server.service`.
 2. Enter the server's address and this port as syslog or remote log target in the device.
-3. `GET /devices/unknown` now lists the device as a sender that is not registered. Its messages are
-   dropped until you register it: `POST /devices` with a name, this address and a system.
+3. The device now appears under **Unknown senders** (`GET /devices/unknown`). Its messages are
+   dropped until you register it: click **Register** and choose a name and a system (`POST /devices`).
 
 - **Silence:** with `silence_minutes` the notification triggers `agent_offline` and `agent_online`
   also report a device that has sent nothing for that long. Choose a time in which the device always
@@ -1158,11 +1165,13 @@ unchanged rules is kept.
 | Validate | `POST /rules/validate` | syntax, semantics and embedded tests |
 | Engine statistics | `GET /pipeline/stats` | loaded and rejected rules, indicators, suppressions, module switches |
 
-**Sigma rules** can be imported (`crates/ilios-detect/src/sigma.rs`):
+**Sigma rules** can be imported (`crates/ilios-detect/src/sigma.rs`). UI: **Detection Rules → Import
+Sigma rules**, up to 500 files at once.
 
-1. Send the files to `POST /rules/sigma/preview`. It shows each converted rule and, for a rule that
+1. Drop the files on the page or paste a rule (`POST /rules/sigma/preview`). It shows each converted rule and, for a rule that
    cannot be converted, every part that has no counterpart here.
-2. `POST /rules/sigma/import` stores the converted rules as drafts, which means switched off.
+2. Import the rules you want (`POST /rules/sigma/import`). They are stored as drafts, which means
+   switched off.
 3. Test a draft against stored events (section 5.5) and enable it.
 
 - Translated are the categories `process_creation`, `network_connection`, `file_event`,
@@ -1245,13 +1254,15 @@ Invoke-RestMethod -Method Post -Headers @{ Authorization = "Bearer $env:ILIOS_AP
 ```
 
 **Threat lists** are downloaded by the server on a schedule. None is set up after installation.
+UI: **Detection Rules → Threat lists**.
 
-1. Look at `GET /threat-lists/suggestions`: it names a few well-known free lists with their licence
+1. Choose **Add a list**. The page (`GET /threat-lists/suggestions`) names a few well-known free lists with their licence
    terms. Check that the terms allow your use. Any other text or CSV list of addresses, domains or
    SHA-256 hashes works too, also one on a server of your own.
-2. Try it with `POST /threat-lists/preview`. The answer shows how many entries were found, some
+2. Choose **Check the list** (`POST /threat-lists/preview`). The answer shows how many entries were found, some
    examples, and what would be left out.
-3. Create it with `POST /threat-lists` and `"enabled": true`. The first download starts at once.
+3. Choose **Add and switch on** (`POST /threat-lists` with `"enabled": true`). The first download
+   starts at once.
 
 What the server takes care of:
 
@@ -1259,7 +1270,8 @@ What the server takes care of:
 - Private addresses, the server's own address and very large networks are never imported.
 - When a download fails, or a list suddenly arrives empty or loses more than half of its entries,
   the stored entries stay and `/system/status` (component `downloads`) reports it. If the short list
-  is right, accept it with `POST /threat-lists/{id}/run` and `{"accept_shrink": true}`.
+  is right, open the list and choose **Accept the shorter list** (`POST /threat-lists/{id}/run` with
+  `{"accept_shrink": true}`).
 - After `keep_days` (14) without a successful download the entries are no longer matched, because
   old addresses belong to somebody else.
 - One download may have 64 MiB and `max_entries` (200000) entries; all lists together one million.
@@ -1306,12 +1318,13 @@ UI: **Detection Rules → Vulnerabilities**.
 
 **Automatic synchronisation** is off after installation. To let the server fetch advisories:
 
-1. Choose the distributions you run: `PUT /vulnerabilities/sync` with
-   `{"enabled": true, "ecosystems": ["Debian"]}`. `GET /vulnerabilities/sync` lists the names;
+1. On the page **Vulnerabilities** choose the distributions you run; those of your enrolled computers
+   are chosen already. Then **Switch on** (`PUT /vulnerabilities/sync` with
+   `{"enabled": true, "ecosystems": ["Debian"]}`). `GET /vulnerabilities/sync` lists the names;
    those with `in_inventory` can match something the agents report.
 2. The first run downloads the whole archive of each ecosystem into the data directory, up to 2 GiB,
    and deletes it afterwards. Later runs (every 24 hours by default) fetch only what changed.
-3. The result per ecosystem is in `GET /vulnerabilities/sync`; failures also appear in
+3. The result per ecosystem is on the same page (`GET /vulnerabilities/sync`); failures also appear in
    `/system/status` (component `downloads`).
 
 Without internet access, set `base_url` to a mirror in your own network. The server sends no
