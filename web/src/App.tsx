@@ -1,4 +1,4 @@
-import { lazy, Suspense, type ReactNode } from 'react';
+import { lazy, Suspense, useState, type ReactNode } from 'react';
 import { Link, Navigate, Route, Routes, useLocation } from 'react-router';
 import { useAuth } from './auth/AuthContext';
 import { RequirePerm } from './auth/Can';
@@ -12,6 +12,7 @@ import SetupPage from './pages/auth/SetupPage';
 import ChangePasswordPage from './pages/auth/ChangePasswordPage';
 import { t } from './i18n';
 
+const MfaEnrollment = lazy(() => import('./pages/auth/MfaEnrollmentPage'));
 const Trust = lazy(() => import('./pages/auth/TrustPage'));
 const Overview = lazy(() => import('./pages/overview/OverviewPage'));
 const HowItWorks = lazy(() => import('./pages/help/HowItWorksPage'));
@@ -29,6 +30,7 @@ const Approvals = lazy(() => import('./pages/approvals/ApprovalsPage'));
 const Integrations = lazy(() => import('./pages/integrations/IntegrationsPage'));
 const Modules = lazy(() => import('./pages/modules/ModulesPage'));
 const Rules = lazy(() => import('./pages/rules/RulesPage'));
+const SigmaImport = lazy(() => import('./pages/rules/SigmaImportPage'));
 const RuleEditor = lazy(() => import('./pages/rules/RuleEditorPage'));
 const Audit = lazy(() => import('./pages/audit/AuditPage'));
 const Settings = lazy(() => import('./pages/settings/SettingsPage'));
@@ -42,6 +44,11 @@ const DevKitReading = import.meta.env.DEV ? lazy(() => import('./pages/dev/KitPa
 function RequireAuth({ children }: { children: ReactNode }) {
   const { me, needsSetup, signedOut, outage } = useAuth();
   const loc = useLocation();
+  // the page for the second step stays until the recovery codes are saved; the server is content a moment earlier
+  const needed = !!me?.mfa_enrollment_required;
+  const [enrolling, setEnrolling] = useState<'no' | 'running' | 'saved'>('no');
+  if (needed && enrolling === 'no') setEnrolling('running');
+  if (!needed && enrolling === 'saved') setEnrolling('no');
   if (needsSetup) return <Navigate to="/setup" replace />;
   if (outage) return <OutagePage />;
   if (me === undefined) return <FullScreenLoader />;
@@ -51,6 +58,7 @@ function RequireAuth({ children }: { children: ReactNode }) {
     return <Navigate to={next && next !== '/' ? `/login?next=${encodeURIComponent(next)}` : '/login'} replace />;
   }
   if (me.user.must_change_password) return <ChangePasswordPage forced />;
+  if (needed || enrolling === 'running') return <Suspense fallback={<FullScreenLoader />}><MfaEnrollment onDone={() => setEnrolling('saved')} /></Suspense>;
   return <>{children}</>;
 }
 
@@ -119,6 +127,7 @@ export function App() {
         <Route path="integrations" element={<IntegrationsRedirect />} />
         <Route path="modules" element={<P perm="modules:read"><Modules /></P>} />
         <Route path="rules" element={<P perm="rules:read"><Rules /></P>} />
+        <Route path="rules/import-sigma" element={<P perm="rules:read"><SigmaImport /></P>} />
         <Route path="rules/new" element={<P perm="rules:write"><RuleEditor /></P>} />
         <Route path="rules/:id" element={<P perm="rules:read"><RuleEditor /></P>} />
         <Route path="audit" element={<P perm="audit:read"><Audit /></P>} />

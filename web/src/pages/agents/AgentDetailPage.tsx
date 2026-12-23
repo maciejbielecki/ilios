@@ -21,6 +21,7 @@ import { ErrorDetail } from '../../components/ErrorDetail';
 import { SystemSelect } from '../../components/filters';
 import { JsonView } from '../../components/JsonView';
 import { QueryState } from '../../components/QueryState';
+import { DeviceInstead } from './DeviceInstead';
 import { SystemLink } from './SystemLink';
 import { useToast } from '../../components/Toasts';
 import {
@@ -698,6 +699,7 @@ export default function AgentDetailPage() {
   const tab = useKnownTab(f.tab, ['overview', 'capabilities', 'modules', 'metrics', 'config', 'software'], (v) => setF({ tab: v }));
   const q = useApiQuery<Agent>(`/agents/${id}`, undefined, { placeholderData: undefined, refetchInterval: 30_000 });
 
+  if (q.error?.status === 404) return <DeviceInstead id={id} agent={q} />;
   return (
     <QueryState query={q} skeletonRows={10}>
       {(a) => {

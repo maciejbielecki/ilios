@@ -23,6 +23,7 @@ export const common: Dictionary = {
   'Results': 'Wyniki',
   'Done': 'Gotowe',
   'Failed': 'Nieudane',
+  'Continue': 'Kontynuuj',
   'Close': 'Zamknij',
   'Cancel': 'Anuluj',
   'No entries.': 'Brak wpisów.',

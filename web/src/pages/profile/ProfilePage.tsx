@@ -1,13 +1,12 @@
 import { useState, type FormEvent } from 'react';
-import { KeyRound, Plus, ShieldCheck, Trash2, UserRound } from 'lucide-react';
+import { KeyRound, Plus, Trash2, UserRound } from 'lucide-react';
 import { api, asItems, errorMessage } from '../../api/client';
 import { useApiMutation, useApiQuery } from '../../api/hooks';
-import type { ApiToken, ListResponse, MfaSetupResponse, SessionInfo } from '../../api/types';
+import type { ApiToken, ListResponse, SessionInfo } from '../../api/types';
 import { useAuth } from '../../auth/AuthContext';
-import { BoolBadge, Time } from '../../components/badges';
+import { Time } from '../../components/badges';
 import { DataTable, type Column } from '../../components/DataTable';
 import { PASSWORD_RULE } from '../../lib/password';
-import { QrCode } from '../../components/QrCode';
 import { QueryState } from '../../components/QueryState';
 import { useToast } from '../../components/Toasts';
 import {
@@ -34,6 +33,9 @@ import { useThemePref, type ThemePref } from '../../lib/theme';
 import { chooseLanguage, language, LANGUAGES, t, type Language } from '../../i18n';
 import { T } from '../../i18n/T';
 import { roleName } from '../../lib/roles';
+import { MfaPanel } from './MfaPanel';
+import { PasskeyCheck, PasskeysPanel } from './PasskeysPanel';
+import { ProviderPanel } from './ProviderPanel';
 
 /** Tokens that still give access. */
 function activeTokens(items: readonly ApiToken[], now = Date.now()): ApiToken[] {
@@ -42,17 +44,22 @@ function activeTokens(items: readonly ApiToken[], now = Date.now()): ApiToken[] 
 
 function PasswordPanel() {
   const toast = useToast();
+  const auth = useAuth();
+  const hasPassword = auth.me?.has_password !== false;
+  const [check, setCheck] = useState(false);
   const tokens = activeTokens(asItems(useApiQuery<ListResponse<ApiToken>>('/auth/tokens').data));
   // the server revokes every token that is not named here: whoever knew the old password may have made one
   const [keep, setKeep] = useState<string[]>([]);
   const [f, setF] = useState({ cur: '', pw: '', confirm: '' });
   const mismatch = f.confirm.length > 0 && f.pw !== f.confirm;
-  const m = useApiMutation(() => api.post('/auth/password', { current_password: f.cur, new_password: f.pw, keep_api_tokens: tokens.filter((token) => keep.includes(token.id)).map((token) => token.id) }), {
+  const m = useApiMutation(() => api.post<{ passkeys?: number }>('/auth/password', { current_password: hasPassword ? f.cur : undefined, new_password: f.pw, keep_api_tokens: tokens.filter((token) => keep.includes(token.id)).map((token) => token.id) }), {
     invalidate: ['/auth/tokens', '/auth/sessions'],
-    onSuccess: () => {
-      toast.success(t('Password changed'));
+    onSuccess: async (r) => {
+      toast.success(hasPassword ? t('Password changed') : t('Password set'));
+      if (r?.passkeys) setCheck(true);
       setKeep([]);
       setF({ cur: '', pw: '', confirm: '' });
+      if (!hasPassword) await auth.refresh();
     },
   });
   function submit(e: FormEvent) {
@@ -62,9 +69,15 @@ function PasswordPanel() {
   return (
     <Panel title={t('Password')}>
       <form className="form-stack" onSubmit={submit}>
-        <Field label={t('Current password')} htmlFor="pp-cur" required>
-          <Input id="pp-cur" type="password" autoComplete="current-password" value={f.cur} onChange={(e) => setF({ ...f, cur: e.target.value })} />
-        </Field>
+        {hasPassword ? (
+          <Field label={t('Current password')} htmlFor="pp-cur" required>
+            <Input id="pp-cur" type="password" autoComplete="current-password" value={f.cur} onChange={(e) => setF({ ...f, cur: e.target.value })} />
+          </Field>
+        ) : (
+          <p className="muted" style={{ margin: 0 }}>
+            {t('You sign in through the login provider, so your account has no password in ILIOS. With a password you can also sign in when the provider does not answer.')}
+          </p>
+        )}
         <Field label={t('New password')} htmlFor="pp-new" required hint={PASSWORD_RULE}>
           <Input id="pp-new" type="password" autoComplete="new-password" value={f.pw} onChange={(e) => setF({ ...f, pw: e.target.value })} />
         </Field>
@@ -78,146 +91,16 @@ function PasswordPanel() {
         ) : null}
         {m.error ? <InlineError error={m.error} /> : null}
         <div className="form-actions">
-          <Button type="submit" variant="primary" loading={m.isPending} disabled={!f.cur || !f.pw || mismatch}>
-            {t('Change password')}
+          <Button type="submit" variant="primary" loading={m.isPending} disabled={(hasPassword && !f.cur) || !f.pw || !f.confirm || mismatch}>
+            {hasPassword ? t('Change password') : t('Set a password')}
           </Button>
         </div>
       </form>
-    </Panel>
-  );
-}
-
-function MfaPanel() {
-  const auth = useAuth();
-  const toast = useToast();
-  const enabled = auth.me?.mfa_enabled ?? auth.user?.mfa_enabled ?? false;
-  const [setup, setSetup] = useState<MfaSetupResponse | null>(null);
-  const [code, setCode] = useState('');
-  const [recovery, setRecovery] = useState<string[] | null>(null);
-  const [disable, setDisable] = useState({ password: '', code: '' });
-
-  const start = useApiMutation(() => api.post<MfaSetupResponse>('/auth/mfa/setup'), {
-    onSuccess: (r) => {
-      setSetup(r);
-      setCode('');
-    },
-    onError: (e) => toast.error(t('Could not start MFA enrolment'), errorMessage(e)),
-  });
-  const enable = useApiMutation(() => api.post<{ recovery_codes: string[] }>('/auth/mfa/enable', { code: code.trim() }), {
-    onSuccess: async (r) => {
-      setRecovery(r?.recovery_codes ?? []);
-      setSetup(null);
-      await auth.refresh();
-    },
-  });
-  const off = useApiMutation(() => api.post('/auth/mfa/disable', disable), {
-    onSuccess: async () => {
-      toast.success(t('Two-factor authentication disabled'));
-      setDisable({ password: '', code: '' });
-      await auth.refresh();
-    },
-  });
-
-  return (
-    <Panel title={t('Two-factor authentication')} actions={<BoolBadge value={enabled} yes={t('Enabled')} no={t('Not enabled')} />}>
-      {recovery ? (
-        <div className="stack-sm">
-          <div className="banner banner-warn" role="alert">
-            <T text="<b>Save these recovery codes now.</b> Each can be used once instead of an authenticator code. They will not be shown again." tags={{ b: (c) => <strong>{c}</strong> }} />
-          </div>
-          <div className="row-between">
-            <span className="section-title">{t('Recovery codes')}</span>
-            <CopyButton value={recovery.join('\n')} label={t('Copy all recovery codes')} />
-          </div>
-          <div className="secret-box" style={{ display: 'grid', gridTemplateColumns: 'repeat(2, minmax(0,1fr))', gap: 4 }}>
-            {recovery.map((c) => (
-              <span key={c}>{c}</span>
-            ))}
-          </div>
-          <div className="form-actions">
-            <Button variant="primary" onClick={() => setRecovery(null)}>
-              {t('I have stored the codes')}
-            </Button>
-          </div>
-        </div>
-      ) : enabled ? (
-        <form
-          className="form-stack"
-          onSubmit={(e) => {
-            e.preventDefault();
-            off.mutate();
-          }}
-        >
-          <p className="muted" style={{ margin: 0 }}>
-            {t('Sign-in requires a code from your authenticator app. To disable it, confirm with your password and a current code.')}
-          </p>
-          <div className="form-grid">
-            <Field label={t('Password')} htmlFor="mfa-off-pw" required>
-              <Input id="mfa-off-pw" type="password" autoComplete="current-password" value={disable.password} onChange={(e) => setDisable({ ...disable, password: e.target.value })} />
-            </Field>
-            <Field label={t('Authenticator code')} htmlFor="mfa-off-code" required>
-              <Input id="mfa-off-code" mono autoComplete="one-time-code" value={disable.code} onChange={(e) => setDisable({ ...disable, code: e.target.value })} />
-            </Field>
-          </div>
-          {off.error ? <InlineError error={off.error} /> : null}
-          <div className="form-actions">
-            <Button type="submit" variant="danger" loading={off.isPending} disabled={!disable.password || !disable.code}>
-              {t('Disable MFA')}
-            </Button>
-          </div>
-        </form>
-      ) : setup ? (
-        <form
-          className="form-stack"
-          onSubmit={(e) => {
-            e.preventDefault();
-            enable.mutate();
-          }}
-        >
-          <p className="muted" style={{ margin: 0 }}>
-            {t('Open an authenticator app on your phone, for example Microsoft Authenticator, Google Authenticator or Aegis. Add an account and scan this picture. Then enter the 6-digit code the app shows.')}
-          </p>
-          <QrCode text={setup.otpauth_url} label={t('QR code for your authenticator app')} />
-          <p className="muted small" style={{ margin: 0 }}>
-            {t('If you cannot scan it, choose “enter a setup key” in the app and type the secret below. Do not show the picture or the secret to anybody.')}
-          </p>
-          <Field label={t('Secret')}>
-            <div className="input-group">
-              <div className="secret-box grow">{setup.secret}</div>
-              <CopyButton value={setup.secret} label={t('Copy secret')} />
-            </div>
-          </Field>
-          <Field label={t('otpauth URI')}>
-            <div className="input-group">
-              <div className="secret-box grow small">{setup.otpauth_url}</div>
-              <CopyButton value={setup.otpauth_url} label={t('Copy otpauth URI')} />
-            </div>
-          </Field>
-          <Field label={t('Code from your app')} htmlFor="mfa-code" required>
-            <Input id="mfa-code" mono autoComplete="one-time-code" inputMode="numeric" value={code} onChange={(e) => setCode(e.target.value)} />
-          </Field>
-          {enable.error ? <InlineError error={enable.error} /> : null}
-          <div className="form-actions">
-            <Button variant="ghost" onClick={() => setSetup(null)}>
-              {t('Cancel')}
-            </Button>
-            <Button type="submit" variant="primary" loading={enable.isPending} disabled={!code.trim()}>
-              {t('Enable MFA')}
-            </Button>
-          </div>
-        </form>
-      ) : (
-        <div className="stack-sm">
-          <p className="muted" style={{ margin: 0 }}>
-            {t('Protect your account with a time-based one-time code (TOTP) in addition to your password.')}
-          </p>
-          <div>
-            <Button variant="primary" icon={<ShieldCheck size={14} />} loading={start.isPending} onClick={() => start.mutate()}>
-              {t('Set up two-factor authentication')}
-            </Button>
-          </div>
-        </div>
-      )}
+      {check ? (
+        <Modal open onOpenChange={setCheck} title={t('Check your passkeys')}>
+          <PasskeyCheck onDone={() => setCheck(false)} />
+        </Modal>
+      ) : null}
     </Panel>
   );
 }
@@ -421,7 +304,7 @@ export default function ProfilePage() {
       <PageHeader
         title={t('Profile & security')}
         icon={<UserRound size={20} />}
-        subtitle={t('Your account, password, two-factor authentication, sessions and API tokens.')}
+        subtitle={t('Your account, password, passkeys, two-step sign-in, sessions and API tokens.')}
         actions={<PageGuideTrigger id="page-profile" />}
       />
       <Summary tone={user?.mfa_enabled || user?.role !== 'admin' ? 'neutral' : 'warn'}>{profileLead(user)}</Summary>
@@ -443,7 +326,9 @@ export default function ProfilePage() {
           />
         </Panel>
         <PasswordPanel />
+        <PasskeysPanel />
         <MfaPanel />
+        <ProviderPanel />
         <SessionsPanel />
         <TokensPanel />
         <AppearancePanel />

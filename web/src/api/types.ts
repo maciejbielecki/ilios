@@ -77,15 +77,26 @@ export interface User {
   created_at: Timestamp;
 }
 
+export type SecondFactor = 'totp' | 'passkey' | 'recovery_code';
+
 export interface MeResponse {
   user: User;
   permissions: Permission[];
   csrf_token: string;
   mfa_enabled: boolean;
+  second_factors?: SecondFactor[];
+  /** an administrator who has to set up a second factor before anything else */
+  mfa_enrollment_required?: boolean;
+  has_password?: boolean;
+  sso?: { linked: boolean; account: string | null };
+  /** until when sensitive changes need no new confirmation */
+  confirmed_until?: Timestamp | null;
 }
 
 export interface LoginResponse {
   mfa_required: boolean;
+  /** which second factors the account has */
+  methods?: SecondFactor[];
   user?: User;
   permissions?: Permission[];
   csrf_token?: string;
@@ -133,6 +144,7 @@ export interface IncidentSummary {
   system_id: Uuid;
   system_name: string;
   agent_id: Uuid | null;
+  agent_kind?: 'agent' | 'device' | null;
   agent_name: string | null;
   host: string;
   os_family: OsFamily | null;
@@ -172,6 +184,8 @@ export interface SystemRecord {
   created_at: Timestamp;
   updated_at: Timestamp;
   agent_count?: number;
+  /** devices without an agent (syslog) */
+  device_count?: number;
   online_count?: number;
   open_incidents?: number;
 }
@@ -491,6 +505,7 @@ export interface EventRow {
   ts: Timestamp;
   received_at?: Timestamp;
   agent_id: Uuid;
+  agent_kind?: 'agent' | 'device' | null;
   agent_name?: string;
   system_id: Uuid;
   system_name?: string;
@@ -646,6 +661,7 @@ export interface Detection {
   system_id: Uuid;
   system_name: string | null;
   agent_id: Uuid | null;
+  agent_kind?: 'agent' | 'device' | null;
   agent_name: string | null;
   host: string;
   group_key: string;
@@ -964,6 +980,8 @@ export interface ThreatIndicator {
   last_hit_at: Timestamp | null;
   created_by: Uuid | null;
   created_at: Timestamp;
+  /** set for the entries of a threat list: they can only be switched off */
+  list_id?: Uuid | null;
 }
 
 /** `POST /threat-indicators/import`. */

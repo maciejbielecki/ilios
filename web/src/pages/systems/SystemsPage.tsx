@@ -38,7 +38,7 @@ export default function SystemsPage() {
     onError: (e) =>
       toast.error(
         t('Delete refused'),
-        e.status === 409 ? t('The system still has agents or incidents. Move or remove them first.') : errorMessage(e),
+        e.status === 409 ? t('The system still has agents, devices or incidents. Move or remove them first.') : errorMessage(e),
       ),
   });
 
@@ -120,7 +120,7 @@ export default function SystemsPage() {
                     sortValue: (s) => healthBar(countsOf(s, by)).offline,
                     cell: (s) => {
                       const b = healthBar(countsOf(s, by));
-                      const text = b.total === 0 ? t('no hosts') : b.offline === 0 ? t('all reporting') : tn(b.offline, '{n} silent', '{n} silent');
+                      const text = b.total === 0 ? (s.device_count ? tn(s.device_count, '{n} device', '{n} devices') : t('no hosts')) : b.offline === 0 ? t('all reporting') : tn(b.offline, '{n} silent', '{n} silent');
                       return (
                         <span className="health-cell">
                           <span className="health-bar" role="img" aria-label={t('{online} of {total} agents online', { online: b.online, total: b.total })}>

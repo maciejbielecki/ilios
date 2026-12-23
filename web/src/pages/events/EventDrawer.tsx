@@ -6,6 +6,7 @@ import { Fragment, useState, type ReactNode } from 'react';
 import { FilePlus2 } from 'lucide-react';
 import { Link, useNavigate } from 'react-router';
 import { useApiQuery } from '../../api/hooks';
+import { sourcePath } from '../../api/intake';
 import { useAuth } from '../../auth/AuthContext';
 import type { EventRow, IliosEvent } from '../../api/types';
 import { OsBadge, SeverityBadge, Time } from '../../components/badges';
@@ -93,7 +94,7 @@ export function EventDetails({ ev, row, hideHeadline }: { ev: IliosEvent; row?: 
     <div className="stack">
       <div className="row">
         <SeverityBadge value={ev.severity} />
-        <OsBadge os={ev.os} />
+        {row?.agent_kind === 'device' ? <Badge>{t('Device')}</Badge> : <OsBadge os={ev.os} />}
         <Badge>{humanize(ev.category)}</Badge>
         {hideHeadline ? null : (
           <Badge tone="info">
@@ -114,7 +115,7 @@ export function EventDetails({ ev, row, hideHeadline }: { ev: IliosEvent; row?: 
           [t('Observed'), ev.observed_at && ev.observed_at !== ev.ts ? <Time value={ev.observed_at} absolute /> : null],
           [t('Host'), m(ev.host)],
           [t('System'), ev.system_id ? <SystemRef id={ev.system_id} name={row?.system_name} /> : null],
-          [t('Agent'), ev.agent_id ? <AgentRef id={ev.agent_id} name={row?.agent_name} /> : null],
+          [row?.agent_kind === 'device' ? t('Device') : t('Agent'), ev.agent_id ? <AgentRef id={ev.agent_id} name={row?.agent_name} kind={row?.agent_kind} /> : null],
           [t('Module'), m(ev.module)],
           [t('Event id'), m(ev.id)],
         ]}
@@ -318,8 +319,8 @@ export function EventDrawer({
             </Button>
           ) : null}
           {shown?.ev.agent_id ? (
-            <Link className="btn btn-ghost btn-sm" to={`/agents/${shown.ev.agent_id}`} title={t('Open the agent that reported this event')}>
-              {t('Open agent')}
+            <Link className="btn btn-ghost btn-sm" to={sourcePath(shown.ev.agent_id, shown.row?.agent_kind)} title={shown.row?.agent_kind === 'device' ? undefined : t('Open the agent that reported this event')}>
+              {shown.row?.agent_kind === 'device' ? t('Open device') : t('Open agent')}
             </Link>
           ) : null}
         </>

@@ -5,6 +5,7 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useState, type ReactNode } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { api, ApiError, setCsrfToken, setUnauthorizedHandler } from '../api/client';
+import type { FactorAnswer } from '../api/login';
 import type { LoginResponse, MeResponse, Permission, User } from '../api/types';
 
 export const ME_KEY = ['auth', 'me'] as const;
@@ -35,7 +36,10 @@ export interface AuthState {
   can(p: Permission): boolean;
   canAny(ps: readonly Permission[]): boolean;
   login(username: string, password: string): Promise<LoginResponse>;
-  verifyMfa(code: string): Promise<void>;
+  /** Signs in with a passkey alone (the answer of the browser). */
+  loginPasskey(credential: unknown): Promise<void>;
+  /** The second factor after a password or a sign-in at the provider. */
+  verifyMfa(answer: FactorAnswer): Promise<void>;
   logout(): Promise<void>;
   refresh(): Promise<unknown>;
 }
@@ -117,29 +121,38 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     return () => setUnauthorizedHandler(null);
   }, [qc]);
 
+  const signedIn = useCallback(async () => {
+    setSignedOut(false);
+    qc.removeQueries({ predicate: (q) => q.queryKey[0] !== 'auth' });
+    await qc.invalidateQueries({ queryKey: ME_KEY });
+  }, [qc]);
+
   const login = useCallback(
     async (username: string, password: string) => {
       const r = await api.post<LoginResponse>('/auth/login', { username, password }, { skipAuthRedirect: true });
       if (r.csrf_token) setCsrfToken(r.csrf_token);
-      if (!r.mfa_required) {
-        setSignedOut(false);
-        qc.removeQueries({ predicate: (q) => q.queryKey[0] !== 'auth' });
-        await qc.invalidateQueries({ queryKey: ME_KEY });
-      }
+      if (!r.mfa_required) await signedIn();
       return r;
     },
-    [qc],
+    [signedIn],
+  );
+
+  const loginPasskey = useCallback(
+    async (credential: unknown) => {
+      const r = await api.post<LoginResponse>('/auth/passkeys/login', { credential }, { skipAuthRedirect: true });
+      if (r?.csrf_token) setCsrfToken(r.csrf_token);
+      await signedIn();
+    },
+    [signedIn],
   );
 
   const verifyMfa = useCallback(
-    async (code: string) => {
-      const r = await api.post<{ csrf_token: string }>('/auth/mfa/verify', { code }, { skipAuthRedirect: true });
+    async (answer: FactorAnswer) => {
+      const r = await api.post<{ csrf_token: string }>('/auth/mfa/verify', answer, { skipAuthRedirect: true });
       if (r?.csrf_token) setCsrfToken(r.csrf_token);
-      setSignedOut(false);
-      qc.removeQueries({ predicate: (q) => q.queryKey[0] !== 'auth' });
-      await qc.invalidateQueries({ queryKey: ME_KEY });
+      await signedIn();
     },
-    [qc],
+    [signedIn],
   );
 
   const logout = useCallback(async () => {
@@ -192,11 +205,12 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       can: (p) => perms.has(p),
       canAny: (ps) => ps.some((p) => perms.has(p)),
       login,
+      loginPasskey,
       verifyMfa,
       logout,
       refresh: () => qc.invalidateQueries({ queryKey: ME_KEY }),
     };
-  }, [signedOut, outage, retryNow, setup.isPending, setup.data, setup.error, meQ.data, meQ.error, meQ.isPending, login, verifyMfa, logout, qc]);
+  }, [signedOut, outage, retryNow, setup.isPending, setup.data, setup.error, meQ.data, meQ.error, meQ.isPending, login, loginPasskey, verifyMfa, logout, qc]);
 
   return <Ctx.Provider value={value}>{children}</Ctx.Provider>;
 }

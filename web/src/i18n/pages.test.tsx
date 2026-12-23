@@ -51,6 +51,7 @@ describe('the console in Polish', () => {
     expect(screen.getByText('Baza danych odpowiada.')).toBeInTheDocument();
     await router.navigate('/settings?tab=general');
     expect(await screen.findByLabelText(/^Przechowuj zdarzenia przez/)).toBeInTheDocument();
+    expect(screen.getAllByText('(puste)').length).toBeGreaterThan(0);
   });
 
   it('notifications: the sentence, and a refusal of the server in Polish', async () => {
@@ -71,5 +72,16 @@ describe('the console in Polish', () => {
     await userEvent.click(within(dialog).getByRole('checkbox', { name: /e2e webhook/ }));
     await userEvent.click(within(dialog).getByRole('button', { name: 'Zapisz' }));
     expect(await screen.findByText(/integrations:write/)).toHaveTextContent(/brak uprawnienia/i);
+  });
+
+  it('reasons of the server with a value in them: Sigma rules, downloads, devices', async () => {
+    const { tServer } = await import('.');
+    expect(tServer('logsource: the category "driver_load" cannot be translated')).toBe('źródło zdarzeń: kategorii „driver_load” nie da się przekształcić');
+    expect(tServer("CommandLine|base64: the modifier 'base64' cannot be translated")).toBe('CommandLine|base64: modyfikatora „base64” nie da się przekształcić');
+    expect(tServer('condition: "sel" is not defined in the detection')).toBe('warunek: w części detection nie ma „sel”');
+    expect(tServer('the address contains {secret}, but no secret is set')).toBe('adres zawiera {secret}, ale nie podano klucza');
+    expect(tServer('the server answered with HTTP status 404 (the file does not exist)')).toBe('pod tym adresem nie ma takiego pliku (HTTP 404)');
+    expect(tServer('the list shrank from 1400 to 10 entries; the previous entries are kept until you accept the shorter list')).toMatch(/z 1400 do 10 wpisów/);
+    expect(tServer('192.168.1.1 is already registered as Router')).toBe('adres 192.168.1.1 jest już zarejestrowany jako Router');
   });
 });

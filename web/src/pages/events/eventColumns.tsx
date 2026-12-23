@@ -141,7 +141,7 @@ const hostCol: Column<EventRow> = {
   width: 176,
   cell: (r) => (
     <span className="events-hostcell">
-      <OsBadge os={r.os} />
+      {r.agent_kind === 'device' ? <Badge>{t('Device')}</Badge> : <OsBadge os={r.os} />}
       <span className="mono events-host" title={r.host}>
         {r.host || '—'}
       </span>

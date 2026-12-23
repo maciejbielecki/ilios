@@ -6,6 +6,7 @@ import { Page, PageHeader, Panel, Tabs } from '../../components/ui';
 import { useUrlState } from '../../lib/urlState';
 import { AgentUpdatesTab } from './AgentUpdatesTab';
 import { GeneralSettings, type SectionId } from './GeneralSettings';
+import { LoginProviderTab } from './LoginProviderTab';
 import { RemediationTab } from './RemediationTab';
 import { useKnownTab } from '../agents/useKnownTab';
 import { SystemStatusTab } from '../status/SystemStatusTab';
@@ -38,6 +39,7 @@ export default function SettingsPage() {
   const tabs = [
     { value: 'general', label: t('General'), content: <GeneralSettings onSection={setSection} />, hidden: !can('settings:read') },
     { value: 'users', label: t('Users'), content: <UsersTab />, hidden: !can('users:manage') },
+    { value: 'login', label: t('Login provider'), content: <LoginProviderTab />, hidden: !can('users:manage') },
     { value: 'remediation', label: t('Remediation'), content: <RemediationTab />, hidden: !can('remediation:read') },
     { value: 'updates', label: t('Agent updates'), content: <AgentUpdatesTab />, hidden: !can('agents:read') },
     { value: 'status', label: t('System status'), content: <SystemStatusTab />, hidden: !can('dashboard:read') },

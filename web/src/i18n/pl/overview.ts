@@ -311,7 +311,7 @@ export const overview: Dictionary = {
   'System updated': 'Zapisano zmiany w systemie',
   'System deleted': 'Usunięto system',
   'Delete refused': 'Nie można usunąć',
-  'The system still has agents or incidents. Move or remove them first.': 'System ma jeszcze agenty lub incydenty. Najpierw je przenieś albo usuń.',
+  'The system still has agents, devices or incidents. Move or remove them first.': 'System ma jeszcze agenty, urządzenia lub incydenty. Najpierw je przenieś albo usuń.',
   'Delete system {name}?': 'Usunąć system {name}?',
   'The server refuses deletion while agents or incidents reference this system.': 'Serwer nie pozwoli usunąć systemu, dopóki należą do niego agenty lub incydenty.',
   'Delete {name}': 'Usuń: {name}',

@@ -2,6 +2,7 @@
 
 import { Link } from 'react-router';
 import { OsBadge } from '../../components/badges';
+import { sourcePath } from '../../api/intake';
 import type { OsFamily } from '../../api/types';
 import { shortId } from '../../lib/format';
 import { t } from '../../i18n';
@@ -32,12 +33,12 @@ export function SystemLink({ id, name }: { id: string | null | undefined; name?:
 }
 
 /** `host` is the fallback name when the API sent no agent name. */
-export function AgentLink({ id, name, host, os }: { id: string | null | undefined; name?: string | null; host?: string | null; os?: OsFamily | null }) {
+export function AgentLink({ id, name, host, os, kind }: { id: string | null | undefined; name?: string | null; host?: string | null; os?: OsFamily | null; kind?: string | null }) {
   if (!id) return <span className="muted">—</span>;
   return (
     <span className="row" style={{ gap: 6, flexWrap: 'nowrap' }}>
-      {os ? <OsBadge os={os} /> : null}
-      <Named to={`/agents/${id}`} id={id} name={readableName(name, host)} noun={t('Agent')} className="truncate" detail={readableName(host)} />
+      {os && kind !== 'device' ? <OsBadge os={os} /> : null}
+      <Named to={sourcePath(id, kind)} id={id} name={readableName(name, host)} noun={kind === 'device' ? t('Device') : t('Agent')} className="truncate" detail={readableName(host)} />
     </span>
   );
 }

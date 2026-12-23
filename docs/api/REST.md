@@ -659,7 +659,7 @@ configured in `server.toml` (`[syslog]`, off by default).
 |---|---|---|---|---|
 | GET | `/devices` | `agents:read` | | `{items: [device], listeners}`; `listeners` has a key `udp`, `tcp`, `tls` for each one that is configured: `{configured (address), listening, error}`. `{}` = syslog intake is off |
 | GET | `/devices/unknown` | `agents:write` | | `{items: [{address, transport, messages, first_seen, last_seen, hostname, app, sample}], dropped}`: up to 200 senders that are not registered, kept in memory since the start; `hostname`, `app` and `sample` come from the sender and can be empty |
-| POST | `/devices` | `agents:write`, session | `{name, address, system_id, description?, enabled? (default true), silence_minutes? (5..10080, default null), max_per_minute? (1..60000, default 6000)}` | 201 device; 409 `address_in_use`, 409 `too_many_devices` (1000) |
+| POST | `/devices` | `agents:write`, session | `{name, address, system_id, description?, silence_minutes? (5..10080, default null), max_per_minute? (1..60000, default 6000)}` | 201 device; 409 `address_in_use`, 409 `too_many_devices` (1000) |
 | GET | `/devices/{id}` | `agents:read` | | device |
 | PATCH | `/devices/{id}` | `agents:write`, session | the fields of POST, all optional; `silence_minutes: null` = do not report | device; 409 `address_in_use` |
 | DELETE | `/devices/{id}` | `agents:write` | | 204; its events and incidents stay |

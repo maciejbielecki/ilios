@@ -2,6 +2,7 @@ import { Link } from 'react-router';
 import { TriangleAlert } from 'lucide-react';
 import { api, errorMessage } from '../../api/client';
 import { useApiMutation, useApiQuery } from '../../api/hooks';
+import { WEB_ADDRESS_SETTING } from '../../api/login';
 import type { SettingsResponse } from '../../api/types';
 import { useAuth } from '../../auth/AuthContext';
 import { useToast } from '../../components/Toasts';
@@ -53,7 +54,7 @@ export function BaseUrlNotice({ origin = window.location.origin }: { origin?: st
           {t('Use {address}', { address: offer })}
         </Button>
       ) : null}
-      <Link to="/settings">{t('Open settings')}</Link>
+      <Link to={WEB_ADDRESS_SETTING}>{t('Open settings')}</Link>
     </div>
   );
 }

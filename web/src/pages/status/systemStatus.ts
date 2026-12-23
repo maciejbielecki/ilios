@@ -63,6 +63,14 @@ const COMPONENT: Record<string, { name: string; advice: Advice }> = {
     name: t('Background tasks'),
     advice: { text: t('ILIOS has already started the task again, so a single restart needs nothing from you. If it happens again and again, look into the server log.') },
   },
+  syslog: {
+    name: t('Messages of devices (syslog)'),
+    advice: { text: t('The page of the devices says which port or which device it is and what to do.'), link: { label: t('Open the devices'), to: '/agents?tab=devices', perm: 'agents:read' } },
+  },
+  downloads: {
+    name: t('Downloaded lists'),
+    advice: { text: t('What is stored stays in use for some days, and ILIOS tries again by itself. The threat lists and the page Vulnerabilities say what is wrong with each list.'), link: { label: t('Open the threat lists'), to: '/rules?tab=lists', perm: 'rules:read' } },
+  },
 };
 
 /** A component this console does not know yet still appears, with the server's name for it. */

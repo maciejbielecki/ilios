@@ -33,6 +33,14 @@ describe('System status', () => {
     expect(screen.queryByText('What to do:')).not.toBeInTheDocument();
   });
 
+  it('leads from the intake of devices and the downloads to their pages', async () => {
+    const status = systemStatus();
+    const part = (id: string, name: string, detail: string) => ({ id, name, state: 'warning' as const, detail, data: {} });
+    open({ ...status, state: 'warning', components: [...status.components, part('syslog', 'Syslog intake', 'Cannot receive syslog messages (udp 0.0.0.0:5514: in use).'), part('downloads', 'Downloads', 'Not up to date: OSV Debian: the download took too long.')] });
+    expect(within(await row('Messages of devices (syslog)')).getByRole('link')).toHaveAttribute('href', '/agents?tab=devices');
+    expect(within(await row('Downloaded lists')).getByRole('link')).toHaveAttribute('href', '/rules?tab=lists');
+  });
+
   it('says what to do about the parts that do not work, and leads there', async () => {
     open(systemStatus({ database: deadDatabase, disk: lowDisk }));
     expect(await screen.findByText('2 parts of ILIOS need your attention.')).toBeInTheDocument();

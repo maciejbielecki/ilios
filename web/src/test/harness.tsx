@@ -68,6 +68,11 @@ function meFor(perms: Permission[], role: Role, mfa = false): MeResponse {
   };
 }
 
+/** `/auth/me` of the test user with more fields, for a route of `mockServer`. */
+export function meWith(more: Partial<MeResponse>, role: Role = 'admin'): MeResponse {
+  return { ...meFor(permsOf(role), role, !!more.second_factors?.length), ...more };
+}
+
 function json(status: number, body: unknown, headers: Record<string, string> = {}): Response {
   if (status === 204 || body === undefined) return new Response(null, { status: status === 200 ? 204 : status });
   return new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json', ...headers } });

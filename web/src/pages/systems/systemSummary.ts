@@ -38,7 +38,7 @@ export function healthBar(c: HostCounts): HealthBar {
 export function systemsSentence(list: readonly SystemRecord[], by?: ReadonlyMap<string, HostCounts>): { sentence: string; tone: 'ok' | 'warn' | 'bad' | 'neutral' } {
   if (list.length === 0) return { sentence: t('No system yet. A system is a group of hosts you manage together.'), tone: 'neutral' };
   const bars = list.map((x) => healthBar(countsOf(x, by)));
-  const empty = list.filter((_, i) => bars[i]?.total === 0).length;
+  const empty = list.filter((s, i) => bars[i]?.total === 0 && !s.device_count).length;
   const degraded = list.filter((_, i) => (bars[i]?.offline ?? 0) > 0).length;
   const incidents = list.reduce((n, s) => n + (s.open_incidents ?? 0), 0);
   const parts = [tn(list.length - degraded - empty, '{n} fully reporting', '{n} fully reporting')];
@@ -52,6 +52,8 @@ export function systemsSentence(list: readonly SystemRecord[], by?: ReadonlyMap<
 export function systemSentence(s: SystemRecord, by?: ReadonlyMap<string, HostCounts>): { sentence: string; tone: 'ok' | 'warn' | 'bad' | 'neutral' } {
   const { name } = s;
   const b = healthBar(countsOf(s, by));
+  if (b.total === 0 && s.device_count)
+    return { sentence: tn(s.device_count, 'In {name} there is no computer with an agent, but {n} device that sends its log.', 'In {name} there is no computer with an agent, but {n} devices that send their log.', { name }), tone: 'neutral' };
   if (b.total === 0) return { sentence: t('{name} has no host yet. Add one to start collecting events for it.', { name }), tone: 'neutral' };
   const inc = s.open_incidents ?? 0;
   const hosts =

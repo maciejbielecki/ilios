@@ -185,6 +185,12 @@ const TAB_ASIDE: Record<string, AsideText> = {
     change: t('A role change applies at the person’s next request. Disabling an account ends their sessions.'),
     safe: t('Give people the lowest role that lets them do their job; keep at least two administrators.'),
   },
+  login: {
+    title: t('Login provider'),
+    what: t('Whether people can sign in with an account they already have, for example at Microsoft Entra ID, Keycloak or Google, and which role they get.'),
+    change: t('Passwords and passkeys keep working next to it. Existing users link their account themselves; ILIOS never links by name or e-mail address.'),
+    safe: t('Let nobody get an account by themselves, and keep one administrator with a password and a second step who can get in when the provider is down.'),
+  },
   remediation: {
     title: t('Remediation'),
     what: t('Which response actions may be proposed at all, who may approve them and how they are carried out. Nothing runs without a person approving it.'),

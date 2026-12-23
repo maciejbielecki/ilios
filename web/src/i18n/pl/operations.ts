@@ -186,7 +186,6 @@ export const operations: Dictionary = {
   '{percent}% of the computers': '{percent}% komputerów',
   'paused': 'wstrzymany',
   'Pause': 'Wstrzymaj',
-  'Continue': 'Kontynuuj',
   'Give up': 'Zrezygnuj',
   'Continue the rollout?': 'Kontynuować aktualizację?',
   'Version {version} is offered to more computers again, also to those that had a problem with it. Only new problems stop it again.': 'Wersja {version} znów będzie oferowana kolejnym komputerom, także tym, które miały z nią problem. Aktualizację zatrzymają dopiero nowe problemy.',

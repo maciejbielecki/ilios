@@ -19,6 +19,7 @@ import { fitColumns, type ColumnWidth } from './columnFit';
 import { useKnownTab } from './useKnownTab';
 import { AgentPreview } from './AgentPreview';
 import { agentsOverview, groupComputers, identitiesText } from './agentGroups';
+import { AddDeviceButton, DevicesPanel } from './DevicesPanel';
 import { SystemLink } from './SystemLink';
 import { Badge, EmptyState, PageHeader, Panel, SearchInput, Select, Switch, Tabs, Toolbar } from '../../components/ui';
 import { useElementWidth } from '../../lib/useElementWidth';
@@ -94,7 +95,7 @@ export default function AgentsPage() {
   const offset = Math.max(0, Number(f.offset) || 0);
   const canWrite = can('agents:write');
   const picked = useSelection();
-  const tabNow = useKnownTab(f.tab, ['agents', 'tokens'], (v) => setF({ tab: v }));
+  const tabNow = useKnownTab(f.tab, can('agents:enroll') ? ['agents', 'devices', 'tokens'] : ['agents', 'devices'], (v) => setF({ tab: v }));
   const docked = useSplitDocked(SPLIT_FROM) === true;
   const masterRef = useRef<HTMLDivElement>(null);
   const masterWidth = useElementWidth(masterRef);
@@ -250,7 +251,7 @@ export default function AgentsPage() {
         actions={
           <>
           <PageGuideTrigger id="page-agents" />
-          {can('agents:enroll') ? (
+          {tabNow === 'devices' ? (canWrite ? <AddDeviceButton /> : null) : can('agents:enroll') ? (
             <Link className="btn btn-primary" to={f.system_id ? `/agents/enroll?system_id=${f.system_id}` : '/agents/enroll'}>
               <Plus size={14} aria-hidden />
               <span>{t('Add computer')}</span>
@@ -259,7 +260,7 @@ export default function AgentsPage() {
           </>
         }
       />
-      {tabNow !== 'tokens' || !can('agents:enroll') ? <AgentsSummary /> : null}
+      {tabNow === 'agents' ? <AgentsSummary /> : null}
       <PageGuide id="page-agents" title={t('How agents work')}>
         <p>
           {t('An agent is a small service on one computer. It collects events with its modules and sends them to this server; the server never connects into the host. A computer that is enrolled again gets a new agent identity. The list shows each computer once, with its current agent; its older identities are counted next to it, and “Show every identity” lists them all.')}
@@ -275,26 +276,24 @@ export default function AgentsPage() {
           ]}
         />
       </PageGuide>
-      {can('agents:enroll') ? (
-        <Tabs
-          value={tabNow}
-          onValueChange={(v) => setF({ tab: v })}
-          tabs={[
-            { value: 'agents', label: t('Agents'), content: list },
-            {
-              value: 'tokens',
-              label: t('Install codes'),
-              content: (
-                <Panel flush>
-                  <EnrollmentTokens />
-                </Panel>
-              ),
-            },
-          ]}
-        />
-      ) : (
-        list
-      )}
+      <Tabs
+        value={tabNow}
+        onValueChange={(v) => setF({ tab: v })}
+        tabs={[
+          { value: 'agents', label: t('Agents'), content: list },
+          { value: 'devices', label: t('Devices without an agent'), content: <DevicesPanel /> },
+          {
+            value: 'tokens',
+            label: t('Install codes'),
+            hidden: !can('agents:enroll'),
+            content: (
+              <Panel flush>
+                <EnrollmentTokens />
+              </Panel>
+            ),
+          },
+        ]}
+      />
     </div>
   );
 }

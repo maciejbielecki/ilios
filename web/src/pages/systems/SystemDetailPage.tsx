@@ -59,7 +59,7 @@ export default function SystemDetailPage() {
       navigate('/systems');
     },
     onError: (e) =>
-      toast.error(t('Delete refused'), e.status === 409 ? t('The system still has agents or incidents. Move or remove them first.') : errorMessage(e)),
+      toast.error(t('Delete refused'), e.status === 409 ? t('The system still has agents, devices or incidents. Move or remove them first.') : errorMessage(e)),
   });
 
   return (
@@ -164,6 +164,7 @@ export default function SystemDetailPage() {
                     [t('Environment'), environmentLabel(s.environment)],
                     [t('Criticality'), criticalityLabel(s.criticality)],
                     [t('Tags'), <Tags tags={s.tags} />],
+                    ...(s.device_count ? [[t('Devices without an agent'), <Link to="/agents?tab=devices">{formatNumber(s.device_count)}</Link>] as [string, React.ReactNode]] : []),
                     [t('Created'), <Time value={s.created_at} absolute />],
                     [t('Updated'), <Time value={s.updated_at} />],
                   ]}

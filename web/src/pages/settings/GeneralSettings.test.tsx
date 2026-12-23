@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { fireEvent, screen, within } from '@testing-library/react';
+import { fireEvent, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { apiError, mockServer, renderPage } from '../../test/harness';
 import { settingsPayload } from '../../test/fixtures/settings';
@@ -29,6 +29,14 @@ describe('Settings → General', () => {
     // remembered
     renderPage(<GeneralSettings />);
     expect(await screen.findByText('ingest.max_batch_events')).toBeInTheDocument();
+  });
+
+  it('a link to one setting puts the cursor there; the web address says what depends on it', async () => {
+    mockServer([GET], { role: 'admin' });
+    renderPage(<GeneralSettings />, { url: '/settings?tab=general&setting=notifications.public_base_url' });
+    const field = await screen.findByLabelText('Web address of this console');
+    await waitFor(() => expect(field).toHaveFocus());
+    expect(field.closest('.settings-row')).toHaveTextContent('after you change it, the existing ones no longer work');
   });
 
   it('groups keys into sections with labels, raw key and units; unknown keys land in Other', async () => {
