@@ -230,7 +230,7 @@ export default function OverviewPage() {
                   { id: 'title', header: t('Title'), className: 'cell-grow', cell: (i) => <span className="truncate">{i.title}</span> },
                   { id: 'status', header: t('Status'), width: 120, cell: (i) => <IncidentStatusBadge status={i.status} /> },
                   { id: 'system', header: t('System'), hideBelow: 'xl', cell: (i) => <SystemRef id={i.system_id} name={i.system_name} /> },
-                  { id: 'agent', header: t('Host'), hideBelow: 'lg', cell: (i) => (i.agent_id ? <AgentRef id={i.agent_id} name={i.agent_name ?? i.host} os={i.os_family} /> : <span className="mono">{i.host || '—'}</span>) },
+                  { id: 'agent', header: t('Host'), hideBelow: 'lg', cell: (i) => (i.agent_id ? <AgentRef id={i.agent_id} name={i.agent_name ?? i.host} os={i.os_family} kind={i.agent_kind} /> : <span className="mono">{i.host || '—'}</span>) },
                   { id: 'events', header: t('Events'), width: 80, hideBelow: '3xl', cell: (i) => <span className="mono">{formatNumber(i.event_count)}</span> },
                   { id: 'when', header: t('Last activity'), width: 110, cell: (i) => <Time value={i.last_event_at ?? i.created_at} /> },
                 ]}

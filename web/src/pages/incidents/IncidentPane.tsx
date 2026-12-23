@@ -48,8 +48,8 @@ export function IncidentPane({ id }: { id: string }) {
             t('Host'),
             inc.host || inc.os_family ? (
               <span className="row" style={{ gap: 6, flexWrap: 'nowrap' }}>
-                {inc.os_family ? <OsBadge os={inc.os_family} /> : null}
-                {inc.agent_id ? <AgentLink id={inc.agent_id} name={inc.agent_name} host={inc.host} /> : <Mono>{inc.host}</Mono>}
+                {inc.os_family && inc.agent_kind !== 'device' ? <OsBadge os={inc.os_family} /> : null}
+                {inc.agent_id ? <AgentLink id={inc.agent_id} name={inc.agent_name} host={inc.host} kind={inc.agent_kind} /> : <Mono>{inc.host}</Mono>}
               </span>
             ) : null,
           ],

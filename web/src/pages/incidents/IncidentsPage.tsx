@@ -2,6 +2,7 @@ import { useEffect, useRef, useState, type KeyboardEvent } from 'react';
 import { Link, useLocation, useNavigate, useSearchParams } from 'react-router';
 import { Plus, Siren, X } from 'lucide-react';
 import { api, asItems, totalOf } from '../../api/client';
+import { sourcePath } from '../../api/intake';
 import { useApiMutation, useApiQuery } from '../../api/hooks';
 import { INCIDENT_STATUSES, SEVERITIES, type Incident, type IncidentListItem, type IncidentStats, type ListResponse } from '../../api/types';
 import { useAuth } from '../../auth/AuthContext';
@@ -208,9 +209,9 @@ export default function IncidentsPage() {
       hideBelow: 'sm',
       cell: (i) => (
         <span className="row" style={{ flexWrap: 'nowrap', gap: 6 }}>
-          {i.os_family ? <OsBadge os={i.os_family} /> : null}
+          {i.os_family && i.agent_kind !== 'device' ? <OsBadge os={i.os_family} /> : null}
           {i.agent_id ? (
-            <Link to={`/agents/${i.agent_id}`} className="mono small truncate">
+            <Link to={sourcePath(i.agent_id, i.agent_kind)} className="mono small truncate">
               {i.agent_name || i.host || i.agent_id.slice(0, 8)}
             </Link>
           ) : (

@@ -144,6 +144,7 @@ export interface IncidentSummary {
   system_id: Uuid;
   system_name: string;
   agent_id: Uuid | null;
+  agent_kind?: 'agent' | 'device' | null;
   agent_name: string | null;
   host: string;
   os_family: OsFamily | null;
@@ -183,6 +184,8 @@ export interface SystemRecord {
   created_at: Timestamp;
   updated_at: Timestamp;
   agent_count?: number;
+  /** devices without an agent (syslog) */
+  device_count?: number;
   online_count?: number;
   open_incidents?: number;
 }
@@ -502,6 +505,7 @@ export interface EventRow {
   ts: Timestamp;
   received_at?: Timestamp;
   agent_id: Uuid;
+  agent_kind?: 'agent' | 'device' | null;
   agent_name?: string;
   system_id: Uuid;
   system_name?: string;
@@ -657,6 +661,7 @@ export interface Detection {
   system_id: Uuid;
   system_name: string | null;
   agent_id: Uuid | null;
+  agent_kind?: 'agent' | 'device' | null;
   agent_name: string | null;
   host: string;
   group_key: string;

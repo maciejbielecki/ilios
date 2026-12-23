@@ -24,7 +24,7 @@ export function IncidentFacts({ inc, cols = 3 }: { inc: Incident; cols?: 1 | 2 |
       t('Agent'),
       inc.agent_id ? (
         <span className="row" style={{ gap: 8 }}>
-          <AgentLink id={inc.agent_id} name={inc.agent_name} host={inc.host} />
+          <AgentLink id={inc.agent_id} name={inc.agent_name} host={inc.host} kind={inc.agent_kind} />
           {agentEvents ? (
             <Link to={agentEvents} className="small">
               {t('Events')}
@@ -38,7 +38,7 @@ export function IncidentFacts({ inc, cols = 3 }: { inc: Incident; cols?: 1 | 2 |
       inc.host || !inc.os_family ? t('Host') : t('OS'),
       inc.host || inc.os_family ? (
         <span className="row" style={{ gap: 6, flexWrap: 'nowrap' }}>
-          {inc.os_family ? <OsBadge os={inc.os_family} /> : null}
+          {inc.os_family && inc.agent_kind !== 'device' ? <OsBadge os={inc.os_family} /> : null}
           {inc.host ? agentEvents ? <Link to={agentEvents} title={t('Events of this agent')}><Mono>{inc.host}</Mono></Link> : <Mono>{inc.host}</Mono> : null}
         </span>
       ) : null,

@@ -7,6 +7,7 @@ import { useMemo, type ReactNode } from 'react';
 import { FilePlus2 } from 'lucide-react';
 import { Link, useLocation, useNavigate } from 'react-router';
 import { useApiQuery } from '../../api/hooks';
+import { sourcePath } from '../../api/intake';
 import { useAuth } from '../../auth/AuthContext';
 import type { Detection, EventRow, IliosEvent } from '../../api/types';
 import { OsBadge, SeverityBadge, Time } from '../../components/badges';
@@ -95,7 +96,7 @@ export function EventDetailBody({
         </p>
         <div className="row">
           <SeverityBadge value={ev.severity} />
-          <OsBadge os={ev.os} />
+          {shown.row?.agent_kind === 'device' ? <Badge>{t('Device')}</Badge> : <OsBadge os={ev.os} />}
           <Badge>{humanize(ev.category)}</Badge>
           <span className="small muted" title={ev.action}>
             {actionLabel(ev.action)} · <span className="mono">{ev.action}</span>
@@ -116,8 +117,8 @@ export function EventDetailBody({
           </Button>
         ) : null}
         {ev.agent_id ? (
-          <Link className="btn btn-ghost btn-sm" to={`/agents/${ev.agent_id}`} title={t('Open the agent that reported this event')}>
-            {t('Open agent')}
+          <Link className="btn btn-ghost btn-sm" to={sourcePath(ev.agent_id, shown.row?.agent_kind)} title={shown.row?.agent_kind === 'device' ? undefined : t('Open the agent that reported this event')}>
+            {shown.row?.agent_kind === 'device' ? t('Open device') : t('Open agent')}
           </Link>
         ) : null}
       </div>

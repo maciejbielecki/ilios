@@ -21,7 +21,7 @@ const SOURCES = import.meta.glob<string>(['../**/*.ts', '../**/*.tsx', '!../**/*
 const ALLOWED: { why: string; file?: RegExp; text: RegExp }[] = [
   { why: 'names of products, systems and formats', text: /^(ILIOS|Windows|Linux|macOS|Mac|Android|PostgreSQL|PowerShell|JSON|YAML|Markdown|Bash|null|IBM Plex \w+|MITRE ATT&CK|Ollama|LM Studio|Anthropic|Gemini|Microsoft Entra ID|Keycloak|Google)$/ },
   { why: 'the default of a protocol field', text: /^openid profile email$/ },
-  { why: 'commands to copy', text: /^(sudo|msiexec|tar|curl|Import-Certificate|Select-String|& "\$env)\b/ },
+  { why: 'commands to copy', text: /^(sudo|msiexec|tar|curl|Import-Certificate|Restart-Service|Select-String|& "\$env)\b/ },
   { why: 'commands to copy', text: /^& "\$env/ },
   { why: 'CSS and media queries', text: /^(\((prefers|min|max)-|repeat\(|calc\(|minmax\(|\w+ solid |var\(|linear-gradient)/ },
   { why: 'units that are the same everywhere', text: /^… ?(px|ms|MB|KB|MiB|KiB)$/ },
