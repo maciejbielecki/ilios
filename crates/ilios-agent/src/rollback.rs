@@ -11,9 +11,12 @@
 //! ```
 //!
 //! `<dir>` is the helper's directory, which only administrators can change:
-//! the unprivileged agent can neither plant an executable there nor ask for a
-//! rollback. The files name no paths; what is restored is always `previous`,
-//! and only if it still has the recorded hash.
+//! the unprivileged agent cannot plant an executable there. The files name no
+//! paths; what is restored is always `previous`, and only if it still has the
+//! recorded hash. What the agent can do is to bring a rollback about, by
+//! reporting for half an hour that the server does not answer or by not
+//! reporting at all, but only while the update is not confirmed, and only to
+//! the version that ran before.
 //!
 //! The new version is confirmed when both processes have run for a minute and
 //! the server has answered a Hello. It is undone, once, when
@@ -52,6 +55,8 @@ const SILENT_TICKS: u32 = 60;
 /// that the server is there but does not answer.
 pub const REPORT_INTERVAL: Duration = Duration::from_secs(30);
 const UNANSWERED_REPORTS: u32 = 60;
+/// One tick less than [`REPORT_INTERVAL`]: reports and ticks do not run in step.
+const REPORT_TICKS: u32 = (REPORT_INTERVAL.as_secs() / TICK.as_secs()) as u32 - 1;
 /// Undone updates remembered.
 const MAX_REFUSED: usize = 20;
 
@@ -316,13 +321,15 @@ pub struct Watch {
     silent: Option<u32>,
     answered: bool,
     unanswered: u32,
+    /// Ticks since the last report that was counted in `unanswered`.
+    counted: u32,
     settled: bool,
 }
 
 impl Watch {
     /// `separate_main`: the main process is another one that has to report.
     pub fn new(pending: bool, separate_main: bool) -> Watch {
-        Watch { ticks: 0, silent: separate_main.then_some(0), answered: false, unanswered: 0, settled: !pending }
+        Watch { ticks: 0, silent: separate_main.then_some(0), answered: false, unanswered: 0, counted: REPORT_TICKS, settled: !pending }
     }
 
     pub fn report(&mut self, c: Contact) {
@@ -331,7 +338,12 @@ impl Watch {
         }
         match c {
             Contact::Answered => self.answered = true,
-            Contact::Unanswered => self.unanswered += 1,
+            // At most one per interval: many at once are not half an hour.
+            Contact::Unanswered if self.counted < REPORT_TICKS => {}
+            Contact::Unanswered => {
+                self.unanswered += 1;
+                self.counted = 0;
+            }
             Contact::Unreachable => self.unanswered = 0,
         }
     }
@@ -355,6 +367,7 @@ impl Watch {
             return Verdict::Wait;
         }
         self.ticks += 1;
+        self.counted = self.counted.saturating_add(1);
         if let Some(s) = &mut self.silent {
             *s += 1;
         }
@@ -494,6 +507,24 @@ mod tests {
         assert!(matches!(run(&mut w, 100_000, Some(Contact::Unanswered)).as_slice(), [Verdict::RollBack(_)]));
         // Without a pending update nothing ever happens.
         assert_eq!(run(&mut Watch::new(false, true), 100_000, None), []);
+    }
+
+    #[test]
+    fn many_reports_at_once_undo_nothing() {
+        let mut w = Watch::new(true, true);
+        (0..10_000).for_each(|_| w.report(Contact::Unanswered));
+        assert_eq!(w.tick(), Verdict::Wait);
+        assert_eq!(w.unanswered, 1);
+        // Reports in the usual interval do, after about half an hour.
+        let mut ticks = 1;
+        while w.tick() == Verdict::Wait || ticks + 1 == STABLE_TICKS {
+            ticks += 1;
+            if ticks % 3 == 0 {
+                w.report(Contact::Unanswered);
+            }
+            assert!(ticks < 200, "never");
+        }
+        assert!((170..190).contains(&ticks), "{ticks}");
     }
 
     #[test]
