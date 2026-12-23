@@ -14,6 +14,7 @@ import { Badge, Button, InlineError, Modal, Panel, SearchInput, Select, Stat, Te
 import { formatNumber, humanize } from '../../lib/format';
 import { severityRank } from '../../lib/severity';
 import { CappedCell } from './CappedCell';
+import { OsvSyncPanel } from './OsvSyncPanel';
 import { t, tc, tid, tn, tServer } from '../../i18n';
 
 const statusLabel = (s: string) => tid(`finding.${s}`, humanize(s));
@@ -268,7 +269,7 @@ function Advisories() {
               rows={asItems(d)}
               rowKey={(a) => a.id}
               defaultSort={{ key: 'sev', dir: 'desc' }}
-              empty={t('No advisories imported. Import an OSV feed to enable vulnerability matching.')}
+              empty={t('No advisories yet. Switch on the synchronisation above, or import a file.')}
             />
             <div className="small muted" style={{ padding: '8px 14px' }}>
               {tn(totalOf(d), '{n} advisory', '{n} advisories')}
@@ -283,8 +284,10 @@ function Advisories() {
 }
 
 export function VulnerabilitiesPanel() {
+  const { can } = useAuth();
   return (
     <div className="stack">
+      {can('rules:read') ? <OsvSyncPanel /> : null}
       <Findings />
       <Advisories />
     </div>

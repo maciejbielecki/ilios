@@ -360,7 +360,7 @@ export const rules: Dictionary = {
   'Advisories': 'Biuletyny',
   'Import OSV': 'Importuj OSV',
   'Search advisories / packages…': 'Szukaj biuletynów i pakietów…',
-  'No advisories imported. Import an OSV feed to enable vulnerability matching.': 'Nie zaimportowano jeszcze biuletynów. Zaimportuj dane OSV, aby ILIOS mógł wykrywać podatności.',
+  'No advisories yet. Switch on the synchronisation above, or import a file.': 'Nie ma jeszcze żadnych biuletynów. Włącz synchronizację powyżej albo zaimportuj plik.',
   '{n} advisory|{n} advisories': ['{n} biuletyn', '{n} biuletyny', '{n} biuletynów'],
   'Every event': 'Każde zdarzenie',
   'Kind of event: process, file, network, authentication, service, registry, database ...': 'Rodzaj zdarzenia: process, file, network, authentication, service, registry, database…',

@@ -142,7 +142,7 @@ export interface OsvEcosystem {
 
 export interface OsvSync {
   enabled: boolean;
-  /** null = osv.dev */
+  /** null for people who may not change rules */
   base_url: string | null;
   interval_hours: number;
   ecosystems: OsvEcosystem[];
