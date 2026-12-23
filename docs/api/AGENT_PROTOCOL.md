@@ -232,9 +232,14 @@ the id of the new agent.
    on helper state changes and when the server sets `resend_hello`.
    The server accepts at most 512 module manifests, ignores invalid ones,
    updates the agent row, and publishes `agent_online` (on transition) and
-   `agent_updated`.
+   `agent_updated`. `AgentHello.update` (since 0.2, optional) is what the
+   configuration of the computer says about updates: `package`, `enabled`,
+   `allow_package_updates`.
 2. `Heartbeat` every `heartbeat_interval_secs` (default 30). The server stores
-   `AgentHealth` and the applied configuration version. Response flags:
+   `AgentHealth` and the applied configuration version. `AgentHealth.update`
+   (since 0.2, optional) is the update that the agent is busy with: `version`,
+   `phase` (`downloading`, `installing`, `delayed`, `refused`, `manual`) and
+   `detail`. Response flags:
 
    | Flag | Meaning |
    |---|---|

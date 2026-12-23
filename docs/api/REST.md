@@ -482,7 +482,7 @@ The five routes that change something need a confirmed session (403
 | GET | `/agents/{id}/software?q=` | `agents:read` | | paginated `{name, version, vendor, source, arch, first_seen, last_seen}` |
 | GET | `/agents/{id}/metrics?names=a,b&range=&from=&to=&bucket=` | `agents:read` | at most 50 names | `{from, to, bucket_secs, series:[{name, labels, points:[[ts, avg]]}], truncated}` (at most 200 series) |
 
-Agent summary: `{id, system_id, system_name, name, hostname, os_family, os_name, os_version, kernel, arch, machine_id, ip_addresses, agent_version, status (active|disabled|revoked), online, privilege_level, privilege_separated, config_version, applied_config_version, remote_addr, enrolled_at, last_seen_at, last_hello_at, last_event_at, created_at, updated_at, often_off}`.
+Agent summary: `{id, system_id, system_name, name, hostname, os_family, os_name, os_version, kernel, arch, machine_id, ip_addresses, agent_version, status (active|disabled|revoked), online, privilege_level, privilege_separated, config_version, applied_config_version, remote_addr, enrolled_at, last_seen_at, last_hello_at, last_event_at, created_at, updated_at, often_off, update_package, updates_itself}`. `updates_itself` is false when the configuration on the computer does not let the agent install updates, null when the agent does not report it (0.1.x).
 `online` = status `active` and last contact within setting
 `agents.offline_after_secs` (0 = 3 × the agent's heartbeat interval).
 
@@ -581,7 +581,7 @@ healthy. Computers that are switched off, or that do not take the build within
   "stage": 1,
   "stages": [{"test_group": true, "percent": null}, {"test_group": false, "percent": 50}, {"test_group": false, "percent": 100}],
   "stage_started_at": "2026-05-04T10:00:00Z",
-  "counts": {"waiting": 1, "installing": 0, "updated": 0, "healthy": 1, "failed": 1, "silent": 0, "total": 3},
+  "counts": {"waiting": 1, "installing": 0, "updated": 0, "healthy": 1, "failed": 1, "silent": 0, "manual": 0, "total": 3},
   "test_agents": ["0197…"], "test_system_id": null, "soak_minutes": 60, "max_failed_percent": 10,
   "created_by": "0197…", "created_at": "2026-05-04T08:00:00Z", "updated_at": "2026-05-04T10:20:00Z",
   "agents": [{"agent_id": "0197…", "name": "db-2", "agent_version": "0.1.0", "stage": 1, "state": "failed",
@@ -596,7 +596,12 @@ it to everybody. `agents` lists at most 1000 members, problems first. Member
 `state`: `waiting` (offered), `installing` (downloaded), `updated` (runs the
 version, not long enough yet), `healthy`, `failed` (undone, refused, installer
 error, old version 24 hours after the download, or more failed modules than before), `silent` (not heard of for 45
-minutes since the download or update). A stop sends the `system_health`
+minutes since the download or update), `manual` (the configuration on the
+computer does not let the agent install the build; it counts neither as failed
+nor for the percentage of failures and holds nothing up). For `waiting` and
+`installing`, `detail` is what the agent says about the update, for example why
+the last attempt did not succeed; it counts as failed after five attempts to
+download it or three to start it. A stop sends the `system_health`
 notification. Later versions are not affected by a stopped or aborted rollout.
 
 ### Agent module configuration and policies (`api/module_config.rs`)

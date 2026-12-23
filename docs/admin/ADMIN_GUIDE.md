@@ -549,8 +549,13 @@ goes to a few computers first:
 - Pause, continue or abort it by hand. Continue after a stop offers the build to the failed
   computers again; an agent that has undone a build does not install the same file again, so upload
   a corrected build instead. It is offered whatever became of the earlier one.
-- An agent that cannot start an update at all, for example because its folder is not writable, does not
-  tell the server. It counts as failed when it still runs the old version 24 hours after the download.
+- An agent that cannot download or start an update, for example because its folder is not writable,
+  says so (`update_delayed`) and tries again with growing pauses. It counts as failed after about a
+  quarter of an hour of attempts. Agents of 0.1.x do not say it; they count as failed when they still
+  run the old version 24 hours after the download.
+- A computer whose own configuration does not let the agent install the build (`update.enabled = false`,
+  or an OS package without `allow_package_updates`) is shown as `manual`: install the build there by
+  hand. It neither stops the rollout nor holds it up.
 
 Agent side (`crates/ilios-agent/src/update.rs`):
 

@@ -19,7 +19,7 @@ use anyhow::Result;
 use chrono::{DateTime, Utc};
 use ilios_core::{
     AgentHealth, AgentHello, AgentRuntimeConfig, Capability, DeliveryTracker, Event, HealthState, HostInfo, ModuleHealth, ModuleManifest,
-    ModuleReport, PrivilegeLevel, Severity,
+    ModuleReport, PrivilegeLevel, Severity, UpdateSettings, UpdateState,
 };
 use tokio::sync::{Notify, mpsc, watch};
 use tokio_util::sync::CancellationToken;
@@ -82,6 +82,8 @@ pub struct LinkState {
     pub rejected_events: u64,
     pub clock_skew_ms: Option<i64>,
     pub update_status: Option<String>,
+    /// The same for the server.
+    pub update: Option<UpdateState>,
     pub server_url: Option<String>,
     pub batches: u64,
 }
@@ -215,6 +217,11 @@ impl Shared {
             privilege,
             privilege_separated: self.privilege_separated(),
             modules,
+            update: Some(UpdateSettings {
+                package: self.cfg.update.package.clone(),
+                enabled: self.cfg.update.enabled,
+                allow_package_updates: self.cfg.update.allow_package_updates,
+            }),
         }
     }
 
@@ -240,6 +247,7 @@ impl Shared {
             applied_config_version: self.applied_version(),
             last_error,
             modules: self.module_health().await,
+            update: link.update,
         }
     }
 

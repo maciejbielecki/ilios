@@ -170,7 +170,8 @@ impl ilios_proto::AgentLink for AgentLinkService {
         let row = sqlx::query(
             "UPDATE agents SET hostname = $2, os_name = $3, os_version = $4, kernel = $5, arch = $6, machine_id = $7,
                     ip_addresses = $8, agent_version = $9, privilege_level = $10, privilege_separated = $11,
-                    host_info = $12, modules = $13, remote_addr = $14, last_hello_at = now(), last_seen_at = now(), updated_at = now()
+                    host_info = $12, modules = $13, remote_addr = $14, last_hello_at = now(), last_seen_at = now(), updated_at = now(),
+                    update_package = coalesce($15, update_package), update_enabled = $16, update_packages_allowed = $17
              WHERE id = $1 RETURNING config_version",
         )
         .bind(agent.agent_id)
@@ -187,6 +188,9 @@ impl ilios_proto::AgentLink for AgentLinkService {
         .bind(host_info)
         .bind(modules)
         .bind(peer.remote.to_string())
+        .bind(hello.update.as_ref().map(|u| clip(&u.package, 16)))
+        .bind(hello.update.as_ref().map(|u| u.enabled))
+        .bind(hello.update.as_ref().map(|u| u.allow_package_updates))
         .fetch_one(&st.db_work)
         .await
         .map_err(internal)?;

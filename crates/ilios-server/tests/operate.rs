@@ -384,6 +384,14 @@ async fn runs(a: &mut Agent, version: &str) {
     a.link.hello(ilios_proto::v1::HelloRequest { hello_json: serde_json::to_vec(&h).unwrap() }).await.unwrap();
 }
 
+/// A Hello with the update settings of the computer, by which it may install only by hand.
+async fn by_hand(a: &mut Agent, version: &str) {
+    let mut h: Value = serde_json::from_slice(&hello_json("host")).unwrap();
+    h["agent_version"] = json!(version);
+    h["update"] = json!({ "package": "binary", "enabled": false, "allow_package_updates": false });
+    a.link.hello(ilios_proto::v1::HelloRequest { hello_json: serde_json::to_vec(&h).unwrap() }).await.unwrap();
+}
+
 async fn install(a: &mut Agent, artifact: &str) -> Result<(), tonic::Status> {
     let req = ilios_proto::v1::UpdateDownloadRequest { artifact_id: artifact.into(), offset: 0 };
     let mut s = a.link.download_update(req).await?.into_inner();
@@ -529,6 +537,53 @@ async fn new_builds_are_staged_when_the_setting_says_so() {
     // the upload decides against the setting
     let (_, up) = upload(&admin, "9.0.1", Some(json!("all_at_once"))).await;
     assert_eq!(up["rollout"], json!(null));
+    srv.stop().await;
+}
+
+#[tokio::test]
+async fn a_computer_that_cannot_update_itself_is_shown_as_such() {
+    let Some(srv) = TestServer::start().await else { return };
+    let admin = srv.admin().await;
+    let mut old = enroll(&srv, &admin, None, "old-agent").await;
+    let mut manual = enroll(&srv, &admin, None, "manual").await;
+    let (_, a) = admin.get(&format!("/agents/{}", old.id)).await;
+    assert_eq!(a["updates_itself"], json!(null), "agents of 0.1 do not say it");
+    by_hand(&mut manual, "0.1.0").await;
+    let (_, a) = admin.get(&format!("/agents/{}", manual.id)).await;
+    assert_eq!((a["updates_itself"].clone(), a["update_package"].clone()), (json!(false), json!("binary")), "{a}");
+
+    let (s, up) = upload(&admin, "9.0.0", Some(json!({ "percents": [50], "soak_minutes": 30 }))).await;
+    assert_eq!(s, StatusCode::CREATED, "{up}");
+    let path = format!("/agent-updates/{}/rollout", up["id"].as_str().unwrap());
+    let tick = || async { ilios_server::rollouts::tick(&srv.state).await.unwrap() };
+    // the one that can install it goes first; one failed attempt is no failure
+    let (_, artifact) = offered(&mut old).await.expect("offered");
+    install(&mut old, &artifact).await.unwrap();
+    let delayed = |n: u64| {
+        let mut e = ilios_core::Event::new("agent.core", ilios_core::EventCategory::Agent, "update_delayed");
+        e.message = "no space left".into();
+        e.field("version", "9.0.0").field("step", "start").field("attempts", n)
+    };
+    old.send(&[delayed(1)]).await;
+    tick().await;
+    assert_eq!(admin.get(&path).await.1["counts"]["installing"], 1);
+    runs(&mut old, "9.0.0").await;
+    tick().await;
+    sql(&srv, "UPDATE agent_rollout_members SET updated_at = now() - interval '31 minutes'").await;
+    tick().await;
+    tick().await;
+    let (_, r) = admin.get(&path).await;
+    assert_eq!((r["counts"]["manual"].clone(), r["counts"]["healthy"].clone()), (json!(1), json!(1)), "{r}");
+    assert_eq!(r["state"], "done", "it holds nothing up: {r}");
+
+    // a computer that says for the third time that it cannot start the update has failed
+    let (_, up) = upload(&admin, "9.0.1", Some(json!({ "percents": [] }))).await;
+    let path = format!("/agent-updates/{}/rollout", up["id"].as_str().unwrap());
+    old.send(&[delayed(3).field("version", "9.0.1")]).await;
+    tick().await;
+    let (_, r) = admin.get(&path).await;
+    assert_eq!((r["state"].clone(), r["counts"]["failed"].clone(), r["counts"]["manual"].clone()), (json!("stopped"), json!(1), json!(1)));
+    assert!(r["reason"].as_str().unwrap().starts_with("1 of 1 computer"), "{r}");
     srv.stop().await;
 }
 

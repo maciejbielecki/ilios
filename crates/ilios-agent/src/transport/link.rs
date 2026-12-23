@@ -11,7 +11,7 @@ use std::time::Duration;
 
 use anyhow::{Result, anyhow, bail};
 use chrono::Utc;
-use ilios_core::{AgentRuntimeConfig, Severity};
+use ilios_core::{AgentRuntimeConfig, Severity, UpdatePhase, UpdateState};
 use ilios_proto::AgentLinkClient;
 use ilios_proto::v1::{
     EventBatch, EventEnvelope, GetConfigRequest, HeartbeatRequest, HelloRequest, RenewCertificateRequest, UpdateCheckResponse,
@@ -382,24 +382,32 @@ async fn run_update(shared: &Arc<Shared>, mut client: Client, update_key: &str) 
     let info =
         client.check_update(crate::update::check_request(&policy.package)).await.map_err(|s| status_err("CheckUpdate", s))?.into_inner();
     if !info.available {
-        shared.update_link(|l| l.update_status = None);
+        shared.update_link(|l| {
+            l.update_status = None;
+            l.update = None;
+        });
         return Ok(());
     }
+    let set = |phase: UpdatePhase, msg: String| {
+        shared.update_link(|l| {
+            l.update = Some(UpdateState { version: info.version.clone(), phase, detail: msg.clone() });
+            l.update_status = Some(msg);
+        });
+    };
     let key = crate::rollback::update_key(&info.version, &info.sha256);
     let undone_by_helper = shared.helper.as_ref().is_some_and(|h| h.state().refused_updates.contains(&key));
     if undone_by_helper || shared.rollback.refused().contains(&key) {
         let msg = format!("update {} was undone on this computer and is not installed again automatically", info.version);
-        shared.update_link(|l| l.update_status = Some(msg));
+        set(UpdatePhase::Refused, msg);
         return Ok(());
     }
     let mut retry = RetryLog::load(&shared.state_dir);
     if let Some(next) = retry.wait_until(&key, Utc::now()) {
         // After a restart the reason is only in the log and in the event.
-        shared.update_link(|l| {
-            l.update_status.get_or_insert_with(|| {
-                format!("update {}: the last attempt did not succeed; next one after {}", info.version, minute(next))
-            });
-        });
+        if shared.link_state().update.is_none_or(|u| u.version != info.version) {
+            let msg = format!("update {}: the last attempt did not succeed; next one after {}", info.version, minute(next));
+            set(UpdatePhase::Delayed, msg);
+        }
         return Ok(());
     }
     if policy.package != "binary" && !policy.allow_package_updates {
@@ -408,15 +416,37 @@ async fn run_update(shared: &Arc<Shared>, mut client: Client, update_key: &str) 
             info.version, policy.package
         );
         tracing::warn!("{msg}");
-        shared.update_link(|l| l.update_status = Some(msg));
+        set(UpdatePhase::Manual, msg);
         return Ok(());
     }
-    shared.update_link(|l| l.update_status = Some(format!("downloading update {}", info.version)));
+    set(UpdatePhase::Downloading, format!("downloading update {}", info.version));
     let dir = shared.state_dir.join("updates");
-    let mut failed = |b: Backoff| minute(retry.failed(&key, b, Utc::now(), &shared.state_dir));
+    let mut failed = |b: Backoff| {
+        let next = retry.failed(&key, b, Utc::now(), &shared.state_dir);
+        (minute(next), retry.failures(&key))
+    };
+    // An update that cannot be downloaded or started: the server learns why.
+    let delayed = |step: &str, e: &anyhow::Error, (next, attempts): (String, u32)| {
+        let msg = format!("update failed: update {} ({step}): {e:#}; next attempt after {next}", info.version);
+        tracing::error!("{msg}");
+        if report_delay(attempts) {
+            shared.emit(
+                agent_event("update_delayed", Severity::Medium, msg.clone())
+                    .field("version", info.version.clone())
+                    .field("package", policy.package.clone())
+                    .field("step", step)
+                    .field("attempts", attempts)
+                    .field("error", format!("{e:#}")),
+            );
+        }
+        set(UpdatePhase::Delayed, msg);
+    };
     let path = match crate::update::download(&mut client, &info, &dir).await {
         Ok(p) => p,
-        Err(e) => bail!("{e:#}; next attempt after {}", failed(Backoff::DOWNLOAD)),
+        Err(e) => {
+            delayed("download", &e, failed(Backoff::DOWNLOAD));
+            return Ok(());
+        }
     };
     if let Err(e) =
         crate::update::verify_artifact(&path, &info.version, &policy.package, &info.sha256, &info.signature_v2, update_key).await
@@ -430,29 +460,35 @@ async fn run_update(shared: &Arc<Shared>, mut client: Client, update_key: &str) 
                 .field("version", info.version.clone())
                 .field("artifact_id", info.artifact_id.clone()),
         );
-        shared.update_link(|l| l.update_status = Some(msg));
+        set(UpdatePhase::Refused, msg);
         return Ok(());
     }
     tracing::info!(version = %info.version, "update verified (SHA-256 + Ed25519)");
+    set(UpdatePhase::Installing, format!("installing update {}", info.version));
     let applied = apply_update(shared, &path, &info, &policy.package, &key).await;
     let _ = std::fs::remove_file(&path);
     match applied {
-        Err(e) => bail!("{} {e:#}; next attempt after {}", info.version, failed(Backoff::APPLY)),
+        Err(e) => delayed("start", &e, failed(Backoff::APPLY)),
         Ok(()) if policy.package == "binary" => {
             let msg = format!("update {} applied; restarting", info.version);
             tracing::info!("{msg}");
-            shared.update_link(|l| l.update_status = Some(msg));
+            set(UpdatePhase::Installing, msg);
             shared.restart.cancel();
         }
         Ok(()) => {
             // The installer restarts the agent. If it fails, this one goes on running and tries again later.
-            let next = failed(Backoff::INSTALLING);
+            let (next, _) = failed(Backoff::INSTALLING);
             let msg =
                 format!("update {}: {} installer started (next attempt after {next} if it does not succeed)", info.version, policy.package);
-            shared.update_link(|l| l.update_status = Some(msg));
+            set(UpdatePhase::Installing, msg);
         }
     }
     Ok(())
+}
+
+/// The delays grow, so the first attempts say it all; later ones only recall it.
+fn report_delay(attempts: u32) -> bool {
+    matches!(attempts, 1 | 3 | 5) || attempts.is_multiple_of(24)
 }
 
 fn minute(t: chrono::DateTime<Utc>) -> String {

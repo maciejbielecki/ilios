@@ -17,7 +17,7 @@ use ilios_agent::status::StatusSnapshot;
 use ilios_agent::transport::link::LinkTuning;
 use ilios_core::{
     Capability, Collector, CollectorContext, CollectorError, Event, EventCategory, ModuleKind, ModuleManifest, ModuleSettings, ProbeEnv,
-    ProcessInfo,
+    ProcessInfo, UpdatePhase,
 };
 use mock::Mock;
 use tokio_util::sync::CancellationToken;
@@ -308,6 +308,24 @@ async fn full_lifecycle_outage_config_renewal_update() {
 
     // --- update: tampered artifact is rejected, then a good one is applied --
     let artifact = vec![0x42u8; 700 * 1024]; // > 2 chunks
+    m.st().refuse_download = true;
+    m.set_update("9.9.8", &artifact, false, false);
+    wait_for("failed download reported", 30, || {
+        let s = m.st();
+        s.events.values().any(|e| e.action == "update_delayed" && e.fields["version"] == "9.9.8" && e.fields["attempts"] == 1)
+            && s.heartbeats.iter().any(|(_, h)| {
+                h.update
+                    .as_ref()
+                    .is_some_and(|u| u.version == "9.9.8" && u.phase == UpdatePhase::Delayed && u.detail.contains("the file is gone"))
+            })
+    })
+    .await;
+    {
+        let mut s = m.st();
+        assert_eq!(s.events.values().filter(|e| e.action == "update_delayed").count(), 1);
+        assert!(s.hellos.last().unwrap().1.update.as_ref().unwrap().updates_itself());
+        s.refuse_download = false;
+    }
     m.set_update("9.9.9", &artifact, true, false);
     wait_for("tampered update rejected", 30, || snap(&st).update_status.is_some_and(|u| u.contains("rejected"))).await;
     assert!(snap(&st).update_status.unwrap().contains("SHA-256"));
