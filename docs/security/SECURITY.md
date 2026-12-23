@@ -780,6 +780,11 @@ shipped service definitions start the main process with
 * The helper logs into its own folder (`<helper_state_dir>\logs` on Windows). In
   the folder of the main process the agent account could plant links that
   LocalSystem would follow.
+* On Windows the files in the helper's folder are for `SYSTEM` and
+  `Administrators` only, also when an administrator's command wrote them
+  (`pin-update-key`, `response check`): programs of the same user that are not
+  elevated cannot change the pinned key or server. The helper corrects files of
+  earlier versions when it starts.
 * `service install` (Windows) refuses an executable that others than
   administrators can change, or in a folder where they can.
 
@@ -1138,8 +1143,10 @@ server to a heartbeat sent after isolating within 2 minutes, the isolation is li
 order has failed. On Linux the first timeout is only a little longer than these
 2 minutes and is extended after the answer. A failure half-way is undone. When a newer
 isolation fails, a confirmed one that it was to replace goes on until its own end. Rules that
-something else removed (`nft flush ruleset`, a restart of the Base Filtering Engine) are set up again
-within seconds; when that fails for 2 minutes, the isolation ends and is reported.
+something else removed (`nft flush ruleset`, a restart of the Base Filtering Engine), or that are missing after
+a restart of the computer, are set up again
+within seconds; when that fails for 2 minutes, the isolation ends and is reported. When rules cannot be
+removed, the computer counts as isolated until they are, or until the kernel has ended them at the time set.
 
 A local administrator ends it at any time with `ilios-agent response release`. Ending
 does not depend on the disk or on collectors: the rules are removed first, `release_host` is

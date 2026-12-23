@@ -104,11 +104,25 @@ struct Isolation {
     /// itself. If it fails, the earlier one goes on.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     previous: Option<Box<Isolation>>,
+    /// The start of the computer in which its rules were set up
+    /// ([`Firewall::boot_id`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    boot: Option<String>,
 }
 
 impl Isolation {
     fn allowed(&self) -> Allowed {
         Allowed { servers: self.servers.clone(), port: self.port }
+    }
+
+    /// What is left of a record that could not be deleted.
+    fn is_ended(&self) -> bool {
+        self.until <= self.since
+    }
+
+    /// The longest time for which its rules or those of the previous one last.
+    fn rules_left(&self, now: Now) -> Duration {
+        self.previous.as_ref().map_or(Duration::ZERO, |p| p.time_left(now)).max(self.time_left(now))
     }
 
     fn time_left(&self, now: Now) -> Duration {
@@ -145,13 +159,24 @@ struct Active {
     check_by: Option<Instant>,
     /// Since when its rules are missing.
     gone: Option<Instant>,
+    /// Its rules are known not to exist.
+    absent: bool,
+    /// When rules that cannot be removed have run out by themselves: the
+    /// kernel was told the time (Linux; on Windows they can always be removed).
+    expired: Instant,
     /// Why it has to end, while its rules cannot be removed.
     ending: Option<String>,
 }
 
 impl Active {
+    /// This one, or the one that goes on when this one fails.
+    fn confirmed(&self) -> Option<Isolation> {
+        if self.check_by.is_none() { Some(self.saved.clone()) } else { self.saved.previous.as_deref().cloned() }
+    }
+
     fn new(saved: Isolation, ends: Instant, check_by: Option<Instant>) -> Active {
-        Active { saved, ends, check_by, gone: None, ending: None }
+        let expired = check_by.map_or(ends, |c| c + CHECK_MARGIN);
+        Active { saved, ends, check_by, gone: None, absent: false, expired, ending: None }
     }
 }
 
@@ -268,7 +293,7 @@ impl Responder {
     /// Put an isolation back in force for the time that is left, or end it.
     fn resume(&self, st: &mut Inner, now: Now, events: &mut Vec<Event>) {
         let saved = match read_json::<Isolation>(&self.dir.join("isolation.json")) {
-            Ok(Some(s)) => s,
+            Ok(Some(s)) if !s.is_ended() => s,
             other => {
                 if let Err(e) = other {
                     tracing::error!(error = %format!("{e:#}"), "the state of the isolation cannot be read; it is lifted");
@@ -277,15 +302,17 @@ impl Responder {
                 if self.tools.firewall.in_force().unwrap_or(false) {
                     self.undo();
                 }
-                for f in ["isolation.json", "release"] {
-                    let _ = std::fs::remove_file(self.dir.join(f));
-                }
+                self.forget();
                 return;
             }
         };
         let left = saved.time_left(now);
         let confirmed = saved.confirmed;
-        st.active = Some(Active::new(saved, now.mono + left, (!confirmed).then_some(now.mono)));
+        // With a clock that cannot be trusted the kernel may keep the rules for the longest time there is.
+        let expired = now.mono + if clock_went_back(&saved, now) { max_time() } else { saved.rules_left(now) };
+        let absent = saved.boot.is_some() && saved.boot != self.tools.firewall.boot_id();
+        let active = Active::new(saved, now.mono + left, (!confirmed).then_some(now.mono));
+        st.active = Some(Active { expired, absent, ..active });
         if !self.cfg.allows(ResponseKind::IsolateHost) {
             events.extend(self.end(st, "host actions were switched off on this computer", now));
         } else if self.release_asked() || (confirmed && left.is_zero()) {
@@ -414,6 +441,8 @@ impl Responder {
             Err(e) => return vec![self.finish(st, order.id, OrderState::Refused, &format!("{e:#}"), now)],
         };
         let time = Duration::from_secs(u64::from(hours) * 3600);
+        // One that is to end does not come back when this one fails.
+        let ending = st.active.as_ref().and_then(|a| if self.release_requested() { Some(BY_ADMIN.to_string()) } else { a.ending.clone() });
         let before = st.active.take();
         let saved = Isolation {
             order_id: order.id,
@@ -422,19 +451,27 @@ impl Responder {
             confirmed: false,
             servers: allowed.servers.clone(),
             port: allowed.port,
-            previous: before.as_ref().and_then(|b| match b.check_by {
-                None => Some(Box::new(b.saved.clone())),
-                Some(_) => b.saved.previous.clone(),
-            }),
+            previous: before.as_ref().filter(|_| ending.is_none()).and_then(Active::confirmed).map(Box::new),
+            boot: None,
         };
         // A request to end an earlier isolation does not concern this one.
         let _ = std::fs::remove_file(self.dir.join("release"));
         // The record first: whatever happens next, it is ended by it.
         let done = self.save_isolation(&saved).and_then(|()| self.tools.firewall.isolate(&allowed, CHECK_TIME + CHECK_MARGIN));
-        st.active = Some(Active::new(saved, now.mono + time, Some(now.mono + CHECK_TIME)));
+        let mut active = Active::new(saved, now.mono + time, Some(now.mono + CHECK_TIME));
+        if let (Err(_), Some(b)) = (&done, &before) {
+            // Its rules are still the ones from before.
+            (active.expired, active.absent) = (active.expired.max(b.expired), b.absent);
+        }
+        st.active = Some(active);
         let mut events = Vec::new();
-        if let Some(b) = before.filter(|b| b.check_by.is_some()) {
-            events.push(self.finish(st, b.saved.order_id, OrderState::Failed, REPLACED, now));
+        if let Some(b) = before {
+            if let (Some(why), Some(p)) = (&ending, b.confirmed()) {
+                events.push(released(&p, why));
+            }
+            if b.check_by.is_some() {
+                events.push(self.finish(st, b.saved.order_id, OrderState::Failed, REPLACED, now));
+            }
         }
         if let Err(e) = done {
             events.extend(self.give_up(st, &format!("the isolation could not be set up and was undone: {e:#}"), now));
@@ -454,6 +491,9 @@ impl Responder {
         let previous = a.saved.previous.clone();
         let saved = Isolation { confirmed: true, previous: None, ..a.saved };
         let left = a.ends.saturating_duration_since(now.mono);
+        if let Some(active) = &mut st.active {
+            active.expired = a.ends;
+        }
         let fw = &self.tools.firewall;
         let done = self.save_isolation(&saved).and_then(|()| fw.extend(left).or_else(|_| fw.isolate(&saved.allowed(), left)));
         let events = match done {
@@ -491,7 +531,19 @@ impl Responder {
         if st.active.is_some() {
             self.end_if_due(&mut st, now, &mut events);
         }
-        if st.active.as_ref().is_some_and(|a| a.ending.is_none()) && !self.tools.firewall.in_force().unwrap_or(true) {
+        if st.active.is_none() && self.dir.join("isolation.json").exists() {
+            // It could not be deleted.
+            self.forget();
+        }
+        let mut again = false;
+        if let Some(a) = &mut st.active {
+            if let Ok(yes) = self.tools.firewall.in_force() {
+                a.absent = !yes;
+            }
+            // Also while that cannot be found out, when setting them up has failed before.
+            again = a.ending.is_none() && (a.absent || a.gone.is_some());
+        }
+        if again {
             // For example `nft flush ruleset` by another service, or a restart of the Base Filtering Engine.
             tracing::warn!("the rules of the isolation are gone; setting them up again");
             events.extend(self.set_up_again(&mut st, now));
@@ -508,9 +560,8 @@ impl Responder {
     fn end_if_due(&self, st: &mut Inner, now: Now, events: &mut Vec<Event>) {
         let Some(a) = st.active.clone() else { return };
         let given_up = a.check_by.is_some_and(|t| now.mono >= t);
-        let asked = self.release_asked() || !self.dir.join("isolation.json").exists();
-        let why = if asked {
-            "ended by an administrator of the computer"
+        let why = if self.release_requested() {
+            BY_ADMIN
         } else if let Some(why) = &a.ending {
             why.as_str()
         } else if given_up {
@@ -551,13 +602,18 @@ impl Responder {
         let Some(a) = &mut st.active else { return Vec::new() };
         let until = a.check_by.map_or(a.ends, |c| c + CHECK_MARGIN);
         let Err(e) = self.tools.firewall.isolate(&a.saved.allowed(), until.saturating_duration_since(now.mono)) else {
-            a.gone = None;
+            (a.gone, a.absent, a.expired) = (None, false, until);
+            if a.saved.boot != self.tools.firewall.boot_id()
+                && let Err(e) = self.save_isolation(&a.saved)
+            {
+                tracing::error!(error = %format!("{e:#}"), "the record of the isolation cannot be renewed");
+            }
             return Vec::new();
         };
         let gone = *a.gone.get_or_insert(now.mono);
         let unconfirmed = a.check_by.is_some();
         tracing::error!(error = %format!("{e:#}"), "the rules of the isolation cannot be set up again");
-        self.undo();
+        a.absent |= self.undo();
         if now.mono.duration_since(gone) < RESTORE_TIME {
             return Vec::new();
         }
@@ -565,18 +621,15 @@ impl Responder {
         if unconfirmed { self.give_up(st, &why, now) } else { self.end(st, &why, now) }
     }
 
-    /// End the isolation and report it. When the rules cannot be removed it is
-    /// tried again with the next tick, and nothing is returned.
+    /// End the isolation and report it. When there may be rules that cannot be
+    /// removed it is tried again with the next tick, and nothing is returned.
     fn end(&self, st: &mut Inner, why: &str, now: Now) -> Vec<Event> {
-        if !self.undo() {
-            if let Some(a) = &mut st.active {
-                a.ending = Some(why.to_string());
-            }
+        let lifted = self.undo();
+        if let Some(a) = st.active.as_mut().filter(|a| !lifted && !a.absent && now.mono < a.expired) {
+            a.ending = Some(why.to_string());
             return Vec::new();
         }
-        for f in ["isolation.json", "release"] {
-            let _ = std::fs::remove_file(self.dir.join(f));
-        }
+        self.forget();
         let Some(a) = st.active.take() else { return Vec::new() };
         tracing::warn!(reason = why, "this computer is not isolated any more");
         if a.check_by.is_none() {
@@ -595,6 +648,36 @@ impl Responder {
                 false
             }
         }
+    }
+
+    /// Delete the record. One that stays would isolate the computer again after
+    /// a restart, so it is at least marked as ended.
+    fn forget(&self) {
+        let _ = std::fs::remove_file(self.dir.join("release"));
+        let record = self.dir.join("isolation.json");
+        let Err(e) = std::fs::remove_file(&record) else { return };
+        if e.kind() == std::io::ErrorKind::NotFound {
+            return;
+        }
+        let ended = match read_json::<Isolation>(&record) {
+            Ok(Some(i)) if i.is_ended() => return,
+            Ok(Some(i)) => serde_json::to_vec(&Isolation { until: i.since, previous: None, ..i }).unwrap_or_default(),
+            _ => Vec::new(),
+        };
+        // In place: what prevents deleting often prevents replacing as well.
+        let marked = crate::fsutil::write_atomic(&record, &ended).or_else(|_| std::fs::write(&record, &ended));
+        match marked {
+            Ok(()) => tracing::warn!(error = %e, "the record of the ended isolation cannot be deleted; it is marked as ended"),
+            Err(w) => tracing::error!(
+                "the record {} of the ended isolation can be neither deleted ({e}) nor changed ({w}); delete it, or this computer \
+                 is isolated again when the helper starts",
+                record.display()
+            ),
+        }
+    }
+
+    fn release_requested(&self) -> bool {
+        self.release_asked() || !self.dir.join("isolation.json").exists()
     }
 
     fn release_asked(&self) -> bool {
@@ -622,11 +705,13 @@ impl Responder {
     }
 
     fn save_isolation(&self, i: &Isolation) -> Result<()> {
+        let i = Isolation { boot: self.tools.firewall.boot_id(), ..i.clone() };
+        let there = read_json::<Isolation>(&self.dir.join("isolation.json"));
         // On a full disk the record that is there already is enough.
-        if read_json::<Isolation>(&self.dir.join("isolation.json")).is_ok_and(|r| r.as_ref() == Some(i)) {
+        if there.is_ok_and(|r| r.as_ref() == Some(&i)) {
             return Ok(());
         }
-        crate::fsutil::write_atomic(&self.dir.join("isolation.json"), &serde_json::to_vec(i)?)
+        crate::fsutil::write_atomic(&self.dir.join("isolation.json"), &serde_json::to_vec(&i)?)
     }
 
     fn publish(&self, st: &Inner) {
@@ -784,6 +869,7 @@ fn usable(mut addresses: Vec<IpAddr>) -> Vec<IpAddr> {
     addresses
 }
 
+const BY_ADMIN: &str = "ended by an administrator of the computer";
 const REPLACED: &str = "replaced by a newer order to isolate";
 
 struct Refusal {
@@ -848,6 +934,11 @@ fn read_json<T: serde::de::DeserializeOwned>(p: &Path) -> Result<Option<T>> {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
         Err(e) => Err(e).with_context(|| format!("cannot read {}", p.display())),
     }
+}
+
+/// Whether there is a record of an isolation that has not ended.
+fn is_recorded(record: &Path) -> bool {
+    record.exists() && !matches!(read_json::<Isolation>(record), Ok(Some(i)) if i.is_ended())
 }
 
 #[cfg(test)]

@@ -28,6 +28,11 @@ pub trait Firewall: Send + Sync {
     fn lift(&self) -> Result<()>;
     /// An error when it cannot be found out.
     fn in_force(&self) -> Result<bool>;
+    /// Changes with every start of the computer, which removes all rules;
+    /// `None` when it is not known.
+    fn boot_id(&self) -> Option<String> {
+        None
+    }
 }
 
 pub fn system() -> Arc<dyn Firewall> {
@@ -187,6 +192,10 @@ mod imp {
                 bail!("nft: {}", e.lines().next().unwrap_or("failed without a message"));
             }
             Ok(String::from_utf8_lossy(&o.stdout).contains("\"elem\""))
+        }
+
+        fn boot_id(&self) -> Option<String> {
+            Some(std::fs::read_to_string("/proc/sys/kernel/random/boot_id").ok()?.trim().to_string())
         }
     }
 }
