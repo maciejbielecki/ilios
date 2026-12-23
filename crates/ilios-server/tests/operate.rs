@@ -517,6 +517,46 @@ async fn a_rollout_goes_in_stages_and_stops_on_failures() {
 }
 
 #[tokio::test]
+async fn a_stage_that_failed_is_not_passed_over_after_continue() {
+    let Some(srv) = TestServer::start().await else { return };
+    let admin = srv.admin().await;
+    let mut agents = Vec::new();
+    for i in 0..4 {
+        agents.push(enroll(&srv, &admin, None, &format!("pc-{i}")).await);
+    }
+    let first = agents[0].id;
+    let (_, up) = upload(&admin, "9.0.0", Some(json!({ "test_agents": [first], "percents": [50], "soak_minutes": 30 }))).await;
+    let path = format!("/agent-updates/{}/rollout", up["id"].as_str().unwrap());
+    let tick = || async { ilios_server::rollouts::tick(&srv.state).await.unwrap() };
+    let worked = "UPDATE agent_rollout_members SET updated_at = now() - interval '31 minutes' WHERE updated_at IS NOT NULL";
+    runs(&mut agents[0], "9.0.0").await;
+    tick().await;
+    sql(&srv, worked).await;
+    tick().await;
+    let (_, r) = admin.get(&path).await;
+    assert_eq!((r["stage"].clone(), r["counts"]["total"].clone()), (json!(1), json!(2)), "{r}");
+    let second: Uuid =
+        r["agents"].as_array().unwrap().iter().find(|a| a["stage"] == 1).unwrap()["agent_id"].as_str().unwrap().parse().unwrap();
+    let second = agents.iter().position(|a| a.id == second).unwrap();
+    let e = ilios_core::Event::new("agent.core", ilios_core::EventCategory::Agent, "update_rolled_back").field("version", "9.0.0");
+    agents[second].send(&[e]).await;
+    tick().await;
+    let (s, r) = admin.post(&format!("{path}/continue"), json!(null)).await;
+    assert_eq!((s, r["state"].clone()), (StatusCode::OK, json!("running")), "{r}");
+    tick().await;
+    let (_, r) = admin.get(&path).await;
+    assert_eq!((r["stage"].clone(), r["counts"]["total"].clone()), (json!(1), json!(2)), "the build has not worked in this stage: {r}");
+    assert_eq!(r["waiting_for"][0]["agent_id"], json!(agents[second].id), "{r}");
+    runs(&mut agents[second], "9.0.0").await;
+    tick().await;
+    sql(&srv, worked).await;
+    tick().await;
+    let (_, r) = admin.get(&path).await;
+    assert_eq!((r["stage"].clone(), r["counts"]["total"].clone()), (json!(2), json!(4)), "{r}");
+    srv.stop().await;
+}
+
+#[tokio::test]
 async fn an_outage_of_the_server_stops_no_rollout_and_a_long_wait_is_reported() {
     let Some(srv) = TestServer::start().await else { return };
     let admin = srv.admin().await;

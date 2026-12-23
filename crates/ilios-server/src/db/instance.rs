@@ -60,8 +60,18 @@ impl std::fmt::Display for Holder {
     }
 }
 
+/// A database that does not answer must not keep the check waiting until TCP
+/// gives up.
+async fn answered<T>(f: impl Future<Output = Result<T, sqlx::Error>>) -> Result<T, sqlx::Error> {
+    tokio::time::timeout(ANSWER, f).await.unwrap_or(Err(sqlx::Error::PoolTimedOut))
+}
+
 async fn open(opts: &PgConnectOptions) -> Result<PgConnection, sqlx::Error> {
-    let mut c = tokio::time::timeout(ANSWER, PgConnection::connect_with(opts)).await.map_err(|_| sqlx::Error::PoolTimedOut)??;
+    answered(connect(opts)).await
+}
+
+async fn connect(opts: &PgConnectOptions) -> Result<PgConnection, sqlx::Error> {
+    let mut c = PgConnection::connect_with(opts).await?;
     // The database notices within half a minute that this computer is gone;
     // the usual two hours would keep a restarted server out. Not every
     // platform knows every setting.
@@ -74,26 +84,26 @@ async fn open(opts: &PgConnectOptions) -> Result<PgConnection, sqlx::Error> {
 }
 
 async fn try_lock(c: &mut PgConnection) -> Result<bool, sqlx::Error> {
-    sqlx::query_scalar("SELECT pg_try_advisory_lock($1)").bind(KEY).fetch_one(c).await
+    answered(sqlx::query_scalar("SELECT pg_try_advisory_lock($1)").bind(KEY).fetch_one(c)).await
 }
 
 async fn holder(c: &mut PgConnection) -> Result<Option<Holder>, sqlx::Error> {
-    let row = sqlx::query(
+    let query = sqlx::query(
         "SELECT a.application_name, host(a.client_addr) AS address, a.backend_start FROM pg_locks l JOIN pg_stat_activity a ON a.pid = l.pid
          WHERE l.locktype = 'advisory' AND l.granted AND l.classid = 0 AND l.objid = $1::bigint::oid AND l.objsubid = 1
            AND l.database = (SELECT oid FROM pg_database WHERE datname = current_database())",
     )
-    .bind(KEY)
-    .fetch_optional(c)
-    .await?;
-    row.map(|r| {
-        Ok(Holder {
-            name: r.try_get::<Option<String>, _>("application_name")?.unwrap_or_default(),
-            address: r.try_get("address")?,
-            since: r.try_get("backend_start")?,
+    .bind(KEY);
+    answered(query.fetch_optional(c))
+        .await?
+        .map(|r| {
+            Ok(Holder {
+                name: r.try_get::<Option<String>, _>("application_name")?.unwrap_or_default(),
+                address: r.try_get("address")?,
+                since: r.try_get("backend_start")?,
+            })
         })
-    })
-    .transpose()
+        .transpose()
 }
 
 /// Take the lock, waiting up to `wait` for another server that is stopping.

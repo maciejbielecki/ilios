@@ -373,7 +373,7 @@ async fn a_refused_recipient_does_not_stop_the_others() {
     let r = build_channel_with("smtp", &c, &fast_opts()).unwrap().send(&sample()).await.unwrap();
     assert_eq!(r.attempts, 1);
     assert_eq!(r.detail, "accepted for 1 of 2 recipient(s); refused: ops@ilios.test (550 5.1.1 No such user)");
-    assert!(r.incomplete);
+    assert!(r.refusals.open().is_empty() && r.refusals.list.len() == 1, "for good: {r:?}");
     assert_eq!(m.messages.lock().unwrap().len(), 1);
 }
 
@@ -400,7 +400,7 @@ async fn a_postponed_recipient_is_tried_again_without_the_others() {
     let c = cfg(&m, "none", json!({}));
     let r = build_channel_with("smtp", &c, &fast_opts()).unwrap().send(&sample()).await.unwrap();
     assert_eq!((r.attempts, r.detail.as_str()), (2, "accepted for 2 of 2 recipient(s)"));
-    assert!(!r.incomplete);
+    assert!(r.refusals.list.is_empty());
     let rcpt = |i: usize| m.conversation(i).into_iter().filter(|l| l.starts_with("RCPT")).collect::<Vec<_>>();
     assert_eq!(rcpt(0).len(), 2);
     assert_eq!(rcpt(1), vec!["RCPT TO:<zoe@ilios.test>".to_string()], "no second copy for ops");
@@ -410,6 +410,26 @@ async fn a_postponed_recipient_is_tried_again_without_the_others() {
     let c = cfg(&m, "none", json!({}));
     let r = build_channel_with("smtp", &c, &fast_opts()).unwrap().send(&sample()).await.unwrap();
     assert!(r.detail.starts_with("accepted for 1 of 2 recipient(s); refused: zoe@ilios.test (451"), "{}", r.detail);
+    assert_eq!(m.messages.lock().unwrap().len(), 1);
+    assert_eq!(r.refusals.open(), ["zoe@ilios.test"], "to be asked again later");
+}
+
+#[tokio::test]
+async fn a_later_attempt_goes_to_the_refused_only() {
+    let gone = "gone@ilios.test".to_string();
+    let m = SmtpMock::start(Script { rcpt: &[("zoe@", &[LATER])], ..Script::default() }).await;
+    let ch = build_channel_with("smtp", &cfg(&m, "none", json!({})), &fast_opts()).unwrap();
+    let r = ch.deliver_to(&sample(), &["zoe@ilios.test".into(), gone.clone()]).await.expect("others have it: no failure");
+    assert_eq!((r.refusals.total, r.refusals.open()), (1, vec!["zoe@ilios.test".to_string()]), "gone is no recipient any more");
+    assert!(m.messages.lock().unwrap().is_empty());
+    assert!(!m.conversation(0).iter().any(|l| l.contains("ops@") || l.contains("gone@")), "{:?}", m.conversation(0));
+    let r = ch.deliver_to(&sample(), &[gone]).await.unwrap();
+    assert_eq!((r.attempts, r.refusals.total), (0, 0), "nobody left to ask");
+
+    let m = SmtpMock::start(Script::default()).await;
+    let ch = build_channel_with("smtp", &cfg(&m, "none", json!({})), &fast_opts()).unwrap();
+    let r = ch.deliver_to(&sample(), &["zoe@ilios.test".into()]).await.unwrap();
+    assert!(r.refusals.list.is_empty());
     assert_eq!(m.messages.lock().unwrap().len(), 1);
 }
 

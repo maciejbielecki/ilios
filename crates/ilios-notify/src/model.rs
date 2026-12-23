@@ -226,9 +226,53 @@ pub struct DeliveryReceipt {
     /// Short human-readable confirmation (secrets redacted).
     #[serde(default)]
     pub detail: String,
-    /// Some recipients did not get the message; `detail` names them.
+    /// Who did not get the message, for a channel with several recipients.
     #[serde(default)]
-    pub incomplete: bool,
+    pub refusals: Refusals,
+}
+
+/// A recipient that the provider did not accept.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Refusal {
+    pub recipient: String,
+    /// Answer of the provider (secrets redacted).
+    pub reply: String,
+    /// Refused for now only: worth another attempt later.
+    pub temporary: bool,
+}
+
+/// The recipients without the message, out of `total`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub struct Refusals {
+    pub total: usize,
+    pub list: Vec<Refusal>,
+}
+
+impl Refusals {
+    /// Recipients that a later attempt is for.
+    pub fn open(&self) -> Vec<String> {
+        self.list.iter().filter(|r| r.temporary).map(|r| r.recipient.clone()).collect()
+    }
+
+    /// Take in what became of an attempt for [`Refusals::open`]. Recipients
+    /// removed from the channel meanwhile are missing there and count no longer.
+    pub fn retried(&mut self, later: Refusals) {
+        let asked = self.open().len();
+        self.total = self.total.saturating_sub(asked.saturating_sub(later.total));
+        self.list.retain(|r| !r.temporary);
+        self.list.extend(later.list);
+    }
+}
+
+impl std::fmt::Display for Refusals {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "accepted for {} of {} recipient(s)", self.total.saturating_sub(self.list.len()), self.total)?;
+        if !self.list.is_empty() {
+            let list = self.list.iter().map(|r| format!("{} ({})", r.recipient, r.reply)).collect::<Vec<_>>().join(", ");
+            write!(f, "; refused: {}", crate::format::truncate_chars(&list, 1000))?;
+        }
+        Ok(())
+    }
 }
 
 #[cfg(test)]
@@ -242,6 +286,17 @@ mod tests {
             assert_eq!(serde_json::to_value(t).unwrap(), serde_json::json!(t.as_str()));
         }
         assert!("nope".parse::<Trigger>().is_err());
+    }
+
+    #[test]
+    fn refusals_are_settled_one_by_one() {
+        let one = |name: &str, temporary| Refusal { recipient: name.into(), reply: "no".into(), temporary };
+        let mut r = Refusals { total: 5, list: vec![one("a", false), one("b", true), one("c", true), one("d", true)] };
+        assert_eq!(r.open(), ["b", "c", "d"]);
+        // b has it now, c does not, d is no longer a recipient
+        r.retried(Refusals { total: 2, list: vec![one("c", false)] });
+        assert!(r.open().is_empty());
+        assert_eq!(r.to_string(), "accepted for 2 of 4 recipient(s); refused: a (no), c (no)");
     }
 
     #[test]

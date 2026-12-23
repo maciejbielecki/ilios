@@ -470,12 +470,31 @@ async fn notifications(state: &AppState) -> Result<Component, sqlx::Error> {
         }));
         names.push(name);
     }
+    let rows = sqlx::query(
+        "SELECT id, name, cardinality(refused_recipients) AS refused FROM notification_channels
+         WHERE enabled AND refused_recipients <> '{}' ORDER BY name",
+    )
+    .fetch_all(&state.db_work)
+    .await?;
+    let (mut partly, mut refused) = (Vec::new(), Vec::new());
+    for r in &rows {
+        let name: String = r.try_get("name")?;
+        refused.push(json!({ "id": r.try_get::<uuid::Uuid, _>("id")?, "name": name, "refused": r.try_get::<i32, _>("refused")? }));
+        partly.push(name);
+    }
     let (level, detail) = if intent_age >= 600 {
         (Level::Failed, format!("{intents} notifications wait for {} to be prepared.", minutes(intent_age)))
     } else if !names.is_empty() {
         let detail = format!(
             "The latest message to these channels did not arrive: {}. This ends when a message arrives; a test message counts.",
             names.join(", ")
+        );
+        (Level::Warning, detail)
+    } else if !partly.is_empty() {
+        let detail = format!(
+            "The mail server refuses some of the recipients of these channels: {}. The delivery log names them. This ends when a message \
+             reaches them or the settings of the channel are changed.",
+            partly.join(", ")
         );
         (Level::Warning, detail)
     } else {
@@ -488,7 +507,7 @@ async fn notifications(state: &AppState) -> Result<Component, sqlx::Error> {
         detail,
         data: json!({
             "waiting": intents, "queued": queued, "retrying": retrying, "oldest_queued_secs": age, "failed_last_hour": failed,
-            "failing_channels": failing,
+            "failing_channels": failing, "refusing_channels": refused,
         }),
     })
 }

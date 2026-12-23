@@ -141,8 +141,9 @@ Rules enforced by the server:
     names the account at the provider; the user can link it again on the profile page. The link of an
     account that the provider made stays, because it is that account's normal way in: when the account
     at the provider was stolen, disable it there and disable the user in ILIOS.
-- `reset-mfa` removes the user's authenticator app, passkeys and recovery codes. It leaves a link with
-  the login provider and names it in the answer.
+- `reset-mfa` removes the user's authenticator app, passkeys and recovery codes and revokes the user's
+  sessions, because whoever is logged in could otherwise set up a second factor of their own. API tokens
+  stay. It leaves a link with the login provider and names it in the answer.
 - After an account was taken over do **both**. A password reset alone leaves passkeys, which open the
   account without a password; `reset-mfa` alone leaves the password and the link.
 - `must_change_password` is refused (422) for an account without a password.
@@ -674,14 +675,17 @@ agent version"), or choose **In stages** for one upload, and a build goes to a f
   take it, a `system_health` notification says for whom the rollout waits.
 - The rollout stops, and nobody else is offered the build, when more than 10 % of the computers it
   reached undo or refuse the update, fail to install it, run more failed modules than before, or are
-  not heard of for 45 minutes while the server was running. With few computers one failure is enough. You get a `system_health`
+  not heard of for 45 minutes while the server was running. A computer marked as often switched off has
+  three days to come back; until then the list says that it vanished. When two computers of a stage
+  vanish in the update, both count at once. With few computers one failure is enough. You get a `system_health`
   notification with their names.
 - **Settings → Agent updates** shows each open rollout: its stage, how many computers updated, and the
   computers with a problem and why. Administrators can press **Pause**, **Continue** or **Give up**
   there. **Offer in stages** starts a rollout for a build that is already in the list.
 - Continue after a stop offers the build to the failed
   computers again; an agent that has undone a build does not install the same file again, so upload
-  a corrected build instead. It is offered whatever became of the earlier one.
+  a corrected build instead. It is offered whatever became of the earlier one. The next stage begins only
+  when the build has worked on a computer of the stage that failed.
 - An agent that cannot download or start an update, for example because its folder is not writable,
   says so (`update_delayed`) and tries again with growing pauses. It counts as failed after about a
   quarter of an hour of attempts. Agents of 0.1.x do not say it; they count as failed when they still
@@ -1867,7 +1871,8 @@ mail service has been tested ([../status/notify.md](../status/notify.md)).
   the system trust store.
 - `smtp` with several recipients: one that the mail server refuses does not keep the message from the
   others. An address refused for now (4xx) is tried again within the same delivery, without those who
-  have the message. The delivery fails only when nobody was accepted. Refused addresses are in the
+  have the message, and then with growing pauses for `notifications.retry_hours`. The delivery fails only
+  when nobody was accepted. While addresses are refused for good, **System status** names the channel. Refused addresses are in the
   answer to the channel test, in the server log and in the delivery log, where the message counts as `sent`.
 - A public ntfy topic can be read by anyone who knows its name.
 
