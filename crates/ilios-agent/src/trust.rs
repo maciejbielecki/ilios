@@ -58,7 +58,8 @@ pub struct FoundAddresses {
 
 /// Create the helper's directory; refuses one prepared by somebody else.
 pub fn prepare(helper_dir: &Path) -> Result<()> {
-    secure_fs::create_admin_dir(helper_dir).with_context(|| format!("the helper directory {} cannot be trusted", helper_dir.display()))
+    secure_fs::create_admins_only_dir(helper_dir)
+        .with_context(|| format!("the helper directory {} cannot be trusted", helper_dir.display()))
 }
 
 /// The pinned update key, if any.
@@ -74,7 +75,7 @@ pub fn pinned_key(helper_dir: &Path) -> Result<Option<String>> {
 pub fn pin_key(helper_dir: &Path, key: &str) -> Result<String> {
     let id = ilios_pki::signing::key_id(key).map_err(|e| anyhow!("invalid update public key: {e}"))?;
     prepare(helper_dir)?;
-    secure_fs::write_private_file(&helper_dir.join(KEY_FILE), key.trim().as_bytes()).context("cannot store the update key")?;
+    secure_fs::write_admin_file(&helper_dir.join(KEY_FILE), key.trim().as_bytes()).context("cannot store the update key")?;
     Ok(id)
 }
 
@@ -96,7 +97,7 @@ pub fn pin(helper_dir: &Path, ident: &Identity) -> Result<String> {
 }
 
 fn write_server(helper_dir: &Path, s: &PinnedServer) -> Result<()> {
-    secure_fs::write_private_file(&helper_dir.join(SERVER_FILE), &serde_json::to_vec(s)?).context("cannot store the pinned server")
+    secure_fs::write_admin_file(&helper_dir.join(SERVER_FILE), &serde_json::to_vec(s)?).context("cannot store the pinned server")
 }
 
 /// Store `found` with the pinned server. Administrators only, and never with
@@ -109,6 +110,10 @@ pub fn remember_addresses(helper_dir: &Path, found: FoundAddresses) -> Result<()
 /// Helper start: adopt the enrolled key when none is pinned yet; report a
 /// key that differs from the pinned one.
 pub fn adopt_key_once(helper_dir: &Path, state_dir: &Path) -> Result<()> {
+    // Up to 0.1.3 the administrator who enrolled kept access also without elevation.
+    for f in [KEY_FILE, SERVER_FILE].map(|f| helper_dir.join(f)).iter().filter(|f| f.exists()) {
+        secure_fs::restrict_to_admins(f).with_context(|| format!("cannot protect {}", f.display()))?;
+    }
     match (pinned_key(helper_dir)?, Identity::load(state_dir).ok()) {
         (None, Some(i)) => {
             let id = pin(helper_dir, &i)?;
