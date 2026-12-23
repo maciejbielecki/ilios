@@ -39,4 +39,19 @@ export const login: Dictionary = {
   'The login provider did not ask for your password again, so this does not confirm that it is you. Confirm with your ILIOS password or a passkey.': 'Dostawca logowania nie zapytał ponownie o hasło, więc to nie potwierdza, że to Ty. Potwierdź hasłem do ILIOS albo kluczem dostępu.',
   'Too many attempts. Wait a minute and try again.': 'Zbyt wiele prób. Odczekaj minutę i spróbuj ponownie.',
   'The sign-in through the login provider failed ({code}).': 'Logowanie przez dostawcę nie powiodło się ({code}).',
+
+  // confirmation of sensitive changes
+  'Confirm that it is you': 'Potwierdź, że to Ty',
+  'One more step': 'Jeszcze jeden krok',
+  'Confirmed': 'Potwierdzono',
+  'Now repeat what you wanted to do.': 'Teraz powtórz to, co chcesz zrobić.',
+  'The login provider did not help': 'Nie udało się u dostawcy logowania',
+  'Your account is linked with the login provider': 'Konto jest połączone z dostawcą logowania',
+  'The login provider confirmed your sign-in. ILIOS still needs your second step.': 'Dostawca logowania potwierdził logowanie. ILIOS potrzebuje jeszcze drugiego kroku.',
+  'Your passkey was accepted, but it did not ask for a PIN, fingerprint or face. Type your password as well, then use the passkey once more.': 'Klucz dostępu jest dobry, ale nie zapytał o PIN, odcisk palca ani twarz. Wpisz także hasło, a potem użyj klucza jeszcze raz.',
+  'Your account has no password in ILIOS. Sign in at the login provider again.': 'To konto nie ma hasła w ILIOS. Zaloguj się ponownie u dostawcy logowania.',
+  'Each recovery code works only once. A passkey is the better choice here.': 'Każdy kod odzyskiwania działa tylko raz. Lepiej użyj tu klucza dostępu.',
+  'Your account has no password in ILIOS, and this browser offers neither a passkey nor the login provider. Sign out and sign in again: that counts as a confirmation too.': 'To konto nie ma hasła w ILIOS, a ta przeglądarka nie daje do wyboru ani klucza dostępu, ani dostawcy logowania. Wyloguj się i zaloguj ponownie: to też jest potwierdzenie.',
+  'Or, instead of typing:': 'Albo zamiast wpisywania:',
+  '{provider} opens in this window and brings you back to this page. What you have not saved is lost, and you repeat the change afterwards.': '{provider} otworzy się w tym oknie, a potem wrócisz na tę stronę. Niezapisane zmiany przepadną, a tę czynność trzeba będzie powtórzyć.',
 };

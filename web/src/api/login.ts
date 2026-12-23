@@ -61,8 +61,8 @@ export interface LoginProvider {
 /** Answer to a second factor or a confirmation. */
 export type FactorAnswer = { code: string } | { passkey: unknown };
 
-export function useAuthMethods() {
-  return useApiQuery<AuthMethods>('/auth/methods', undefined, { staleTime: 60_000 });
+export function useAuthMethods({ enabled = true } = {}) {
+  return useApiQuery<AuthMethods>('/auth/methods', undefined, { staleTime: 60_000, enabled });
 }
 
 export const passkeyOptions = {
