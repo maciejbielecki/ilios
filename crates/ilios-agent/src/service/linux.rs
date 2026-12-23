@@ -29,7 +29,9 @@ fn send(path: &str, msg: &str) -> std::io::Result<()> {
     Ok(())
 }
 
+/// Where this program puts the units, and where the packages do.
 const UNIT_DIR: &str = "/etc/systemd/system";
+const PACKAGE_UNIT_DIRS: [&str; 2] = ["/usr/lib/systemd/system", "/lib/systemd/system"];
 const BIN_PATH: &str = "/usr/bin/ilios-agent";
 
 fn run(cmd: &str, args: &[&str]) -> Result<String> {
@@ -47,8 +49,17 @@ fn require_root() -> Result<()> {
     Ok(())
 }
 
+/// The folder of the units in use. Those of a package are replaced where they
+/// are: in /etc they would hide the ones that a later package brings.
+fn unit_dir<'a>(own: &'a Path, package: &[&'a Path]) -> &'a Path {
+    let has = |d: &&Path| [MAIN_SERVICE, HELPER_SERVICE].iter().any(|s| d.join(format!("{s}.service")).exists());
+    std::iter::once(own).chain(package.iter().copied()).find(has).unwrap_or(own)
+}
+
 /// Install the binary to /usr/bin, create the `ilios-agent` system user and
-/// directories, write both units and enable them.
+/// directories, write both units and enable them. Services that run are
+/// restarted. This is also how units of an earlier version are renewed, which
+/// an update of the executable alone does not do.
 pub fn install(agent_user: &str, state_dir: &Path) -> Result<Vec<String>> {
     require_root()?;
     let mut done = Vec::new();
@@ -88,11 +99,19 @@ pub fn install(agent_user: &str, state_dir: &Path) -> Result<Vec<String>> {
     // 4. units
     let main =
         MAIN_UNIT.replace("User=ilios-agent", &format!("User={agent_user}")).replace("Group=ilios-agent", &format!("Group={agent_user}"));
-    std::fs::write(Path::new(UNIT_DIR).join(format!("{MAIN_SERVICE}.service")), main)?;
-    std::fs::write(Path::new(UNIT_DIR).join(format!("{HELPER_SERVICE}.service")), HELPER_UNIT)?;
+    let dir = unit_dir(Path::new(UNIT_DIR), &PACKAGE_UNIT_DIRS.map(Path::new));
+    let units = [format!("{HELPER_SERVICE}.service"), format!("{MAIN_SERVICE}.service")];
+    for (unit, text) in units.iter().zip([HELPER_UNIT, &main]) {
+        crate::fsutil::write_atomic(&dir.join(unit), text.as_bytes())?;
+    }
     run("systemctl", &["daemon-reload"])?;
-    run("systemctl", &["enable", &format!("{HELPER_SERVICE}.service"), &format!("{MAIN_SERVICE}.service")])?;
-    done.push(format!("installed and enabled {MAIN_SERVICE}.service and {HELPER_SERVICE}.service"));
+    run("systemctl", &["enable", &units[0], &units[1]])?;
+    done.push(format!("installed and enabled {MAIN_SERVICE}.service and {HELPER_SERVICE}.service in {}", dir.display()));
+    // 5. what runs has the old units
+    if run("systemctl", &["is-active", &units[0], &units[1]]).is_ok() {
+        run("systemctl", &["try-restart", &units[0], &units[1]]).context("the units were written, but the services did not restart")?;
+        done.push("restarted the running services".into());
+    }
     Ok(done)
 }
 
@@ -167,6 +186,21 @@ mod tests {
         send(&format!("@{name}"), "WATCHDOG=1").unwrap();
         let n = rx.recv(&mut buf).unwrap();
         assert_eq!(&buf[..n], b"WATCHDOG=1");
+    }
+
+    #[test]
+    fn units_are_renewed_where_they_are() {
+        let d = tempfile::tempdir().unwrap();
+        let [etc, usr, lib] = ["etc", "usr", "lib"].map(|n| d.path().join(n));
+        for p in [&etc, &usr, &lib] {
+            std::fs::create_dir(p).unwrap();
+        }
+        let dir = || unit_dir(&etc, &[&usr, &lib]);
+        assert_eq!(dir(), etc);
+        std::fs::write(usr.join("ilios-agent-helper.service"), "old").unwrap();
+        assert_eq!(dir(), usr);
+        std::fs::write(etc.join("ilios-agent.service"), "wins over the package").unwrap();
+        assert_eq!(dir(), etc);
     }
 
     #[test]

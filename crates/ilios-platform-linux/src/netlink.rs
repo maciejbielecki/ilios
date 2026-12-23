@@ -196,7 +196,7 @@ fn same_network_namespace(own: Option<String>, init: Option<String>) -> Result<(
     match (own, init) {
         (Some(own), Some(init)) if own != init => Err(format!(
             "this process runs in a network namespace of its own ({own}, the host uses {init}) and cannot see the network of the host; \
-             remove PrivateNetwork=yes from the service unit"
+             renew the service units with `sudo ilios-agent service install` (up to 0.1.3 they said PrivateNetwork=yes)"
         )),
         _ => Ok(()),
     }
@@ -248,7 +248,7 @@ mod tests {
         let ns = |n: u64| Some(format!("net:[{n}]"));
         assert!(same_network_namespace(ns(4026531840), ns(4026531840)).is_ok());
         let e = same_network_namespace(ns(4026532999), ns(4026531840)).unwrap_err();
-        assert!(e.contains("4026532999") && e.contains("PrivateNetwork"), "{e}");
+        assert!(e.contains("4026532999") && e.contains("ilios-agent service install"), "{e}");
         assert!(same_network_namespace(ns(1), None).is_ok(), "unknown without root");
     }
 
