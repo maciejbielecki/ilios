@@ -16,7 +16,7 @@ describe('maintenance, rollouts and profiles in Polish', () => {
   it('maintenance windows', () => {
     expect(m.scheduleWords({ type: 'weekly', weekdays: ['sun', 'sat'], start_time: '22:00', end_time: '02:00', time_zone: 'Europe/Warsaw' })).toBe('Co tydzień: sobota i niedziela, od 22:00 do 02:00 następnego dnia.');
     const last = { starts_at: '', ends_at: '', finished: true, held_incidents: 2, silent_agents: 5 } as NonNullable<MaintenanceWindow['last']>;
-    expect(m.heldWords(last)).toBe('Wstrzymane: 2 incydenty i 5 milczących komputerów.');
+    expect(m.heldWords({ state: 'scheduled', last })).toBe('Wstrzymane ostatnim razem: 2 incydenty i 5 milczących komputerów.');
   });
 
   it('a stopped rollout, with the reason the server writes in English', () => {

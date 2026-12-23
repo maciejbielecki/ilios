@@ -4,7 +4,7 @@ import userEvent from '@testing-library/user-event';
 import type { MaintenanceWindow } from '../../api/operations';
 import { mockServer, renderPage, type MockRoute } from '../../test/harness';
 import { resetUrlStatePending } from '../../lib/urlState';
-import { MaintenanceNotice, MaintenanceTab } from './MaintenanceTab';
+import { MaintenanceTab } from './MaintenanceTab';
 import { bodyOf, formErrors, heldWords, newForm, scheduleWords, toForm } from './maintenanceModel';
 
 const page = (items: unknown[]) => ({ items, total: items.length, limit: 200, offset: 0 });
@@ -31,9 +31,11 @@ describe('maintenance windows in words', () => {
 
   it('says what was held back', () => {
     const last = { starts_at: iso(-9), ends_at: iso(-5), finished: true, held_incidents: 2, silent_agents: 1 };
-    expect(heldWords(last)).toBe('Held back: 2 incidents and 1 silent computer.');
-    expect(heldWords({ ...last, finished: false, silent_agents: 0 })).toBe('Held back so far: 2 incidents.');
-    expect(heldWords({ ...last, held_incidents: 0, silent_agents: 0 })).toBe('Nothing was held back.');
+    expect(heldWords({ state: 'over', last })).toBe('Held back: 2 incidents and 1 silent computer.');
+    expect(heldWords({ state: 'scheduled', last })).toBe('Held back last time: 2 incidents and 1 silent computer.');
+    expect(heldWords({ state: 'active', last: { ...last, finished: false, silent_agents: 0 } })).toBe('Held back so far: 2 incidents.');
+    expect(heldWords({ state: 'over', last: { ...last, held_incidents: 0, silent_agents: 0 } })).toBe('Nothing was held back.');
+    expect(heldWords({ state: 'scheduled', last: null })).toBeNull();
   });
 
   it('finds what is missing before the server does', () => {
@@ -95,9 +97,19 @@ describe('Maintenance tab', () => {
     expect(screen.queryByRole('button', { name: /Plan maintenance|Delete/ })).not.toBeInTheDocument();
   });
 
-  it('explains on Notifications why it is quiet', async () => {
-    mockServer([{ path: '/maintenance-windows', body: page([win({ state: 'active', next: { starts_at: iso(-1), ends_at: iso(1) } })]) }]);
-    renderPage(<MaintenanceNotice />);
-    expect(await screen.findByText(/Maintenance 'Patch night' is in progress until .* This concerns: All computers\./)).toBeInTheDocument();
+  it('has short, named buttons in each row, and names the cells for the phone layout', async () => {
+    const last = { starts_at: iso(-170), ends_at: iso(-166), finished: true, held_incidents: 2, silent_agents: 0 };
+    const { calls } = mockServer([{ path: '/maintenance-windows', body: page([win({ last })]) }, { method: 'DELETE', path: '/maintenance-windows/w1', status: 204 }]);
+    renderPage(<MaintenanceTab />);
+    const row = (await screen.findByText('Patch night')).closest('tr')!;
+    expect(row.closest('table')).toHaveClass('table-stack');
+    // what was held back stands with the state, not in a column that a narrow window hides
+    expect(within(row).getByText('Held back last time: 2 incidents.').closest('td')).toHaveAttribute('data-label', 'State');
+    expect(within(row).getByRole('button', { name: 'Edit Patch night' })).toBeInTheDocument();
+    await userEvent.click(within(row).getByRole('button', { name: 'Delete Patch night' }));
+    const ask = await screen.findByRole('dialog');
+    expect(calls.some((c) => c.method === 'DELETE')).toBe(false);
+    await userEvent.click(within(ask).getByRole('button', { name: 'Delete' }));
+    await waitFor(() => expect(calls.some((c) => c.method === 'DELETE' && c.path === '/maintenance-windows/w1')).toBe(true));
   });
 });
