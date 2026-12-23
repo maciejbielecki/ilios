@@ -50,7 +50,7 @@ toml_get() {
     /^[[:space:]]*\[/ { sec = $0; gsub(/[[:space:]]/, "", sec); next }
     sec == s && $0 ~ "^[[:space:]]*" k "[[:space:]]*=" {
       v = $0; sub(/^[^=]*=[[:space:]]*/, "", v); sub(/[[:space:]]+#.*$/, "", v)
-      if (v ~ /^".*"$/) { v = substr(v, 2, length(v) - 2) }
+      if (v ~ /^".*"$/) { v = substr(v, 2, length(v) - 2) } else if (v ~ /^'"'"'.*'"'"'$/) { v = substr(v, 2, length(v) - 2) }
       print v; exit
     }' "$3"
 }

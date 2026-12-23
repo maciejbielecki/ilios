@@ -66,6 +66,7 @@ case "$*" in --version) echo "pg_dump 18" ;; *--schema-only*) ;; *) echo "schema
 EOS
   cat > "$b/psql" <<'EOS'
 #!/bin/bash
+case "$*" in *"'postgres:"*) echo "psql: invalid connection URL" >&2; exit 2 ;; esac
 case "$*" in *pg_tables*) [ "$(cat "$S/db")" = empty ] && echo 0 || echo 5 ;; *) echo 100 ;; esac
 EOS
   cat > "$b/pg_restore" <<'EOS'
@@ -155,6 +156,11 @@ upgrade; expect "the next upgrade works" "0 $NEW"
 fixture; touch "$S/no-tail"
 upgrade; echo empty > "$S/db"
 rollback --restore-db "$(archive)"; expect "back to a version without accept-audit-tail" "0 $OLD"
+
+fixture; sed -i "s/^url = \"\(.*\)\"$/url = '\1'/" "$ROOT/etc/ilios/server.toml"
+check "the address is in single quotes" grep -q "^url = 'postgres:.*'$" "$ROOT/etc/ilios/server.toml"
+upgrade; echo empty > "$S/db"
+rollback --restore-db "$(archive)"; expect "rollback with an address in single quotes" "0 $OLD"
 
 fixture; rm "$S/running"
 upgrade; expect "a server that was stopped stays stopped" "0 down 2 ui2 unit2 2"
