@@ -182,6 +182,13 @@ pub async fn next_entries(state: &AppState, svc: &Pipeline) -> Result<Vec<Entry>
 /// a software inventory comes without its package list (the packages are in
 /// `software_inventory`).
 pub async fn load(state: &AppState, svc: &Pipeline, e: &Entry) -> Result<Option<Arc<IngestedBatch>>, sqlx::Error> {
+    let data: Vec<Value> = sqlx::query_scalar("SELECT data FROM events WHERE id = ANY($1) AND ts >= $2 AND ts <= $3 ORDER BY ts")
+        .bind(&e.event_ids)
+        .bind(e.from_ts)
+        .bind(e.to_ts)
+        .fetch_all(&state.db_work)
+        .await?;
+    // only now: a read that fails is repeated and says nothing about the batch
     let attempts: Option<i32> = sqlx::query_scalar("UPDATE detection_queue SET attempts = attempts + 1 WHERE id = $1 RETURNING attempts")
         .bind(e.id)
         .fetch_optional(&state.db_work)
@@ -197,12 +204,6 @@ pub async fn load(state: &AppState, svc: &Pipeline, e: &Entry) -> Result<Option<
         }
         Some(_) => {}
     }
-    let data: Vec<Value> = sqlx::query_scalar("SELECT data FROM events WHERE id = ANY($1) AND ts >= $2 AND ts <= $3 ORDER BY ts")
-        .bind(&e.event_ids)
-        .bind(e.from_ts)
-        .bind(e.to_ts)
-        .fetch_all(&state.db_work)
-        .await?;
     let events: Vec<Event> = data.into_iter().filter_map(|v| serde_json::from_value(v).ok()).collect();
     let missing = e.event_ids.len().saturating_sub(events.len());
     if missing > 0 {
