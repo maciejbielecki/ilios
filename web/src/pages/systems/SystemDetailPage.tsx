@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import { useQueries } from '@tanstack/react-query';
 import { Link, useNavigate, useParams } from 'react-router';
-import { Boxes, Pencil, Puzzle, Trash2 } from 'lucide-react';
+import { Boxes, CalendarClock, Pencil, Puzzle, Trash2 } from 'lucide-react';
 import { api, asItems, errorMessage } from '../../api/client';
 import { Summary } from '../../components/Summary';
 import { TreeDiagram } from '../../components/TreeDiagram';
@@ -77,6 +77,12 @@ export default function SystemDetailPage() {
                   <Puzzle size={14} aria-hidden />
                   <span>{t('Module configuration')}</span>
                 </Link>
+                {can('rules:write') && can('integrations:read') ? (
+                  <Link className="btn" to={`/notifications?tab=maintenance&plan=system:${s.id}`}>
+                    <CalendarClock size={14} aria-hidden />
+                    <span>{t('Plan maintenance')}</span>
+                  </Link>
+                ) : null}
                 {can('systems:write') ? (
                   <>
                     <Button icon={<Pencil size={14} />} onClick={() => setEditOpen(true)}>

@@ -16,6 +16,8 @@ const TRIGGER_LABEL: Record<string, string> = {
   system_health: t('ILIOS itself has a problem'),
   test: t('Test message'),
   throttle_digest: t('Summary of held-back alerts'),
+  summary: t('Regular summary'),
+  maintenance_summary: t('Summary after maintenance'),
 };
 
 /** Plain-words name of a notification trigger (falls back to a humanised id). */
