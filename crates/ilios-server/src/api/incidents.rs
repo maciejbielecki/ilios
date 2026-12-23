@@ -17,6 +17,7 @@ use axum::response::IntoResponse;
 use axum::routing::{get, post};
 use chrono::{DateTime, Duration, Utc};
 use ilios_core::Severity;
+use ilios_notify::Trigger;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use sqlx::postgres::PgRow;
@@ -29,6 +30,7 @@ use crate::audit;
 use crate::auth::{AuthContext, Authorized, perm};
 use crate::bus::{DomainEvent, IncidentChange};
 use crate::error::{ApiError, ApiResult, Json, Path, Query};
+use crate::notify_service::outbox;
 use crate::pipeline::incidents::{LIVE, STATUSES, fetch_events, link_events};
 use crate::pipeline::remediation::{self as rem, ProposalInput};
 use crate::pipeline::timeline::{self, Actor};
@@ -551,6 +553,7 @@ async fn create(
         "severity": severity.as_str(), "system_id": b.system_id, "agent_id": b.agent_id, "events": n })),
     )
     .await?;
+    outbox::enqueue(&mut tx, Trigger::IncidentCreated, id, json!({})).await?;
     tx.commit().await?;
     st.bus.publish(DomainEvent::IncidentCreated { incident_id: id });
     Ok((StatusCode::CREATED, axum::Json(fetch_detail(&st, id).await?)))
@@ -659,6 +662,7 @@ pub async fn apply_patch(
                 &auth.audit("incident.status_change").target("incident", id).details(audit_details(json!({ "from": old, "to": s }))),
             )
             .await?;
+            outbox::enqueue(tx, Trigger::IncidentStatusChanged, id, json!({})).await?;
             bus.push(DomainEvent::IncidentUpdated { incident_id: id, change: IncidentChange::StatusChanged });
         }
     }
@@ -689,6 +693,9 @@ pub async fn apply_patch(
             )
             .await?;
             let change = if new > old { IncidentChange::Escalated } else { IncidentChange::Edited };
+            if new > old {
+                outbox::enqueue(tx, Trigger::IncidentEscalated, id, json!({})).await?;
+            }
             bus.push(DomainEvent::IncidentUpdated { incident_id: id, change });
         }
     }
@@ -1262,6 +1269,10 @@ async fn merge(
         "detections_moved": moved_dets, "events_linked": moved_events })),
     )
     .await?;
+    outbox::enqueue(&mut tx, Trigger::IncidentStatusChanged, src, json!({})).await?;
+    if new_sev > old_sev {
+        outbox::enqueue(&mut tx, Trigger::IncidentEscalated, dst, json!({})).await?;
+    }
     tx.commit().await?;
     st.bus.publish(DomainEvent::IncidentUpdated { incident_id: src, change: IncidentChange::StatusChanged });
     st.bus.publish(DomainEvent::IncidentUpdated { incident_id: dst, change: IncidentChange::Edited });
@@ -1323,6 +1334,7 @@ async fn propose(
         "action_type": input.action_type, "agent_id": input.agent_id, "status": status })),
     )
     .await?;
+    outbox::enqueue(&mut tx, Trigger::RemediationPending, id, json!({})).await?;
     tx.commit().await?;
     st.bus.publish(DomainEvent::RemediationProposed { remediation_id: id, incident_id: Some(incident_id) });
     if status == "blocked_by_policy" {

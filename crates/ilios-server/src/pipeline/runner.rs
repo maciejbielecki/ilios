@@ -253,6 +253,7 @@ fn run_engine(svc: &Pipeline, events: &[Event], behavior_on: bool) -> Vec<Incomi
     let mut out: Vec<Incoming> = Vec::new();
     let mut panics = 0;
     let mut eng = lock_engine(&svc.engine);
+    eng.arriving(Utc::now());
     for e in order {
         match std::panic::catch_unwind(AssertUnwindSafe(|| eng.process(e))) {
             Ok(dets) => out.extend(dets.into_iter().filter(|d| behavior_on || d.source != DetectionSource::Behavior).map(Incoming::engine)),
@@ -323,9 +324,14 @@ async fn ticker(state: AppState, svc: Arc<Pipeline>) {
     let mut last_persist = Instant::now();
     loop {
         let secs = state.settings.get_i64("pipeline.tick_secs").clamp(5, 600) as u64;
+        let slept_at = Utc::now();
         tokio::select! {
             _ = stop.cancelled() => return,
             _ = tokio::time::sleep(Duration::from_secs(secs)) => {}
+        }
+        // the computer was suspended
+        if (Utc::now() - slept_at).num_seconds() > secs as i64 + 60 {
+            svc.interrupted.store(true, Ordering::Relaxed);
         }
         tick_once(&state, &svc).await;
         let persist_every = state.settings.get_i64("pipeline.behavior_persist_secs").max(30) as u64;
@@ -344,9 +350,14 @@ pub async fn tick_once(state: &AppState, svc: &Arc<Pipeline>) {
     let now = Utc::now();
     // "nothing arrived in time" cannot be said while events are still waiting
     let waiting = svc.gate.is_catching_up();
+    // nor right after a time in which none could arrive
+    let interrupted = svc.interrupted.swap(false, Ordering::Relaxed);
     let dets = tokio::task::spawn_blocking(move || {
         let mut e = lock_engine(&engine);
         std::panic::catch_unwind(AssertUnwindSafe(|| {
+            if interrupted {
+                e.resumed(now);
+            }
             if waiting {
                 e.expire(now);
                 Vec::new()
@@ -375,6 +386,8 @@ pub async fn tick_once(state: &AppState, svc: &Arc<Pipeline>) {
     }
     if let Err(e) = super::remediation::housekeeping(state).await {
         tracing::warn!("remediation housekeeping failed: {e:#}");
+        // most likely the database is away, and events are not accepted without it
+        svc.interrupted.store(true, Ordering::Relaxed);
     }
 }
 

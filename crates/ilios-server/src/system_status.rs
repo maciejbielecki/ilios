@@ -66,6 +66,10 @@ pub fn setting_definitions() -> Vec<SettingDef> {
     ]
 }
 
+/// A channel may fail this long before it counts as not working, unless a
+/// message was given up.
+const CHANNEL_PATIENCE: &str = "5 minutes";
+
 /// State of a component, best first.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -434,30 +438,46 @@ async fn detection(state: &AppState) -> Result<Component, sqlx::Error> {
     })
 }
 
+/// A channel that does not work is one whose latest attempt failed, and
+/// stays that until a message arrives, however long nothing is sent.
 async fn notifications(state: &AppState) -> Result<Component, sqlx::Error> {
     let r = sqlx::query(
         "SELECT (SELECT count(*) FROM notification_outbox) AS intents,
                 (SELECT COALESCE(EXTRACT(EPOCH FROM now() - min(created_at)), 0)::bigint FROM notification_outbox) AS intent_age,
-                count(*) FILTER (WHERE status = 'queued') AS queued,
-                count(*) FILTER (WHERE status = 'queued' AND attempts > 0) AS retrying,
-                COALESCE(EXTRACT(EPOCH FROM now() - min(ts) FILTER (WHERE status = 'queued')), 0)::bigint AS age,
-                count(*) FILTER (WHERE status = 'failed') AS failed,
-                array_remove(array_agg(DISTINCT channel_name) FILTER (WHERE status = 'failed' OR (status = 'queued' AND attempts > 0)), NULL)
-                    AS channels
-         FROM notification_deliveries WHERE status = 'queued' OR ts >= now() - interval '1 hour'",
+                (SELECT count(*) FROM notification_deliveries WHERE failed_at >= now() - interval '1 hour') AS failed,
+                count(*) AS queued, count(*) FILTER (WHERE attempts > 0) AS retrying,
+                COALESCE(EXTRACT(EPOCH FROM now() - min(ts)), 0)::bigint AS age
+         FROM notification_deliveries WHERE status = 'queued'",
     )
     .fetch_one(&state.db_work)
     .await?;
     let n = |k: &str| r.try_get::<i64, _>(k);
     let (intents, intent_age, queued, retrying, age, failed) =
         (n("intents")?, n("intent_age")?, n("queued")?, n("retrying")?, n("age")?, n("failed")?);
-    let channels = r.try_get::<Option<Vec<String>>, _>("channels")?.unwrap_or_default().join(", ");
+    // a single attempt that did not work and is repeated soon is no news
+    let rows = sqlx::query(sqlf!(
+        "SELECT id, name, failing_since, last_failure_at, last_failure FROM notification_channels
+         WHERE enabled AND failing_since IS NOT NULL AND (given_up OR failing_since < now() - interval '{CHANNEL_PATIENCE}') ORDER BY name"
+    ))
+    .fetch_all(&state.db_work)
+    .await?;
+    let (mut names, mut failing) = (Vec::new(), Vec::new());
+    for r in &rows {
+        let name: String = r.try_get("name")?;
+        failing.push(json!({
+            "id": r.try_get::<uuid::Uuid, _>("id")?, "name": name, "since": r.try_get::<DateTime<Utc>, _>("failing_since")?,
+            "last_failure_at": r.try_get::<Option<DateTime<Utc>>, _>("last_failure_at")?, "error": r.try_get::<String, _>("last_failure")?,
+        }));
+        names.push(name);
+    }
     let (level, detail) = if intent_age >= 600 {
         (Level::Failed, format!("{intents} notifications wait for {} to be prepared.", minutes(intent_age)))
-    } else if failed > 0 {
-        (Level::Warning, format!("{failed} notifications could not be delivered in the last hour (channels: {channels})."))
-    } else if retrying > 0 && age >= 300 {
-        (Level::Warning, format!("{retrying} notifications are not delivered yet and are tried again (channels: {channels})."))
+    } else if !names.is_empty() {
+        let detail = format!(
+            "The latest message to these channels did not arrive: {}. This ends when a message arrives; a test message counts.",
+            names.join(", ")
+        );
+        (Level::Warning, detail)
     } else {
         (Level::Ok, "Notifications are delivered.".to_string())
     };
@@ -466,7 +486,10 @@ async fn notifications(state: &AppState) -> Result<Component, sqlx::Error> {
         name: "Notifications",
         state: level,
         detail,
-        data: json!({ "waiting": intents, "queued": queued, "retrying": retrying, "oldest_queued_secs": age, "failed_last_hour": failed }),
+        data: json!({
+            "waiting": intents, "queued": queued, "retrying": retrying, "oldest_queued_secs": age, "failed_last_hour": failed,
+            "failing_channels": failing,
+        }),
     })
 }
 

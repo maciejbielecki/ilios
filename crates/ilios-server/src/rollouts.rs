@@ -15,6 +15,7 @@
 //! nobody from getting a later version.
 
 use std::collections::{HashMap, HashSet};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use chrono::{DateTime, Utc};
@@ -56,8 +57,13 @@ const PATIENCE_HOURS: i64 = 24;
 /// Both take about a quarter of an hour ([`note_reports`]).
 const DOWNLOAD_ATTEMPTS: u64 = 5;
 const START_ATTEMPTS: u64 = 3;
-/// Failed computers named in a notification.
+/// Computers named in a notification.
 const NAMED: usize = 5;
+/// Computers listed in `agent_rollouts.waiting_for`.
+const LISTED: usize = 50;
+/// A pause this long between two checks means that the server itself was not
+/// running (suspended computer).
+const GAP_SECS: i64 = 120;
 
 /// Condition on `agent_updates u LEFT JOIN agent_rollouts r`: the build is
 /// offered to the agent `$1`.
@@ -162,12 +168,42 @@ fn is_failure(e: &Event) -> bool {
     }
 }
 
+/// Since when agents can be heard without a break. Without heartbeats, be it
+/// that the server or its database was away, nobody is silent.
+struct Observing {
+    since: DateTime<Utc>,
+    checked_at: DateTime<Utc>,
+}
+
+fn observing(state: &AppState) -> Arc<Mutex<Observing>> {
+    state.ext.get_or_insert_with(|| Mutex::new(Observing { since: state.started_at, checked_at: state.started_at }))
+}
+
+/// Count silence from `since` on (also for tests).
+pub fn observe_from(state: &AppState, since: DateTime<Utc>) {
+    let o = observing(state);
+    let mut o = o.lock().unwrap_or_else(|p| p.into_inner());
+    *o = Observing { since, checked_at: Utc::now() };
+}
+
+fn observing_since(state: &AppState, now: DateTime<Utc>) -> DateTime<Utc> {
+    let o = observing(state);
+    let mut o = o.lock().unwrap_or_else(|p| p.into_inner());
+    if (now - o.checked_at).num_seconds() > GAP_SECS {
+        o.since = now;
+    }
+    o.checked_at = now;
+    o.since
+}
+
 /// Follow the rollouts.
 pub async fn run(state: AppState) {
     let stop = state.tasks.stop_token();
+    observe_from(&state, Utc::now());
     loop {
         if let Err(e) = tick(&state).await {
             tracing::warn!("the rollouts of agent updates could not be checked: {e}");
+            observe_from(&state, Utc::now());
         }
         tokio::select! {
             _ = stop.cancelled() => return,
@@ -191,6 +227,7 @@ struct Rollout {
     stage: i32,
     soak_minutes: i32,
     max_failed_percent: i16,
+    waiting_reported: bool,
 }
 
 impl Rollout {
@@ -210,6 +247,7 @@ impl Rollout {
             stage: r.try_get("stage")?,
             soak_minutes: r.try_get("soak_minutes")?,
             max_failed_percent: r.try_get("max_failed_percent")?,
+            waiting_reported: r.try_get("waiting_reported")?,
         })
     }
 
@@ -254,11 +292,27 @@ struct Member {
     retried: bool,
 }
 
+/// The two times that a judgement depends on.
+#[derive(Clone, Copy)]
+struct Clock {
+    now: DateTime<Utc>,
+    /// See [`Observing`].
+    since: DateTime<Utc>,
+}
+
+impl Clock {
+    /// Minutes for which the computer could have been heard and was not.
+    fn quiet(&self, c: &Computer) -> i64 {
+        (self.now - c.last_seen.map_or(self.since, |t| t.max(self.since))).num_minutes()
+    }
+}
+
 /// What a member's reports mean now.
-fn judge(m: &Member, r: &Rollout, c: &Computer, online: bool, report: Option<&str>, now: DateTime<Utc>) -> Member {
+fn judge(m: &Member, r: &Rollout, c: &Computer, online: bool, report: Option<&str>, at: Clock) -> Member {
     let mut n = m.clone();
+    let now = at.now;
     let minutes = |t: DateTime<Utc>| (now - t).num_minutes();
-    let quiet = c.last_seen.map_or(i64::MAX, minutes);
+    let quiet = at.quiet(c);
     n.detail.clear();
     let state = if r.has_it(c) {
         let since = *n.updated_at.get_or_insert(now);
@@ -311,16 +365,30 @@ fn judge(m: &Member, r: &Rollout, c: &Computer, online: bool, report: Option<&st
     n
 }
 
-/// Does the current stage work, so that the next one may begin? `proven`: the
-/// build works on some computer, of whatever stage.
-fn complete(stage: &[(&Member, bool)], proven: bool, now: DateTime<Utc>) -> bool {
-    let holds_up = |(m, online): &(&Member, bool)| match m.state.as_str() {
-        "installing" | "updated" => true,
-        "waiting" => *online && !m.retried && (now - m.offered_at).num_hours() < PATIENCE_HOURS,
+/// Does the current stage work, so that the next one may begin? With every
+/// member comes for how many minutes it is offline (`None`: online). `proven`:
+/// the build works on some computer, of whatever stage.
+///
+/// A computer that went offline in the middle of the update holds the stage up
+/// until it would count as silent, because the update may be the reason. The
+/// ones that remain after that (switched off after it worked, or often
+/// switched off) are waited for only while the build is not proven here, and
+/// at most [`PATIENCE_HOURS`].
+fn complete(stage: &[(&Member, Option<i64>)], proven: bool, now: DateTime<Utc>) -> bool {
+    let is = |s: &str| stage.iter().any(|(m, _)| m.state == s);
+    let healthy = is("healthy");
+    let patient = |t: DateTime<Utc>| (now - t).num_hours() < PATIENCE_HOURS;
+    let holds_up = |(m, offline): &(&Member, Option<i64>)| match (m.state.as_str(), offline) {
+        ("installing" | "updated", None) => true,
+        ("installing" | "updated", Some(quiet)) => {
+            *quiet < SILENT_MINUTES || (!healthy && patient(m.updated_at.or(m.started_at).unwrap_or(m.offered_at)))
+        }
+        ("waiting", None) => !m.retried && patient(m.offered_at),
+        ("waiting", Some(_)) => !healthy && patient(m.offered_at),
         _ => false,
     };
-    let nobody_can = proven && stage.iter().all(|(m, _)| m.state == "manual");
-    stage.is_empty() || nobody_can || (stage.iter().any(|(m, _)| m.state == "healthy") && !stage.iter().any(holds_up))
+    let works = healthy || (proven && !is("failed") && !is("silent"));
+    stage.is_empty() || (works && !stage.iter().any(holds_up))
 }
 
 /// A fixed but different order of the computers for every rollout.
@@ -346,6 +414,8 @@ fn choose<'a>(r: &Rollout, n: i32, all: &'a [Computer], members: &HashSet<Uuid>,
 
 /// Look at every rollout that is not finished.
 pub async fn tick(state: &AppState) -> Result<(), sqlx::Error> {
+    let now = Utc::now();
+    let at = Clock { now, since: observing_since(state, now) };
     let open: Vec<Uuid> =
         sqlx::query_scalar("SELECT id FROM agent_rollouts WHERE state IN ('running', 'paused', 'stopped') ORDER BY created_at")
             .fetch_all(&state.db_work)
@@ -356,7 +426,7 @@ pub async fn tick(state: &AppState) -> Result<(), sqlx::Error> {
     let all = computers(&state.db_work).await?;
     let mut failed = None;
     for id in open {
-        if let Err(e) = follow(state, id, &all).await {
+        if let Err(e) = follow(state, id, &all, at).await {
             tracing::warn!(rollout = %id, "a rollout could not be checked: {e}");
             failed = Some(e);
         }
@@ -364,8 +434,7 @@ pub async fn tick(state: &AppState) -> Result<(), sqlx::Error> {
     failed.map_or(Ok(()), Err)
 }
 
-async fn follow(state: &AppState, id: Uuid, all: &[Computer]) -> Result<(), sqlx::Error> {
-    let now = Utc::now();
+async fn follow(state: &AppState, id: Uuid, all: &[Computer], at: Clock) -> Result<(), sqlx::Error> {
     let mut tx = state.db_work.begin().await?;
     let row = sqlx::query(
         "SELECT r.*, u.version, u.os, u.arch, u.package FROM agent_rollouts r JOIN agent_updates u ON u.id = r.update_id
@@ -409,7 +478,7 @@ async fn follow(state: &AppState, id: Uuid, all: &[Computer]) -> Result<(), sqlx
                 .await?;
             continue;
         };
-        let n = judge(&m, &r, c, online(c), row.try_get::<Option<String>, _>("report")?.as_deref(), now);
+        let n = judge(&m, &r, c, online(c), row.try_get::<Option<String>, _>("report")?.as_deref(), at);
         if n != m {
             sqlx::query(
                 "UPDATE agent_rollout_members SET state = $3, detail = $4, updated_at = $5 WHERE rollout_id = $1 AND agent_id = $2",
@@ -432,7 +501,7 @@ async fn follow(state: &AppState, id: Uuid, all: &[Computer]) -> Result<(), sqlx
             stop(&mut tx, &r, &bad, able, &by_id).await?;
             woken = true;
         } else {
-            advance(&mut tx, &mut r, &members, all, &by_id, now, online).await?;
+            woken = advance(&mut tx, &mut r, &members, all, &by_id, at, online).await?;
         }
     }
     tx.commit().await?;
@@ -470,17 +539,21 @@ async fn stop(tx: &mut PgConnection, r: &Rollout, bad: &[&Member], of: usize, by
 
 /// Begin the next stage when the current one is complete, and let computers
 /// join that belong to the last one.
+/// True when a notification was stored.
 async fn advance(
     tx: &mut PgConnection,
     r: &mut Rollout,
     members: &[Member],
     all: &[Computer],
     by_id: &HashMap<Uuid, &Computer>,
-    now: DateTime<Utc>,
+    at: Clock,
     online: impl Fn(&Computer) -> bool,
-) -> Result<(), sqlx::Error> {
-    let current: Vec<(&Member, bool)> =
-        members.iter().filter(|m| m.stage == r.stage).map(|m| (m, by_id.get(&m.agent).is_some_and(|c| online(c)))).collect();
+) -> Result<bool, sqlx::Error> {
+    let current: Vec<(&Member, Option<i64>)> = members
+        .iter()
+        .filter(|m| m.stage == r.stage)
+        .map(|m| (m, by_id.get(&m.agent).filter(|c| !online(c)).map(|c| at.quiet(c))))
+        .collect();
     let ids: HashSet<Uuid> = members.iter().map(|m| m.agent).collect();
     let begun = r.stage;
     let mut joining = Vec::new();
@@ -489,11 +562,19 @@ async fn advance(
         joining = choose(r, r.stage, all, &ids, &online);
     }
     let proven = members.iter().any(|m| m.state == "healthy");
-    if joining.is_empty() && complete(&current, proven, now) {
+    if joining.is_empty() && complete(&current, proven, at.now) {
         // stages without a computer are passed over
         while joining.is_empty() && r.stage < r.stages() {
             r.stage += 1;
             joining = if r.stage < r.stages() { choose(r, r.stage, all, &ids, &online) } else { Vec::new() };
+        }
+        // Everybody is switched off, at a weekend for example: going on would
+        // only offer the build to all of them at once when they are back.
+        let tried =
+            current.is_empty() || current.iter().any(|(m, _)| m.state == "healthy") || current.iter().all(|(m, _)| m.state == "manual");
+        if !tried && !joining.is_empty() && !joining.iter().any(|c| online(c)) {
+            joining.clear();
+            r.stage = begun;
         }
     }
     if !joining.is_empty() {
@@ -511,11 +592,12 @@ async fn advance(
         .await?;
     }
     if r.stage == begun {
-        return Ok(());
+        return wait_for(tx, r, &current, by_id, at.now).await;
     }
     let done = r.stage >= r.stages();
     sqlx::query(
-        "UPDATE agent_rollouts SET stage = $2, state = CASE WHEN $3 THEN 'done' ELSE state END, stage_started_at = now(), updated_at = now()
+        "UPDATE agent_rollouts SET stage = $2, state = CASE WHEN $3 THEN 'done' ELSE state END, stage_started_at = now(), updated_at = now(),
+            waiting_for = '[]', waiting_reported = false
          WHERE id = $1",
     )
     .bind(r.id)
@@ -533,7 +615,50 @@ async fn advance(
     };
     tracing::info!(version = r.version, os = r.os, stage = r.stage, joining = joining.len(), done, "agent update: next stage");
     audit::append(tx, &entry(action, r, details)).await?;
-    Ok(())
+    Ok(false)
+}
+
+/// Note for whom the stage waits, and say it once when that takes long. True
+/// when a notification was stored.
+async fn wait_for(
+    tx: &mut PgConnection,
+    r: &Rollout,
+    stage: &[(&Member, Option<i64>)],
+    by_id: &HashMap<Uuid, &Computer>,
+    now: DateTime<Utc>,
+) -> Result<bool, sqlx::Error> {
+    let name = |m: &Member| by_id.get(&m.agent).map_or("?", |c| c.name.as_str());
+    let open: Vec<&(&Member, Option<i64>)> =
+        stage.iter().filter(|(m, _)| matches!(m.state.as_str(), "waiting" | "installing" | "updated")).collect();
+    let list: Vec<serde_json::Value> =
+        open.iter().take(LISTED).map(|(m, off)| json!({ "agent_id": m.agent, "name": name(m), "online": off.is_none() })).collect();
+    sqlx::query("UPDATE agent_rollouts SET waiting_for = $2 WHERE id = $1 AND waiting_for <> $2")
+        .bind(r.id)
+        .bind(json!(list))
+        .execute(&mut *tx)
+        .await?;
+    // a computer that is being watched after the update is progress
+    let progress = |(m, off): &&(&Member, Option<i64>)| off.is_none() && m.state == "updated";
+    let long = stage.iter().map(|(m, _)| m.offered_at).max().is_some_and(|t| (now - t).num_hours() >= PATIENCE_HOURS);
+    if r.waiting_reported || !long || open.iter().any(progress) {
+        return Ok(false);
+    }
+    let mut names: Vec<String> =
+        open.iter().take(NAMED).map(|(m, off)| format!("{}{}", name(m), if off.is_some() { " (switched off)" } else { "" })).collect();
+    if open.len() > NAMED {
+        names.push(format!("and {} more", open.len() - NAMED));
+    }
+    let whom = if names.is_empty() { "None of its computers can try it.".into() } else { format!("Waiting for: {}.", names.join(", ")) };
+    let data = json!({
+        "title": format!("Agent update {} is waiting", r.label()),
+        "detail": format!("The next stage does not begin because no computer of the current one has worked with this version yet. {whom}\n\
+                           Let one of them install it, or give the rollout up and start one with other computers."),
+        "component": "Agent updates", "severity": "medium", "recovered": false,
+    });
+    tracing::warn!(version = r.version, os = r.os, "the rollout of an agent update does not get on. {whom}");
+    outbox::enqueue_for(tx, Trigger::SystemHealth, None, data).await?;
+    sqlx::query("UPDATE agent_rollouts SET waiting_reported = true WHERE id = $1").bind(r.id).execute(tx).await?;
+    Ok(true)
 }
 
 #[cfg(test)]
@@ -556,6 +681,7 @@ mod tests {
             stage: 0,
             soak_minutes: 60,
             max_failed_percent: 10,
+            waiting_reported: false,
         }
     }
 
@@ -603,6 +729,7 @@ mod tests {
     fn members_are_judged_by_what_they_report() {
         let r = rollout(&[], &[100]);
         let now = Utc::now();
+        let at = Clock { now, since: now - chrono::Duration::days(30) };
         let ago = |m: i64| Some(now - chrono::Duration::minutes(m));
         let m = |started: Option<i64>, updated: Option<i64>| Member {
             state: "waiting".into(),
@@ -611,7 +738,7 @@ mod tests {
             updated_at: updated.and_then(ago),
             ..Default::default()
         };
-        let state = |m: &Member, c: &Computer, online: bool, report: Option<&str>| judge(m, &r, c, online, report, now).state;
+        let state = |m: &Member, c: &Computer, online: bool, report: Option<&str>| judge(m, &r, c, online, report, at).state;
         assert_eq!(state(&m(None, None), &computer("1.0.0", 0), true, None), "waiting");
         assert_eq!(state(&m(None, None), &computer("1.0.0", 9000), false, None), "waiting", "switched off all the time");
         assert_eq!(state(&m(Some(5), None), &computer("1.0.0", 5), false, None), "installing");
@@ -640,7 +767,12 @@ mod tests {
             detail: "no space left".into(),
         });
         let busy = Computer { update, ..computer("1.0.0", 0) };
-        assert_eq!(judge(&m(Some(5), None), &r, &busy, true, None, now).detail, "no space left");
+        assert_eq!(judge(&m(Some(5), None), &r, &busy, true, None, at).detail, "no space left");
+        // the server was away: nobody could be heard until ten minutes ago
+        let back = Clock { now, since: now - chrono::Duration::minutes(10) };
+        let state = |m: &Member, c: &Computer| judge(m, &r, c, false, None, back).state;
+        assert_eq!(state(&m(Some(600), None), &computer("1.0.0", 599)), "installing");
+        assert_eq!(state(&m(Some(600), Some(599)), &computer("2.0.0", 599)), "updated");
     }
 
     #[test]
@@ -657,15 +789,41 @@ mod tests {
         let now = Utc::now();
         let m = |s: &str| Member { state: s.into(), offered_at: now, ..Default::default() };
         let (ok, wait, inst, bad) = (m("healthy"), m("waiting"), m("installing"), m("failed"));
-        assert!(complete(&[], false, now) && complete(&[(&ok, true)], false, now) && complete(&[(&ok, true), (&bad, true)], false, now));
-        assert!(complete(&[(&ok, true), (&wait, false)], false, now), "a computer that is switched off does not hold it up");
-        assert!(!complete(&[(&wait, false)], false, now) && !complete(&[(&ok, true), (&wait, true)], false, now));
-        assert!(!complete(&[(&ok, true), (&inst, true)], false, now));
+        let (on, off) = (None, Some(600));
+        assert!(complete(&[], false, now) && complete(&[(&ok, on)], false, now) && complete(&[(&ok, on), (&bad, on)], false, now));
+        assert!(complete(&[(&ok, on), (&wait, off)], false, now), "a computer that is switched off does not hold it up");
+        assert!(!complete(&[(&wait, off)], false, now) && !complete(&[(&ok, on), (&wait, on)], false, now));
+        assert!(!complete(&[(&ok, on), (&inst, on)], false, now));
         let manual = m("manual");
-        assert!(complete(&[(&ok, true), (&manual, true)], true, now));
-        assert!(complete(&[(&manual, true)], true, now), "nobody here can try it");
-        assert!(!complete(&[(&manual, true)], false, now), "it has not worked anywhere yet");
+        assert!(complete(&[(&ok, on), (&manual, on)], true, now));
+        assert!(complete(&[(&manual, on)], true, now), "nobody here can try it");
+        assert!(!complete(&[(&manual, on)], false, now), "it has not worked anywhere yet");
+        assert!(!complete(&[(&bad, on)], true, now));
         let long = Member { offered_at: now - chrono::Duration::hours(25), ..wait };
-        assert!(complete(&[(&ok, true), (&long, true)], false, now));
+        assert!(complete(&[(&ok, on), (&long, on)], false, now));
+    }
+
+    #[test]
+    fn a_switched_off_computer_does_not_hold_up_a_stage_without_end() {
+        let now = Utc::now();
+        let hours = |h: i64| now - chrono::Duration::hours(h);
+        let m = |s: &str, since: i64| Member {
+            state: s.into(),
+            offered_at: hours(since),
+            started_at: Some(hours(since)),
+            updated_at: (s == "updated").then(|| hours(since)),
+            ..Default::default()
+        };
+        let ok = m("healthy", 3);
+        for s in ["installing", "updated"] {
+            let one = m(s, 3);
+            assert!(complete(&[(&ok, None), (&one, Some(120))], true, now), "{s}: the build works in this stage");
+            assert!(!complete(&[(&ok, None), (&one, Some(10))], true, now), "{s}: it may be the update");
+            assert!(!complete(&[(&ok, None), (&one, None)], true, now), "{s}: online");
+            assert!(!complete(&[(&one, Some(120))], true, now), "{s}: not proven in this stage");
+            assert!(complete(&[(&m(s, 25), Some(1500))], true, now), "{s}: waited for long enough");
+            assert!(!complete(&[(&m(s, 25), Some(1500))], false, now), "{s}: works nowhere yet");
+        }
+        assert!(!complete(&[(&m("waiting", 3), Some(120))], true, now) && complete(&[(&m("waiting", 25), Some(1500))], true, now));
     }
 }
