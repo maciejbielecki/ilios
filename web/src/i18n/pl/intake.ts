@@ -5,6 +5,7 @@ import type { Dictionary } from '..';
 export const intake: Dictionary = {
 
   // devices (syslog)
+  'threat list|Choose': 'Wybierz',
   'Device': 'Urządzenie',
   'Open device': 'Otwórz urządzenie',
   'Add device': 'Dodaj urządzenie',

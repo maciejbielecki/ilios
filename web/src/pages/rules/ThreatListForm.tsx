@@ -13,7 +13,7 @@ import { useToast } from '../../components/Toasts';
 import { Button, Disclosure, Field, InlineError, Input, Modal, Select } from '../../components/ui';
 import { formatNumber } from '../../lib/format';
 import { SEVERITY_LABEL } from '../../lib/severity';
-import { t, tn, tServer } from '../../i18n';
+import { t, tc, tn, tServer } from '../../i18n';
 
 const MARK = '{secret}';
 
@@ -73,7 +73,7 @@ export function Suggestions({ onPick, onOwn }: { onPick: (s: ListSuggestion) => 
                 </a>
               </p>
               <Button size="sm" onClick={() => onPick(s)}>
-                {t('Choose')} <span className="sr-only">{s.name}</span>
+                {tc('threat list', 'Choose')} <span className="sr-only">{s.name}</span>
               </Button>
             </li>
           ))}

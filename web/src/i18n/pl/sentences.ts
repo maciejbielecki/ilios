@@ -41,7 +41,7 @@ export const sentences: Record<string, string> = {
   'the passkey was not accepted: the web interface was opened under another address than the configured one': 'konsolę otwarto pod innym adresem niż ustawiony, a klucze dostępu działają tylko pod nim',
   'the passkey was not accepted: the passkey belongs to another web address': 'ten klucz dostępu należy do innego adresu',
   'the passkey was not accepted: {why}': 'klucz dostępu nie został przyjęty: {why}',
-  'the public address of the web interface is not set; an administrator enters the address people open ILIOS under in the setting {setting}': 'nie ustawiono adresu konsoli, administrator wpisuje adres, pod którym otwiera się ILIOS, w ustawieniu {setting}',
+  'the public address of the web interface is not set; an administrator enters the address people open ILIOS under in the setting {setting}': 'Nie ustawiono adresu konsoli. Administrator może go wpisać w ustawieniu {setting}: to adres, pod którym otwiera się ILIOS.',
   'passkeys need a host name, and {host} is an IP address; an administrator enters the address people open ILIOS under in the setting {setting}': 'klucze dostępu wymagają nazwy, a {host} to adres IP, administrator wpisuje adres z nazwą w ustawieniu {setting}',
   'passkeys need an address that starts with https://; an administrator enters the address people open ILIOS under in the setting {setting}': 'klucze dostępu wymagają adresu zaczynającego się od https://, administrator wpisuje go w ustawieniu {setting}',
   'this account has no passkey for this address': 'to konto nie ma klucza dostępu dla tego adresu',
