@@ -516,7 +516,7 @@ Source: [devops](status/devops.md). Linux runs: WSL2 Ubuntu 26.04 with systemd; 
 | `publish-agent-update.sh` / `.ps1` | both | verified | server SHA-256 equals local on both OSes |
 | CI `.github/workflows/ci.yml`, `release.yml` | GitHub-hosted runners | `ci.yml` verified (2026-12-19); `release.yml` ran for 0.1.0 and 0.1.1, each needed one correction | all six CI jobs passed on GitHub: Rust on Ubuntu (fmt, clippy, tests, dependency policy, licence texts), Rust on Windows GNU (fmt, clippy, every test), `cargo check` on Windows MSVC, web UI, Docker image with the Compose smoke test, packaging script syntax. The Windows runner is elevated and runs as the built-in Administrator, which found one wrong ACL check in the agent and three tests that assumed otherwise. `release.yml` built all ten 0.1.0 files and attested them: `gh attestation verify` succeeded for each. Its `SHA256SUMS` listed the packages under a folder name and contained an entry for itself, so `sha256sum -c` failed; the published list was rewritten by hand from the same hashes and matches the digests GitHub reports. The fixed step passed on GitHub for 0.1.1 (2026-12-22). That run built all files, but stopped before the draft release: GitHub refuses attestations for a private repository of a personal account. The draft was made by hand from the files of that run, without attestations. The workflow now skips the attestation in a private repository; the release step was run locally with a stub of `gh` for both cases, not yet on GitHub |
 
-## Added after 0.1.3
+## New in 0.2.0
 
 Recorded on 2026-12-23. "Tests" are integration tests against PostgreSQL and in-process stand-ins; "live" is a
 trial server with a copy of real data and one Windows agent, seen in Chromium.
@@ -541,7 +541,7 @@ with the MSIs of 0.1.2. All steps passed on 2026-12-23:
 * Uninstalling removes the services and keeps the configuration.
 
 Not run: the pages of the wizards, a first installation of the new build, and a refused update from a version whose
-service waits five minutes for the database (after 0.1.3), which may take longer.
+service waits five minutes for the database (0.2.0 and later), which may take longer.
 
 ### Features
 

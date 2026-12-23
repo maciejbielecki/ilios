@@ -4,7 +4,7 @@ Verification state (from [../status/devops.md](../status/devops.md)): **no
 upgrade of a running installation from 0.1.0 to 0.1.1 has been performed**. The upgrade scripts
 were tested with stand-ins for the server, the service manager and PostgreSQL
 (`scripts/test/`: every step failing once, a failure after the migration, the way back twice),
-not on an installation. What was verified: re-installing the same `.deb` over itself restarts running services
+not on an installation. CI updates the Windows MSIs of 0.1.2 on a clean computer (2026-12-23). What else was verified: re-installing the same `.deb` over itself restarts running services
 and keeps conffiles. Read this whole page before upgrading and take a backup
 first ([BACKUP_RESTORE.md](BACKUP_RESTORE.md)).
 
@@ -227,6 +227,8 @@ What an administrator should check after this upgrade:
 4. The audit log (`GET /api/v1/audit/verify`) still reports `ok: true`.
 
 ### Upgrading from 0.1.3 or older: sessions, tokens and addresses
+
+0.1.3 was a version of the source code only; the release before 0.2.0 is 0.1.2.
 
 The migrations run at start. What behaves differently afterwards:
 

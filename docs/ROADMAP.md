@@ -1,9 +1,9 @@
 # Roadmap
 
-What is planned for the next release. Nothing here exists yet unless a line
+What is planned after 0.2.0. Nothing here exists yet unless a line
 says so; what does exist is listed in [VERIFIED_FEATURES.md](VERIFIED_FEATURES.md).
 
-## 0.2.0
+## Next
 
 ### Vulnerability management
 
@@ -13,7 +13,7 @@ registry on Windows) and keeps findings up to date as packages change.
 Advisories arrive when an administrator imports them or switches the
 synchronisation on.
 
-1. **Optional advisory synchronisation.** Implemented on the server: a
+1. **Optional advisory synchronisation.** Part of 0.2.0: a
    scheduled download of OSV data, off by default, per ecosystem, from the
    public OSV storage or an internal mirror
    ([ADMIN_GUIDE](admin/ADMIN_GUIDE.md), section 5.9), with its page in the web
