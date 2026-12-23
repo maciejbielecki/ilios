@@ -1373,7 +1373,7 @@ kbd,
   gap: 8px 12px;
 }
 .base-url-notice .grow,
-.status-banner .grow { flex: 1 1 320px; }
+.status-banner .grow { flex: 1 1 240px; } /* below 297px, so that the icon stays beside the text on a phone */
 .banner-error {
   background: var(--bad-soft);
   color: var(--bad);
@@ -2668,3 +2668,17 @@ a.stat:focus-visible {
 .choice-cards > li { display: flex; flex-direction: column; align-items: flex-start; gap: 6px; padding: 12px; border: 1px solid var(--border); border-radius: 8px; overflow-wrap: anywhere; }
 .choice-cards p { margin: 0; }
 .choice-cards .btn { margin-top: auto; }
+
+/* two lines of a longer text, the rest in its title */
+.clamp-2 { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; overflow-wrap: anywhere; }
+
+/* ---- DataTable `stackOnPhone`: a row is a block, its cells are named by the column header ---- */
+@media (max-width: 700px) {
+  .table-stack, .table-stack tbody, .table-stack tr, .table-stack td { display: block; }
+  .table-stack thead { display: none; }
+  .table-stack tr { padding: 8px 4px; border-bottom: 1px solid var(--border); }
+  .table-stack tbody tr:last-child { border-bottom: 0; }
+  .table-stack td { height: auto; max-width: none; padding: 4px 10px; border-bottom: 0; }
+  .table-stack td:empty { display: none; }
+  .table-stack td[data-label]::before { content: attr(data-label); display: block; color: var(--text-2); font-size: var(--fs-xs); }
+}

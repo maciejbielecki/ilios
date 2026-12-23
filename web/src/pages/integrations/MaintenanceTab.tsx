@@ -1,7 +1,6 @@
 // Notifications, tab "Maintenance": times of planned work during which messages wait.
 
 import { useState } from 'react';
-import { Link } from 'react-router';
 import { CalendarClock, Pencil, Plus, Trash2 } from 'lucide-react';
 import { api, asItems, errorMessage } from '../../api/client';
 import { useApiMutation, useApiQuery } from '../../api/hooks';
@@ -12,7 +11,6 @@ import { ChoiceCards } from '../../components/ChoiceCards';
 import { DataTable, type Column } from '../../components/DataTable';
 import { AgentSelect, SystemSelect } from '../../components/filters';
 import { QueryState } from '../../components/QueryState';
-import { Summary } from '../../components/Summary';
 import { TimeZoneInput } from '../../components/TimeZoneInput';
 import { useToast } from '../../components/Toasts';
 import { Badge, Button, CheckboxGroup, ConfirmButton, EmptyState, Field, IconButton, InlineError, Input, Modal, Panel, Select, Switch } from '../../components/ui';
@@ -174,22 +172,6 @@ function MaintenanceDialog({ window: w, scope, onClose }: { window: MaintenanceW
   );
 }
 
-/** On other pages: why it is quiet at the moment. Nothing while no maintenance is in progress. */
-export function MaintenanceNotice() {
-  const { can } = useAuth();
-  const q = useApiQuery<ListResponse<MaintenanceWindow>>(can('rules:read') ? PATH : null, { active: true, limit: 200 }, { refetchInterval: 60_000 });
-  const active = asItems(q.data).filter((w) => w.state === 'active');
-  const first = active[0];
-  if (!first) return null;
-  return (
-    <Summary tone="neutral" icon={CalendarClock} actions={<Link to="/notifications?tab=maintenance">{t('Show maintenance')}</Link>}>
-      {active.length === 1
-        ? t("Maintenance '{name}' is in progress until {end}. Messages about incidents and silent computers wait. This concerns: {scope}.", { name: first.name, end: formatShortDateTime(first.next?.ends_at), scope: scopeWords(first) })
-        : t('Several maintenance windows are in progress ({n}). Messages about the incidents and silent computers they cover wait.', { n: active.length })}
-    </Summary>
-  );
-}
-
 export function MaintenanceTab() {
   const { can } = useAuth();
   const toast = useToast();
@@ -225,19 +207,19 @@ export function MaintenanceTab() {
       header: t('Name'),
       sortValue: (w) => w.name,
       cell: (w) => (
-        <div style={{ minWidth: 0 }}>
-          <strong className="truncate" title={w.name}>{w.name}</strong>
+        <div style={{ minWidth: 120 }}>
+          <strong className="clamp-2" title={w.name}>{w.name}</strong>
           <div className="small muted">{scopeWords(w)}</div>
-          {w.reason ? <div className="small muted truncate" title={w.reason}>{w.reason}</div> : null}
+          {w.reason ? <div className="small muted clamp-2" title={w.reason}>{w.reason}</div> : null}
         </div>
       ),
     },
     {
       id: 'when',
       header: t('When'),
-      width: '30%',
+      width: '35%',
       cell: (w) => (
-        <div className="small" style={{ minWidth: 190 }}>
+        <div className="small" style={{ minWidth: 180 }}>
           {scheduleWords(w.schedule)}
           {w.schedule.type === 'weekly' && w.schedule.time_zone !== zone ? <div className="muted">{t('Time zone: {zone}', { zone: w.schedule.time_zone })}</div> : null}
           {w.hold_critical ? <div className="muted">{t('Critical incidents wait too.')}</div> : null}
@@ -247,19 +229,19 @@ export function MaintenanceTab() {
     {
       id: 'state',
       header: t('State'),
-      width: 150,
+      width: '30%',
       cell: (w) => (
-        <div>
+        <div style={{ minWidth: 150 }}>
           <Badge tone={STATE[w.state].tone}>{STATE[w.state].word}</Badge>
           {w.next ? (
             <div className="small muted">
               {w.state === 'active' ? t('until {time}', { time: formatShortDateTime(w.next.ends_at) }) : t('next: {time}', { time: formatShortDateTime(w.next.starts_at) })}
             </div>
           ) : null}
+          {w.last ? <div className="small muted">{heldWords(w)}</div> : null}
         </div>
       ),
     },
-    { id: 'last', header: t('Last time'), hideBelow: 'md', width: '20%', cell: (w) => <span className="small" style={{ display: 'block', minWidth: 130 }}>{w.last ? heldWords(w.last) : <span className="muted">—</span>}</span> },
     {
       id: 'on',
       header: tc('task', 'Enabled'),
@@ -273,7 +255,7 @@ export function MaintenanceTab() {
     {
       id: 'actions',
       header: '',
-      width: 130,
+      width: 80,
       nowrap: true,
       cell: (w) =>
         canWrite ? (
@@ -282,16 +264,13 @@ export function MaintenanceTab() {
               <Pencil size={14} />
             </IconButton>
             <ConfirmButton
-              size="sm"
-              variant="ghost"
+              iconLabel={t('Delete {name}', { name: w.name })}
               icon={<Trash2 size={14} />}
               title={t('Delete maintenance window')}
               message={w.state === 'active' ? t("Delete '{name}'? It is in progress and ends at once. What was held back is sent in one message.", { name: w.name }) : t("Delete '{name}'? Messages are then sent as usual at that time.", { name: w.name })}
               confirmLabel={t('Delete')}
               onConfirm={() => del.mutateAsync(w.id)}
-            >
-              {t('Delete')}
-            </ConfirmButton>
+            />
           </span>
         ) : null,
     },
@@ -312,7 +291,7 @@ export function MaintenanceTab() {
         </p>
       )}
       <QueryState query={q} isEmpty={(d) => asItems(d).length === 0} empty={<EmptyState title={t('No maintenance planned')} icon={<CalendarClock size={20} />}>{t('Messages are sent at all times.')}</EmptyState>}>
-        {(d) => <DataTable columns={cols} rows={asItems(d)} rowKey={(w) => w.id} />}
+        {(d) => <DataTable columns={cols} rows={asItems(d)} rowKey={(w) => w.id} stackOnPhone />}
       </QueryState>
       {open ? (
         <MaintenanceDialog

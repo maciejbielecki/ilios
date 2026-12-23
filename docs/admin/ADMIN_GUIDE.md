@@ -1345,6 +1345,8 @@ computers, a system or one agent. Weekly windows keep their local time when the 
 
 UI: **Notifications → Maintenance**, button **Plan maintenance**; the pages of a system and of an agent
 have the same button. It needs `rules:write`. API: `/maintenance-windows`.
+While a window is in progress, **Overview**, **Incidents** and **Notifications** say so at the top, to
+everyone with `rules:read`.
 
 - Detections and incidents are stored as always. Only the notifications about incidents and about
   computers going offline wait.

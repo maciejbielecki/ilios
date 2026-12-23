@@ -22,6 +22,7 @@ import { useElementWidth } from '../../lib/useElementWidth';
 import { selectionColumn, useSelection } from '../../components/Bulk';
 import { BulkIncidents } from './BulkIncidents';
 import { IncidentPane } from './IncidentPane';
+import { MaintenanceNotice } from '../../components/MaintenanceNotice';
 import { IncidentTabs } from './IncidentTabs';
 import { listSummary, overviewOf } from './listModel';
 import { Button, Field, Input, Modal, PageHeader, Panel, SearchInput, Select, Stat, Term, Textarea, Toolbar } from '../../components/ui';
@@ -277,6 +278,7 @@ export default function IncidentsPage() {
         }
       />
 
+      <MaintenanceNotice />
       <IncidentTabs />
 
       {q.data ? <ListSummary rows={asItems(q.data)} total={totalOf(q.data)} live={f.status === 'live'} openNow={stats.data?.open_now} /> : null}

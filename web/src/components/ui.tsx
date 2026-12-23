@@ -703,6 +703,7 @@ export function Drawer({
 /** A button that asks for confirmation in a modal before running `onConfirm`. */
 export function ConfirmButton({
   children,
+  iconLabel,
   title,
   message,
   confirmLabel = t('Confirm'),
@@ -714,7 +715,9 @@ export function ConfirmButton({
   disabled,
   loading,
 }: {
-  children: ReactNode;
+  children?: ReactNode;
+  /** Only the icon is shown; this says what the button does, and to what. */
+  iconLabel?: string;
   title: string;
   message: ReactNode;
   confirmLabel?: string;
@@ -730,9 +733,15 @@ export function ConfirmButton({
   const [busy, setBusy] = useState(false);
   return (
     <>
-      <Button variant={variant} size={size} icon={icon} disabled={disabled} loading={loading} onClick={() => setOpen(true)}>
-        {children}
-      </Button>
+      {iconLabel ? (
+        <IconButton label={iconLabel} disabled={disabled || loading} onClick={() => setOpen(true)}>
+          {icon}
+        </IconButton>
+      ) : (
+        <Button variant={variant} size={size} icon={icon} disabled={disabled} loading={loading} onClick={() => setOpen(true)}>
+          {children}
+        </Button>
+      )}
       <Modal
         open={open}
         onOpenChange={setOpen}

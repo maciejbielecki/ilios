@@ -17,6 +17,7 @@ import { SEVERITY_LABEL, severityRank } from '../../lib/severity';
 import { SEVERITY_COLORS, useResolvedTheme } from '../../lib/theme';
 import { useUrlState } from '../../lib/urlState';
 import '../../styles/overview.css';
+import { MaintenanceNotice } from '../../components/MaintenanceNotice';
 import { GetStarted } from './GetStarted';
 import { buildPipeline, buildSummary, hostCounts, rangeShort, remainingAttention } from './model';
 import { NeedsAttentionList } from './NeedsAttention';
@@ -102,6 +103,7 @@ export default function OverviewPage() {
         }
       />
       <SystemStatusBanner query={status} />
+      <MaintenanceNotice />
       {/* "nothing needs you" would contradict the banner */}
       {overview.data && !loading ? <OverviewSummary summary={summary?.tone === 'ok' && hasSystemProblem(status) ? null : summary} /> : overview.data ? <div className="skeleton" style={{ height: 44 }} aria-hidden /> : null}
 

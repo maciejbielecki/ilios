@@ -71,6 +71,11 @@ export interface DataTableProps<T> {
   dense?: boolean;
   /** Client-side pagination: rows per page. */
   pageSize?: number;
+  /**
+   * On a phone each row becomes a block with its cells below each other, named by the column header, instead of a
+   * table that has to be scrolled sideways to reach the buttons at its end. For short lists with actions.
+   */
+  stackOnPhone?: boolean;
   /** The table (and its sticky header) never grows beyond this many px and stays at the left of its wrapper. */
   maxWidth?: number;
   /** `data-testid` of the `<table>`; its header cells get `<testId>-col-<column id>`. Every th/td has `data-col`. */
@@ -148,6 +153,7 @@ export function DataTable<T>({
   caption,
   dense,
   pageSize,
+  stackOnPhone,
   maxWidth,
   testId,
 }: DataTableProps<T>) {
@@ -244,9 +250,11 @@ export function DataTable<T>({
   const table = (
     <div className={cx('table-wrap', dense && 'dense')} ref={scrollRef} style={{ maxHeight: virtual ? maxHeight : undefined }}>
       <table
-        className={cx('table', fit && 'table-fit', shrink && 'table-shrink', growCol && 'table-grow', maxWidth !== undefined && 'has-table-max')}
+        className={cx('table', fit && 'table-fit', shrink && 'table-shrink', growCol && 'table-grow', stackOnPhone && 'table-stack', maxWidth !== undefined && 'has-table-max')}
         style={maxWidth !== undefined ? ({ '--table-max': `${maxWidth}px` } as CSSProperties) : undefined}
         data-testid={testId}
+        // `display: block` would take the table semantics away
+        role={stackOnPhone ? 'table' : undefined}
       >
         {caption ? <caption className="sr-only">{caption}</caption> : null}
         <thead>
@@ -289,6 +297,7 @@ export function DataTable<T>({
             return (
               <tr
                 key={k}
+                role={stackOnPhone ? 'row' : undefined}
                 className={cx(onRowClick && 'clickable', activeKey === k && 'active', rowClassName?.(row))}
                 tabIndex={onRowClick ? 0 : undefined}
                 onClick={onRowClick ? (e) => (fromNestedControl(e) ? undefined : onRowClick(row)) : undefined}
@@ -300,6 +309,8 @@ export function DataTable<T>({
                     style={{ textAlign: c.align, maxWidth: c.maxWidth }}
                     className={cx(c.className, c.nowrap && 'nowrap', c.maxWidth !== undefined && 'has-max', c === growCol && 'is-grow', c.hideBelow && `hide-${c.hideBelow}`)}
                     data-col={c.id}
+                    role={stackOnPhone ? 'cell' : undefined}
+                    data-label={stackOnPhone && typeof c.header === 'string' && c.header !== '' ? c.header : undefined}
                     onMouseEnter={c.maxWidth !== undefined ? titleIfCut : undefined}
                   >
                     <CellBox col={c} hug={!!growCol && c !== growCol} grow={c === growCol}>

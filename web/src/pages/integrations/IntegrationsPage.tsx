@@ -47,7 +47,8 @@ import {
 } from '../../components/ui';
 import { humanize } from '../../lib/format';
 import { useKnownTab } from '../agents/useKnownTab';
-import { MaintenanceNotice, MaintenanceTab } from './MaintenanceTab';
+import { MaintenanceNotice } from '../../components/MaintenanceNotice';
+import { MaintenanceTab } from './MaintenanceTab';
 import { SummaryTab } from './SummaryTab';
 import { cleanForSubmit, isSecret, schemaKind, SECRET_MASK, validateSchema, withDefaults } from '../../lib/schema';
 import { normalizeSeverity, SEVERITY_LABEL } from '../../lib/severity';

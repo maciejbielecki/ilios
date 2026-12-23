@@ -103,13 +103,18 @@ export function scopeWords(w: Pick<MaintenanceWindow, 'scope_type' | 'scope_name
   return w.scope_type === 'system' ? t('System {name}', { name: w.scope_name ?? '—' }) : t('Computer {name}', { name: w.scope_name ?? '—' });
 }
 
-/** What the last occurrence held back: "2 incidents and 1 silent computer were held back." */
-export function heldWords(last: NonNullable<MaintenanceWindow['last']>): string {
+/** What the latest occurrence held back: "2 incidents and 1 silent computer were held back.", for one that comes again "last time". */
+export function heldWords(w: Pick<MaintenanceWindow, 'last' | 'state'>): string | null {
+  const last = w.last;
+  if (!last) return null;
+  const again = w.state !== 'over';
   const parts: string[] = [];
   if (last.held_incidents > 0) parts.push(tn(last.held_incidents, '{n} incident', '{n} incidents'));
   if (last.silent_agents > 0) parts.push(tn(last.silent_agents, '{n} silent computer', '{n} silent computers'));
-  if (parts.length === 0) return last.finished ? t('Nothing was held back.') : t('Nothing held back so far.');
-  return last.finished ? t('Held back: {what}.', { what: listAnd(parts) }) : t('Held back so far: {what}.', { what: listAnd(parts) });
+  const what = listAnd(parts);
+  if (!last.finished) return parts.length === 0 ? t('Nothing held back so far.') : t('Held back so far: {what}.', { what });
+  if (parts.length === 0) return again ? t('Nothing was held back last time.') : t('Nothing was held back.');
+  return again ? t('Held back last time: {what}.', { what }) : t('Held back: {what}.', { what });
 }
 
 /** What the window does, for the person who is about to save it. */
