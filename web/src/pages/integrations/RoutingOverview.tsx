@@ -14,10 +14,10 @@ import { Time } from '../../components/badges';
 import { FlowDiagram } from '../../components/FlowDiagram';
 import { Summary } from '../../components/Summary';
 import { useSystems } from '../../components/filters';
-import { humanize } from '../../lib/format';
 import { useElementWidth } from '../../lib/useElementWidth';
-import { activePoliciesByChannel, describeThrottle, policyScope, triggerLabel, useLastFailures } from './notify';
+import { activePoliciesByChannel, deliveryTone, deliveryWord, describeThrottle, policyScope, triggerLabel, useLastFailures } from './notify';
 import { buildRoutingGraph, channelState, channelStateWords, FLOW_COLUMNS, routingSummary, severityWords } from './routingGraph';
+import { t, tc } from '../../i18n';
 
 /** Content width (px) from which the selected item / delivery log sits beside the picture. */
 export const SIDE_BY_SIDE_MIN = 2200;
@@ -38,6 +38,8 @@ interface Props {
   onSelect: (sel: string) => void;
   onNewChannel: () => void;
   onNewPolicy: () => void;
+  /** Opens a policy (null: a new one to `channelIds`) with "ILIOS itself has a problem" ticked, for the person to save. */
+  onAddHealth: (policy: NotificationPolicy | null, channelIds: string[]) => void;
   onEditPolicy: (p: NotificationPolicy) => void;
   onEditChannel: (c: NotificationChannel) => void;
 }
@@ -50,18 +52,18 @@ function PolicyDetail({ p, channels, sysName, canWrite, onEdit }: { p: Notificat
     <>
       <KeyValue
         items={[
-          ['State', p.enabled ? <Badge tone="good">On</Badge> : <Badge tone="muted">Off</Badge>],
-          ['When', (p.triggers ?? []).map(triggerLabel).join(', ') || null],
-          ['Severity', severityWords(p.min_severity)],
-          ['Scope', <span title={sc.title} key="s">{sc.text}</span>],
-          ['Sends to', names.length ? names.join(', ') : <span className="muted">no channel</span>],
-          ['Limits', th.text],
+          [t('State'), p.enabled ? <Badge tone="good">{t('On')}</Badge> : <Badge tone="muted">{t('Off')}</Badge>],
+          [t('When'), (p.triggers ?? []).map(triggerLabel).join(', ') || null],
+          [t('Severity'), severityWords(p.min_severity)],
+          [t('Scope'), <span title={sc.title} key="s">{sc.text}</span>],
+          [t('Sends to'), names.length ? names.join(', ') : <span className="muted">{t('no channel')}</span>],
+          [t('Limits'), th.text],
         ]}
       />
       {canWrite ? (
         <div className="row" style={{ marginTop: 10 }}>
           <Button size="sm" icon={<Pencil size={13} />} onClick={onEdit}>
-            Edit policy
+            {t('Edit policy')}
           </Button>
         </div>
       ) : null}
@@ -90,18 +92,18 @@ function ChannelDetail({
     <>
       <KeyValue
         items={[
-          ['Type', kindLabel],
-          ['State', <Badge key="st" tone={st === 'ok' ? 'good' : st === 'failed' ? 'bad' : 'muted'}>{channelStateWords(c)}</Badge>],
-          ['Used by', used.length ? used.map((p) => p.name).join(', ') : <span className="muted">no active policy</span>],
-          ['Last test', c.last_test_at ? <span key="t"><Time value={c.last_test_at} /> · {c.last_test_ok ? 'ok' : 'failed'}</span> : null],
-          ['Last delivered', c.last_sent_at ? <Time value={c.last_sent_at} key="ls" /> : 'never'],
-          ['Last failure', failedAt ? <Time value={failedAt} key="lf" /> : null],
+          [t('Type'), kindLabel],
+          [t('State'), <Badge key="st" tone={st === 'ok' ? 'good' : st === 'failed' ? 'bad' : 'muted'}>{channelStateWords(c)}</Badge>],
+          [t('Used by'), used.length ? used.map((p) => p.name).join(', ') : <span className="muted">{t('no active policy')}</span>],
+          [t('Last test'), c.last_test_at ? <span key="t"><Time value={c.last_test_at} /> · {c.last_test_ok ? t('ok') : t('failed')}</span> : null],
+          [t('Last delivered'), c.last_sent_at ? <Time value={c.last_sent_at} key="ls" /> : t('never')],
+          [t('Last failure'), failedAt ? <Time value={failedAt} key="lf" /> : null],
         ]}
       />
       {canWrite ? (
         <div className="row" style={{ marginTop: 10 }}>
           <Button size="sm" icon={<Pencil size={13} />} onClick={onEdit}>
-            Edit channel
+            {t('Edit channel')}
           </Button>
         </div>
       ) : null}
@@ -114,18 +116,18 @@ function RecentDeliveries() {
   const q = useApiQuery<Page<NotificationDelivery>>('/notifications/deliveries', { limit: 8 });
   const rows = q.data?.items ?? [];
   return (
-    <Panel title="Latest deliveries">
+    <Panel title={t('Latest deliveries')}>
       {q.data === undefined ? (
-        <p className="small muted" style={{ margin: 0 }}>Loading…</p>
+        <p className="small muted" style={{ margin: 0 }}>{t('Loading…')}</p>
       ) : rows.length === 0 ? (
-        <p className="small muted" style={{ margin: 0 }}>Nothing has been delivered yet.</p>
+        <p className="small muted" style={{ margin: 0 }}>{t('Nothing has been delivered yet.')}</p>
       ) : (
         <ul className="notif-recent" role="list">
           {rows.map((d) => (
             <li key={d.id}>
-              <Badge tone={d.status === 'sent' ? 'good' : d.status === 'failed' ? 'bad' : d.status === 'throttled' ? 'warn' : 'muted'}>{humanize(d.status)}</Badge>
+              <Badge tone={deliveryTone(d)}>{deliveryWord(d)}</Badge>
               <span className="notif-recent-what">
-                {triggerLabel(d.trigger)} <span className="muted">to</span> {d.channel_name || '—'}
+                {triggerLabel(d.trigger)} <span className="muted">{tc('sent to a channel', 'to')}</span> {d.channel_name || '—'}
               </span>
               <Time value={d.ts} />
             </li>
@@ -133,13 +135,13 @@ function RecentDeliveries() {
         </ul>
       )}
       <p className="small muted" style={{ margin: '8px 0 0' }}>
-        <Link to="?tab=deliveries">Open the full delivery log</Link>
+        <Link to="?tab=deliveries">{t('Open the full delivery log')}</Link>
       </p>
     </Panel>
   );
 }
 
-export function RoutingOverview({ guide, canWrite, sel, onSelect, onNewChannel, onNewPolicy, onEditPolicy, onEditChannel }: Props) {
+export function RoutingOverview({ guide, canWrite, sel, onSelect, onNewChannel, onNewPolicy, onAddHealth, onEditPolicy, onEditChannel }: Props) {
   const ref = useRef<HTMLDivElement>(null);
   const width = useElementWidth(ref);
   const sideBySide = width !== null && width >= SIDE_BY_SIDE_MIN;
@@ -183,9 +185,9 @@ export function RoutingOverview({ guide, canWrite, sel, onSelect, onNewChannel, 
 
   const detail = hasDetail ? (
     <Panel
-      title={selPolicy ? `Policy: ${selPolicy.name}` : `Channel: ${selChannel!.name}`}
+      title={selPolicy ? t('Policy: {name}', { name: selPolicy.name }) : t('Channel: {name}', { name: selChannel!.name })}
       actions={
-        <IconButton label="Close details" onClick={() => onSelect('')}>
+        <IconButton label={t('Close details')} onClick={() => onSelect('')}>
           <X size={14} />
         </IconButton>
       }
@@ -206,15 +208,19 @@ export function RoutingOverview({ guide, canWrite, sel, onSelect, onNewChannel, 
           canWrite && empty ? (
             <>
               <Button size="sm" icon={<Plus size={13} />} onClick={onNewChannel}>
-                Add channel
+                {t('Add channel')}
               </Button>
               <Button size="sm" icon={<Plus size={13} />} onClick={onNewPolicy}>
-                New policy
+                {t('New policy')}
               </Button>
             </>
           ) : canWrite && summary.tone === 'warn' && policies.every((p) => !p.enabled) && channels.length > 0 ? (
             <Button size="sm" icon={<Plus size={13} />} onClick={onNewPolicy}>
-              New policy
+              {t('New policy')}
+            </Button>
+          ) : canWrite && summary.addHealth !== undefined ? (
+            <Button size="sm" icon={<Plus size={13} />} onClick={() => onAddHealth(summary.addHealth ?? null, channels.filter((c) => c.enabled).slice(0, 1).map((c) => c.id))}>
+              {t('Report problems of ILIOS too')}
             </Button>
           ) : undefined
         }
@@ -223,19 +229,19 @@ export function RoutingOverview({ guide, canWrite, sel, onSelect, onNewChannel, 
       </Summary>
       {guide}
       {empty ? (
-        <EmptyState title="Nothing routes anywhere yet">A policy says when to tell someone; a channel says how. Add a channel first, then a policy that sends to it.</EmptyState>
+        <EmptyState title={t('Nothing routes anywhere yet')}>{t('A policy says when to tell someone; a channel says how. Add a channel first, then a policy that sends to it.')}</EmptyState>
       ) : (
         <div className={sideBySide ? 'notif-overview is-wide' : 'notif-overview'}>
           <div className="notif-overview-main">
-            <Panel title="Who is told about what">
-              <FlowDiagram label="Notification routing: events, policies and channels" layout="columns" columns={FLOW_COLUMNS} nodes={graph.nodes} edges={graph.edges} maxHeight={640} />
+            <Panel title={t('Who is told about what')}>
+              <FlowDiagram label={t('Notification routing: events, policies and channels')} layout="columns" columns={FLOW_COLUMNS} nodes={graph.nodes} edges={graph.edges} maxHeight={640} />
               {graph.hidden.policies > 0 || graph.hidden.channels > 0 ? (
                 <p className="small muted" style={{ margin: '8px 0 0' }}>
-                  Showing the first {policies.length - graph.hidden.policies} of {policies.length} policies and {channels.length - graph.hidden.channels} of {channels.length} channels (turned-on ones first). The tabs below list all of them.
+                  {t('Showing the first {policies} of {allPolicies} policies and {channels} of {allChannels} channels (turned-on ones first). The tabs below list all of them.', { policies: policies.length - graph.hidden.policies, allPolicies: policies.length, channels: channels.length - graph.hidden.channels, allChannels: channels.length })}
                 </p>
               ) : null}
               <p className="small muted" style={{ margin: '8px 0 0' }}>
-                Dashed grey lines are turned off. Select a policy or a channel to see it and edit it.
+                {t('Dashed grey lines are turned off. Select a policy or a channel to see it and edit it.')}
               </p>
             </Panel>
             {!sideBySide ? detail : null}

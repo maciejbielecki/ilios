@@ -182,6 +182,11 @@ impl Pki {
         signing::sign_update(&self.update_secret, info, sha256)
     }
 
+    /// Signature over an order for a host action ([`crate::host_actions`]).
+    pub fn sign_order(&self, document: &[u8]) -> Result<String, ilios_pki::Error> {
+        signing::sign_order(&self.update_secret, document)
+    }
+
     /// Current server certificate material.
     pub fn server_cert(&self) -> ServerCert {
         match self.server.read() {

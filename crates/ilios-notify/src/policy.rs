@@ -1,9 +1,11 @@
 //! Notification policies and the [`Dispatcher`] (pipeline step 7: policy
 //! matching → deduplication → throttling → delivery with status tracking).
 //!
-//! The dispatcher keeps flood-protection state in memory and returns one
-//! [`DeliveryRecord`] per planned delivery; the server only persists them in
-//! `notification_deliveries`.
+//! The dispatcher keeps the flood-protection state in memory. The server
+//! plans with [`Dispatcher::plan`], stores the plan together with
+//! [`Dispatcher::export_state`], and sends from its own queue;
+//! [`Dispatcher::dispatch`] does both at once and returns one
+//! [`DeliveryRecord`] per planned delivery.
 
 use std::collections::HashSet;
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -65,15 +67,21 @@ impl Policy {
         }
     }
 
-    /// Whether the policy applies to the context. `test` and `throttle_digest`
-    /// notifications never match. When `system_ids` / `categories` are set, a
+    /// Whether the policy applies to the context. [`Trigger::OTHER_TRIGGERS`]
+    /// never match. `min_severity` ranks incidents and the work
+    /// they cause; it does not apply to `agent_offline` and `system_health`,
+    /// which are chosen by naming them: a computer has no severity, only the
+    /// criticality of its system (medium unless changed), and a filter on that
+    /// would silently keep the alert back. To follow only some computers, set
+    /// `system_ids`. When `system_ids` / `categories` are set, a
     /// context without a system / category does not match.
     pub fn matches(&self, ctx: &NotificationContext) -> bool {
         let n = &ctx.notification;
-        if !self.enabled || matches!(n.trigger, Trigger::Test | Trigger::ThrottleDigest) {
+        if !self.enabled || Trigger::OTHER_TRIGGERS.contains(&n.trigger) {
             return false;
         }
-        if !self.triggers.contains(&n.trigger) || n.severity < self.min_severity {
+        let ranked = !matches!(n.trigger, Trigger::AgentOffline | Trigger::SystemHealth);
+        if !self.triggers.contains(&n.trigger) || (ranked && n.severity < self.min_severity) {
             return false;
         }
         if !self.system_ids.is_empty() && !ctx.system_id.is_some_and(|s| self.system_ids.contains(&s)) {
@@ -163,7 +171,8 @@ pub struct PlannedDelivery {
     pub incident_id: Option<Uuid>,
     pub notification: Notification,
     pub decision: PlanDecision,
-    dedup_key: Option<DedupKey>,
+    /// To be passed to [`Dispatcher::forget`] when the delivery fails for good.
+    pub dedup_key: Option<DedupKey>,
 }
 
 /// One row for `notification_deliveries`.
@@ -189,12 +198,19 @@ pub struct DeliveryRecord {
     pub sent_at: Option<DateTime<Utc>>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
-struct DedupKey {
+/// What a notification is a repeat of.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct DedupKey {
     channel: Uuid,
     subject: Uuid,
     trigger: Trigger,
     discriminator: Option<String>,
+}
+
+#[derive(Serialize, Deserialize)]
+struct FloodState {
+    throttle: Throttle<Uuid>,
+    dedup: Deduper<DedupKey>,
 }
 
 /// Policy evaluation + flood protection + delivery.
@@ -221,6 +237,26 @@ impl Dispatcher {
 
     pub fn with_clock(clock: Arc<dyn Clock>) -> Self {
         Dispatcher { throttle: Mutex::new(Throttle::new()), dedup: Mutex::new(Deduper::new()), clock }
+    }
+
+    /// The flood-protection state, for storage.
+    pub fn export_state(&self) -> serde_json::Value {
+        let s = FloodState { throttle: lock(&self.throttle).clone(), dedup: lock(&self.dedup).clone() };
+        serde_json::to_value(s).unwrap_or_default()
+    }
+
+    /// Replace the flood-protection state by an exported one.
+    pub fn import_state(&self, v: serde_json::Value) -> Result<(), serde_json::Error> {
+        let s: FloodState = serde_json::from_value(v)?;
+        *lock(&self.throttle) = s.throttle;
+        *lock(&self.dedup) = s.dedup;
+        Ok(())
+    }
+
+    /// A planned notification was not delivered: the next one like it is not
+    /// a repeat.
+    pub fn forget(&self, key: &DedupKey) {
+        lock(&self.dedup).forget(key);
     }
 
     /// Evaluate policies and flood protection for a context. Records the
@@ -288,6 +324,26 @@ impl Dispatcher {
         out
     }
 
+    /// Plan a message that does not depend on policies for the channels `to`.
+    /// Flood protection does not apply. Disabled and unknown channels are
+    /// skipped.
+    pub fn plan_direct(&self, channels: &[ChannelHandle], to: &[Uuid], ctx: &NotificationContext) -> Vec<PlannedDelivery> {
+        channels
+            .iter()
+            .filter(|c| c.enabled && to.contains(&c.id))
+            .map(|c| PlannedDelivery {
+                policy_id: None,
+                channel_id: c.id,
+                channel_name: c.name.clone(),
+                channel_kind: c.kind.clone(),
+                incident_id: ctx.incident_id,
+                notification: ctx.notification.clone(),
+                decision: PlanDecision::Send,
+                dedup_key: None,
+            })
+            .collect()
+    }
+
     /// [`Dispatcher::plan`], then deliver all `Send` entries concurrently.
     /// Returns one record per planned entry, in plan order.
     pub async fn dispatch(&self, policies: &[Policy], channels: &[ChannelHandle], ctx: &NotificationContext) -> Vec<DeliveryRecord> {
@@ -297,9 +353,15 @@ impl Dispatcher {
 
     /// Deliver digests whose throttle window has reopened (call periodically).
     pub async fn flush_digests(&self, channels: &[ChannelHandle]) -> Vec<DeliveryRecord> {
+        let plan = self.plan_due_digests(channels);
+        self.execute(plan, channels).await
+    }
+
+    /// Plan the digests whose throttle window has reopened.
+    pub fn plan_due_digests(&self, channels: &[ChannelHandle]) -> Vec<PlannedDelivery> {
         let now = self.clock.now();
         let digests = lock(&self.throttle).take_due_digests(now);
-        let plan: Vec<PlannedDelivery> = digests
+        digests
             .into_iter()
             .filter_map(|d| {
                 let ch = channels.iter().find(|c| c.id == d.key)?;
@@ -314,8 +376,7 @@ impl Dispatcher {
                     dedup_key: None,
                 })
             })
-            .collect();
-        self.execute(plan, channels).await
+            .collect()
     }
 
     /// Deliver a plan (from [`Dispatcher::plan`]).

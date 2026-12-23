@@ -195,13 +195,13 @@ impl Channel for SlackChannel {
         match &self.mode {
             Mode::Webhook => {
                 let (_, attempts) = self.http.send(&self.url, |c| c.post(self.url.clone()).json(&body), classify_webhook).await?;
-                Ok(DeliveryReceipt { attempts, detail: "message posted".into(), provider_message_id: None })
+                Ok(DeliveryReceipt { attempts, detail: "message posted".into(), provider_message_id: None, ..Default::default() })
             }
             Mode::Bot { token, .. } => {
                 let (reply, attempts) =
                     self.http.send(&self.url, |c| c.post(self.url.clone()).bearer_auth(token).json(&body), classify_api).await?;
                 let ts = reply.json().and_then(|j| j.get("ts").and_then(Value::as_str).map(str::to_string));
-                Ok(DeliveryReceipt { attempts, detail: "message posted".into(), provider_message_id: ts })
+                Ok(DeliveryReceipt { attempts, detail: "message posted".into(), provider_message_id: ts, ..Default::default() })
             }
         }
     }

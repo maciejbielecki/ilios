@@ -5,14 +5,15 @@ import type { RemediationAction, TimelineEntry } from '../../api/types';
 import { formatConfidence, humanize } from '../../lib/format';
 import { isWithdrawn } from '../../lib/remediation';
 import { triggerLabel } from '../integrations/notify';
-import { decisionLabel, severityLabel, statusLabel } from './labels';
+import { actionLabel, decisionLabel, lowerWord, severityLabel, statusLabel } from './labels';
+import { t, tid, tServer } from '../../i18n';
 
 const FIELD_TEXT: Record<string, string> = {
-  resolution: 'Resolution text updated',
-  description: 'Description updated',
-  tags: 'Tags updated',
-  title: 'Title changed',
-  category: 'Category changed',
+  resolution: t('Resolution text updated'),
+  description: t('Description updated'),
+  tags: t('Tags updated'),
+  title: t('Title changed'),
+  category: t('Category changed'),
 };
 
 const str = (v: unknown): string | null => (typeof v === 'string' && v ? v : null);
@@ -26,21 +27,21 @@ export interface TimelineContext {
 
 /** Names the server writes as the actor of its own entries (`actor_type` system), in words. */
 const SYSTEM_ACTORS: Record<string, string> = {
-  pipeline: 'Detection pipeline',
-  notifications: 'Notification service',
-  remediation: 'Remediation service',
-  'ai-service': 'AI service',
-  system: 'ILIOS server',
+  pipeline: t('Detection pipeline'),
+  notifications: t('Notification service'),
+  remediation: t('Remediation service'),
+  'ai-service': t('AI service'),
+  system: t('ILIOS server'),
 };
 
 /** Who an entry came from: system actors by their service name, everyone else as recorded. */
 export function actorLabel(e: Pick<TimelineEntry, 'actor_type' | 'actor_name'>): string {
   const name = e.actor_name?.trim();
   if (e.actor_type === 'system' || (!e.actor_type && name)) {
-    if (!name) return 'ILIOS server';
+    if (!name) return t('ILIOS server');
     return SYSTEM_ACTORS[name.toLowerCase()] ?? humanize(name.replace(/@.*$/, ''));
   }
-  if (e.actor_type === 'ai' && name) return `AI model ${name.slice(name.lastIndexOf('/') + 1) || name}`;
+  if (e.actor_type === 'ai' && name) return t('AI model {name}', { name: name.slice(name.lastIndexOf('/') + 1) || name });
   return name || humanize(e.actor_type);
 }
 
@@ -52,60 +53,80 @@ export function actorTitle(e: Pick<TimelineEntry, 'actor_type' | 'actor_name'>):
 
 const VERDICT_CODE = /\b(true_positive|false_positive|benign|needs_review)\b/g;
 
-/** Verdict codes inside a sentence in words ("needs_review" → "needs review"), as the AI panel shows them. */
+const words = (v: string) => v.replace(/_/g, ' ');
+
+/** Verdict codes inside an English sentence of the server as English words ("needs_review" → "needs review"). */
 export function verdictWords(text: string): string {
-  return text.replace(VERDICT_CODE, (c) => humanize(c).toLowerCase());
+  return text.replace(VERDICT_CODE, words);
 }
+
+/** A verdict in the middle of a sentence, in the language of the console. */
+const verdictWord = (v: string) => lowerWord(humanize(v));
+
+/** A task of the AI in the middle of a sentence; the English words are the id's own. */
+const taskWord = (task: string) => tid(`task.${task.toLowerCase().replace(/ /g, '_')}`, words(task));
 
 const OPENED_BY = /^Incident opened by (\S+) (\S+)$/;
 
-/** `Incident opened by rule <id>` → the id of the rule the sentence names, when it is one. */
-function openedByRule(e: TimelineEntry): { source: string; id: string } | null {
+/** `Incident opened by rule <id>` → the source and the id of the rule the sentence names, when it is one. */
+function openedByRule(e: TimelineEntry): { source: string; id: string; named: string } | null {
   if (e.kind !== 'created') return null;
   const m = OPENED_BY.exec(e.summary);
-  return m ? { source: m[1]!, id: str(e.data?.rule_id) ?? m[2]! } : null;
+  return m ? { source: m[1]!, id: str(e.data?.rule_id) ?? m[2]!, named: m[2]! } : null;
 }
 
 /** Tooltip of an entry's text: the raw rule id when the sentence shows the rule's name instead. */
 export function entryTitle(e: TimelineEntry, ctx?: TimelineContext): string | undefined {
   const o = openedByRule(e);
-  return o && ctx?.ruleNames?.get(o.id) ? `Rule id: ${o.id}` : undefined;
+  return o && ctx?.ruleNames?.get(o.id) ? t('Rule id: {id}', { id: o.id }) : undefined;
 }
 
 /** Headline of a failed AI run ("AI investigation invalid output") as a sentence. */
 export function aiHeadline(head: string): string {
-  const m = /^AI (.+?) invalid output$/i.exec(head);
-  return m ? `AI ${m[1]!.replace(/_/g, ' ')} returned an unusable answer` : head.replace(/_/g, ' ');
+  const m = /^AI (\S+) (error|failed|invalid output|blocked by policy)$/i.exec(head);
+  if (!m) return words(head);
+  const task = taskWord(m[1]!);
+  switch (m[2]!.toLowerCase()) {
+    case 'error':
+      return t('AI {task} error', { task });
+    case 'failed':
+      return t('AI {task} failed', { task });
+    case 'invalid output':
+      return t('AI {task} returned an unusable answer', { task });
+    default:
+      return t('AI {task} blocked by policy', { task });
+  }
 }
 
-/** Words for a remediation state; `rejected` by its own proposer reads "Withdrawn", like the Approvals page. */
-export function remediationStateLabel(status: string, withdrawn = false): string {
-  if (withdrawn) return 'Withdrawn';
+/** What happened to a remediation; `rejected` by its own proposer reads "withdrawn", like the Approvals page. */
+function remediationHead(status: string, withdrawn = false): string {
+  if (withdrawn) return t('Remediation withdrawn');
   switch (status) {
     case 'proposed':
-      return 'Proposed';
+      return t('Remediation proposed');
     case 'approved':
-      return 'Approved';
+      return t('Remediation approved');
     case 'rejected':
-      return 'Rejected';
+      return t('Remediation rejected');
     case 'succeeded':
-      return 'Completed';
+      return t('Remediation completed');
     case 'failed':
-      return 'Failed';
+      return t('Remediation failed');
     case 'expired':
-      return 'Expired';
+      return t('Remediation expired');
     case 'blocked_by_policy':
-      return 'Blocked by policy';
+      return t('Remediation blocked by policy');
     default:
-      return humanize(status);
+      return t('Remediation {status}', { status: lowerWord(humanize(status)) });
   }
 }
 
 const DELIVERY_WORDS: Record<string, string> = {
-  sent: 'delivered',
-  failed: 'could not be delivered',
-  throttled: 'held back by the rate limit',
-  deduplicated: 'skipped as a repeat',
+  sent: t('delivered'),
+  queued: t('being sent'),
+  failed: t('could not be delivered'),
+  throttled: t('held back by the rate limit'),
+  deduplicated: t('skipped as a repeat'),
 };
 
 const REMEDIATION_KINDS: ReadonlySet<string> = new Set(['remediation_proposed', 'remediation_approved', 'remediation_rejected', 'remediation_result']);
@@ -118,8 +139,8 @@ function remediationOf(e: TimelineEntry, ctx?: TimelineContext): RemediationActi
 /** Name of the action of a remediation entry: the catalog label when known, else the humanised action type. */
 function actionName(e: TimelineEntry, ctx?: TimelineContext): string {
   const r = remediationOf(e, ctx);
-  const t = str(e.data?.action_type) ?? r?.action_type;
-  return r?.label ?? (t ? humanize(t) : 'remediation');
+  const txt = str(e.data?.action_type) ?? r?.action_type;
+  return txt ? actionLabel({ action_type: txt, label: r?.label ?? humanize(txt) }) : (r?.label ?? t('remediation'));
 }
 
 /** True when the entry records the proposer taking their own proposal back. */
@@ -134,23 +155,43 @@ export function kindLabel(e: Pick<TimelineEntry, 'kind' | 'data'> & Partial<Time
   const full = e as TimelineEntry;
   switch (e.kind) {
     case 'remediation_proposed':
-      return 'Remediation proposed';
+      return remediationHead('proposed');
     case 'remediation_approved':
-      return 'Remediation approved';
+      return remediationHead('approved');
     case 'remediation_rejected':
-      return isWithdrawnEntry(full, ctx) ? 'Remediation withdrawn' : 'Remediation rejected';
+      return remediationHead('rejected', isWithdrawnEntry(full, ctx));
     case 'remediation_result': {
+      if (e.data?.released === true) return t('Isolation ended');
       const st = str(e.data?.status);
-      return st ? `Remediation ${remediationStateLabel(st).toLowerCase()}` : 'Remediation result';
+      return st ? remediationHead(st) : t('Remediation result');
     }
     case 'ai_analysis':
-      return 'AI analysis';
+      return t('AI analysis');
     case 'ai_verification':
-      return 'AI verification';
+      return t('AI verification');
     case 'status_change':
-      return 'Status change';
+      return t('Status change');
     default:
-      return humanize(e.kind);
+      return tid(`timeline.${e.kind}`, humanize(e.kind));
+  }
+}
+
+/** The answer of a computer to an order (host actions), and the end of an isolation. */
+function orderSummary(e: TimelineEntry, name: string): string {
+  const d = e.data ?? {};
+  const raw = str(d.detail);
+  const detail = raw ? tServer(raw) : '';
+  if (d.released === true) return detail ? t('The isolation of the computer ended: {reason}', { reason: detail }) : t('The isolation of the computer ended');
+  const v = { name, detail };
+  switch (d.order_state) {
+    case 'executed':
+      return detail ? t('Carried out by the computer: {name} ({detail})', v) : t('Carried out by the computer: {name}', v);
+    case 'refused':
+      return detail ? t('Refused by the computer: {name} ({detail})', v) : t('Refused by the computer: {name}', v);
+    case 'expired':
+      return detail ? t('No answer from the computer in time: {name} ({detail})', v) : t('No answer from the computer in time: {name}', v);
+    default:
+      return detail ? t('The computer could not carry it out: {name} ({detail})', v) : t('The computer could not carry it out: {name}', v);
   }
 }
 
@@ -159,25 +200,25 @@ function remediationSummary(e: TimelineEntry, ctx?: TimelineContext): string {
   const name = actionName(e, ctx);
   switch (e.kind) {
     case 'remediation_proposed': {
-      if (str(d.status) === 'blocked_by_policy') return `Remediation blocked by policy: ${name}`;
-      return `${e.actor_type === 'ai' ? 'AI proposed remediation' : 'Remediation proposed'}: ${name} (awaiting approval)`;
+      if (str(d.status) === 'blocked_by_policy') return `${remediationHead('blocked_by_policy')}: ${name}`;
+      return `${e.actor_type === 'ai' ? t('AI proposed remediation') : remediationHead('proposed')}: ${name} (${t('awaiting approval')})`;
     }
     case 'remediation_approved': {
-      const how = d.executor === 'server' ? 'executing on the server' : d.executor === 'manual' ? 'manual task for an operator' : null;
-      return `Remediation approved: ${name}${how ? ` (${how})` : ''}`;
+      const how = d.executor === 'server' ? t('executing on the server') : d.executor === 'manual' ? t('manual task for an operator') : d.executor === 'agent' ? t('the order waits for the computer') : null;
+      return `${remediationHead('approved')}: ${name}${how ? ` (${how})` : ''}`;
     }
     case 'remediation_rejected':
-      return `Remediation ${isWithdrawnEntry(e, ctx) ? 'withdrawn' : 'rejected'}: ${name}`;
+      return `${remediationHead('rejected', isWithdrawnEntry(e, ctx))}: ${name}`;
     case 'remediation_result': {
       const st = str(d.status);
-      if (st === 'expired') return `Remediation expired without a decision: ${name}`;
+      if (d.released === true || str(d.order_state)) return orderSummary(e, name);
+      if (st === 'expired') return t('Remediation expired without a decision: {name}', { name });
       const res = d.result && typeof d.result === 'object' ? (d.result as Record<string, unknown>) : {};
       const bySystem = d.executed_by_system === true || res.executed_by_system === true;
-      const state = st ? remediationStateLabel(st) : 'Result recorded';
-      const head = `Remediation ${st ? state.toLowerCase() : 'result recorded'}: ${name}`;
-      const who = bySystem ? ' (executed by the server)' : e.actor_name ? ` (reported by ${e.actor_name})` : '';
-      const err = st === 'failed' ? str(res.error) : null;
-      return `${head}${who}${err ? ` — ${err}` : ''}`;
+      const who = bySystem ? t('executed by the server') : e.actor_name ? t('reported by {name}', { name: e.actor_name }) : null;
+      const summary = `${st ? remediationHead(st) : t('Remediation result recorded')}: ${name}${who ? ` (${who})` : ''}`;
+      const error = st === 'failed' ? str(res.error) : null;
+      return error ? t('{summary} — {error}', { summary, error }) : summary;
     }
     default:
       return e.summary;
@@ -187,7 +228,7 @@ function remediationSummary(e: TimelineEntry, ctx?: TimelineContext): string {
 function notificationSummary(e: TimelineEntry): string {
   const d = e.data ?? {};
   const trigger = str(d.trigger) ?? /^Notification (\S+):/.exec(e.summary)?.[1];
-  const head = trigger ? `Notification: ${triggerLabel(trigger)}` : 'Notification sent';
+  const name = trigger ? triggerLabel(trigger) : null;
   const list = Array.isArray(d.deliveries) ? d.deliveries : [];
   const parts = list.flatMap((x) => {
     if (!x || typeof x !== 'object') return [];
@@ -195,21 +236,36 @@ function notificationSummary(e: TimelineEntry): string {
     const ch = str(r.channel);
     if (!ch) return [];
     const st = str(r.status);
-    return [st ? `${ch} (${DELIVERY_WORDS[st] ?? humanize(st).toLowerCase()})` : ch];
+    return [st ? `${ch} (${DELIVERY_WORDS[st] ?? lowerWord(humanize(st))})` : ch];
   });
-  return parts.length ? `${head} — ${parts.join(', ')}` : head;
+  const deliveries = parts.join(', ');
+  if (name) return deliveries ? t('Notification: {trigger} — {deliveries}', { trigger: name, deliveries }) : t('Notification: {trigger}', { trigger: name });
+  return deliveries ? t('Notification sent — {deliveries}', { deliveries }) : t('Notification sent');
 }
 
-/** AI entries say "AI incident_analysis failed: …": the task id becomes words, the raw error stays after the colon. */
+/**
+ * AI entries say "AI investigation: true positive (confidence 0.75) by <model>" or "AI incident_analysis failed: …":
+ * those are taken apart and said in the language of the console, a raw error stays after the colon. Any other text of
+ * the server is shown as it is, with ids and the confidence as English words like everywhere else.
+ */
 function aiSummary(summary: string): string {
+  const done = /^AI (\S+): (true.positive|false.positive|benign|needs.review) \(confidence (\d*\.?\d+)\) by (.+)$/.exec(summary);
+  if (done) {
+    const [, task, verdict, confidence, model] = done;
+    return t('AI {task}: {verdict} ({confidence} confidence) by {model}', {
+      task: taskWord(task!),
+      verdict: verdictWord(verdict!.replace(/ /g, '_')),
+      confidence: formatConfidence(Number(confidence)),
+      model: model!,
+    });
+  }
+  const known = tServer(summary);
+  if (known !== summary) return known;
   const i = summary.indexOf(':');
   const head = aiHeadline(i < 0 ? summary : summary.slice(0, i));
-  // "(confidence 0.75)" → "(75% confidence)", like every other confidence in the UI
   const rest = i < 0 ? '' : summary.slice(i);
-  return verdictWords(head + rest.replace(/\(confidence (\d*\.?\d+)\)/g, (_, v: string) => `(${formatConfidence(Number(v))} confidence)`));
+  return verdictWords(head + rest.replace(/\(confidence (\d*\.?\d+)\)/g, (_, v: string) => '(' + formatConfidence(Number(v)) + ' confidence)'));
 }
-
-const words = (v: string) => v.replace(/_/g, ' ');
 
 /**
  * The outcome of a verification said once: "Verifier agrees: needs review." / "Verifier disagrees: analysis said X,
@@ -223,18 +279,19 @@ export function verificationSummary(e: Pick<TimelineEntry, 'summary' | 'data'>):
   const agrees = d.agrees_with_primary;
   const primary = str(d.primary_verdict);
   const verifier = str(d.verifier_verdict);
-  if (typeof agrees === 'boolean' && (agrees ? (verifier ?? primary) : primary && verifier)) {
-    return agrees ? `Verifier agrees: ${words((verifier ?? primary)!)}.` : `Verifier disagrees: analysis said ${words(primary!)}, verifier says ${words(verifier!)}.`;
-  }
+  const agree = (verdict: string) => t('Verifier agrees: {verdict}.', { verdict: verdictWord(verdict) });
+  const disagree = (first: string, second: string) => t('Verifier disagrees: analysis said {first}, verifier says {second}.', { first: verdictWord(first), second: verdictWord(second) });
+  if (agrees === true && (verifier ?? primary)) return agree((verifier ?? primary)!);
+  if (agrees === false && primary && verifier) return disagree(primary, verifier);
   const m = /^AI verification(?: by [^:]+)?:\s*(?:verified|disputed)\s*\(([\s\S]*)\)\s*$/i.exec(e.summary);
   if (!m) return null;
   const inner = (m[1] ?? '').replace(/\s+—\s+verifier verdict\s+[^—()]*$/i, '').trim();
-  const agree = /^Verifier agrees with verdict (\S+?)\.?$/i.exec(inner);
-  if (agree) return `Verifier agrees: ${words(agree[1]!)}.`;
-  const disagree = /^Verifier disagrees: primary verdict (\S+?), verifier verdict (\S+?)\.?$/i.exec(inner);
-  if (disagree) return `Verifier disagrees: analysis said ${words(disagree[1]!)}, verifier says ${words(disagree[2]!)}.`;
+  const same = /^Verifier agrees with verdict (\S+?)\.?$/i.exec(inner);
+  if (same) return agree(same[1]!);
+  const other = /^Verifier disagrees: primary verdict (\S+?), verifier verdict (\S+?)\.?$/i.exec(inner);
+  if (other) return disagree(other[1]!, other[2]!);
   const stated = /^Verifier stated agreement but returned verdict (\S+) \(primary: (\S+?)\)/i.exec(inner);
-  if (stated) return `Verifier disagrees: analysis said ${words(stated[2]!)}, verifier says ${words(stated[1]!)}.`;
+  if (stated) return disagree(stated[2]!, stated[1]!);
   // an unknown note: the note once, without the verdict repeated after it
   return inner ? verdictWords(/[.!?]$/.test(inner) ? inner : `${inner}.`) : null;
 }
@@ -250,35 +307,40 @@ export function humanSummary(e: TimelineEntry, ctx?: TimelineContext): string {
       return verificationSummary(e) ?? aiSummary(e.summary);
     case 'ai_analysis':
       return aiSummary(e.summary);
+    case 'comment':
+      // a person's words: never matched against the server's sentences
+      return e.summary || kindLabel(e, ctx);
     case 'created': {
       const o = openedByRule(e);
-      const name = o ? ctx?.ruleNames?.get(o.id) : undefined;
-      return o && name ? `Incident opened by ${o.source} ${name}` : e.summary || humanize(e.kind);
+      if (!o) return e.summary ? tServer(e.summary) : kindLabel(e, ctx);
+      const name = ctx?.ruleNames?.get(o.id) ?? o.named;
+      return o.source === 'rule' ? t('Incident opened by rule {name}', { name }) : t('Incident opened by {source} {name}', { source: tid(`word.${o.source}`, o.source), name });
     }
     case 'decision': {
       const v = str(d.decision) ?? /^Decision: (\S+)/.exec(e.summary)?.[1];
-      return v ? `Decision: ${decisionLabel(v)}` : e.summary;
+      return v ? t('Decision: {decision}', { decision: decisionLabel(v) }) : e.summary;
     }
     case 'status_change': {
       const m = /^Status changed from (\S+) to (\S+)/.exec(e.summary);
       const from = str(d.from) ?? m?.[1];
       const to = str(d.to) ?? m?.[2];
-      return from && to ? `Status changed: ${statusLabel(from)} → ${statusLabel(to)}` : e.summary;
+      return from && to ? t('Status changed: {from} → {to}', { from: statusLabel(from), to: statusLabel(to) }) : e.summary;
     }
     case 'severity_change': {
       const m = /^Severity changed from (\S+) to (\S+)/.exec(e.summary);
       const from = str(d.from) ?? m?.[1];
       const to = str(d.to) ?? m?.[2];
       if (!from || !to) return e.summary;
-      return `Severity changed: ${severityLabel(from)} → ${severityLabel(to)}${/ by merge$/.test(e.summary) ? ' (by merge)' : ''}`;
+      const change = { from: severityLabel(from), to: severityLabel(to) };
+      return / by merge$/.test(e.summary) ? t('Severity changed: {from} → {to} (by merge)', change) : t('Severity changed: {from} → {to}', change);
     }
     case 'field_change': {
       const f = str(d.field) ?? /^(\w+) changed$/.exec(e.summary)?.[1];
-      return f ? (FIELD_TEXT[f] ?? `${humanize(f)} changed`) : e.summary;
+      return f ? (FIELD_TEXT[f] ?? t('{field} changed', { field: humanize(f) })) : e.summary;
     }
     default:
       // kinds this version does not know: the server's text, or the humanised kind
-      return e.summary || humanize(e.kind);
+      return e.summary ? tServer(e.summary) : kindLabel(e, ctx);
   }
 }
 

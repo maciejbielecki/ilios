@@ -76,7 +76,7 @@
     <Property Id="ARPNOMODIFY" Value="1" />
     <UIRef Id="IliosServerUI" />
     <UI>
-      <Error Id="1722" Message="ILIOS Server could not be set up, so nothing was installed. The reason is in the file C:\ProgramData\ILIOS\setup-error.txt (step: [2])." />
+      <Error Id="1722" Message="This version of ILIOS Server was not installed; one that was here before stays. The reason is in the file C:\ProgramData\ILIOS\setup-error.txt (step: [2])." />
     </UI>
 
     <StandardDirectory Id="ProgramFiles64Folder">
@@ -94,6 +94,9 @@
                           Arguments="--config &quot;[CommonAppDataFolder]ILIOS\server\server.toml&quot; service run"
                           Vital="yes">
             <util:ServiceConfig FirstFailureActionType="restart" SecondFailureActionType="restart" ThirdFailureActionType="restart" RestartServiceDelayInSeconds="10" ResetPeriodInDays="1" />
+            <!-- After a reboot PostgreSQL may not accept connections yet: start later than the ordinary
+                 services, and restart also when the server ends with an error instead of crashing. -->
+            <ServiceConfig DelayedAutoStart="yes" FailureActionsWhen="failedToStopOrReturnedError" OnInstall="yes" OnReinstall="yes" />
           </ServiceInstall>
           <ServiceControl Id="StopRemoveServer" Name="ilios-server" Stop="both" Remove="uninstall" Wait="yes" />
         </Component>

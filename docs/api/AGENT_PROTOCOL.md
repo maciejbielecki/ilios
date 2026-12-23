@@ -70,7 +70,7 @@ service AgentLink {                // mutual TLS
 | `HelloRequest` | `hello_json` (JSON `AgentHello`: host info, module manifests, capability reports, privilege mode) |
 | `HelloResponse` | `server_time_unix_ms`, `config_version`, `server_version`, `contract_version` |
 | `HeartbeatRequest` | `health_json` (JSON `AgentHealth`), `agent_time_unix_ms` |
-| `HeartbeatResponse` | `server_time_unix_ms`, `config_version`, `renew_certificate`, `update_available`, `resend_hello` |
+| `HeartbeatResponse` | `server_time_unix_ms`, `config_version`, `renew_certificate`, `update_available`, `resend_hello`, `orders` (`SignedOrder`: `document`, `signature`; since 0.2) |
 | `EventBatch` | `seq`, `events: [EventEnvelope]` |
 | `EventEnvelope` | `id` (event UUID), `event_json` (canonical JSON of the event) |
 | `BatchAck` | `seq`, `accepted`, `duplicates`, `rejected: [RejectedEvent{id, reason}]` |
@@ -232,16 +232,25 @@ the id of the new agent.
    on helper state changes and when the server sets `resend_hello`.
    The server accepts at most 512 module manifests, ignores invalid ones,
    updates the agent row, and publishes `agent_online` (on transition) and
-   `agent_updated`.
+   `agent_updated`. `AgentHello.update` (since 0.2, optional) is what the
+   configuration of the computer says about updates: `package`, `enabled`,
+   `allow_package_updates`. `AgentHello.response` (since 0.2, optional) is what it says
+   about host actions: `enabled`, `actions` and `unavailable` (action → reason).
 2. `Heartbeat` every `heartbeat_interval_secs` (default 30). The server stores
-   `AgentHealth` and the applied configuration version. Response flags:
+   `AgentHealth` and the applied configuration version. `AgentHealth.update`
+   (since 0.2, optional) is the update that the agent is busy with: `version`,
+   `phase` (`downloading`, `installing`, `delayed`, `refused`, `manual`) and
+   `detail`. `AgentHealth.response` (since 0.2, optional) holds the `isolation` in force
+   (`order_id`, `since`, `until`, `confirmed`) and the latest `orders` (`id`, `state`:
+   `running`, `executed`, `refused`, `failed`; `detail`, `at`). Response flags:
 
    | Flag | Meaning |
    |---|---|
    | `config_version` | current configuration version; differs from the applied one → agent calls `GetConfig` |
    | `renew_certificate` | < 1/3 of the certificate lifetime left |
-   | `update_available` | an enabled update newer than `agent_version` exists for the agent's OS and architecture |
+   | `update_available` | an enabled update newer than `agent_version` exists for the agent's OS and architecture and is offered to it (a staged rollout begins with a few agents) |
    | `resend_hello` | the server has not seen a `Hello` from this agent since it started |
+   | `orders` | approved host actions for this agent, repeated until their result is known (SECURITY.md section 13). The agent passes them to its helper unchanged; an agent before 0.2 ignores the field |
 
    The agent logs a clock-skew warning from `server_time_unix_ms`.
 3. `SendEvents` whenever the buffer holds events (section 6).
@@ -286,6 +295,14 @@ system.
 * Bound: `buffer_max_mb`. When an insert would exceed it, the lowest-severity
   events are evicted first, oldest first within a severity. Evictions are
   counted (`dropped_events`) and a `buffer_overflow` agent event is recorded.
+* A batch that the buffer refuses (disk full, locked) is kept and repeated with
+  growing delays for about two minutes while the collectors wait. What is then
+  given up is counted in `dropped_events` and reported as `events_lost`. For an
+  hour it also holds back the read positions of the collectors concerned, so a
+  restart of the agent in that time reads the records again.
+* A buffer file that SQLite reports as damaged is renamed to
+  `buffer.db.corrupt-<time>` (the newest two are kept), a new one is started and
+  a `buffer_corrupt` event is recorded.
 
 ### Server side: `SendEvents` (`grpc/link.rs`, `ingest/mod.rs`)
 
@@ -356,12 +373,19 @@ The server streams `UpdateChunk`s of 256 KiB starting at `offset`.
   Keys and signatures are standard base64 (`crates/ilios-pki/src/signing.rs`;
   plugins use the tag `ILIOS-PLUGIN-V1`). A failing artifact is deleted, an
   `update_rejected` agent event is recorded, and the same artifact is not
-  downloaded again.
-* `binary`: atomic replacement of the executable, then exit code 75 so the
+  downloaded again for a day. After other failures the delay per version and
+  hash grows from 5 minutes to a day, across restarts of the agent.
+* `binary`: the new file must start and print the announced version; then
+  atomic replacement of the executable and exit code 75 so the
   service manager restarts the agent (Windows: the running exe is moved aside).
+  The previous executable is kept until the server has answered a `Hello` of the
+  new version, and restored when that does not work out
+  (`crates/ilios-agent/src/rollback.rs`; event `update_rolled_back`).
 * `deb` / `rpm` / `msi`: only with `allow_package_updates = true` in
   `agent.toml`; the privileged helper copies the package into its own folder,
-  verifies the copy against its own pinned key and installs it. Without the flag, health reports that a manual installation is required.
+  verifies the copy against its own pinned key and starts the installer outside its
+  own service (`crates/ilios-agent/src/installer.rs`; events `update_installed`,
+  `update_failed`). Without the flag, health reports that a manual installation is required.
 
 Status (`docs/status/agent-core.md`): verification and rejection are
 verified; binary apply is verified against a temporary target only; package
@@ -376,9 +400,17 @@ privileged collector helper (`ilios-agent helper`), which has no network
 access and no identity material. They talk over local IPC (`crates/ilios-agent/src/ipc/`):
 
 * Framing: 4-byte big-endian length, then one UTF-8 JSON document
-  (`ToHelper`: `Hello`, `Configure`, `Probe`, `InstallPackage`, `Stop`;
-  `FromHelper`: `Hello`, `Capabilities`, `Events`, `Health`, `InstallResult`,
-  `Error`). Frames over 16 MiB are refused and the connection is dropped.
+  (`ToHelper`: `Hello`, `Configure`, `Probe`, `InstallPackage`, `Ack`,
+  `Contact`, `Stop`; `FromHelper`: `Hello`, `Capabilities`, `Events`, `Health`,
+  `InstallResult`, `Error`, `Restart`). Frames over 16 MiB are refused and the
+  connection is dropped. Both processes run the same executable; a different
+  `IPC_VERSION` (now 3) ends the session.
+* Each `Events` batch has a number. The main process sends `Ack` once the batch
+  is in its buffer (`stored: true`) or was given up (`stored: false`, see
+  section 6); only the first moves the saved read positions of the helper's
+  collectors on. The helper keeps unconfirmed batches in memory and sends them
+  again to the next session. After `Stop` the helper stops its modules, delivers
+  what is left, waits up to 5 s for the acknowledgements and closes the session.
 * Linux: Unix domain socket, mode `0600`, owned by the agent account when the
   helper runs as root. The peer uid of each connection (`SO_PEERCRED`) must be
   root, the helper's uid or the agent account's uid. The main process accepts
@@ -386,7 +418,8 @@ access and no identity material. They talk over local IPC (`crates/ilios-agent/s
 * Windows: named pipe created with `FILE_FLAG_FIRST_PIPE_INSTANCE`, remote
   clients rejected, a protected DACL (`D:P`) granting access only to
   LocalSystem, the agent account and the helper's own account. The client's
-  token user SID is checked against the same set.
+  token user SID is checked against the same set. The main process accepts only a
+  pipe whose owner is LocalSystem, Administrators or its own account.
 
 Running the helper as LocalSystem / a Windows service has not been verified
 (it needs Administrator). See [SECURITY.md](../security/SECURITY.md).

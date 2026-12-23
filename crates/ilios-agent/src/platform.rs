@@ -49,6 +49,14 @@ pub fn privilege() -> PrivilegeLevel {
     }
 }
 
+/// Whether this process sees the network of the host; `Err` says what is wrong.
+#[cfg(target_os = "linux")]
+pub fn network_namespace() -> Result<(), String> {
+    #[cfg(feature = "platform")]
+    ilios_platform_linux::netlink::network_namespace()?;
+    Ok(())
+}
+
 /// Best-effort hostname without extra dependencies.
 pub fn local_hostname() -> String {
     #[cfg(windows)]

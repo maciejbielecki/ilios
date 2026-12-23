@@ -21,6 +21,16 @@ export function apiKey(path: string, params?: QueryParams): ApiQueryKey {
 
 type ExtraQueryOptions<T> = Omit<UseQueryOptions<T, ApiError, T, ApiQueryKey>, 'queryKey' | 'queryFn'>;
 
+/** While the server or its database is away a query asks again by itself; otherwise at the interval it wants. */
+type Interval<T> = UseQueryOptions<T, ApiError, T, ApiQueryKey>['refetchInterval'];
+export function retryInOutage<T>(wanted: Interval<T>): Interval<T> {
+  return (q) => {
+    const e = q.state.error;
+    if (q.state.status === 'error' && e instanceof ApiError && e.isOutage) return e.retryDelay;
+    return typeof wanted === 'function' ? wanted(q) : wanted;
+  };
+}
+
 /** GET `path` with `params`. Pass `null` as path to disable the query. */
 export function useApiQuery<T>(path: string | null, params?: QueryParams, options?: ExtraQueryOptions<T>) {
   return useQuery<T, ApiError, T, ApiQueryKey>({
@@ -28,6 +38,7 @@ export function useApiQuery<T>(path: string | null, params?: QueryParams, option
     queryFn: ({ signal }) => api.get<T>(path as string, params, { signal }),
     ...options,
     enabled: path !== null && (options?.enabled ?? true),
+    refetchInterval: retryInOutage(options?.refetchInterval),
   });
 }
 
@@ -47,6 +58,30 @@ export function invalidatePaths(qc: QueryClient, prefixes: readonly string[]): P
       return typeof k === 'string' && prefixes.some((p) => pathMatches(k, p));
     },
   });
+}
+
+/** Queries that get one more refetch once the request they are waiting for has answered. */
+const followUps = new WeakMap<QueryClient, Set<string>>();
+
+/**
+ * Like `invalidatePaths`, but a request that is under way is left alone: aborting it frees only the browser, the
+ * server finishes the SQL anyway and gets a second one on top. Its answer may predate the change, so such a query
+ * is asked once more after it has settled; further calls in the meantime add nothing.
+ */
+export async function refreshPaths(qc: QueryClient, match: (path: string) => boolean): Promise<void> {
+  const mine = (q: { queryKey: readonly unknown[] }) => typeof q.queryKey[0] === 'string' && match(q.queryKey[0]);
+  const waiting = followUps.get(qc) ?? new Set<string>();
+  followUps.set(qc, waiting);
+  const again = qc
+    .getQueryCache()
+    .findAll({ predicate: (q) => mine(q) && q.state.fetchStatus === 'fetching' && !waiting.has(q.queryHash) })
+    .map((q) => q.queryHash);
+  again.forEach((h) => waiting.add(h));
+  const busy = new Set(again);
+  await qc.invalidateQueries({ predicate: mine }, { cancelRefetch: false });
+  if (busy.size === 0) return;
+  again.forEach((h) => waiting.delete(h));
+  await qc.invalidateQueries({ predicate: (q) => busy.has(q.queryHash) }, { cancelRefetch: false });
 }
 
 interface ApiMutationOptions<TVars, TRes> extends Omit<UseMutationOptions<TRes, ApiError, TVars>, 'mutationFn'> {

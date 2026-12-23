@@ -17,6 +17,9 @@ describe('actionSentence', () => {
   });
   it('falls back to a readable phrase without parameters', () => {
     expect(actionPhrase({ action_type: 'kill_process', label: null, params: {} })).toBe('Terminate process');
+    expect(actionPhrase({ action_type: 'agent_isolate_host', label: null, params: { hours: 1 } })).toBe('Isolate the computer from the network for 1 hour');
+    expect(actionPhrase({ action_type: 'agent_release_host', label: null, params: {} })).toBe('End the isolation of the computer');
+    expect(actionPhrase({ action_type: 'agent_stop_process', label: null, params: { pid: 7, exe: '/usr/bin/x' } })).toBe('Stop process /usr/bin/x (pid 7)');
     expect(actionPhrase({ action_type: 'weird_thing', label: null, params: {} })).toBe('Weird thing');
   });
 });

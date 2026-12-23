@@ -50,6 +50,10 @@
 .events-chipgroup-title {
   flex: 0 0 76px;
 }
+:lang(pl) .events-chipgroup-title {
+  flex-basis: 138px;
+  white-space: nowrap;
+}
 .events-valuechip {
   display: inline-flex;
   align-items: center;
@@ -510,3 +514,5 @@
 .events-tbl tr.ev-child td {
   background: var(--panel-2);
 }
+
+.events-newer { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; padding: 8px 14px; background: var(--info-soft); border-bottom: 1px solid var(--border); }

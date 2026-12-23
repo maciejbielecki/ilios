@@ -5,7 +5,7 @@
 | Item | Where | Why |
 |---|---|---|
 | PostgreSQL database | `[database] url` | all events, incidents, rules, users, audit log, configuration, encrypted secrets |
-| Server data directory | `server.data_dir` (`/var/lib/ilios`, `%ProgramData%\ILIOS\server\data`, Docker volume `server-data`) | `master.key`, `tls/`, `updates/` (signed agent builds), `plugins/`, `audit-chain.keyed` (marks the audit chain as sealed with the audit key) |
+| Server data directory | `server.data_dir` (`/var/lib/ilios`, `%ProgramData%\ILIOS\server\data`, Docker volume `server-data`) | `master.key`, `tls/`, `updates/` (signed agent builds), `plugins/`, `audit-chain.keyed` (marks the audit chain as sealed with the audit key), `audit-chain.tail` (sealed mark of the newest audit entry) |
 | Configuration | `server.toml`, Linux `/etc/ilios/server.env` | database URL, hostnames, ports |
 | `ILIOS_MASTER_KEY` | wherever you keep it, if you use the variable instead of `master.key` | same as `master.key` |
 
@@ -64,6 +64,12 @@ The password in the URL is handed to the PostgreSQL tools in `PGPASSWORD`, not
 on their command line. A wrapper given with `--pg-dump` must pass that variable
 on (`docker exec` is handled; `sudo` needs `--preserve-env=PGPASSWORD`).
 
+`--no-event-data` leaves out the collected events, usually most of the
+database; incidents, detections and the event copies attached to incidents
+stay in. The archive is prepared inside the output directory, which must have
+room for it twice; the script estimates that first (`--skip-space-check`
+turns this off, `--check` does only the checks).
+
 The database URL is taken from `--db-url`, `$ILIOS_DATABASE__URL`,
 `/etc/ilios/server.env`, then `[database] url`; the data directory from
 `--data-dir`, `$ILIOS_SERVER__DATA_DIR`, `[server] data_dir`, then
@@ -87,7 +93,8 @@ installed on a Windows server host; it is searched on `PATH` and in
 <distro>` or `-PgDocker <container>`. The client must be at least as new as
 the PostgreSQL server. Run elevated: the data directory is readable only by
 SYSTEM and Administrators. For a consistent pair stop the service first
-(`Stop-Service ilios-server`).
+(`Stop-Service ilios-server`). `-NoEventData`, `-SkipSpaceCheck` and
+`-CheckOnly` correspond to the Linux options.
 
 ### Docker Compose (not verified)
 
@@ -116,6 +123,9 @@ Preconditions (checked by both scripts):
   `public`) — create it first, e.g. `sudo -u postgres createdb -O ilios ilios`;
 * the target data directory is empty or does not exist.
 
+The database may use the PostgreSQL extension `pg_trgm`. On distributions that
+package it separately (`postgresql-contrib`), install that on the target first.
+
 Steps: verify `SHA256SUMS` → `pg_restore --no-owner --single-transaction`
 into the target database → copy `data/` into the data directory with
 owner-only permissions → optionally restore `config/server.toml`. Then start
@@ -136,7 +146,9 @@ Options: `--config`, `--db-url URL`, `--data-dir DIR`, `--owner USER`
 (default `ilios`; files 0600, directories 0700), `--pg-restore "CMD"`,
 `--psql "CMD"`, `--restore-config` (the existing file is kept as
 `server.toml.pre-restore`), `--database-only` (used by the upgrade
-rollback).
+rollback), `--work-dir DIR` (where the archive is unpacked; default: a private
+folder next to the archive, removed at the end), `--check` (only checks that the
+target database can be reached and is empty).
 
 ### Windows
 
@@ -150,6 +162,7 @@ curl.exe -sk https://127.0.0.1:8443/api/v1/health/ready
 Parameters: `-Archive` (positional), `-Config`, `-DbUrl`, `-DataDir`,
 `-DataDirAccount` (additional accounts for the data directory ACL when the
 server does not run as LocalSystem), `-RestoreConfig`, `-DatabaseOnly`,
+`-WorkDir`, `-CheckOnly` (as `--work-dir` and `--check` above),
 `-PgBin`, `-PgWslDistro`, `-PgDocker`.
 
 ### After a restore
@@ -159,6 +172,24 @@ server does not run as LocalSystem), `-RestoreConfig`, `-DatabaseOnly`,
   reconnect without re-enrollment and deliver what they buffered meanwhile.
 * Run `GET /api/v1/audit/verify`. The audit chain is sealed with a key derived from
   the master key, so it verifies only with the master key it was written under.
+* **Accept the end of the audit log.** The server cannot tell a restored older
+  database from one whose newest audit entries were deleted, so it reports
+  `"tail": "truncated"` and opens a critical incident until you confirm the
+  restore. Best do it before the first start:
+
+  ```sh
+  sudo -u ilios ilios-server -c /etc/ilios/server.toml admin accept-audit-tail
+  ```
+
+  ```powershell
+  & "$env:ProgramFiles\ILIOS\ilios-server.exe" -c "$env:ProgramData\ILIOS\server\server.toml" admin accept-audit-tail
+  ```
+
+  The command changes nothing when the mark fits. Otherwise it records the old
+  mark in the audit log (`audit.tail_accepted`). It is also needed after a full
+  restore: the mark in the archive can be some seconds newer than the dump. The
+  restore scripts do not run it; the rollback of `upgrade-server.sh` / `.ps1` with
+  a database does, because it starts the server itself.
 * A full restore brings back the data directory of the backup, including
   `audit-chain.keyed` (or its absence, for a backup taken before the keyed
   chain existed: the first start then re-seals the chain, see

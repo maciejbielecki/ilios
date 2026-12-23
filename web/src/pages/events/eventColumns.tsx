@@ -37,6 +37,7 @@ import {
   sourceLabel,
   type ExplorerView,
 } from './eventFields';
+import { t, tid } from '../../i18n';
 
 /** The key column never gets narrower than this (px). */
 export const KEY_MIN = 420;
@@ -74,8 +75,8 @@ export function columnBudget(columns: readonly Column<EventRow>[]): ColumnBudget
   const b: ColumnBudget = { base: 0, lg: 0, xl: 0, xxl: 0, xxxl: 0 };
   for (const c of columns) {
     if (typeof c.width !== 'number') continue;
-    const t = tierOf(c);
-    b[t === '2xl' ? 'xxl' : t === '3xl' ? 'xxxl' : t] += c.width;
+    const entry = tierOf(c);
+    b[entry === '2xl' ? 'xxl' : entry === '3xl' ? 'xxxl' : entry] += c.width;
   }
   return b;
 }
@@ -89,9 +90,9 @@ export function fixedAt(b: ColumnBudget, tier: Tier): number {
 /** The widest tier whose columns still leave KEY_MIN for the key column in a table `width` px wide (never wider than `max`). */
 export function tierForWidth(b: ColumnBudget, width: number, max: Tier = '3xl', keyMin: number = KEY_MIN): Tier {
   let best: Tier = 'base';
-  for (const t of TIERS) {
-    if (TIERS.indexOf(t) > TIERS.indexOf(max)) break;
-    if (width - fixedAt(b, t) >= keyMin) best = t;
+  for (const entry of TIERS) {
+    if (TIERS.indexOf(entry) > TIERS.indexOf(max)) break;
+    if (width - fixedAt(b, entry) >= keyMin) best = entry;
   }
   return best;
 }
@@ -130,17 +131,17 @@ function Cap({ value, mono = true }: { value: string | null | undefined; mono?: 
 
 const endpointText = (ip: string | null, port: number | null) => (ip ? `${ip}${port != null ? `:${port}` : ''}` : '—');
 
-const timeCol: Column<EventRow> = { id: 'ts', header: 'When', width: 158, nowrap: true, cell: (r) => <TimeCell ts={r.ts} /> };
+const timeCol: Column<EventRow> = { id: 'ts', header: t('When'), width: 158, nowrap: true, cell: (r) => <TimeCell ts={r.ts} /> };
 // The severity as meter + code; the full word is the title and is spoken ("Severity: High"), see SeverityBadge.
-const sevCol: Column<EventRow> = { id: 'sev', header: 'Sev.', width: 84, nowrap: true, cell: (r) => <SeverityBadge value={rowSeverity(r)} compact /> };
+const sevCol: Column<EventRow> = { id: 'sev', header: t('Sev.'), width: 84, nowrap: true, cell: (r) => <SeverityBadge value={rowSeverity(r)} compact /> };
 // 176 = 20 padding + 28 OS icon + 6 gap + 120 host name (capped, ellipsis, full name in the title)
 const hostCol: Column<EventRow> = {
   id: 'host',
-  header: 'Where',
+  header: t('Where'),
   width: 176,
   cell: (r) => (
     <span className="events-hostcell">
-      <OsBadge os={r.os} />
+      {r.agent_kind === 'device' ? <Badge>{t('Device')}</Badge> : <OsBadge os={r.os} />}
       <span className="mono events-host" title={r.host}>
         {r.host || '—'}
       </span>
@@ -153,9 +154,9 @@ const commonStart = (): Column<EventRow>[] => [timeCol, sevCol, hostCol];
 function OutcomeMark({ outcome }: { outcome: string }) {
   if (outcome !== 'failure') return null;
   return (
-    <span className="events-outcome" title="The action failed">
+    <span className="events-outcome" title={t('The action failed')}>
       <XCircle size={12} aria-hidden />
-      <span className="sr-only">Failed. </span>
+      <span className="sr-only">{t('Failed.')}{' '}</span>
     </span>
   );
 }
@@ -183,20 +184,25 @@ function ActionLabel({ r }: { r: EventRow }) {
 
 const actionCol = (tier: 'lg' | 'xl'): Column<EventRow> => ({
   id: 'action',
-  header: 'What',
+  header: t('What'),
   width: 140,
   hideBelow: tier,
   nowrap: true,
   cell: (r) => <ActionLabel r={r} />,
 });
 
-const moduleCol = (width: number): Column<EventRow> => ({ id: 'module', header: 'Reported by', width, hideBelow: '2xl', cell: (r) => <Cap value={r.module} /> });
+const moduleCol = (width: number): Column<EventRow> => ({ id: 'module', header: t('Reported by'), width, hideBelow: '2xl', cell: (r) => <Cap value={r.module} /> });
 const outcomeCol: Column<EventRow> = {
   id: 'outcome',
-  header: 'Outcome',
+  header: t('Outcome'),
   width: 90,
   hideBelow: '3xl',
   cell: (r) => <span className="small events-cell" title={r.outcome}>{r.outcome && r.outcome !== 'unknown' ? humanize(r.outcome) : '—'}</span>,
+};
+
+const integrityWord = (r: EventRow) => {
+  const level = r.data?.process?.integrity;
+  return level ? tid(`integrity.${level.toLowerCase()}`, level) : null;
 };
 
 export function viewColumns(view: ExplorerView): Column<EventRow>[] {
@@ -206,7 +212,7 @@ export function viewColumns(view: ExplorerView): Column<EventRow>[] {
         ...commonStart(),
         {
           id: 'proc',
-          header: 'Process',
+          header: t('Process'),
           width: 140,
           cell: (r) => {
             const p = rowProcess(r);
@@ -222,32 +228,32 @@ export function viewColumns(view: ExplorerView): Column<EventRow>[] {
         actionCol('lg'),
         {
           id: 'cmd',
-          header: 'Command line',
+          header: t('Command line'),
           className: 'events-grow',
           cell: (r) => {
             const c = rowProcess(r).cmdline;
             return c ? <span className="cmdline" title={`${eventText(r)}\n${c}`}>{c}</span> : <Sentence r={r} />;
           },
         },
-        { id: 'user', header: 'User', width: 110, hideBelow: 'xl', cell: (r) => <Cap value={rowProcess(r).user} /> },
+        { id: 'user', header: t('User'), width: 110, hideBelow: 'xl', cell: (r) => <Cap value={rowProcess(r).user} /> },
         {
           id: 'parent',
-          header: 'Started by',
+          header: t('Started by'),
           width: 150,
           hideBelow: '2xl',
           cell: (r) => {
             const p = rowProcess(r);
-            return <Cap value={p.parent ? `${p.parent}${p.ppid != null ? ` (${p.ppid})` : ''}` : p.ppid != null ? `pid ${p.ppid}` : null} />;
+            return <Cap value={p.parent ? `${p.parent}${p.ppid != null ? ` (${p.ppid})` : ''}` : p.ppid != null ? t('pid {pid}', { pid: p.ppid }) : null} />;
           },
         },
         {
           id: 'integrity',
-          header: 'Integrity',
+          header: t('Integrity'),
           width: 100,
           hideBelow: '3xl',
-          cell: (r) => <Cap value={[r.data?.process?.integrity, r.data?.process?.elevated ? 'elevated' : null].filter(Boolean).join(' · ')} />,
+          cell: (r) => <Cap value={[integrityWord(r), r.data?.process?.elevated ? t('elevated') : null].filter(Boolean).join(' · ')} />,
         },
-        { id: 'exe', header: 'Executable', width: 200, hideBelow: '3xl', cell: (r) => <Cap value={r.data?.process?.exe} /> },
+        { id: 'exe', header: t('Executable'), width: 200, hideBelow: '3xl', cell: (r) => <Cap value={r.data?.process?.exe} /> },
       ];
     case 'network':
       return [
@@ -255,7 +261,7 @@ export function viewColumns(view: ExplorerView): Column<EventRow>[] {
         actionCol('lg'),
         {
           id: 'conn',
-          header: 'Source → destination',
+          header: t('Source → destination'),
           className: 'events-grow',
           cell: (r) => {
             const n = rowNetwork(r);
@@ -270,17 +276,17 @@ export function viewColumns(view: ExplorerView): Column<EventRow>[] {
         },
         {
           id: 'proto',
-          header: 'Proto / dir.',
+          header: t('Proto / dir.'),
           width: 110,
           hideBelow: 'xl',
           cell: (r) => {
             const n = rowNetwork(r);
-            return <Cap value={[n.protocol, n.direction].filter(Boolean).join(' · ')} />;
+            return <Cap value={[n.protocol, n.direction && tid(`direction.${n.direction}`, n.direction)].filter(Boolean).join(' · ')} />;
           },
         },
         {
           id: 'remote',
-          header: 'DNS / remote host',
+          header: t('DNS / remote host'),
           width: 190,
           hideBelow: 'xl',
           cell: (r) => {
@@ -290,7 +296,7 @@ export function viewColumns(view: ExplorerView): Column<EventRow>[] {
         },
         {
           id: 'netproc',
-          header: 'Process',
+          header: t('Process'),
           width: 150,
           hideBelow: '2xl',
           cell: (r) => {
@@ -300,7 +306,7 @@ export function viewColumns(view: ExplorerView): Column<EventRow>[] {
         },
         {
           id: 'bytes',
-          header: 'Bytes out / in',
+          header: t('Bytes out / in'),
           width: 140,
           hideBelow: '3xl',
           cell: (r) => {
@@ -314,7 +320,7 @@ export function viewColumns(view: ExplorerView): Column<EventRow>[] {
         ...commonStart(),
         {
           id: 'change',
-          header: 'Change',
+          header: t('Change'),
           width: 130,
           cell: (r) => {
             const label = fileChange(r.action);
@@ -327,7 +333,7 @@ export function viewColumns(view: ExplorerView): Column<EventRow>[] {
         },
         {
           id: 'path',
-          header: 'Path',
+          header: t('Path'),
           className: 'events-grow',
           cell: (r) => {
             const f = rowFile(r);
@@ -349,10 +355,10 @@ export function viewColumns(view: ExplorerView): Column<EventRow>[] {
             return dash(s ? <span className="mono small events-cell" title={s}>{s.slice(0, 8)}…</span> : null);
           },
         },
-        { id: 'size', header: 'Size', width: 84, align: 'right', hideBelow: 'xl', cell: (r) => dash(rowFile(r).size != null ? <span className="mono small events-cell">{formatBytes(rowFile(r).size)}</span> : null) },
+        { id: 'size', header: t('Size'), width: 84, align: 'right', hideBelow: 'xl', cell: (r) => dash(rowFile(r).size != null ? <span className="mono small events-cell">{formatBytes(rowFile(r).size)}</span> : null) },
         {
           id: 'owner',
-          header: 'Owner / mode',
+          header: t('Owner / mode'),
           width: 140,
           hideBelow: 'lg',
           cell: (r) => {
@@ -362,14 +368,14 @@ export function viewColumns(view: ExplorerView): Column<EventRow>[] {
           },
         },
         moduleCol(140),
-        { id: 'fileproc', header: 'Changed by', width: 150, hideBelow: '3xl', cell: (r) => <Cap value={r.data?.process?.name ?? r.process_name} /> },
+        { id: 'fileproc', header: t('Changed by'), width: 150, hideBelow: '3xl', cell: (r) => <Cap value={r.data?.process?.name ?? r.process_name} /> },
       ];
     case 'databases':
       return [
         ...commonStart(),
         {
           id: 'stmt',
-          header: 'Statement class',
+          header: t('Statement class'),
           width: 140,
           cell: (r) => {
             const label = dbStatementClass(r);
@@ -380,39 +386,39 @@ export function viewColumns(view: ExplorerView): Column<EventRow>[] {
             );
           },
         },
-        { id: 'dbuser', header: 'DB user', width: 110, hideBelow: 'lg', cell: (r) => <Cap value={rowUser(r)} /> },
+        { id: 'dbuser', header: t('DB user'), width: 110, hideBelow: 'lg', cell: (r) => <Cap value={rowUser(r)} /> },
         {
           id: 'text',
-          header: 'Statement / message',
+          header: t('Statement / message'),
           className: 'events-grow',
           cell: (r) => {
             const s = fieldValue(r, 'statement', 'query', 'sql') ?? r.message;
             return dash(s ? <span className="cmdline" title={s}>{s}</span> : null);
           },
         },
-        { id: 'db', header: 'Database', width: 110, hideBelow: 'xl', cell: (r) => <Cap value={fieldValue(r, 'database', 'db', 'db_name', 'schema')} /> },
-        { id: 'out', header: 'Outcome', width: 80, hideBelow: 'xl', cell: (r) => <span className="small events-cell" title={r.outcome}>{r.outcome}</span> },
-        { id: 'engine', header: 'Engine', width: 140, hideBelow: '2xl', cell: (r) => <Cap value={r.data?.source?.provider ?? r.module} /> },
-        { id: 'client', header: 'Client', width: 130, hideBelow: '3xl', cell: (r) => <Cap value={r.data?.auth?.src_ip ?? r.data?.network?.src_ip ?? r.src_ip} /> },
+        { id: 'db', header: t('Database'), width: 110, hideBelow: 'xl', cell: (r) => <Cap value={fieldValue(r, 'database', 'db', 'db_name', 'schema')} /> },
+        { id: 'out', header: t('Outcome'), width: 80, hideBelow: 'xl', cell: (r) => <span className="small events-cell" title={r.outcome}>{tid(`outcome.${r.outcome}`, r.outcome)}</span> },
+        { id: 'engine', header: t('Engine'), width: 140, hideBelow: '2xl', cell: (r) => <Cap value={r.data?.source?.provider ?? r.module} /> },
+        { id: 'client', header: t('Client'), width: 130, hideBelow: '3xl', cell: (r) => <Cap value={r.data?.auth?.src_ip ?? r.data?.network?.src_ip ?? r.src_ip} /> },
       ];
     case 'applications':
       return [
         ...commonStart(),
         {
           id: 'state',
-          header: 'Check state',
+          header: t('Check state'),
           width: 110,
           cell: (r) => {
             const s = appCheckState(r);
             const tone = s === 'ok' ? 'dot-good' : s === 'failed' || s === 'error' ? 'dot-bad' : s === 'restart' || s === 'degraded' ? 'dot-warn' : 'dot-off';
-            return <span className={`state-dot ${tone}`}>{humanize(s)}</span>;
+            return <span className={`state-dot ${tone}`}>{tid(`check.${s}`, humanize(s))}</span>;
           },
         },
         actionCol('lg'),
-        { id: 'msg', header: 'What happened', className: 'events-grow', cell: (r) => <Sentence r={r} /> },
+        { id: 'msg', header: t('What happened'), className: 'events-grow', cell: (r) => <Sentence r={r} /> },
         {
           id: 'svc',
-          header: 'Application / check',
+          header: t('Application / check'),
           width: 170,
           hideBelow: 'xl',
           cell: (r) => <Cap value={r.data?.service?.name ?? fieldValue(r, 'application', 'app', 'check', 'url', 'name')} />,
@@ -425,12 +431,12 @@ export function viewColumns(view: ExplorerView): Column<EventRow>[] {
       return [
         ...commonStart(),
         actionCol('lg'),
-        { id: 'msg', header: 'What happened', className: 'events-grow', cell: (r) => <Sentence r={r} /> },
-        { id: 'src', header: 'Source', width: 150, hideBelow: 'xl', cell: (r) => <Cap value={sourceLabel(r) ?? r.module} /> },
-        { id: 'user', header: 'User', width: 110, hideBelow: 'xl', cell: (r) => <Cap value={rowUser(r)} /> },
+        { id: 'msg', header: t('What happened'), className: 'events-grow', cell: (r) => <Sentence r={r} /> },
+        { id: 'src', header: t('Source'), width: 150, hideBelow: 'xl', cell: (r) => <Cap value={sourceLabel(r) ?? r.module} /> },
+        { id: 'user', header: t('User'), width: 110, hideBelow: 'xl', cell: (r) => <Cap value={rowUser(r)} /> },
         moduleCol(150),
         outcomeCol,
-        { id: 'category', header: 'Category', width: 130, hideBelow: '3xl', cell: (r) => <Cap value={humanize(r.category)} mono={false} /> },
+        { id: 'category', header: t('Category'), width: 130, hideBelow: '3xl', cell: (r) => <Cap value={humanize(r.category)} mono={false} /> },
       ];
   }
 }
@@ -444,8 +450,12 @@ function KeyCell({ d, onToggle, children }: { d: DisplayRow; onToggle: (groupId:
           type="button"
           className="events-repeat"
           aria-expanded={d.expanded}
-          aria-label={`${d.count} identical events: ${d.expanded ? 'hide' : 'show'} the ${d.count - 1} older ones`}
-          title={d.expanded ? 'Collapse these repeats' : `Same event ${d.count} times within a minute of each other`}
+          aria-label={
+            d.expanded
+              ? t('{count} identical events: hide the {older} older ones', { count: d.count, older: d.count - 1 })
+              : t('{count} identical events: show the {older} older ones', { count: d.count, older: d.count - 1 })
+          }
+          title={d.expanded ? t('Collapse these repeats') : t('Same event {count} times within a minute of each other', { count: d.count })}
           onClick={(e) => {
             e.stopPropagation();
             onToggle(d.groupId);

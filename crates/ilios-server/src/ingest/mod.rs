@@ -7,8 +7,10 @@
 //! retries are acknowledged as duplicates. `metric` events go to
 //! `metric_samples` only (deduplicated through `metric_event_ids`),
 //! `inventory/software_inventory` events upsert `software_inventory` and are
-//! stored as a summary event. After commit the new events are published on
-//! the bus and handed to the pipeline channel.
+//! stored as a summary event. The same transaction notes the stored events in
+//! `detection_queue`, so an acknowledged event is evaluated even when the
+//! server stops right after the commit. After commit the new events are
+//! published on the bus and handed to the pipeline channel.
 
 use std::collections::HashSet;
 use std::sync::Arc;
@@ -25,12 +27,17 @@ use crate::bus::DomainEvent;
 use crate::state::AppState;
 
 /// A committed batch handed to the detection pipeline.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 pub struct IngestedBatch {
     pub agent_id: Uuid,
     pub system_id: Uuid,
     /// Newly stored events (duplicates excluded), identity stamped.
     pub events: Vec<Event>,
+    /// Row of `detection_queue` that stands for this batch until it has been
+    /// evaluated. `None`: metric events only (no rule looks at them).
+    pub queue_id: Option<i64>,
+    /// Size of the events as received (JSON), for the memory budget.
+    pub bytes: usize,
 }
 
 /// Tag added to events whose timestamp was clamped.
@@ -70,6 +77,8 @@ impl Limits {
 pub struct Validated {
     pub event: Event,
     pub clamped: bool,
+    /// Size of the JSON received.
+    pub bytes: usize,
 }
 
 fn sanitize_value(v: &mut Value) {
@@ -160,7 +169,7 @@ pub fn validate_one(
     if !agent.hostname.is_empty() {
         ev.host = agent.hostname.clone();
     }
-    Ok(Validated { event: ev, clamped })
+    Ok(Validated { event: ev, clamped, bytes: json.len() })
 }
 
 fn truncate(s: &str, max: usize) -> String {
@@ -273,6 +282,25 @@ async fn insert_events(conn: &mut PgConnection, rows: &[Row<'_>]) -> Result<Hash
         inserted.extend(ids);
     }
     Ok(inserted)
+}
+
+/// Note stored events for the detection pipeline. Returns the queue row.
+async fn enqueue_detection(conn: &mut PgConnection, agent: &AgentIdentity, events: &[Event]) -> Result<Option<i64>, sqlx::Error> {
+    let evaluated = || events.iter().filter(|e| e.category != EventCategory::Metric);
+    let (Some(from), Some(to)) = (evaluated().map(|e| e.ts).min(), evaluated().map(|e| e.ts).max()) else { return Ok(None) };
+    let ids: Vec<Uuid> = evaluated().map(|e| e.id).collect();
+    sqlx::query_scalar(
+        "INSERT INTO detection_queue (agent_id, system_id, event_ids, event_count, from_ts, to_ts) VALUES ($1, $2, $3, $4, $5, $6) RETURNING id",
+    )
+    .bind(agent.agent_id)
+    .bind(agent.system_id)
+    .bind(&ids)
+    .bind(ids.len() as i32)
+    .bind(from)
+    .bind(to)
+    .fetch_one(conn)
+    .await
+    .map(Some)
 }
 
 /// Store one validated batch. Must run inside a transaction.
@@ -422,14 +450,18 @@ pub async fn ingest(state: &AppState, agent: &AgentIdentity, envelopes: Vec<(Str
             }
         }
     }
-    let stored = if valid.is_empty() {
-        Vec::new()
+    let (stored, queue_id, remediations) = if valid.is_empty() {
+        (Vec::new(), None, Vec::new())
     } else {
-        let mut tx = state.db.begin().await?;
+        let mut tx = state.db_work.begin().await?;
         let stored = store(&mut tx, agent, &valid, limits.retention_days).await?;
+        let queue_id = enqueue_detection(&mut tx, agent, &stored).await?;
+        crate::rollouts::note_reports(&mut tx, agent.agent_id, &stored).await?;
+        let remediations = crate::host_actions::note_events(&mut tx, agent.agent_id, &stored).await?;
         tx.commit().await?;
-        stored
+        (stored, queue_id, remediations)
     };
+    crate::host_actions::announce(state, &remediations);
     out.accepted = stored.len() as u32;
     out.duplicates = valid.len() as u32 - out.accepted + in_batch_dups;
 
@@ -441,11 +473,16 @@ pub async fn ingest(state: &AppState, agent: &AgentIdentity, envelopes: Vec<(Str
             count: stored.len() as u32,
             max_severity,
         });
-        let batch = Arc::new(IngestedBatch { agent_id: agent.agent_id, system_id: agent.system_id, events: stored });
+        let bytes = valid.iter().map(|v| v.bytes).sum();
+        let batch = Arc::new(IngestedBatch { agent_id: agent.agent_id, system_id: agent.system_id, events: stored, queue_id, bytes });
         match tokio::time::timeout(Duration::from_secs(5), state.ingest_tx.send(batch)).await {
             Ok(Ok(())) => {}
-            Ok(Err(_)) => tracing::warn!("pipeline channel closed; batch not forwarded to detection"),
-            Err(_) => tracing::warn!(agent_id = %agent.agent_id, "pipeline channel full for 5 s; batch not forwarded to detection"),
+            // the batch is in detection_queue: the pipeline takes it from there
+            Ok(Err(_)) => tracing::warn!("pipeline channel closed; the batch is evaluated after the next start"),
+            Err(_) => {
+                tracing::warn!(agent_id = %agent.agent_id, "pipeline channel full for 5 s; the batch is evaluated later");
+                crate::pipeline::catch_up_later(state);
+            }
         }
     }
     Ok(out)

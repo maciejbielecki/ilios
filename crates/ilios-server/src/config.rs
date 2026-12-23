@@ -21,6 +21,7 @@ pub struct Config {
     pub retention: RetentionSection,
     pub telemetry: TelemetrySection,
     pub logging: LoggingSection,
+    pub syslog: SyslogSection,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -107,6 +108,11 @@ pub struct HttpSection {
     pub max_upload_bytes: usize,
     /// Per-request timeout for API calls (not WebSocket / uploads).
     pub request_timeout_secs: u64,
+    /// Open connections in total, WebSockets included.
+    pub max_connections: usize,
+    /// Open connections of one client (IPv4 address or IPv6 /64); does not
+    /// apply to `trusted_proxies`.
+    pub max_connections_per_client: usize,
 }
 
 impl Default for HttpSection {
@@ -121,6 +127,8 @@ impl Default for HttpSection {
             max_body_bytes: 2 * 1024 * 1024,
             max_upload_bytes: 512 * 1024 * 1024,
             request_timeout_secs: 30,
+            max_connections: 2048,
+            max_connections_per_client: 256,
         }
     }
 }
@@ -129,11 +137,17 @@ impl Default for HttpSection {
 #[serde(default, deny_unknown_fields)]
 pub struct GrpcSection {
     pub bind: String,
+    /// Open agent connections in total (each agent keeps one).
+    pub max_connections: usize,
+    /// Open agent connections from one address (IPv4 address or IPv6 /64):
+    /// more than the agents behind one NAT. Does not apply to
+    /// `http.trusted_proxies`.
+    pub max_connections_per_client: usize,
 }
 
 impl Default for GrpcSection {
     fn default() -> Self {
-        GrpcSection { bind: "0.0.0.0:8444".into() }
+        GrpcSection { bind: "0.0.0.0:8444".into(), max_connections: 8192, max_connections_per_client: 1024 }
     }
 }
 
@@ -211,6 +225,24 @@ pub struct LoggingSection {
 impl Default for LoggingSection {
     fn default() -> Self {
         LoggingSection { level: "info".into(), format: LogFormat::Text, file: String::new() }
+    }
+}
+
+/// Syslog intake for devices without an agent. An empty address = off.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct SyslogSection {
+    pub udp_bind: String,
+    pub tcp_bind: String,
+    /// TCP with TLS (certificate of this server).
+    pub tls_bind: String,
+    /// Messages per second accepted from all devices together.
+    pub max_per_second: u32,
+}
+
+impl Default for SyslogSection {
+    fn default() -> Self {
+        SyslogSection { udp_bind: String::new(), tcp_bind: String::new(), tls_bind: String::new(), max_per_second: 2000 }
     }
 }
 
@@ -331,6 +363,16 @@ impl Config {
         if self.http.request_timeout_secs == 0 {
             errs.push("http.request_timeout_secs must be > 0".into());
         }
+        for (k, v) in [
+            ("http.max_connections", self.http.max_connections),
+            ("http.max_connections_per_client", self.http.max_connections_per_client),
+            ("grpc.max_connections", self.grpc.max_connections),
+            ("grpc.max_connections_per_client", self.grpc.max_connections_per_client),
+        ] {
+            if v == 0 {
+                errs.push(format!("{k} must be > 0"));
+            }
+        }
         let s = &self.security;
         for (k, v) in [
             ("security.session_idle_minutes", s.session_idle_minutes),
@@ -351,6 +393,14 @@ impl Config {
         }
         if !self.telemetry.otlp_endpoint.trim().is_empty() {
             errs.push("telemetry.otlp_endpoint: OpenTelemetry export is not implemented in this version; leave it empty".into());
+        }
+        for (k, v) in [("udp_bind", &self.syslog.udp_bind), ("tcp_bind", &self.syslog.tcp_bind), ("tls_bind", &self.syslog.tls_bind)] {
+            if !v.trim().is_empty() && v.trim().parse::<SocketAddr>().is_err() {
+                errs.push(format!("syslog.{k} {v:?} is not an address like 0.0.0.0:5514 (empty = off)"));
+            }
+        }
+        if !(1..=100_000).contains(&self.syslog.max_per_second) {
+            errs.push("syslog.max_per_second must be between 1 and 100000".into());
         }
         if tracing_subscriber::EnvFilter::try_new(&self.logging.level).is_err() {
             errs.push(format!("logging.level {:?} is not a valid filter (e.g. \"info\" or \"ilios_server=debug\")", self.logging.level));
@@ -416,7 +466,7 @@ fn valid_hostname(h: &str) -> bool {
         })
 }
 
-const SECTIONS: [&str; 8] = ["server", "database", "http", "grpc", "security", "retention", "telemetry", "logging"];
+const SECTIONS: [&str; 9] = ["server", "database", "http", "grpc", "security", "retention", "telemetry", "logging", "syslog"];
 
 /// Apply `ILIOS_<SECTION>__<KEY>=value` variables. Values are parsed as TOML
 /// literals when possible (`true`, `42`, `["a","b"]`); list-typed keys also
@@ -519,10 +569,12 @@ mod tests {
         c.http.bind = "nope".into();
         c.server.public_grpc_url = "http://x".into();
         c.telemetry.otlp_endpoint = "http://otel:4317".into();
+        c.syslog.udp_bind = "514".into();
         let e = c.validate().unwrap_err().0;
         assert!(e.contains("http.bind"));
         assert!(e.contains("public_grpc_url"));
         assert!(e.contains("not implemented"));
+        assert!(e.contains("syslog.udp_bind"));
     }
 
     #[test]

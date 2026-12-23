@@ -5,11 +5,12 @@
 import { Bell, Bot, ClipboardCheck, Radio, ScrollText, ShieldAlert, Siren, type LucideIcon } from 'lucide-react';
 import { SEVERITIES, type Agent, type AiStatusResponse, type DashboardOverview, type NotificationChannel, type NotificationPolicy, type PipelineStats, type Severity } from '../../api/types';
 import type { FlowEdge, FlowNode, Tone } from '../../components/FlowDiagram';
-import { formatCompact, formatCount, formatNumber, humanize } from '../../lib/format';
+import { formatCompact, formatNumber, humanize } from '../../lib/format';
 import { SEVERITY_LABEL } from '../../lib/severity';
 import { computerCounts, hostAgents } from '../agents/agentGroups';
 import { aiProblem, buildAttentionRows, type AttentionRow } from './NeedsAttention';
 import { notificationsConfigured } from './GetStarted';
+import { t, tc, tid, tn } from '../../i18n';
 
 /** What the signed-in user may do (derived from `useAuth().can`). */
 export interface Access {
@@ -76,19 +77,21 @@ const ICONS: Record<StageId, LucideIcon> = {
 };
 
 export const STAGE_LABEL: Record<StageId, string> = {
-  hosts: 'Hosts',
-  events: 'Events',
-  rules: 'Detection rules',
-  incidents: 'Incidents',
-  ai: 'AI analysis',
-  response: 'Response',
-  notify: 'Notifications',
+  hosts: t('Hosts'),
+  events: t('Events'),
+  rules: t('Detection rules'),
+  incidents: t('Incidents'),
+  ai: t('AI analysis'),
+  response: t('Response'),
+  notify: t('Notifications'),
 };
 
 export interface HostCounts {
   total: number;
   online: number;
   offline: number;
+  /** How many of the offline ones are marked as often switched off: they need nobody's attention. */
+  away: number;
   windows: number;
   linux: number;
 }
@@ -102,12 +105,12 @@ export function hostCounts(f: Pick<OverviewFacts, 'agents' | 'overview' | 'syste
     const list = f.systemId ? f.agents.filter((a) => a.system_id === f.systemId) : f.agents;
     const c = computerCounts(list);
     const cur = hostAgents(list);
-    return { total: c.total, online: c.reporting, offline: c.total - c.reporting, windows: cur.filter((a) => a.os_family === 'windows').length, linux: cur.filter((a) => a.os_family === 'linux').length };
+    return { total: c.total, online: c.reporting, offline: c.total - c.reporting, away: c.away, windows: cur.filter((a) => a.os_family === 'windows').length, linux: cur.filter((a) => a.os_family === 'linux').length };
   }
   const a = f.overview?.agents;
   if (!a) return null;
   const os = (v: unknown) => (typeof v === 'number' ? v : ((v as { total?: number } | undefined)?.total ?? 0));
-  return { total: a.total ?? 0, online: a.online ?? 0, offline: a.offline ?? 0, windows: os(a.by_os?.windows), linux: os(a.by_os?.linux) };
+  return { total: a.total ?? 0, online: a.online ?? 0, offline: a.offline ?? 0, away: 0, windows: os(a.by_os?.windows), linux: os(a.by_os?.linux) };
 }
 
 /** The most severe level with a non-zero count, or null. */
@@ -116,6 +119,12 @@ export function highestSeverity(by: Partial<Record<string, number>> | undefined)
   return null;
 }
 
+/** "24h" of the range filter, in Polish "24 godz.". */
+export const rangeShort = (range: string): string => tid(`range.${range}`, range);
+
+/** "in 24h" */
+export const inRange = (range: string): string => t('in {range}', { range: rangeShort(range) });
+
 function topCategory(by: Record<string, number> | undefined): string | null {
   const top = Object.entries(by ?? {}).sort((a, b) => b[1] - a[1])[0];
   return top && top[1] > 0 ? top[0] : null;
@@ -123,10 +132,10 @@ function topCategory(by: Record<string, number> | undefined): string | null {
 
 function aiShortProblem(s: AiStatusResponse): string | null {
   if (!aiProblem(s)) return null;
-  if (!s.service_running) return 'service not running';
-  if (Object.values(s.breakers ?? {}).some((b) => b?.open)) return 'a provider is failing';
-  if ((s.routes_configured ?? 0) === 0) return 'no model ready';
-  return `${formatNumber(s.analyses_24h?.error ?? 0)} failed in 24h`;
+  if (!s.service_running) return t('service not running');
+  if (Object.values(s.breakers ?? {}).some((b) => b?.open)) return t('a provider is failing');
+  if ((s.routes_configured ?? 0) === 0) return t('no model ready');
+  return tn(s.analyses_24h?.error ?? 0, '{n} failed in 24h', '{n} failed in 24h');
 }
 
 function stage(id: StageId, node: Omit<FlowNode, 'id' | 'label' | 'icon'>): FlowNode {
@@ -142,21 +151,21 @@ export function buildPipeline(f: OverviewFacts): PipelineModel {
   // Hosts ---------------------------------------------------------------
   const hc = hostCounts(f);
   let hosts: FlowNode;
-  if (!o || !hc) hosts = stage('hosts', { tone: 'neutral', sublabel: 'No data yet', to: a.agents ? '/agents' : undefined });
+  if (!o || !hc) hosts = stage('hosts', { tone: 'neutral', sublabel: t('No data yet'), to: a.agents ? '/agents' : undefined });
   else if (hc.total === 0) {
     hosts = stage('hosts', {
       tone: 'off',
       value: '0',
-      sublabel: 'No agents enrolled yet',
+      sublabel: t('No agents enrolled yet'),
       to: a.agents ? '/agents' : undefined,
-      action: a.enroll ? { label: 'Add a host', to: '/agents/enroll' } : undefined,
+      action: a.enroll ? { label: t('Add computer'), to: '/agents/enroll' } : undefined,
     });
   } else {
     const off = hc.offline;
     hosts = stage('hosts', {
-      tone: off === 0 ? 'ok' : hc.online === 0 ? 'bad' : 'warn',
+      tone: off === hc.away ? 'ok' : hc.online === 0 ? 'bad' : 'warn',
       value: `${formatNumber(hc.online)} / ${formatNumber(hc.total)}`,
-      sublabel: off === 0 ? 'all agents reporting' : `${formatNumber(off)} not reporting`,
+      sublabel: off === 0 ? t('all agents reporting') : off === hc.away ? t('the others are often switched off') : tn(off - hc.away, '{n} not reporting', '{n} not reporting'),
       to: a.agents ? (off > 0 ? `/agents?online=false${f.systemId ? `&system_id=${encodeURIComponent(f.systemId)}` : ''}` : '/agents') : undefined,
     });
   }
@@ -165,26 +174,26 @@ export function buildPipeline(f: OverviewFacts): PipelineModel {
   const evTotal = o?.events?.total ?? 0;
   const evTop = topCategory(o?.events?.by_category);
   let events: FlowNode;
-  if (!o) events = stage('events', { tone: 'neutral', sublabel: 'No data yet', to: a.events ? '/logs' : undefined });
+  if (!o) events = stage('events', { tone: 'neutral', sublabel: t('No data yet'), to: a.events ? '/logs' : undefined });
   else if (evTotal === 0) {
     events = stage('events', {
       tone: (hc?.online ?? 0) > 0 ? 'warn' : 'off',
       value: '0',
-      sublabel: (hc?.online ?? 0) > 0 ? `nothing collected in ${range}` : 'nothing is collected yet',
+      sublabel: (hc?.online ?? 0) > 0 ? t('nothing collected in {range}', { range: rangeShort(range) }) : t('nothing is collected yet'),
       to: a.events ? '/logs' : undefined,
     });
   } else {
     events = stage('events', {
       tone: 'ok',
       value: formatCompact(evTotal),
-      sublabel: `in ${range}${evTop ? `, mostly ${humanize(evTop).toLowerCase()}` : ''}`,
+      sublabel: [inRange(range), evTop ? t('mostly {category}', { category: humanize(evTop).toLowerCase() }) : ''].filter(Boolean).join(', '),
       to: a.events ? '/logs' : undefined,
     });
   }
 
   // Detection rules -----------------------------------------------------
   const detections = o?.detections?.total;
-  const detText = detections === undefined ? undefined : `${formatCount(detections, 'detection')} in ${range}`;
+  const detText = detections === undefined ? undefined : tn(detections, '{n} detection in {range}', '{n} detections in {range}', { range: rangeShort(range) });
   let rules: FlowNode;
   if (!f.stats) {
     rules = stage('rules', { tone: 'neutral', sublabel: detText, to: a.rules ? '/rules' : undefined });
@@ -192,12 +201,12 @@ export function buildPipeline(f: OverviewFacts): PipelineModel {
     const loaded = f.stats.rules?.loaded ?? 0;
     const rejected = Array.isArray(f.stats.rules?.rejected) ? f.stats.rules.rejected.length : 0;
     if (loaded === 0) {
-      rules = stage('rules', { tone: 'bad', value: '0', sublabel: 'no rules on: nothing can be detected', to: '/rules' });
+      rules = stage('rules', { tone: 'bad', value: '0', sublabel: t('no rules on: nothing can be detected'), to: '/rules' });
     } else {
       rules = stage('rules', {
         tone: rejected > 0 ? 'warn' : 'ok',
         value: formatNumber(loaded),
-        sublabel: `rules on${detText ? `, ${detText}` : ''}${rejected > 0 ? `, ${formatCount(rejected, 'rule')} rejected` : ''}`,
+        sublabel: [tn(loaded, 'rules on', 'rules on'), detText, rejected > 0 ? tn(rejected, '{n} rule rejected', '{n} rules rejected') : ''].filter(Boolean).join(', '),
         to: '/rules',
       });
     }
@@ -205,7 +214,7 @@ export function buildPipeline(f: OverviewFacts): PipelineModel {
 
   // Incidents -----------------------------------------------------------
   let incidents: FlowNode;
-  if (!o) incidents = stage('incidents', { tone: 'neutral', sublabel: 'No data yet', to: a.incidents ? '/incidents' : undefined });
+  if (!o) incidents = stage('incidents', { tone: 'neutral', sublabel: t('No data yet'), to: a.incidents ? '/incidents' : undefined });
   else {
     const open = o.incidents?.open ?? 0;
     const top = highestSeverity(o.incidents?.by_severity);
@@ -213,28 +222,28 @@ export function buildPipeline(f: OverviewFacts): PipelineModel {
     incidents = stage('incidents', {
       tone: top === 'critical' || top === 'high' ? 'bad' : open > 0 ? 'warn' : 'ok',
       value: formatNumber(open),
-      sublabel: open === 0 ? 'none open' : `highest: ${top ? SEVERITY_LABEL[top] : 'unknown'}${u > 0 ? `, ${u} without an owner` : ''}`,
+      sublabel: open === 0 ? t('none open') : [top ? t('highest: {severity}', { severity: SEVERITY_LABEL[top] }) : t('highest: unknown'), u > 0 ? tn(u, '{n} without an owner', '{n} without an owner') : ''].filter(Boolean).join(', '),
       to: a.incidents ? '/incidents' : undefined,
     });
   }
 
   // AI analysis ---------------------------------------------------------
   let ai: FlowNode;
-  if (!f.ai) ai = stage('ai', { tone: 'neutral', sublabel: a.ai ? 'status unknown' : undefined, to: a.ai ? '/ai' : undefined });
+  if (!f.ai) ai = stage('ai', { tone: 'neutral', sublabel: a.ai ? t('status unknown') : undefined, to: a.ai ? '/ai' : undefined });
   else if (!f.ai.enabled) {
     ai = stage('ai', {
       tone: 'off',
-      value: 'Off',
-      sublabel: 'incidents are not explained by an LLM',
+      value: tc('analysis', 'Off'),
+      sublabel: t('incidents are not explained by an LLM'),
       to: '/ai',
-      action: a.aiWrite ? { label: 'Turn on AI analysis', to: '/ai' } : undefined,
+      action: a.aiWrite ? { label: t('Turn on AI analysis'), to: '/ai' } : undefined,
     });
   } else {
     const problem = aiShortProblem(f.ai);
     ai = stage('ai', {
       tone: problem ? 'warn' : 'ok',
-      value: 'On',
-      sublabel: problem ?? `${formatNumber(f.ai.analyses_24h?.ok ?? 0)} analysed in 24h`,
+      value: tc('analysis', 'On'),
+      sublabel: problem ?? tn(f.ai.analyses_24h?.ok ?? 0, '{n} analysed in 24h', '{n} analysed in 24h'),
       to: '/ai',
     });
   }
@@ -244,11 +253,11 @@ export function buildPipeline(f: OverviewFacts): PipelineModel {
   if (!f.approvals) response = stage('response', { tone: 'neutral', to: a.remediation ? '/approvals' : undefined });
   else {
     const waiting = f.approvals.proposed + f.approvals.tasks;
-    const done = f.actionsDone === null ? '' : `, ${formatNumber(f.actionsDone)} done`;
+    const done = f.actionsDone === null ? '' : tn(f.actionsDone, '{n} done', '{n} done');
     response = stage('response', {
       tone: waiting > 0 ? 'warn' : 'ok',
       value: formatNumber(waiting),
-      sublabel: waiting > 0 ? `waiting for you${done}` : `nothing waiting${done}`,
+      sublabel: [waiting > 0 ? tn(waiting, 'waiting for you', 'waiting for you') : t('nothing waiting'), done].filter(Boolean).join(', '),
       to: '/approvals',
     });
   }
@@ -259,10 +268,10 @@ export function buildPipeline(f: OverviewFacts): PipelineModel {
   else if (!notificationsConfigured(f.channels, f.policies)) {
     notify = stage('notify', {
       tone: 'off',
-      value: 'Off',
-      sublabel: f.channels.some((c) => c.enabled) ? 'no policy sends to a channel' : 'nobody is told about incidents',
+      value: t('Off'),
+      sublabel: f.channels.some((c) => c.enabled) ? t('no policy sends to a channel') : t('nobody is told about incidents'),
       to: '/notifications',
-      action: a.integrationsWrite ? { label: 'Set up notifications', to: '/notifications' } : undefined,
+      action: a.integrationsWrite ? { label: t('Set up notifications'), to: '/notifications' } : undefined,
     });
   } else {
     const ch = f.channels.filter((c) => c.enabled).length;
@@ -271,7 +280,7 @@ export function buildPipeline(f: OverviewFacts): PipelineModel {
     notify = stage('notify', {
       tone: failed > 0 ? 'warn' : 'ok',
       value: formatNumber(ch),
-      sublabel: `${ch === 1 ? 'channel' : 'channels'}, ${formatCount(pol, 'policy', 'policies')}${failed > 0 ? `; ${failed} failed in 24h` : ''}`,
+      sublabel: [`${tn(ch, 'channel', 'channels')}, ${tn(pol, '{n} policy', '{n} policies')}`, failed > 0 ? tn(failed, '{n} failed in 24h', '{n} failed in 24h') : ''].filter(Boolean).join('; '),
       to: failed > 0 ? '/notifications?tab=deliveries' : '/notifications',
     });
   }
@@ -282,7 +291,11 @@ export function buildPipeline(f: OverviewFacts): PipelineModel {
     // an edge into a stage that is off is drawn as a dashed, muted line: nothing flows there
     const quiet = next.tone === 'off' || (i === 0 && evTotal === 0 && !!o);
     const label =
-      i === 0 && evTotal > 0 ? `${formatCompact(evTotal)} events` : i === 1 && (detections ?? 0) > 0 ? `${formatCompact(detections)} detections` : undefined;
+      i === 0 && evTotal > 0
+        ? tn(evTotal, '{n} event', '{n} events', { n: formatCompact(evTotal) })
+        : i === 1 && (detections ?? 0) > 0
+          ? tn(detections, '{n} detection', '{n} detections', { n: formatCompact(detections) })
+          : undefined;
     return { from: n.id, to: next.id, label, dashed: quiet || undefined, muted: quiet || undefined };
   });
   return { nodes, edges };
@@ -323,8 +336,9 @@ const MAX_PROBLEMS = 2;
 export function buildSummary(f: OverviewFacts): SummaryModel | null {
   const o = f.overview;
   if (!o) return null;
-  const hc = hostCounts(f) ?? { total: 0, online: 0, offline: 0, windows: 0, linux: 0 };
-  const { total, online, offline } = hc;
+  const hc = hostCounts(f) ?? { total: 0, online: 0, offline: 0, away: 0, windows: 0, linux: 0 };
+  const { total, online } = hc;
+  const offline = hc.offline - hc.away;
   const open = o.incidents?.open ?? 0;
   const u = f.unassignedSevere;
 
@@ -344,27 +358,27 @@ export function buildSummary(f: OverviewFacts): SummaryModel | null {
   if (total === 0) {
     problems.push({
       key: 'noagents',
-      text: 'No agents are enrolled yet, so ILIOS has nothing to watch.',
+      text: t('No agents are enrolled yet, so ILIOS has nothing to watch.'),
       tone: 'warn',
-      action: f.access.enroll ? { label: 'Add a host', to: '/agents/enroll' } : undefined,
+      action: f.access.enroll ? { label: t('Add computer'), to: '/agents/enroll' } : undefined,
     });
   }
 
   const incidentsRow = row('incidents');
   if (open > 0) {
-    const n = formatCount(open, 'incident');
-    const be = open === 1 ? 'is' : 'are';
     if (u !== null && u > 0 && incidentsRow) {
       problems.push({
         key: 'incidents',
-        text: `${n} ${be} open; ${formatCount(u, 'high or critical incident')} ${u === 1 ? 'has' : 'have'} no owner.`,
+        text: `${tn(open, '{n} incident is open', '{n} incidents are open')}; ${tn(u, '{n} high or critical incident has no owner.', '{n} high or critical incidents have no owner.')}`,
         tone: 'bad',
-        action: { label: 'Review incidents', to: incidentsRow.to },
+        action: { label: t('Review incidents'), to: incidentsRow.to },
       });
     } else {
       const severe = (o.incidents?.by_severity?.high ?? 0) + (o.incidents?.by_severity?.critical ?? 0);
       incidentClause =
-        u === 0 && severe > 0 ? `${n} ${be} open and every high or critical one has an owner.` : `${n} ${be} open.`;
+        u === 0 && severe > 0
+          ? tn(open, '{n} incident is open and every high or critical one has an owner.', '{n} incidents are open and every high or critical one has an owner.')
+          : tn(open, '{n} incident is open.', '{n} incidents are open.');
     }
   }
 
@@ -372,9 +386,14 @@ export function buildSummary(f: OverviewFacts): SummaryModel | null {
   if (agentsRow && total > 0) {
     problems.push({
       key: 'agents',
-      text: online === 0 ? (total === 1 ? 'Your only agent is not reporting.' : `None of your ${total} agents is reporting.`) : `${offline} of ${formatCount(total, 'agent')} ${offline === 1 ? 'is' : 'are'} not reporting.`,
+      text:
+        online > 0
+          ? tn(offline, '{n} of {total} agents is not reporting.', '{n} of {total} agents are not reporting.', { total: formatNumber(total) })
+          : total === 1
+            ? t('Your only agent is not reporting.')
+            : t('None of your {total} agents is reporting.', { total: formatNumber(total) }),
       tone: online === 0 ? 'bad' : 'warn',
-      action: { label: 'Review agents', to: agentsRow.to },
+      action: { label: t('Review agents'), to: agentsRow.to },
     });
   }
   for (const key of ['approvals', 'deliveries', 'ai'] as const) {
@@ -386,12 +405,18 @@ export function buildSummary(f: OverviewFacts): SummaryModel | null {
   const spoken = [...problems].sort((x, y) => Number(y.tone === 'bad') - Number(x.tone === 'bad')).slice(0, MAX_PROBLEMS);
 
   if (spoken.length === 0) {
-    const reporting = `${formatCount(online, 'agent')} reporting`;
-    if (open === 0) return { tone: 'ok', text: `Nothing needs you right now: ${reporting}, no open incidents.`, actions: [], covered: [] };
+    if (open === 0) {
+      return {
+        tone: 'ok',
+        text: tn(online, 'Nothing needs you right now: {n} agent reporting, no open incidents.', 'Nothing needs you right now: {n} agents reporting, no open incidents.'),
+        actions: [],
+        covered: [],
+      };
+    }
     return {
       tone: 'neutral',
-      text: `${incidentClause} Nothing else needs you right now: ${reporting}.`,
-      actions: [{ label: 'Open incidents', to: '/incidents' }],
+      text: `${incidentClause} ${tn(online, 'Nothing else needs you right now: {n} agent reporting.', 'Nothing else needs you right now: {n} agents reporting.')}`,
+      actions: [{ label: tc('button', 'Open incidents'), to: '/incidents' }],
       covered: [],
     };
   }
@@ -407,10 +432,15 @@ export function buildSummary(f: OverviewFacts): SummaryModel | null {
   };
 }
 
+function unexpectedlyOffline(f: OverviewFacts): number {
+  const hc = hostCounts(f);
+  return hc ? hc.offline - hc.away : 0;
+}
+
 /** Attention rows the sentence does not already say. */
 export function remainingAttention(f: OverviewFacts, covered: readonly string[]): AttentionRow[] {
   return buildAttentionRows({
-    agentsOffline: hostCounts(f)?.offline ?? 0,
+    agentsOffline: unexpectedlyOffline(f),
     systemId: f.systemId,
     unassignedSevere: f.unassignedSevere ?? undefined,
     approvals: f.approvals ?? undefined,

@@ -3,6 +3,7 @@ import { useRef } from 'react';
 import { Link, useSearchParams } from 'react-router';
 import { ClipboardCheck } from 'lucide-react';
 import { asItems } from '../../api/client';
+import { rowsInterval } from '../../api/hostActions';
 import { useApiQuery } from '../../api/hooks';
 import type { ListResponse, RemediationAction } from '../../api/types';
 import { useAuth } from '../../auth/AuthContext';
@@ -14,12 +15,16 @@ import { Summary } from '../../components/Summary';
 import { Button, Disclosure, EmptyState, PageHeader, Panel } from '../../components/ui';
 import type { Incident } from '../../api/types';
 import { IncidentLifecycle } from '../incidents/IncidentLifecycle';
+import { actionLabel } from '../incidents/labels';
 import { incidentSentence } from '../incidents/listModel';
 import { useElementWidth } from '../../lib/useElementWidth';
-import { DecisionControls, isOpenManualTask, RemediationDetail, useRemediationSettings } from '../incidents/RemediationPanel';
+import { DecisionControls, isOpenManualTask, RemediationDetail } from '../incidents/RemediationPanel';
+import { useRemediationSettings } from '../incidents/remediationSettings';
+import { IncidentTabs } from '../incidents/IncidentTabs';
 import { actionSentence, approvalsSummary } from './approvalModel';
 import { RemediationQueue } from './RemediationQueue';
 import { useApprovalQueues } from './useApprovalQueues';
+import { t, tServer } from '../../i18n';
 
 const GUIDE = 'page-approvals';
 
@@ -35,27 +40,27 @@ function ApprovalContext({ action }: { action: RemediationAction }) {
   return (
     <div className="stack">
       <p className="approval-sentence" style={{ margin: 0 }}>{actionSentence(action)}.</p>
-      {action.rationale ? <p className="muted" style={{ margin: 0 }}>Why: {action.rationale}</p> : null}
-      {reason ? <p className="muted small" style={{ margin: 0 }}>Policy: {plainPolicy(reason)}</p> : null}
+      {action.rationale ? <p className="muted" style={{ margin: 0 }}>{t('Why: {rationale}', { rationale: action.rationale })}</p> : null}
+      {reason ? <p className="muted small" style={{ margin: 0 }}>{t('Policy: {reason}', { reason: tServer(plainPolicy(reason)) })}</p> : null}
       {action.incident_id ? (
         <div className="stack-sm">
-          <div className="section-title">The incident</div>
+          <div className="section-title">{t('The incident')}</div>
           {inc.data ? (
             <>
               <p style={{ margin: 0 }}>{incidentSentence(inc.data)}</p>
               <IncidentLifecycle incident={inc.data} hideApprovalsLink />
-              <Link to={`/incidents/${inc.data.id}`}>Open {action.incident_ref ?? 'the incident'}</Link>
+              <Link to={`/incidents/${inc.data.id}`}>{action.incident_ref ? t('Open {incident}', { incident: action.incident_ref }) : t('Open the incident')}</Link>
             </>
           ) : inc.isError ? (
-            <p className="muted small">The incident could not be loaded.</p>
+            <p className="muted small">{t('The incident could not be loaded.')}</p>
           ) : (
-            <p className="muted small">Loading the incident…</p>
+            <p className="muted small">{t('Loading the incident…')}</p>
           )}
         </div>
       ) : (
-        <p className="muted small">This action is not tied to an incident.</p>
+        <p className="muted small">{t('This action is not tied to an incident.')}</p>
       )}
-      <Disclosure id="approvals-pane-raw" title="Full details and raw parameters">
+      <Disclosure id="approvals-pane-raw" title={t('Full details and raw parameters')}>
         <RemediationDetail r={action} />
       </Disclosure>
     </div>
@@ -68,18 +73,20 @@ function Count({ n }: { n: number }) {
 
 /** Latest decided actions; one request, no per-row lookups. */
 function RecentlyDecided() {
-  const q = useApiQuery<ListResponse<RemediationAction>>('/remediations', {
-    status: 'approved,rejected,succeeded,failed,expired',
-    limit: 40,
-  });
+  const q = useApiQuery<ListResponse<RemediationAction>>(
+    '/remediations',
+    { status: 'approved,executing,rejected,succeeded,failed,expired', limit: 40 },
+    // an order to an agent is answered a little later
+    { refetchInterval: rowsInterval },
+  );
   const rows = asItems(q.data)
     .filter((r) => !isOpenManualTask(r))
     .sort((a, b) => (b.decided_at ?? b.updated_at).localeCompare(a.decided_at ?? a.updated_at))
     .slice(0, 20);
   return (
-    <Disclosure id="approvals-recent" title="Recently decided" count={q.data ? rows.length : undefined} flush>
+    <Disclosure id="approvals-recent" title={t('Recently decided')} count={q.data ? rows.length : undefined} flush>
       <QueryState query={q}>
-        {() => <RemediationQueue rows={rows} variant="decided" empty="Nothing has been decided yet." />}
+        {() => <RemediationQueue rows={rows} variant="decided" empty={t('Nothing has been decided yet.')} />}
       </QueryState>
     </Disclosure>
   );
@@ -119,45 +126,45 @@ export default function ApprovalsPage() {
   return (
     <div className="approvals-page" ref={pageRef}>
       <PageHeader
-        title="Approvals"
+        title={t('Approvals')}
         icon={<ClipboardCheck size={20} aria-hidden />}
-        subtitle="Remediation actions that need a decision, and manual tasks whose outcome you have to record once they are done."
+        subtitle={t('Remediation actions that need a decision, and manual tasks whose outcome you have to record once they are done.')}
         actions={<PageGuideTrigger id={GUIDE} />}
       />
+      <IncidentTabs />
       {loaded ? <Summary tone={summary.tone}>{summary.text}</Summary> : null}
-      <PageGuide id={GUIDE} title="How approvals work">
+      <PageGuide id={GUIDE} title={t('How approvals work')}>
         <p>
-          An analyst, or the AI, can propose a response to a threat, such as stopping a process or blocking an address. Nothing runs by itself: the remediation policy decides whether an
-          action needs a person, and an approver accepts or rejects it here (nobody approves their own proposal when the four-eyes rule is on).
+          {t('An analyst, or the AI, can propose a response to a threat, such as stopping a process or blocking an address. Nothing runs by itself: the remediation policy decides whether an action needs a person, and an approver accepts or rejects it here (nobody approves their own proposal when the four-eyes rule is on).')}
         </p>
         <FlowDiagram
-          label="How a remediation action is handled"
+          label={t('How a remediation action is handled')}
           layout="pipeline"
           nodes={[
-            { id: 'p', label: 'Proposed', sublabel: 'an analyst or the AI proposes an action' },
-            { id: 'pol', label: 'Policy check', sublabel: 'the remediation policy decides whether it needs approval' },
-            { id: 'you', label: 'You decide', sublabel: summary.decide ? 'approve or reject' : 'another administrator approves or rejects', tone: summary.decide ? 'warn' : undefined },
-            { id: 'run', label: 'Carried out', sublabel: 'the agent or the server executes it' },
-            { id: 'ver', label: 'Verified', sublabel: 'the result is checked and recorded' },
+            { id: 'p', label: t('Proposed'), sublabel: t('an analyst or the AI proposes an action') },
+            { id: 'pol', label: t('Policy check'), sublabel: t('the remediation policy decides whether it needs approval') },
+            { id: 'you', label: t('You decide'), sublabel: summary.decide ? t('approve or reject') : t('another administrator approves or rejects'), tone: summary.decide ? 'warn' : undefined },
+            { id: 'run', label: t('Carried out'), sublabel: t('by the server, by the agent on the computer or by you') },
+            { id: 'ver', label: t('Verified'), sublabel: t('the result is checked and recorded') },
           ]}
         />
       </PageGuide>
       <SplitView
         open={docked && selected !== null}
         keepPaneFrom={2200}
-        placeholder={<p style={{ margin: 0 }}>Select an action to see its incident and the reason for it here.</p>}
+        placeholder={<p style={{ margin: 0 }}>{t('Select an action to see its incident and the reason for it here.')}</p>}
         onClose={() => setSelectedId(null)}
-        title={selected ? selected.label ?? selected.action_type : 'Action'}
+        title={selected ? actionLabel(selected) : t('Action')}
         detail={selected ? <ApprovalContext action={selected} /> : null}
       >
       <div className="stack" ref={listRef} style={{ maxWidth: 1700 }}>
         {nothing ? (
-          <EmptyState title="Nothing is waiting for a decision." icon={<ClipboardCheck size={22} aria-hidden />}>
-            New proposals from people, rules and AI show up here, and the number appears next to Approvals in the sidebar.
+          <EmptyState title={t('Nothing is waiting for a decision.')} icon={<ClipboardCheck size={22} aria-hidden />}>
+            {t('New proposals from people, rules and AI show up here, and the number appears next to Incidents in the menu.')}
           </EmptyState>
         ) : (
           <>
-            <Panel flush title={<>Waiting for approval <Count n={waiting.length} /></>}>
+            <Panel flush title={<>{t('Waiting for approval')}{' '}<Count n={waiting.length} /></>}>
               <QueryState query={proposed}>
                 {() => (
                   <RemediationQueue
@@ -166,19 +173,19 @@ export default function ApprovalsPage() {
                     onSelect={docked ? (a) => setSelectedId(a.id) : undefined}
                     selectedId={selectedId}
                     wide={listWidth >= 1400}
-                    empty="No proposals are waiting for a decision."
+                    empty={t('No proposals are waiting for a decision.')}
                     actions={(a, open) =>
                       canApprove ? (
                         <DecisionControls r={a} onDecide={(kind) => open({ action: a, kind })} />
                       ) : (
-                        <span className="faint small">Needs remediation:approve</span>
+                        <span className="faint small">{t('Needs remediation:approve')}</span>
                       )
                     }
                   />
                 )}
               </QueryState>
             </Panel>
-            <Panel flush title={<>Manual tasks to complete <Count n={tasks.length} /></>}>
+            <Panel flush title={<>{t('Manual tasks to complete')}{' '}<Count n={tasks.length} /></>}>
               <QueryState query={approved}>
                 {() => (
                   <RemediationQueue
@@ -187,14 +194,14 @@ export default function ApprovalsPage() {
                     onSelect={docked ? (a) => setSelectedId(a.id) : undefined}
                     selectedId={selectedId}
                     wide={listWidth >= 1400}
-                    empty="No approved manual task is waiting for its outcome."
+                    empty={t('No approved manual task is waiting for its outcome.')}
                     actions={(a, open) =>
                       canRecord ? (
                         <Button size="sm" icon={<ClipboardCheck size={13} />} onClick={() => open({ action: a, kind: 'outcome' })}>
-                          Record outcome
+                          {t('Record outcome')}
                         </Button>
                       ) : (
-                        <span className="faint small">Needs remediation:propose</span>
+                        <span className="faint small">{t('Needs remediation:propose')}</span>
                       )
                     }
                   />

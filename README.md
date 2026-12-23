@@ -1,7 +1,3 @@
-<p align="center">
-  <img src="assets/logo/ilios-logo.svg" alt="ILIOS" width="320">
-</p>
-
 # ILIOS
 
 **Autonomous Infrastructure Security & Monitoring Platform**
@@ -14,7 +10,7 @@ analysis, groups detections into incidents, can ask a language model of your
 choice for an advisory analysis, and sends notifications. Administrators work
 in a web UI or through a REST API.
 
-Version 0.1.2. Licence: AGPL-3.0-or-later. Source code and issue tracker:
+Version 0.1.3. Licence: AGPL-3.0-or-later. Source code and issue tracker:
 <https://github.com/maciejbielecki/ilios>.
 
 ## Principles
@@ -28,7 +24,8 @@ Version 0.1.2. Licence: AGPL-3.0-or-later. Source code and issue tracker:
   network (checked before every request; an administrator can explicitly
   trust other endpoints).
 * No telemetry to the developers. The server connects only to the services an
-  administrator configures (LLM providers, notification channels); agents
+  administrator configures (LLM providers, notification channels, threat and
+  vulnerability lists, a login provider); agents
   connect only to their own server.
 * Administrators control all collected data: what each agent collects
   (per-system and per-agent module configuration, privacy settings), what may
@@ -46,14 +43,18 @@ Version 0.1.2. Licence: AGPL-3.0-or-later. Source code and issue tracker:
 Server (Windows or Linux): HTTPS REST API and web UI, agent enrollment with a
 pinned internal CA and one-time tokens, mutual-TLS agent link, ingestion with
 idempotent at-least-once delivery, layered module configuration
-(global → system → agent), a YAML detection-rule language (match, threshold,
-sequence, absence) with 60 built-in rules, behaviour baselines, threat
-intelligence indicators, OSV vulnerability matching against software
+(global → system → agent) with ready-made collection profiles, staged agent
+updates, a syslog receiver for devices without an agent, a YAML detection-rule language (match, threshold,
+sequence, absence) with 60 built-in rules and import of Sigma rules, behaviour
+baselines, threat intelligence indicators and lists, OSV vulnerability matching against software
 inventory, incidents with timeline, comments, decisions and merge, a
-remediation catalog with mandatory human approval, AI analysis with
-verification by a second model, 8 notification channel kinds, reports,
-signed WebAssembly detection plugins, RBAC with four roles, TOTP MFA, API
-tokens and a keyed, hash-chained audit log.
+remediation catalog with mandatory human approval (including actions an agent
+carries out, such as isolating its computer; off until enabled on that
+computer), maintenance windows, AI analysis with
+verification by a second model, 8 notification channel kinds, a periodic
+summary, reports, signed WebAssembly detection plugins, RBAC with four roles,
+TOTP MFA, passkeys, login through OpenID Connect, API tokens and a keyed,
+hash-chained audit log. The web UI is available in English and Polish.
 
 Agent support matrix (status as recorded in
 [docs/VERIFIED_FEATURES.md](docs/VERIFIED_FEATURES.md); "verified" means run
@@ -134,13 +135,13 @@ docker compose logs server | grep "agent CA"
 From a release archive (verified on Ubuntu under WSL2):
 
 ```sh
-tar xzf ilios-0.1.2-linux-x86_64.tar.gz && cd ilios-0.1.2-linux-x86_64
+tar xzf ilios-0.1.3-linux-x86_64.tar.gz && cd ilios-0.1.3-linux-x86_64
 sudo ./install/install-server.sh --create-local-db --hostname ilios.example.org
 ```
 
 This needs a local PostgreSQL server for `--create-local-db`; use
 `--db-url` for an existing database. With the `.deb`:
-`sudo apt install ./ilios-server_0.1.2-1_amd64.deb && sudo ilios-server-setup-db`,
+`sudo apt install ./ilios-server_0.1.3-1_amd64.deb && sudo ilios-server-setup-db`,
 then set `hostnames` / `public_grpc_url` in `/etc/ilios/server.toml` and
 `sudo systemctl enable --now ilios-server`.
 
@@ -148,7 +149,7 @@ then set `hostnames` / `public_grpc_url` in `/etc/ilios/server.toml` and
 
 Needs PostgreSQL 14 or newer, on this computer or another one. Two ways:
 
-* **MSI wizard**: double-click `ilios-server-0.1.2-x64.msi`, enter the
+* **MSI wizard**: double-click `ilios-server-0.1.3-x64.msi`, enter the
   PostgreSQL administrator's password (Setup creates the database) and the
   server's address. Setup starts the service and opens the console. Built and
   validated, every page checked, but a complete installation has **not been
@@ -158,8 +159,8 @@ Needs PostgreSQL 14 or newer, on this computer or another one. Two ways:
   PowerShell 5.1 refuses to load the scripts) and an existing database:
 
 ```powershell
-Expand-Archive .\ilios-0.1.2-windows-x86_64.zip -DestinationPath C:\Temp
-cd C:\Temp\ilios-0.1.2-windows-x86_64
+Expand-Archive .\ilios-0.1.3-windows-x86_64.zip -DestinationPath C:\Temp
+cd C:\Temp\ilios-0.1.3-windows-x86_64
 pwsh .\install\install-server.ps1 -DbUrl "postgres://ilios:SECRET@127.0.0.1:5432/ilios" -Hostname ilios.example.org
 ```
 
@@ -184,13 +185,13 @@ pwsh .\install\install-server.ps1 -DbUrl "postgres://ilios:SECRET@127.0.0.1:5432
    Linux (`.deb`; the install script `install/install-agent.sh --bundle-file bundle.txt` does the same):
 
    ```sh
-   sudo apt install ./ilios-agent_0.1.2-1_amd64.deb
+   sudo apt install ./ilios-agent_0.1.3-1_amd64.deb
    sudo runuser -u ilios-agent -- ilios-agent enroll --bundle-stdin < bundle.txt
    sudo systemctl enable --now ilios-agent-helper ilios-agent
    sudo ilios-agent status
    ```
 
-   Windows: double-click `ilios-agent-0.1.2-x64.msi` and paste the bundle
+   Windows: double-click `ilios-agent-0.1.3-x64.msi` and paste the bundle
    (wizard not verified end to end yet), or use the script, which was run once
    (elevated PowerShell 7):
 
@@ -230,7 +231,7 @@ in a separate helper process.
 
 ## Project status
 
-ILIOS 0.1.2 is an early release; treat it as such. Every component carries a
+ILIOS 0.1.3 is an early release; treat it as such. Every component carries a
 status file under [docs/status/](docs/status/); they are merged in
 [docs/VERIFIED_FEATURES.md](docs/VERIFIED_FEATURES.md). In short:
 
@@ -247,8 +248,9 @@ status file under [docs/status/](docs/status/); they are merged in
   small local model, qwen2.5:1.5b on Ollama, was run end to end; see
   [VERIFIED_FEATURES](docs/VERIFIED_FEATURES.md); no cloud LLM was contacted); real
   chat/e-mail services (protocol-level mocks only); a version-to-version
-  upgrade; the CI workflows (never run on
-  GitHub).
+  upgrade under a service manager; isolating a Windows computer, passkeys
+  with a real authenticator and real OpenID Connect providers
+  ([what was added after 0.1.3](docs/VERIFIED_FEATURES.md#added-after-013)).
 * Not implemented: OpenTelemetry export, Windows ETW collection, eBPF
   sensors, automatic (approval-free) remediation.
 

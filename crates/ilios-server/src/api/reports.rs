@@ -388,7 +388,7 @@ async fn build_overview(
     let agents = sqlx::query(
         "SELECT a.name, a.hostname, a.os_family, a.agent_version, a.status, a.last_seen_at, s.name AS system_name,
                 (a.status = 'active' AND a.last_seen_at > now() - make_interval(secs => $2)) AS online
-         FROM agents a JOIN systems s ON s.id = a.system_id WHERE ($1::uuid IS NULL OR a.system_id = $1) ORDER BY s.name, a.name",
+         FROM agents a JOIN systems s ON s.id = a.system_id WHERE a.kind = 'agent' AND ($1::uuid IS NULL OR a.system_id = $1) ORDER BY s.name, a.name",
     )
     .bind(system)
     .bind(online)
@@ -496,6 +496,16 @@ async fn build_compliance(st: &AppState, from: DateTime<Utc>, to: DateTime<Utc>,
         &[
             vec!["Hash chain verified".into(), if chain.ok { "ok".into() } else { "BROKEN".into() }],
             vec!["Entries checked".into(), chain.entries.to_string()],
+            vec![
+                "Newest entries present (sealed mark)".into(),
+                match chain.tail {
+                    audit::tail::TailState::Ok => "ok",
+                    audit::tail::TailState::Truncated => "MISSING ENTRIES",
+                    audit::tail::TailState::InvalidMark => "MARK INVALID",
+                    audit::tail::TailState::NoMark => "no mark yet",
+                }
+                .into(),
+            ],
             vec!["First broken entry".into(), chain.first_broken_id.map(|i| i.to_string()).unwrap_or_else(|| "—".into())],
         ],
     );
@@ -874,8 +884,15 @@ async fn create(
 
 async fn remove(auth: Authorized<perm::ReportsWrite>, State(st): State<AppState>, Path(id): Path<Uuid>) -> ApiResult<impl IntoResponse> {
     let mut tx = st.db.begin().await?;
-    let row = sqlx::query("DELETE FROM reports WHERE id = $1 RETURNING kind, title").bind(id).fetch_optional(&mut *tx).await?;
+    let row = sqlx::query("DELETE FROM reports WHERE id = $1 RETURNING kind, title, created_by").bind(id).fetch_optional(&mut *tx).await?;
     let row = row.ok_or_else(|| ApiError::not_found("report"))?;
+    // a refusal below drops the transaction and with it the deletion
+    if row.try_get::<String, _>("kind")? == AUDIT_KIND {
+        auth.require(ilios_core::Permission::AuditRead)?;
+    }
+    if auth.role != ilios_core::Role::Admin && row.try_get::<Option<Uuid>, _>("created_by")? != Some(auth.user_id) {
+        return Err(ApiError::new(StatusCode::FORBIDDEN, "not_owner", "only the author of a report or an administrator may delete it"));
+    }
     audit::append(
         &mut tx,
         &auth.audit("report.delete").target("report", id).details(json!({

@@ -110,5 +110,6 @@ async fn list(
 
 async fn verify(_a: Authorized<perm::AuditRead>, State(st): State<AppState>) -> ApiResult<impl IntoResponse> {
     let r = crate::audit::verify(&st.db).await?;
+    crate::auth::alerts::audit_verified(&st, &r);
     Ok(axum::Json(r))
 }

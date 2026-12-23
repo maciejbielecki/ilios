@@ -52,6 +52,25 @@ impl<T: Serialize> Paginated<T> {
     }
 }
 
+/// The spelling of an IANA time zone name that the database uses.
+pub async fn check_time_zone(conn: &mut sqlx::PgConnection, field: &'static str, name: &str) -> Result<String, ApiError> {
+    let found: Option<String> = sqlx::query_scalar(
+        "SELECT name FROM pg_timezone_names WHERE lower(name) = lower($1) AND name !~ '^(posix|right)/' AND name <> 'localtime' LIMIT 1",
+    )
+    .bind(name.trim())
+    .fetch_optional(conn)
+    .await?;
+    found.ok_or_else(|| ApiError::validation(field, "unknown time zone (use a name like Europe/Warsaw)"))
+}
+
+/// `HH:MM`, 00:00 to 23:59.
+pub fn parse_time(field: &'static str, s: &str) -> Result<chrono::NaiveTime, ApiError> {
+    let ok = s.len() == 5 && s.is_ascii();
+    ok.then(|| chrono::NaiveTime::parse_from_str(s, "%H:%M").ok())
+        .flatten()
+        .ok_or_else(|| ApiError::validation(field, format!("{field} must be a time like 22:30")))
+}
+
 /// Parse a duration such as `15m`, `1h`, `24h`, `7d`, `30s`, `2w` or a bare
 /// number of seconds.
 pub fn parse_duration(s: &str) -> Option<Duration> {

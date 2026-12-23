@@ -36,10 +36,14 @@ pub struct State {
     pub hellos: Vec<(Uuid, AgentHello, String)>,
     pub heartbeats: Vec<(Uuid, AgentHealth)>,
     pub config: AgentRuntimeConfig,
+    /// Downloads end with an error.
+    pub refuse_download: bool,
     pub renew_flag: bool,
     pub renewals: u32,
     pub update: Option<Artifact>,
     pub resend_hello: bool,
+    /// Repeated in every heartbeat answer.
+    pub orders: Vec<ilios_proto::v1::SignedOrder>,
     pub validity_days: u32,
     pub reject_module: Option<String>,
     pub gzip_requests: u64,
@@ -340,6 +344,7 @@ impl AgentLink for Svc {
             renew_certificate: renew,
             update_available: st.update.is_some(),
             resend_hello: st.resend_hello,
+            orders: st.orders.clone(),
         }))
     }
 
@@ -438,6 +443,9 @@ impl AgentLink for Svc {
 
     async fn download_update(&self, req: Request<UpdateDownloadRequest>) -> Result<Response<Self::DownloadUpdateStream>, Status> {
         self.agent(&req)?;
+        if self.m.st().refuse_download {
+            return Err(Status::internal("the file is gone"));
+        }
         let bytes = self.m.st().update.as_ref().map(|a| a.bytes.clone()).ok_or_else(|| Status::not_found("no update"))?;
         let mut off = req.get_ref().offset as usize;
         let mut chunks = Vec::new();

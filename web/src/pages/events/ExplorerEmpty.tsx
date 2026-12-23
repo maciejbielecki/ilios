@@ -9,8 +9,10 @@ import { useApiQuery } from '../../api/hooks';
 import type { ListResponse, ModuleCatalogEntry, ModuleConfig } from '../../api/types';
 import { useAuth } from '../../auth/AuthContext';
 import { Button } from '../../components/ui';
+import { useAppliedProfiles } from '../modules/layers';
 import { collectorVerdict, offSentence } from './eventCollectors';
-import { rangePhrase, VIEW_NOUN, type ExplorerView } from './eventFields';
+import { rangePhrase, VIEW_WORDS, type ExplorerView } from './eventFields';
+import { t } from '../../i18n';
 
 export function ExplorerEmpty({
   view,
@@ -33,10 +35,10 @@ export function ExplorerEmpty({
   if (osOnly) {
     return (
       <div className="events-empty">
-        <p className="events-empty-title">No events for this operating system in the loaded pages.</p>
-        <p className="events-empty-text">Load more events or change the operating system filter.</p>
+        <p className="events-empty-title">{t('No events for this operating system in the loaded pages.')}</p>
+        <p className="events-empty-text">{t('Load more events or change the operating system filter.')}</p>
         <Button size="sm" onClick={onClear}>
-          Clear filters
+          {t('Clear filters')}
         </Button>
       </div>
     );
@@ -44,10 +46,10 @@ export function ExplorerEmpty({
   if (filtersActive) {
     return (
       <div className="events-empty">
-        <p className="events-empty-title">No {VIEW_NOUN[view]} events match these filters in {when}.</p>
-        <p className="events-empty-text">Widen the time range or remove some filters.</p>
+        <p className="events-empty-title">{VIEW_WORDS[view].noneMatching(when)}</p>
+        <p className="events-empty-text">{t('Widen the time range or remove some filters.')}</p>
         <Button size="sm" onClick={onClear}>
-          Clear filters
+          {t('Clear filters')}
         </Button>
       </div>
     );
@@ -60,19 +62,20 @@ function CollectorHint({ view, when }: { view: ExplorerView; when: string }) {
   const allowed = can('modules:read');
   const catalog = useApiQuery<ListResponse<ModuleCatalogEntry>>(allowed ? '/module-catalog' : null, undefined, { retry: false });
   const configs = useApiQuery<ListResponse<ModuleConfig>>(allowed ? '/module-configs' : null, { limit: 500 }, { retry: false });
-  const title = `No ${VIEW_NOUN[view]} events in ${when}.`;
+  const applied = useAppliedProfiles(allowed);
+  const title = VIEW_WORDS[view].noneWhen(when);
 
-  if (allowed && (catalog.isPending || configs.isPending)) {
+  if (allowed && (catalog.isPending || configs.isPending || (!applied.data && !applied.error))) {
     return (
       <div className="events-empty" aria-busy="true">
         <p className="events-empty-title">{title}</p>
-        <p className="events-empty-text">Checking whether the collectors are enabled…</p>
+        <p className="events-empty-text">{t('Checking whether the collectors are enabled…')}</p>
       </div>
     );
   }
 
-  const failed = !allowed || catalog.isError || configs.isError;
-  const verdict = failed ? ({ kind: 'unknown' } as const) : collectorVerdict(view, asItems(catalog.data), asItems(configs.data));
+  const failed = !allowed || catalog.isError || configs.isError || !applied.data;
+  const verdict = failed ? ({ kind: 'unknown' } as const) : collectorVerdict(view, asItems(catalog.data), asItems(configs.data), applied.data);
 
   if (verdict.kind === 'off') {
     const first = verdict.collectors[0];
@@ -81,7 +84,7 @@ function CollectorHint({ view, when }: { view: ExplorerView; when: string }) {
         <p className="events-empty-title">{title}</p>
         <p className="events-empty-text">{offSentence(verdict.collectors)}</p>
         <Link className="btn btn-secondary btn-sm" to={`/modules?module=${encodeURIComponent(first?.id ?? '')}`}>
-          Open module settings
+          {t('Open module settings')}
         </Link>
       </div>
     );
@@ -91,7 +94,7 @@ function CollectorHint({ view, when }: { view: ExplorerView; when: string }) {
       <div className="events-empty">
         <p className="events-empty-title">{title}</p>
         <p className="events-empty-text">
-          The collectors for this view are turned on, so nothing has happened in this period. Try a longer time range.
+          {t('The collectors for this view are turned on, so nothing has happened in this period. Try a longer time range.')}
         </p>
       </div>
     );
@@ -100,12 +103,11 @@ function CollectorHint({ view, when }: { view: ExplorerView; when: string }) {
     <div className="events-empty">
       <p className="events-empty-title">{title}</p>
       <p className="events-empty-text">
-        The collector that feeds this view may be turned off, or no agent runs it.
-        {allowed ? '' : ' You need the modules:read permission to check.'}
+        {t('The collector that feeds this view may be turned off, or no agent runs it.')}{allowed ? null : ` ${t('You need the modules:read permission to check.')}`}
       </p>
       {allowed ? (
         <Link className="btn btn-secondary btn-sm" to="/modules">
-          Open module settings
+          {t('Open module settings')}
         </Link>
       ) : null}
     </div>

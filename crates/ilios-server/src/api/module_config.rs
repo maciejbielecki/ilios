@@ -73,7 +73,7 @@ async fn build_catalog(
         _ => (None, None),
     };
     let rows = sqlx::query(
-        "SELECT os_family, modules FROM agents WHERE status <> 'revoked' AND ($1::text IS NULL OR os_family = $1)
+        "SELECT os_family, modules FROM agents WHERE status <> 'revoked' AND kind = 'agent' AND ($1::text IS NULL OR os_family = $1)
          AND ($2::uuid IS NULL OR system_id = $2) AND ($3::uuid IS NULL OR id = $3) ORDER BY created_at, id",
     )
     .bind(os)
@@ -165,7 +165,7 @@ struct ScopeQuery {
     module_id: Option<String>,
 }
 
-fn parse_scope(field: &str, s: Option<&str>) -> ApiResult<Option<Scope>> {
+pub(super) fn parse_scope(field: &str, s: Option<&str>) -> ApiResult<Option<Scope>> {
     match s.filter(|s| !s.is_empty()) {
         None => Ok(None),
         Some(v) => Scope::parse(v).map(Some).ok_or_else(|| ApiError::validation(field, "scope_type must be global, system or agent")),
@@ -206,7 +206,7 @@ async fn list_configs(
 }
 
 /// Check that a scope target exists; returns the normalized scope id.
-async fn check_scope(conn: &mut PgConnection, scope: Scope, scope_id: Option<Uuid>) -> ApiResult<Option<Uuid>> {
+pub(super) async fn check_scope(conn: &mut PgConnection, scope: Scope, scope_id: Option<Uuid>) -> ApiResult<Option<Uuid>> {
     match (scope, scope_id) {
         (Scope::Global, None) => Ok(None),
         (Scope::Global, Some(_)) => Err(ApiError::validation("scope_id", "scope_id must be null for the global scope")),
@@ -216,7 +216,10 @@ async fn check_scope(conn: &mut PgConnection, scope: Scope, scope_id: Option<Uui
             if ok { Ok(Some(id)) } else { Err(ApiError::validation("scope_id", "system does not exist")) }
         }
         (Scope::Agent, Some(id)) => {
-            let ok: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM agents WHERE id = $1)").bind(id).fetch_one(&mut *conn).await?;
+            let ok: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM agents WHERE id = $1 AND kind = 'agent')")
+                .bind(id)
+                .fetch_one(&mut *conn)
+                .await?;
             if ok { Ok(Some(id)) } else { Err(ApiError::validation("scope_id", "agent does not exist")) }
         }
     }
@@ -379,6 +382,13 @@ async fn put_policy(
     let scope =
         parse_scope("scope_type", Some(&b.scope_type))?.ok_or_else(|| ApiError::validation("scope_type", "scope_type is required"))?;
     validate_policy(&b.policy).map_err(|m| ApiError::validation("policy", m))?;
+    let max = st.settings.get_i64("ingest.max_batch_events");
+    if b.policy.get("batch_max_events").and_then(Value::as_i64).is_some_and(|n| n > max) {
+        return Err(ApiError::validation(
+            "policy",
+            format!("batch_max_events must not exceed {max}, the largest batch the server accepts (setting ingest.max_batch_events)"),
+        ));
+    }
     let mut tx = st.db.begin().await?;
     let scope_id = check_scope(&mut tx, scope, b.scope_id).await?;
     let row = sqlx::query(

@@ -11,6 +11,8 @@ import { useToast } from '../../components/Toasts';
 import { Button, ConfirmButton, Field, Modal, Select } from '../../components/ui';
 import { incidentRef } from '../../lib/format';
 import { normalizeSeverity, SEVERITY_LABEL } from '../../lib/severity';
+import { t } from '../../i18n';
+import { T } from '../../i18n/T';
 
 export function MergeModal({ inc, onClose }: { inc: Incident; onClose: () => void }) {
   const toast = useToast();
@@ -21,7 +23,7 @@ export function MergeModal({ inc, onClose }: { inc: Incident; onClose: () => voi
   const m = useApiMutation(() => api.post<Incident>(`/incidents/${inc.id}/merge`, { into_id: target }), {
     invalidate: ['/incidents', '/dashboard'],
     onSuccess: (dst) => {
-      toast.success('Incidents merged', `${incidentRef(inc)} was merged into ${incidentRef(dst)}.`);
+      toast.success(t('Incidents merged'), t('{source} was merged into {target}.', { source: incidentRef(inc), target: incidentRef(dst) }));
       onClose();
       navigate(`/incidents/${dst.id}`);
     },
@@ -31,45 +33,46 @@ export function MergeModal({ inc, onClose }: { inc: Incident; onClose: () => voi
     <Modal
       open
       onOpenChange={(o) => !o && onClose()}
-      title={`Merge ${incidentRef(inc)}`}
+      title={t('Merge {ref}', { ref: incidentRef(inc) })}
       footer={
         <>
           <Button variant="ghost" onClick={onClose}>
-            Cancel
+            {t('Cancel')}
           </Button>
           <ConfirmButton
-            title="Merge incidents"
+            title={t('Merge incidents')}
             message={
-              <>
-                Merge <strong>{incidentRef(inc)}</strong> into <strong>{targetInc ? `${incidentRef(targetInc)} — ${targetInc.title}` : 'the selected incident'}</strong>? This
-                cannot be undone.
-              </>
+              targetInc ? (
+                <T text="Merge {source} into {target}? This cannot be undone." values={{ source: <strong>{incidentRef(inc)}</strong>, target: <strong>{`${incidentRef(targetInc)} — ${targetInc.title}`}</strong> }} />
+              ) : (
+                <T text="Merge {source} into <b>the selected incident</b>? This cannot be undone." values={{ source: <strong>{incidentRef(inc)}</strong> }} tags={{ b: (c) => <strong>{c}</strong> }} />
+              )
             }
-            confirmLabel="Merge"
+            confirmLabel={t('Merge')}
             variant="primary"
             disabled={!target}
             loading={m.isPending}
             icon={<GitMerge size={14} />}
             onConfirm={() => m.mutateAsync()}
           >
-            Merge…
+            {t('Merge…')}
           </ConfirmButton>
         </>
       }
     >
       <div className="stack-sm">
         <p className="muted small" style={{ margin: 0 }}>
-          Merge this incident into another live incident. Its events, detections and history move to the target.
+          {t('Merge this incident into another live incident. Its events, detections and history move to the target.')}
         </p>
-        {live.isError ? (
+        {live.isError && !live.data ? (
           <ErrorPanel error={live.error} compact />
         ) : (
-          <Field label="Target incident" htmlFor="merge-target">
+          <Field label={t('Target incident')} htmlFor="merge-target">
             <Select
               id="merge-target"
               value={target}
               onChange={(e) => setTarget(e.target.value)}
-              placeholder={live.isPending ? 'Loading…' : candidates.length ? 'Select…' : 'No other live incidents'}
+              placeholder={live.isPending ? t('Loading…') : candidates.length ? t('Select…') : t('No other live incidents')}
               options={candidates.map((c) => ({ value: c.id, label: `${incidentRef(c)} · ${SEVERITY_LABEL[normalizeSeverity(c.severity)]} · ${c.title}` }))}
             />
           </Field>

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { explainReason } from './ModulesPage';
+import { explainReason } from './reasons';
 
 describe('explainReason: an OS error inside the sentence’s own brackets', () => {
   it.each([
@@ -22,7 +22,7 @@ describe('explainReason: an OS error inside the sentence’s own brackets', () =
   });
 });
 
-import { groupFindings, normalizeReason } from './ModulesPage';
+import { groupFindings, normalizeReason } from './ModuleConfigEditor';
 describe('normalizeReason and merged findings', () => {
   it.each([
     ['Sysmon is not installed (channel not found)', 'sysmon is not installed'],

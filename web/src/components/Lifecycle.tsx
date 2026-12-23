@@ -24,6 +24,7 @@ import { useRef, type CSSProperties, type ReactNode } from 'react';
 import { Check, Minus, X } from 'lucide-react';
 import { useNarrow } from '../lib/useElementWidth';
 import { cx } from './ui';
+import { t } from '../i18n';
 
 export type LifecycleState = 'done' | 'current' | 'upcoming' | 'skipped' | 'failed';
 
@@ -47,11 +48,11 @@ export interface LifecycleProps {
 }
 
 const STATE_WORD: Record<LifecycleState, string> = {
-  done: 'Done',
-  current: 'Current step',
-  upcoming: 'Upcoming',
-  skipped: 'Skipped',
-  failed: 'Failed',
+  done: t('Done'),
+  current: t('Current step'),
+  upcoming: t('Upcoming'),
+  skipped: t('Skipped'),
+  failed: t('Failed'),
 };
 
 const STEP_MIN = 132; // px a step needs; the CSS cap per step (--lc-step-max) is 240
@@ -90,7 +91,7 @@ export function Lifecycle({ steps, label, align = 'start', className }: Lifecycl
           ))}
         </ol>
         {!vertical && withNext ? (
-          <div className={nextClass(withNext)} role="group" aria-label={`What to do now: ${withNext.label}`}>
+          <div className={nextClass(withNext)} role="group" aria-label={t('What to do now: {label}', { label: withNext.label })}>
             {withNext.next}
           </div>
         ) : null}

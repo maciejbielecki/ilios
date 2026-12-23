@@ -1,20 +1,48 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { fireEvent, screen, within } from '@testing-library/react';
+import { fireEvent, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { apiError, mockServer, renderPage } from '../../test/harness';
 import { settingsPayload } from '../../test/fixtures/settings';
 import { GeneralSettings } from './GeneralSettings';
 
+const showExpert = async () => userEvent.click(await screen.findByRole('switch', { name: 'Show expert settings' }));
 const GET = { path: '/settings', body: settingsPayload };
 const section = (title: string) => screen.getByRole('heading', { name: new RegExp('^' + title) }).closest('section')!;
 
 describe('Settings → General', () => {
-  afterEach(() => vi.unstubAllGlobals());
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    localStorage.clear();
+  });
+
+  it('shows the everyday settings first and the expert ones on request; a search finds both', async () => {
+    mockServer([GET], { role: 'admin' });
+    const first = renderPage(<GeneralSettings />);
+    expect(await screen.findByLabelText('Keep events for')).toBeInTheDocument();
+    expect(screen.queryByText('pipeline.tick_secs')).not.toBeInTheDocument();
+    expect(screen.queryByText('ingest.max_batch_events')).not.toBeInTheDocument();
+    expect(screen.getByText(/Expert settings not shown: \d+/)).toBeInTheDocument();
+    await userEvent.type(screen.getByPlaceholderText('Filter settings…'), 'ingest.max_batch');
+    expect(await screen.findByText('ingest.max_batch_events')).toBeInTheDocument();
+    await showExpert();
+    first.unmount();
+    // remembered
+    renderPage(<GeneralSettings />);
+    expect(await screen.findByText('ingest.max_batch_events')).toBeInTheDocument();
+  });
+
+  it('a link to one setting puts the cursor there; the web address says what depends on it', async () => {
+    mockServer([GET], { role: 'admin' });
+    renderPage(<GeneralSettings />, { url: '/settings?tab=general&setting=notifications.public_base_url' });
+    const field = await screen.findByLabelText('Web address of this console');
+    await waitFor(() => expect(field).toHaveFocus());
+    expect(field.closest('.settings-row')).toHaveTextContent('after you change it, the existing ones no longer work');
+  });
 
   it('groups keys into sections with labels, raw key and units; unknown keys land in Other', async () => {
     mockServer([GET], { role: 'admin' });
     renderPage(<GeneralSettings />);
-    await screen.findByRole('heading', { name: /^Agents/ });
+    await showExpert();
     const agents = section('Agents');
     expect(within(agents).getByLabelText('Mark an agent offline after')).toBeInTheDocument();
     expect(within(agents).getByText('agents.offline_after_secs')).toBeInTheDocument();
@@ -26,6 +54,48 @@ describe('Settings → General', () => {
     expect(within(other).getByText('days')).toBeInTheDocument();
   });
 
+  it.each([
+    ['Retention', 'Keep closed incidents for', 'retention.closed_incidents_days', 'days', /0 keeps them for good/],
+    ['Retention', 'Keep the notification delivery log for', 'retention.deliveries_days', 'days', /0 keeps them for good/],
+    ['Notifications', 'Try to send a message again for', 'notifications.retry_hours', 'hours', /tries again for this long/],
+    ['Detection pipeline', 'Events waiting in memory: largest size', 'pipeline.max_queue_mb', 'MB', /wait in the database and are checked later/],
+    ['Detection pipeline', 'Events waiting in the database: give up after', 'pipeline.backlog_max_hours', 'hours', /stay stored and searchable/],
+    ['Detection pipeline', 'Notify again about an open incident after a quiet time of', 'pipeline.recurrence_notify_hours', 'hours', /0 means never/],
+  ])('%s: “%s” is an expert setting with a name, a unit and an explanation', async (title, label, key, unit, help) => {
+    mockServer([GET], { role: 'admin' });
+    renderPage(<GeneralSettings />);
+    await screen.findByLabelText('Keep events for');
+    expect(screen.queryByLabelText(label)).not.toBeInTheDocument();
+    await showExpert();
+    const field = within(section(title)).getByLabelText(label);
+    const line = field.closest('[data-setting]') as HTMLElement;
+    expect(line).toHaveAttribute('data-setting', key);
+    expect(within(line).getByText(unit)).toBeInTheDocument();
+    expect(line.querySelector('.field-hint')!.textContent).toMatch(help);
+  });
+
+  it('puts the everyday settings of a section before the expert ones', async () => {
+    mockServer([GET], { role: 'admin' });
+    renderPage(<GeneralSettings />);
+    await showExpert();
+    const retention = section('Retention');
+    const head = within(retention).getByRole('heading', { name: 'Expert settings' });
+    const before = (el: HTMLElement) => !!(el.compareDocumentPosition(head) & Node.DOCUMENT_POSITION_FOLLOWING);
+    expect(before(within(retention).getByLabelText('Keep metrics for'))).toBe(true);
+    expect(before(within(retention).getByLabelText('Keep closed incidents for'))).toBe(false);
+    // switches are named as well
+    expect(screen.getByRole('switch', { name: /Faster search in events of past days/ })).toBeChecked();
+    expect(screen.getByRole('switch', { name: /Allow channels in your own network/ })).toBeChecked();
+  });
+
+  it('links to the System status tab instead of listing the settings that are edited there', async () => {
+    mockServer([GET], { role: 'admin' });
+    renderPage(<GeneralSettings />);
+    await showExpert();
+    expect(screen.getByRole('link', { name: 'Open System status' })).toHaveAttribute('href', '/settings?tab=status');
+    expect(screen.queryByText('monitoring.heartbeat_url')).not.toBeInTheDocument();
+  });
+
   it('shows one AI card instead of keys the AI page edits; other ai.* keys stay editable', async () => {
     mockServer([GET], { role: 'admin' });
     renderPage(<GeneralSettings />);
@@ -33,6 +103,7 @@ describe('Settings → General', () => {
     expect(screen.getByRole('link', { name: 'Open AI settings' })).toHaveAttribute('href', '/ai');
     expect(screen.queryByText('ai.enabled')).not.toBeInTheDocument();
     expect(screen.queryByText('ai.external.allow_cmdline')).not.toBeInTheDocument();
+    await showExpert();
     expect(within(section('AI')).getByText('ai.future_knob_hours')).toBeInTheDocument();
   });
 
@@ -92,7 +163,7 @@ describe('Settings → General', () => {
     add.mockRestore();
   });
 
-  it('on partial failure keeps the failed edit with the server message and clears the saved one', async () => {
+  it('on partial failure keeps the failed edit with the reason in plain words and clears the saved one', async () => {
     const { calls } = mockServer(
       [
         GET,
@@ -110,7 +181,7 @@ describe('Settings → General', () => {
     await userEvent.clear(b);
     await userEvent.type(b, '99999');
     await userEvent.click(within(sec).getByRole('button', { name: 'Save changes' }));
-    expect(await within(sec).findByText('must be between 1 and 3650')).toBeInTheDocument();
+    expect(await within(sec).findByText('Enter a number from 1 to 3650.')).toBeInTheDocument();
     expect(calls.filter((c) => c.method === 'PUT')).toHaveLength(2);
     expect(b).toHaveValue('99999');
     expect(within(sec).getByText('Unsaved changes')).toBeInTheDocument();
@@ -138,6 +209,7 @@ describe('Settings → General', () => {
   it('shows plain-language help instead of the server description, which stays under Technical details', async () => {
     mockServer([GET], { role: 'admin' });
     renderPage(<GeneralSettings />);
+    await showExpert();
     const row = (await screen.findByText('ingest.max_batch_events')).closest('.settings-row') as HTMLElement;
     expect(within(row).getByText(/The most events the server accepts from an agent in one delivery/)).toBeInTheDocument();
     expect(within(row).getByText('Technical details')).toBeInTheDocument();

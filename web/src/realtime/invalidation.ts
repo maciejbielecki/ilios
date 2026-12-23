@@ -1,9 +1,10 @@
 // Maps WebSocket frames (ARCHITECTURE.md §6 "WebSocket": snake_case
 // DomainEvent names) to the REST path prefixes whose queries must refetch.
 // Pure functions + a small coalescing invalidator so bursts of frames (e.g.
-// `events_ingested` from many agents) cause at most one refetch per prefix
+// many agents coming back at once) cause at most one refetch per prefix
 // per interval.
 
+import { HOST_RESPONSE } from '../api/hostActions';
 import type { WsFrame } from '../api/types';
 
 function str(v: unknown): string | null {
@@ -21,12 +22,14 @@ export function invalidationsForFrame(frame: WsFrame): string[] {
   const agentId = str(d.agent_id);
   switch (frame.type) {
     case 'events_ingested':
-      return ['/events', '/dashboard', ...(agentId ? [`/agents/${agentId}`] : [])];
+      // Several a second on a busy server. The dashboard aggregates are expensive: those pages poll at their own
+      // pace while they are visible, and the event list offers the new rows instead of refetching.
+      return agentId ? [`/agents/${agentId}`] : [];
     case 'agent_online':
     case 'agent_offline':
     case 'agent_enrolled':
     case 'agent_updated':
-      return ['/agents', '/dashboard', '/systems', '/module-catalog', ...(frame.type === 'agent_enrolled' ? ['/enrollment-tokens'] : [])];
+      return ['/agents', HOST_RESPONSE, '/dashboard', '/systems', '/module-catalog', ...(frame.type === 'agent_enrolled' ? ['/enrollment-tokens'] : [])];
     case 'incident_created':
       return ['/incidents', '/dashboard', '/systems', '/detections'];
     case 'incident_updated':
@@ -35,7 +38,7 @@ export function invalidationsForFrame(frame: WsFrame): string[] {
       return ['/ai/analyses', '/ai/status', '/incidents'];
     case 'remediation_proposed':
     case 'remediation_decided':
-      return ['/remediations', '/incidents'];
+      return ['/remediations', '/incidents', HOST_RESPONSE];
     case 'notification_delivery':
       return ['/notifications/deliveries', '/notifications/channels'];
     default:

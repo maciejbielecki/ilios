@@ -478,9 +478,9 @@ Source: [frontend](status/frontend.md), [frontend-integration](status/frontend-i
 | Agents list/detail, enrollment | n/a (Windows) | implemented, not verified | typecheck/lint |
 | Incidents list + investigation view | n/a (Windows) | implemented, not verified | typecheck/lint |
 | Network / Processes / Files / Databases / Applications / Logs explorers | n/a (Windows) | implemented, not verified | typecheck/lint, `eventFields.test.ts` |
-| AI Center (status, policy, routes, analyses) | n/a (Windows) | implemented, not verified | typecheck/lint |
+| AI page (status, policy, routes, analyses) | n/a (Windows) | implemented, not verified | typecheck/lint |
 | LLM Providers (CRUD, test, model discovery, manual models) | n/a (Windows) | implemented, not verified | typecheck/lint |
-| Integrations (channels, test, policies, delivery log) | n/a (Windows) | implemented, not verified | typecheck/lint |
+| Notifications page (channels, test, policies, delivery log) | n/a (Windows) | implemented, not verified | typecheck/lint |
 | Modules (catalog, layered config, agent policies, server modules/plugins, upload, signers) | n/a (Windows) | implemented, not verified | typecheck/lint |
 | Detection Rules (list, YAML editor, validate, dry-run, suppressions, indicators, vulnerabilities) | n/a (Windows) | implemented, not verified | typecheck/lint |
 | Audit Logs (filters, detail, chain verify) | n/a (Windows) | implemented, not verified | typecheck/lint |
@@ -515,6 +515,36 @@ Source: [devops](status/devops.md). Linux runs: WSL2 Ubuntu 26.04 with systemd; 
 | `upgrade-server.sh` / `.ps1` | both | built, not verified | syntax / `-WhatIf` only; only one version exists. A package-over-package upgrade with the audit re-seal was run on 2026-12-19 (see MASTER verification) |
 | `publish-agent-update.sh` / `.ps1` | both | verified | server SHA-256 equals local on both OSes |
 | CI `.github/workflows/ci.yml`, `release.yml` | GitHub-hosted runners | `ci.yml` verified (2026-12-19); `release.yml` ran for 0.1.0 and 0.1.1, each needed one correction | all six CI jobs passed on GitHub: Rust on Ubuntu (fmt, clippy, tests, dependency policy, licence texts), Rust on Windows GNU (fmt, clippy, every test), `cargo check` on Windows MSVC, web UI, Docker image with the Compose smoke test, packaging script syntax. The Windows runner is elevated and runs as the built-in Administrator, which found one wrong ACL check in the agent and three tests that assumed otherwise. `release.yml` built all ten 0.1.0 files and attested them: `gh attestation verify` succeeded for each. Its `SHA256SUMS` listed the packages under a folder name and contained an entry for itself, so `sha256sum -c` failed; the published list was rewritten by hand from the same hashes and matches the digests GitHub reports. The fixed step passed on GitHub for 0.1.1 (2026-12-22). That run built all files, but stopped before the draft release: GitHub refuses attestations for a private repository of a personal account. The draft was made by hand from the files of that run, without attestations. The workflow now skips the attestation in a private repository; the release step was run locally with a stub of `gh` for both cases, not yet on GitHub |
+
+## Added after 0.1.3
+
+Recorded on 2026-12-23. "Tests" are integration tests against PostgreSQL and in-process stand-ins; "live" is a
+trial server with a copy of real data and one Windows agent, seen in Chromium.
+
+All tests on the final code: 1041 on Windows, 1053 on Linux (WSL Ubuntu, for the first time with those of the
+server), 1849 of the console; none failed. The upgrade of the copy (811,795 events) from migration 0061 to 0075
+took less than 2 seconds and left the events unchanged. Not run: the installers and packages of this state.
+
+| Feature | Status | Not verified |
+|---|---|---|
+| Durable detection queue and notification outbox; both survive a crash, a restart and a database outage | verified (tests, live) | a database on another computer |
+| One server per database (advisory lock) | verified (tests, live) | PgBouncer; for about 45 s after a lost connection two servers can overlap |
+| Parts of ILIOS on **System status**, silent agents, failing channels | verified (tests, live) | |
+| Maintenance windows | verified (tests, live) | |
+| Asking a mail server again for recipients it refused for now | verified (tests, live with a stand-in server) | a real mail server |
+| Periodic summary | verified (tests), form live | sending it through a real mail server |
+| Staged agent updates that stop by themselves | verified (tests with simulated agents) | real agents |
+| Undoing a failed agent update (`binary` only) | verified (tests) | a real service on either OS; an update from 0.1.x cannot be undone |
+| Collection profiles | verified (tests), preview live | how much load they save |
+| Syslog receiver for devices without an agent | verified (tests, live with hand-made messages) | real devices |
+| Threat lists by address | verified (tests, one public list live) | |
+| OSV synchronisation | verified (tests against a local mirror) | the public OSV storage |
+| Import of Sigma rules | verified with rules written for the tests | the SigmaHQ collection; matches on real Sysmon events |
+| Login through OpenID Connect | verified against an in-process provider | every real provider |
+| Passkeys | verified with a software authenticator | a real authenticator in a browser |
+| Host actions by signed order: isolate, release, stop a process | Linux: isolation between two network namespaces; stopping a process on both OSes | **isolation on Windows (the filters have never run)**, orders through installed services |
+| Polish interface | verified (tests: every text has a translation; live) | proofreading by a native speaker; reports and sent messages stay in English |
+| Masking of secrets in events and command lines | verified (tests, live with a made-up password) | it goes by the form of the text and is no guarantee; secrets that older agents stored stay in the database |
 
 ## Code changes not yet covered by a status file
 
@@ -579,7 +609,7 @@ Short form; details and evidence are in each status file.
 (LocalSystem helper + `NT SERVICE\ilios-agent`) not verified; package updates (deb/rpm/msi) and the Windows
 running-exe swap not exercised; clock-skew warning and the 1/3-lifetime renewal trigger not provoked; helper
 placement derived from free-text manifest permissions; modules whose source is missing restart with backoff
-(1 s → 300 s); Windows services log to `agent.log` / `helper.log` only (rotated at start-up, no Event
+(1 s → 300 s); Windows services log to `agent.log` / `helper.log` only (no Event
 Log), and `service install` itself does not create the `logs` folder (the script and MSI do); the elevated
 enroll ACL hand-off is not run; the install scripts pass the bundle with `--bundle-file` / `--bundle-stdin` (changed on 2026-12-18).
 
@@ -608,15 +638,15 @@ as unencrypted PKCS#8 (the server encrypts it); zeroization best effort; server 
 [server-ai-notify](status/server-ai-notify.md)): OTLP export not implemented (rejected at start); audit
 chain cannot detect tail truncation; TOTP replay protection per process; retention job, `tls = files`,
 inventory upsert, JSON logging, CLI `migrate`, systemd notify and the Windows service not verified;
-behaviour baselines saved every 5 min only; merged incidents get no alias; no remote command channel to
-agents (manual remediation = operator task); automatic remediation not supported; threshold extensions fire
+behaviour baselines saved every 5 min only; merged incidents get no alias; manual remediation = operator task; host
+actions of agents: isolation verified on Linux only (network namespace), never run on Windows; automatic remediation not supported; threshold extensions fire
 at doubling milestones; only `detection` plugins run; `system_health` notification trigger not offered.
 Residual risks of the closed authorization gaps: the four-eyes rule does not stop one person with two
 accounts or an administrator who disables it (audited); agent updates are offered to every matching agent
 at once, and the database plus the master key suffice to sign builds; the provider locality pre-check and
 the connection resolve names separately, and `trusted_endpoint` is an administrator's assertion.
 
-**Detection** ([detect](status/detect.md)): one active sequence run per key; global absence watermark;
+**Detection** ([detect](status/detect.md)): one active sequence run per key;
 engine window state in memory only; OSV `GIT` ranges ignored, CVSS v4 not scored, non-dpkg/RPM ecosystems
 use generic version comparison; behavioural detections are low-confidence hints after a learning period.
 
@@ -626,7 +656,7 @@ token counts estimated (chars/3); no streaming; circuit breaker state in memory;
 implemented, not verified.
 
 **Notifications** ([notify](status/notify.md)): no real third-party service contacted; built-in SMTP client
-without SMTPUTF8/PIPELINING/CRAM-MD5/XOAUTH2; throttle and dedup state in memory; DNS rebinding residual
+without SMTPUTF8/PIPELINING/CRAM-MD5/XOAUTH2; DNS rebinding residual
 risk for the private-address check; retries after a timeout may duplicate messages (except Matrix).
 
 **Plugins** ([plugin](status/plugin.md)): wasmi interpreter (slower than JIT), fuel only, no wall-clock

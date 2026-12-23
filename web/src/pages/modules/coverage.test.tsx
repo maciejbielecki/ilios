@@ -4,7 +4,8 @@ import userEvent from '@testing-library/user-event';
 import type { Agent, ModuleCatalogEntry, ModuleReport } from '../../api/types';
 import { CoverageMap } from './CoverageMap';
 import { cellState, coverageSummary } from './coverage';
-import { buildCoverage, catalogHealth, dependencyLines, HOST_COLUMNS_MAX } from './ModulesPage';
+import { dependencyLines } from './ModuleConfigEditor';
+import { buildCoverage, catalogHealth, HOST_COLUMNS_MAX } from './health';
 
 const manifest = (id: string, name: string, platforms: ('windows' | 'linux')[]) => ({ id, name, version: '1', description: '', kind: 'windows' as const, platforms, dependencies: [], config_schema: {}, default_settings: {}, enabled_by_default: true, capabilities: [], permissions: [], docs: '' });
 const entry = (id: string, name: string, platforms: ('windows' | 'linux')[] = ['windows']): ModuleCatalogEntry => ({ manifest: manifest(id, name, platforms), agents_reporting: 1 });

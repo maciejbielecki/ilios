@@ -7,14 +7,15 @@ use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
 use ilios_core::{
-    Actor, Capability, Collector, CollectorContext, CollectorError, Event, EventCategory, EventSource, ModuleManifest, Outcome,
-    PrivacyPolicy, ProbeEnv, ProcessInfo, Severity,
+    Actor, Capability, Collector, CollectorContext, CollectorError, CursorKeeper, Event, EventCategory, EventSource, ModuleManifest,
+    Outcome, PrivacyPolicy, ProbeEnv, ProcessInfo, Severity, record_event_id,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::net::UnixStream;
 
+use crate::sources::SAVE_EVERY;
 use crate::util::{Backoff, StateFile, manifest, parse_settings, sleep_or_cancel};
 
 pub const ID: &str = "linux.containers";
@@ -457,7 +458,7 @@ pub async fn discover(cfg: &Config) -> Result<(PathBuf, String, String), String>
     }
 }
 
-#[derive(Debug, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 struct State {
     last_time_nano: i64,
     posture_reported: BTreeSet<String>,
@@ -465,7 +466,13 @@ struct State {
 
 const EVENTS_FILTER: &str = "%7B%22type%22%3A%5B%22container%22%2C%22image%22%5D%7D";
 
-async fn stream_events(ctx: &CollectorContext, sock: &Path, engine: &str, state: &mut State, sf: &StateFile) -> Result<(), CollectorError> {
+async fn stream_events(
+    ctx: &CollectorContext,
+    sock: &Path,
+    engine: &str,
+    state: &mut State,
+    keeper: &mut CursorKeeper<State>,
+) -> Result<(), CollectorError> {
     let path = if state.last_time_nano > 0 {
         format!("/events?since={}&filters={EVENTS_FILTER}", state.last_time_nano / 1_000_000_000)
     } else {
@@ -477,11 +484,20 @@ async fn stream_events(ctx: &CollectorContext, sock: &Path, engine: &str, state:
     }
     ctx.health.healthy();
     let mut buf: Vec<u8> = Vec::new();
-    let mut last_save = Instant::now();
+    let mut tick = tokio::time::interval(SAVE_EVERY);
+    tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     loop {
-        let chunk = tokio::select! {
-            _ = ctx.cancel.cancelled() => return Ok(()),
-            c = body.next() => c?,
+        let chunk = {
+            // One future for the whole piece: dropped half-way it would lose what it has read.
+            let next = body.next();
+            tokio::pin!(next);
+            loop {
+                tokio::select! {
+                    _ = ctx.cancel.cancelled() => return Ok(()),
+                    _ = tick.tick() => keeper.tick(),
+                    c = &mut next => break c?,
+                }
+            }
         };
         let Some(chunk) = chunk else { return Err(CollectorError::other("event stream closed by engine")) };
         buf.extend_from_slice(&chunk);
@@ -516,7 +532,13 @@ async fn stream_events(ctx: &CollectorContext, sock: &Path, engine: &str, state:
             } else {
                 None
             };
-            if let Some(ev) = map_engine_event(&v, inspect.as_ref(), engine, sock, &ctx.privacy) {
+            if let Some(mut ev) = map_engine_event(&v, inspect.as_ref(), engine, sock, &ctx.privacy) {
+                // Time in nanoseconds and container id are part of the record.
+                if t != 0
+                    && let Some(id) = record_event_id(&ctx.host, ID, &v.to_string(), &ev.action, 0)
+                {
+                    ev.id = id;
+                }
                 ctx.sink.emit(ev).await?;
             }
             if inspect.is_some()
@@ -530,10 +552,7 @@ async fn stream_events(ctx: &CollectorContext, sock: &Path, engine: &str, state:
                 state.posture_reported.remove(id);
             }
             state.last_time_nano = state.last_time_nano.max(t);
-        }
-        if last_save.elapsed() > Duration::from_secs(5) {
-            let _ = sf.save(state);
-            last_save = Instant::now();
+            keeper.push(state.clone());
         }
     }
 }
@@ -620,6 +639,10 @@ impl Collector for Containers {
         let cfg: Config = parse_settings(&ctx.settings)?;
         let sf = StateFile::new(&ctx.state_dir, "containers.json");
         let mut state: State = sf.load().unwrap_or_default();
+        let health = ctx.health.clone();
+        let mut keeper = CursorKeeper::new(&ctx.sink, SAVE_EVERY, move |s: &State| {
+            sf.save(s).inspect_err(|e| health.error(format!("cannot persist the event position: {e}"))).is_ok()
+        });
         let mut backoff = Backoff::new(Duration::from_secs(cfg.retry_secs.clamp(5, 3600)), Duration::from_secs(600));
         loop {
             match discover(&cfg).await {
@@ -627,6 +650,9 @@ impl Collector for Containers {
                     tracing::info!(module = ID, socket = %sock.display(), engine = %engine, version = %version, "container engine found");
                     if state.last_time_nano == 0 {
                         state.last_time_nano = chrono::Utc::now().timestamp_nanos_opt().unwrap_or(0);
+                        // Before the first event: a crash must not move the beginning.
+                        keeper.push(state.clone());
+                        keeper.save_now();
                     }
                     if cfg.initial_posture
                         && let Err(e) = initial_posture(&ctx, &sock, &engine, &mut state).await
@@ -636,11 +662,13 @@ impl Collector for Containers {
                         }
                         ctx.health.degraded(format!("posture scan failed: {e}"));
                     }
+                    keeper.push(state.clone());
                     let started = Instant::now();
-                    let r = stream_events(&ctx, &sock, &engine, &mut state, &sf).await;
-                    let _ = sf.save(&state);
-                    match r {
-                        Ok(()) => return Ok(()),
+                    match stream_events(&ctx, &sock, &engine, &mut state, &mut keeper).await {
+                        Ok(()) => {
+                            keeper.finish().await;
+                            return Ok(());
+                        }
                         Err(CollectorError::SinkClosed) => return Err(CollectorError::SinkClosed),
                         Err(e) => ctx.health.error(format!("{engine} event stream: {e}")),
                     }
@@ -651,8 +679,10 @@ impl Collector for Containers {
                 Err(e) => ctx.health.degraded(format!("waiting for a container engine: {e}")),
             }
             if !sleep_or_cancel(&ctx.cancel, backoff.next_delay()).await {
+                keeper.finish().await;
                 return Ok(());
             }
+            keeper.tick();
         }
     }
 }
@@ -668,7 +698,8 @@ with the reason and the collector keeps retrying every `retry_secs`.
 
 The `/events` stream (types container and image) is followed; the position
 (`timeNano`) is persisted and the stream resumed with `since=` after a
-reconnect or restart, skipping already seen events.
+reconnect or restart, skipping already seen events. It is saved only for events
+that are stored: after a crash the rest is reported again, with the same ids.
 
 | Engine event | Event (`category=container`) |
 |--------------|------------------------------|

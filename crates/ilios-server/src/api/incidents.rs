@@ -17,6 +17,7 @@ use axum::response::IntoResponse;
 use axum::routing::{get, post};
 use chrono::{DateTime, Duration, Utc};
 use ilios_core::Severity;
+use ilios_notify::Trigger;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use sqlx::postgres::PgRow;
@@ -29,6 +30,7 @@ use crate::audit;
 use crate::auth::{AuthContext, Authorized, perm};
 use crate::bus::{DomainEvent, IncidentChange};
 use crate::error::{ApiError, ApiResult, Json, Path, Query};
+use crate::notify_service::outbox;
 use crate::pipeline::incidents::{LIVE, STATUSES, fetch_events, link_events};
 use crate::pipeline::remediation::{self as rem, ProposalInput};
 use crate::pipeline::timeline::{self, Actor};
@@ -95,7 +97,7 @@ fn merged_conflict(into_id: Uuid, into_ref: &str, what: &str) -> ApiError {
 }
 
 const SUMMARY_COLUMNS: &str = "i.id, i.number, i.title, i.status, i.severity, i.confidence, i.category, i.system_id, s.name AS system_name,
-    i.agent_id, a.name AS agent_name, i.host, a.os_family, i.source, i.rule_id, i.event_count, i.detection_count, i.first_event_at,
+    i.agent_id, a.name AS agent_name, a.kind AS agent_kind, i.host, a.os_family, i.source, i.rule_id, i.event_count, i.detection_count, i.first_event_at,
     i.last_event_at, i.created_at, i.updated_at, i.assignee_id, u.username AS assignee_name, i.ai_status, i.mitre, i.tags,
     i.resolved_at, i.closed_at";
 
@@ -117,6 +119,7 @@ fn summary_json(r: &PgRow) -> Result<Value, sqlx::Error> {
         "system_name": r.try_get::<String, _>("system_name")?,
         "agent_id": r.try_get::<Option<Uuid>, _>("agent_id")?,
         "agent_name": r.try_get::<Option<String>, _>("agent_name")?,
+        "agent_kind": r.try_get::<Option<String>, _>("agent_kind")?,
         "host": r.try_get::<String, _>("host")?,
         "os_family": r.try_get::<Option<String>, _>("os_family")?,
         "source": r.try_get::<String, _>("source")?,
@@ -550,6 +553,7 @@ async fn create(
         "severity": severity.as_str(), "system_id": b.system_id, "agent_id": b.agent_id, "events": n })),
     )
     .await?;
+    outbox::enqueue(&mut tx, Trigger::IncidentCreated, id, json!({})).await?;
     tx.commit().await?;
     st.bus.publish(DomainEvent::IncidentCreated { incident_id: id });
     Ok((StatusCode::CREATED, axum::Json(fetch_detail(&st, id).await?)))
@@ -658,6 +662,7 @@ pub async fn apply_patch(
                 &auth.audit("incident.status_change").target("incident", id).details(audit_details(json!({ "from": old, "to": s }))),
             )
             .await?;
+            outbox::enqueue(tx, Trigger::IncidentStatusChanged, id, json!({})).await?;
             bus.push(DomainEvent::IncidentUpdated { incident_id: id, change: IncidentChange::StatusChanged });
         }
     }
@@ -688,6 +693,9 @@ pub async fn apply_patch(
             )
             .await?;
             let change = if new > old { IncidentChange::Escalated } else { IncidentChange::Edited };
+            if new > old {
+                outbox::enqueue(tx, Trigger::IncidentEscalated, id, json!({})).await?;
+            }
             bus.push(DomainEvent::IncidentUpdated { incident_id: id, change });
         }
     }
@@ -890,7 +898,7 @@ async fn events(
 }
 
 const DET_COLUMNS: &str = "d.id, d.ts, d.rule_id, d.rule_name, d.source, d.severity, d.confidence, d.system_id, s.name AS system_name,
-    d.agent_id, a.name AS agent_name, d.host, d.group_key, d.title, d.summary, d.event_ids, d.context, d.incident_id,
+    d.agent_id, a.name AS agent_name, a.kind AS agent_kind, d.host, d.group_key, d.title, d.summary, d.event_ids, d.context, d.incident_id,
     i.number AS incident_number, d.suppressed, d.suppression_id";
 const DET_FROM: &str = "detections d LEFT JOIN systems s ON s.id = d.system_id LEFT JOIN agents a ON a.id = d.agent_id
     LEFT JOIN incidents i ON i.id = d.incident_id";
@@ -909,6 +917,7 @@ fn detection_json(r: &PgRow) -> Result<Value, sqlx::Error> {
         "system_name": r.try_get::<Option<String>, _>("system_name")?,
         "agent_id": r.try_get::<Option<Uuid>, _>("agent_id")?,
         "agent_name": r.try_get::<Option<String>, _>("agent_name")?,
+        "agent_kind": r.try_get::<Option<String>, _>("agent_kind")?,
         "host": r.try_get::<String, _>("host")?,
         "group_key": r.try_get::<String, _>("group_key")?,
         "title": r.try_get::<String, _>("title")?,
@@ -1260,6 +1269,10 @@ async fn merge(
         "detections_moved": moved_dets, "events_linked": moved_events })),
     )
     .await?;
+    outbox::enqueue(&mut tx, Trigger::IncidentStatusChanged, src, json!({})).await?;
+    if new_sev > old_sev {
+        outbox::enqueue(&mut tx, Trigger::IncidentEscalated, dst, json!({})).await?;
+    }
     tx.commit().await?;
     st.bus.publish(DomainEvent::IncidentUpdated { incident_id: src, change: IncidentChange::StatusChanged });
     st.bus.publish(DomainEvent::IncidentUpdated { incident_id: dst, change: IncidentChange::Edited });
@@ -1313,7 +1326,7 @@ async fn propose(
         proposed_by_type: "user",
         proposed_by: Some(auth.user_id.to_string()),
     };
-    let id = rem::propose(&mut tx, &input, &Actor::from_auth(&auth)).await?;
+    let id = rem::propose(&mut tx, &st.settings, &input, &Actor::from_auth(&auth)).await?;
     let status: String = sqlx::query_scalar("SELECT status FROM remediation_actions WHERE id = $1").bind(id).fetch_one(&mut *tx).await?;
     audit::append(
         &mut tx,
@@ -1321,6 +1334,7 @@ async fn propose(
         "action_type": input.action_type, "agent_id": input.agent_id, "status": status })),
     )
     .await?;
+    outbox::enqueue(&mut tx, Trigger::RemediationPending, id, json!({})).await?;
     tx.commit().await?;
     st.bus.publish(DomainEvent::RemediationProposed { remediation_id: id, incident_id: Some(incident_id) });
     if status == "blocked_by_policy" {

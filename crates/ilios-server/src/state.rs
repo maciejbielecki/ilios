@@ -27,6 +27,7 @@ use crate::ingest::IngestedBatch;
 use crate::pki::Pki;
 use crate::realtime::Tickets;
 use crate::settings::Settings;
+use crate::supervisor::Supervisor;
 
 /// Type map for service handles registered by other work packages.
 #[derive(Default)]
@@ -54,6 +55,17 @@ impl Extensions {
         m.get(&TypeId::of::<T>()).cloned().and_then(|v| v.downcast::<T>().ok())
     }
 
+    /// The value registered for `T`, registered now if there is none.
+    pub fn get_or_insert_with<T: Send + Sync + 'static>(&self, make: impl FnOnce() -> T) -> Arc<T> {
+        if let Some(v) = self.get::<T>() {
+            return v;
+        }
+        let mut m = self.map.write().unwrap_or_else(|p| p.into_inner());
+        let v = m.entry(TypeId::of::<T>()).or_insert_with(|| Arc::new(make())).clone();
+        // cannot fail: the key is the type of the value
+        v.downcast::<T>().unwrap_or_else(|_| unreachable!("extension registered under another type"))
+    }
+
     /// Remove the value registered for `T`.
     pub fn remove<T: Send + Sync + 'static>(&self) -> Option<Arc<T>> {
         let mut m = self.map.write().ok()?;
@@ -64,7 +76,14 @@ impl Extensions {
 /// Everything shared. Access through [`AppState`] (derefs to this).
 pub struct Inner {
     pub config: Arc<Config>,
+    /// Connections of the API and the UI. Statements end before the HTTP
+    /// request that needs them does (`db::Pools`).
     pub db: PgPool,
+    /// Connections reserved for ingestion, detection, notifications and
+    /// maintenance: a slow page must not keep events or alerts waiting.
+    pub db_work: PgPool,
+    /// Background tasks that run as long as the server does.
+    pub tasks: Supervisor,
     /// Encrypts/decrypts every `*_enc` column.
     pub secrets: SecretBox,
     pub bus: Bus,

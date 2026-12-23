@@ -177,6 +177,23 @@ struct PersistedState {
     /// Roots whose initial baseline has been taken.
     baselined_roots: BTreeSet<String>,
     entries: BTreeMap<String, Entry>,
+    /// Which files below the roots the entries cover (absent up to 0.1.3).
+    #[serde(default)]
+    coverage: Option<Coverage>,
+}
+
+/// The settings that select files below the roots.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+struct Coverage {
+    include: Vec<String>,
+    exclude: Vec<String>,
+    recursive: bool,
+}
+
+impl Coverage {
+    fn covers(&self, filter: &GlobFilter, path: &Path, root: &Path) -> bool {
+        filter.covers(root, path) && (self.recursive || path == root || path.parent() == Some(root))
+    }
 }
 
 /// A detected change.
@@ -216,15 +233,20 @@ pub struct Engine {
     /// Paths that could not be read in the last operation.
     pub denied: BTreeMap<String, String>,
     pub truncated: bool,
+    /// Configured paths that are not monitored, with the reason.
+    refused: BTreeMap<String, String>,
+    /// What the baseline covered when the settings were different: other files
+    /// are new to the baseline, not to the host. Until the next full scan.
+    before: Option<(Coverage, GlobFilter)>,
 }
 
 impl Engine {
     pub fn new(cfg: FimSettings, state_dir: PathBuf) -> Result<Self, CollectorError> {
         let filter = cfg.validate()?;
         let mut roots = Vec::new();
+        let mut refused = BTreeMap::new();
         let mut push = |list: &[String], kind| {
-            for p in list {
-                let path = util::canonical_or_same(Path::new(&util::expand_env(p)));
+            for path in util::local_roots(list, &mut refused) {
                 if !roots.iter().any(|r: &Root| r.path == path) {
                     roots.push(Root { path, kind });
                 }
@@ -238,12 +260,28 @@ impl Engine {
         let rp: Vec<PathBuf> = roots.iter().map(|r| r.path.clone()).collect();
         state.entries.retain(|k, _| rp.iter().any(|r| util::is_under(Path::new(k), r)));
         state.baselined_roots.retain(|k| rp.iter().any(|r| util::path_key(r) == *k));
-        Ok(Engine { cfg, filter, roots, state, state_dir, denied: BTreeMap::new(), truncated: false })
+        let coverage = Coverage { include: cfg.include.clone(), exclude: cfg.exclude.clone(), recursive: cfg.recursive };
+        let before = state.coverage.replace(coverage.clone()).filter(|b| *b != coverage);
+        let before = before.and_then(|b| GlobFilter::new(&b.include, &b.exclude).ok().map(|f| (b, f)));
+        let mut e = Engine { cfg, filter, roots, state, state_dir, denied: BTreeMap::new(), truncated: false, refused, before };
+        // ... nor files the settings leave out now: nobody deleted them
+        let mut entries = std::mem::take(&mut e.state.entries);
+        entries.retain(|k, _| {
+            let p = Path::new(k);
+            e.root_for(p).is_some_and(|r| coverage.covers(&e.filter, p, &r.path))
+        });
+        e.state.entries = entries;
+        Ok(e)
     }
 
     /// Root paths (for the watcher).
     pub fn root_paths(&self) -> Vec<PathBuf> {
         self.roots.iter().map(|r| r.path.clone()).collect()
+    }
+
+    /// Whether a baseline of a configured root exists (stored, or taken by a scan).
+    pub fn has_baseline(&self) -> bool {
+        !self.state.baselined_roots.is_empty()
     }
 
     /// Number of tracked files.
@@ -264,7 +302,7 @@ impl Engine {
         if util::is_under(path, &self.state_dir) {
             return false;
         }
-        self.root_for(path).is_some() && self.filter.allows(path)
+        self.root_for(path).is_some_and(|r| self.filter.covers(&r.path, path))
     }
 
     fn compute(&mut self, path: &Path, meta: &FileMeta, kind: RootKind, prev: Option<&Entry>, force_hash: bool) -> Entry {
@@ -360,6 +398,7 @@ impl Engine {
             }
             self.state.baselined_roots.insert(key);
         }
+        self.before = None;
         pair_renames(changes)
     }
 
@@ -400,7 +439,8 @@ impl Engine {
                 continue;
             }
             let path = entry.path();
-            if !self.wanted(path) {
+            // Excluded directories were skipped by the walk itself.
+            if util::is_under(path, &state_dir) || !self.filter.allows(path) {
                 continue;
             }
             // Files under a nested root are handled by that root's own walk.
@@ -426,7 +466,8 @@ impl Engine {
             let new = self.compute(path, &meta, kind, prev.as_ref(), force_hash);
             match prev {
                 None => {
-                    if report {
+                    let covered = self.before.as_ref().is_none_or(|(c, f)| self.root_for(path).is_some_and(|r| c.covers(f, path, &r.path)));
+                    if report && covered {
                         changes.push(Change::Created { path: path.to_path_buf(), new: new.clone() });
                     }
                     self.state.entries.insert(key, new);
@@ -491,7 +532,7 @@ impl Engine {
             }
             Err(e) => self.note_error(path, &e),
             Ok(m) if m.is_dir => {
-                if self.filter.excludes(path) {
+                if self.filter.excludes(path) || !self.filter.reaches(&root.path, path) {
                     return;
                 }
                 let mut seen = BTreeSet::new();
@@ -725,15 +766,6 @@ fn pair_renames(changes: Vec<Change>) -> Vec<Change> {
 #[derive(Debug, Default)]
 pub struct FimCollector;
 
-fn readable(p: &Path) -> Result<bool, String> {
-    match std::fs::metadata(p) {
-        Ok(md) if md.is_dir() => std::fs::read_dir(p).map(|_| true).map_err(|e| e.to_string()),
-        Ok(_) => std::fs::File::open(p).map(|_| true).map_err(|e| e.to_string()),
-        Err(e) if e.kind() == ErrorKind::NotFound => Ok(false),
-        Err(e) => Err(e.to_string()),
-    }
-}
-
 #[async_trait]
 impl Collector for FimCollector {
     fn manifest(&self) -> ModuleManifest {
@@ -798,7 +830,7 @@ impl Collector for FimCollector {
             cfg.paths.iter().chain(&cfg.suspicious_dirs).chain(&cfg.download_dirs).map(|p| PathBuf::from(util::expand_env(p))).collect();
         let (mut ok, mut missing, mut denied) = (0, Vec::new(), Vec::new());
         for p in &paths {
-            match readable(p) {
+            match util::check_local(&p.to_string_lossy()).and_then(|()| util::probe_readable(p).map_err(|e| e.to_string())) {
                 Ok(true) => ok += 1,
                 Ok(false) => missing.push(p.display().to_string()),
                 Err(e) => denied.push(format!("{} ({e})", p.display())),
@@ -881,12 +913,12 @@ impl Collector for FimCollector {
             None
         };
 
+        let stored_baseline = engine.has_baseline();
         let (mut engine, changes) = blocking(engine, |e| e.full_scan(false)).await?;
-        let first_run = changes.is_empty() && engine.tracked() > 0;
         emit_all(&ctx, &engine, &changes, Trigger::Startup).await?;
         persist(&ctx, &engine);
         report_health(&ctx, &engine, watcher.as_ref());
-        tracing::info!(module = ID, files = engine.tracked(), first_run, "baseline ready");
+        tracing::info!(module = ID, files = engine.tracked(), stored_baseline, changes = changes.len(), "baseline ready");
 
         let mut deb = Debouncer::new(debounce);
         let mut next_rescan = rescan.map(|d| tokio::time::Instant::now() + d);
@@ -959,7 +991,7 @@ fn persist(ctx: &CollectorContext, engine: &Engine) {
 }
 
 fn report_health(ctx: &CollectorContext, engine: &Engine, watcher: Option<&FsWatcher>) {
-    let mut problems = Vec::new();
+    let mut problems: Vec<String> = engine.refused.iter().map(|(p, e)| format!("{p}: {e}")).collect();
     if !engine.denied.is_empty() {
         let sample: Vec<String> = engine.denied.iter().take(3).map(|(p, e)| format!("{p}: {e}")).collect();
         problems.push(format!("{} path(s) unreadable (e.g. {})", engine.denied.len(), sample.join("; ")));
@@ -1073,6 +1105,69 @@ mod tests {
             let evs = eng.to_events(&[Change::Modified { path: p.clone(), old, new }], Trigger::Realtime);
             assert_eq!(evs.first().map(|e| e.action.as_str()), want);
         }
+    }
+
+    #[test]
+    fn changed_filters_report_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = util::canonical_or_same(dir.path()).join("r");
+        std::fs::create_dir_all(root.join("sub")).unwrap();
+        for n in ["a.conf", "b.txt", "sub/c.conf"] {
+            std::fs::write(root.join(n), n).unwrap();
+        }
+        let start = |include: &[&str], exclude: &[&str], recursive: bool| {
+            let v = |l: &[&str]| l.iter().map(|s| s.to_string()).collect();
+            let cfg = FimSettings {
+                paths: vec![util::path_key(&root)],
+                suspicious_dirs: vec![],
+                download_dirs: vec![],
+                include: v(include),
+                exclude: v(exclude),
+                recursive,
+                ..FimSettings::default()
+            };
+            Engine::new(cfg, dir.path().join("state")).unwrap()
+        };
+        let mut e = start(&[], &[], true);
+        assert!(e.full_scan(true).is_empty());
+        e.persist().unwrap();
+        for (include, exclude, recursive, tracked) in
+            [(vec!["**/*.conf"], vec![], true, 2), (vec![], vec!["**/sub"], true, 2), (vec![], vec![], false, 2), (vec![], vec![], true, 3)]
+        {
+            let mut e = start(&include, &exclude, recursive);
+            assert_eq!(e.full_scan(true), [], "{include:?} {exclude:?} {recursive}");
+            assert_eq!(e.tracked(), tracked);
+            e.persist().unwrap();
+        }
+        // With unchanged settings both are reported.
+        std::fs::write(root.join("new.conf"), "n").unwrap();
+        std::fs::remove_file(root.join("b.txt")).unwrap();
+        assert_eq!(start(&[], &[], true).full_scan(true).len(), 2);
+        // Wider settings hide only what they add.
+        let mut e = start(&["**/*.conf"], &[], true);
+        let c = e.full_scan(true);
+        assert!(matches!(&c[..], [Change::Created { path, .. }] if path.ends_with("new.conf")), "{c:?}");
+    }
+
+    /// The file was a regular one when it was looked at.
+    #[cfg(unix)]
+    #[test]
+    fn fifo_in_place_of_a_file_does_not_block() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = util::canonical_or_same(dir.path());
+        let p = root.join("f");
+        std::fs::write(&p, b"abc").unwrap();
+        let cfg =
+            FimSettings { paths: vec![util::path_key(&root)], suspicious_dirs: vec![], download_dirs: vec![], ..FimSettings::default() };
+        let mut eng = Engine::new(cfg, root.join("state")).unwrap();
+        let meta = util::file_meta(&p).unwrap();
+        std::fs::remove_file(&p).unwrap();
+        let c = std::ffi::CString::new(p.to_str().unwrap()).unwrap();
+        // SAFETY: a valid NUL-terminated path.
+        assert_eq!(unsafe { libc::mkfifo(c.as_ptr(), 0o600) }, 0);
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || tx.send(eng.compute(&p, &meta, RootKind::Integrity, None, true).sha256));
+        assert_eq!(rx.recv_timeout(Duration::from_secs(10)).expect("blocked by the FIFO"), None);
     }
 
     #[test]

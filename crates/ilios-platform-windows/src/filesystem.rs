@@ -100,6 +100,7 @@ shortcuts are flagged (`file.executable = true`, tag `executable`).
   `agent.fim`) is needed.
 * Modifications of the same file are debounced (`modify_debounce_ms`).
 * No hashing here: file integrity hashing is done by `agent.fim`.
+* Network paths (`\\server\share`) and device paths are refused.
 * Unelevated, directories such as `System32\Tasks` are not readable; they
   are reported `unavailable` with the Win32 error.
 "#;
@@ -162,7 +163,27 @@ impl FsCollector {
     }
 }
 
+/// Whether a path leads to another computer or to a device: `\\host\share`,
+/// `\\?\UNC\…`, `\\.\…`, `\??\…`, also with forward slashes; `\\?\C:\…` is local.
+fn is_remote_or_device(p: &str) -> bool {
+    let p = p.trim_start().replace('/', r"\");
+    if let Some(rest) = p.strip_prefix(r"\\?\") {
+        let b = rest.as_bytes();
+        return !(b.len() >= 3 && b[0].is_ascii_alphabetic() && b[1] == b':' && b[2] == b'\\');
+    }
+    p.starts_with(r"\\") || p.starts_with(r"\??\")
+}
+
+/// [`open_dir`] refused the path (no Win32 error has this value).
+const REFUSED: u32 = u32::MAX;
+
+/// Open a directory for change notifications. A path to another computer is
+/// refused: opening it would make the computer account (this may run as
+/// LocalSystem) sign in to a host chosen by whoever may edit the settings.
 fn open_dir(path: &Path) -> Result<OwnedHandle, u32> {
+    if is_remote_or_device(&path.to_string_lossy()) {
+        return Err(REFUSED);
+    }
     let w = wide(&path.to_string_lossy());
     // SAFETY: NUL-terminated path; directory opened for change notifications only.
     let h = unsafe {
@@ -184,6 +205,11 @@ fn watch_capability(w: &Watch) -> Capability {
     let id = format!("file.watch:{}", w.path.display());
     match open_dir(&w.path) {
         Ok(_) => Capability::supported(id, "ReadDirectoryChangesW"),
+        Err(REFUSED) => Capability::unavailable(
+            id,
+            "network and device paths are not monitored (the service would sign in to the other computer); this path cannot work and is \
+             to be removed from the settings",
+        ),
         Err(2) | Err(3) => Capability::unavailable(id, format!("directory does not exist ({})", win32_error_text(3))),
         Err(5) => {
             Capability::unavailable(id, format!("{} — {}", win32_error_text(5), crate::host::privileges().elevation_hint())).privileged()
@@ -677,6 +703,22 @@ mod tests {
         }
         v.resize(total, 0);
         v
+    }
+
+    #[tokio::test]
+    async fn network_paths_are_never_opened() {
+        for p in [r"\\host\share", "//host/share", r"\\?\UNC\host\share", r"\\.\C:\Windows", r"\??\UNC\host\share", r"/\host\x"] {
+            assert_eq!(open_dir(Path::new(p)).err(), Some(REFUSED), "{p}");
+        }
+        let windows = std::env::var("SystemRoot").unwrap();
+        for p in [windows.clone(), windows.replace('\\', "/"), format!(r"\\?\{windows}")] {
+            assert!(open_dir(Path::new(&p)).is_ok(), "{p}");
+        }
+        let env = ProbeEnv { settings: json!({ "paths": ["//host/share", "%SystemRoot%"] }), ..Default::default() };
+        let caps = FsCollector.probe(&env).await;
+        assert_eq!(caps[0].status, ilios_core::CapabilityStatus::Unavailable);
+        assert!(caps[0].detail.contains("network and device paths"), "{}", caps[0].detail);
+        assert_eq!(caps[1].status, ilios_core::CapabilityStatus::Supported);
     }
 
     #[test]

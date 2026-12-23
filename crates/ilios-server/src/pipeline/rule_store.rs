@@ -13,6 +13,7 @@ use sha2::{Digest, Sha256};
 use sqlx::{PgConnection, PgPool, Row};
 use uuid::Uuid;
 
+use super::runner::lock_engine;
 use crate::state::AppState;
 
 /// Advisory lock serializing pack seeding across server processes ("ILIOSRUL").
@@ -172,11 +173,7 @@ pub async fn reload_rules(state: &AppState) -> anyhow::Result<()> {
     }
     drop(conn);
     let engine = svc.engine.clone();
-    let load_errors = tokio::task::spawn_blocking(move || match engine.lock() {
-        Ok(mut e) => e.set_rules(rules),
-        Err(_) => Vec::new(),
-    })
-    .await?;
+    let load_errors = tokio::task::spawn_blocking(move || lock_engine(&engine).set_rules(rules)).await?;
     errors.extend(load_errors);
     for e in &errors {
         tracing::warn!(rule_id = %e.rule_id, "rule not loaded: {:?}", e.diagnostics);
@@ -196,8 +193,9 @@ pub async fn reload_threat_intel(state: &AppState) -> anyhow::Result<()> {
     let Some(svc) = super::service(state) else { return Ok(()) };
     let _g = svc.reload_lock.lock().await;
     let rows = sqlx::query(
-        "SELECT id, kind, value, severity, source, description, expires_at FROM threat_indicators
-         WHERE enabled AND (expires_at IS NULL OR expires_at > now())",
+        "SELECT t.id, t.kind, t.value, t.severity, t.source, t.description, LEAST(t.expires_at, l.valid_until) AS expires_at
+         FROM threat_indicators t LEFT JOIN threat_lists l ON l.id = t.list_id
+         WHERE t.enabled AND (t.expires_at IS NULL OR t.expires_at > now()) AND (t.list_id IS NULL OR (l.enabled AND l.valid_until > now()))",
     )
     .fetch_all(&state.db)
     .await?;
@@ -222,9 +220,7 @@ pub async fn reload_threat_intel(state: &AppState) -> anyhow::Result<()> {
         for e in &errors {
             tracing::warn!(value = %e.value, "threat indicator not loaded: {}", e.message);
         }
-        if let Ok(mut e) = engine.lock() {
-            e.set_threat_intel(ti);
-        }
+        lock_engine(&engine).set_threat_intel(ti);
         errors.len()
     })
     .await?;

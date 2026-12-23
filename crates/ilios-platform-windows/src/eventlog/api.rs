@@ -165,6 +165,19 @@ pub(crate) fn probe_channel(channel: &str) -> ChannelProbe {
     ChannelProbe { exists: true, enabled, readable }
 }
 
+/// Bookmark of the newest record of a channel, `None` when it is empty.
+pub(crate) fn newest_bookmark(channel: &str) -> Result<Option<EvtHandle>, u32> {
+    let (w, q) = (wide(channel), wide("*"));
+    // SAFETY: NUL-terminated strings; the result set is closed on drop.
+    let rs = unsafe { EvtQuery(None, PCWSTR(w.as_ptr()), PCWSTR(q.as_ptr()), EvtQueryChannelPath.0 | EvtQueryReverseDirection.0) }
+        .map(EvtHandle)
+        .map_err(|e| code(&e))?;
+    let Some(newest) = next(&rs, 1, 1000)?.pop() else { return Ok(None) };
+    let bm = create_bookmark(None)?;
+    update_bookmark(&bm, &newest)?;
+    Ok(Some(bm))
+}
+
 /// Cache of publisher metadata handles for `EvtFormatMessage`.
 #[derive(Default)]
 pub(crate) struct Publishers {

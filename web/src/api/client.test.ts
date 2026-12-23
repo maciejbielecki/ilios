@@ -118,6 +118,20 @@ describe('request wrapper', () => {
     expect(handler).not.toHaveBeenCalled();
   });
 
+  it.each([
+    ['unauthenticated', true],
+    ['mfa_required', true],
+    ['invalid_credentials', false],
+    ['invalid_code', false],
+    ['passkey_rejected', false],
+  ])('takes a 401 with the code %s for the end of the session: %s', async (code, over) => {
+    const handler = vi.fn();
+    setUnauthorizedHandler(handler);
+    fetchMock.mockImplementation(async () => jsonResponse(401, { error: { code, message: 'no' } }));
+    await expect(api.post('/auth/password')).rejects.toMatchObject({ status: 401, code });
+    expect(handler).toHaveBeenCalledTimes(over ? 1 : 0);
+  });
+
   it('turns network failures into a status-0 ApiError', async () => {
     fetchMock.mockRejectedValue(new TypeError('Failed to fetch'));
     const e = (await api.get('/health').catch((x: unknown) => x)) as ApiError;
@@ -132,6 +146,17 @@ describe('request wrapper', () => {
     expect(e.status).toBe(502);
     expect(e.envelope).toBe(false);
     expect(e.message).toContain('Bad Gateway');
+  });
+
+  it('says that a busy server is busy, and keeps how long to wait', async () => {
+    const refuse = (code: string) => new Response(JSON.stringify({ error: { code, message: 'too many requests, slow down' } }), { status: 429, headers: { 'Retry-After': '5' } });
+    fetchMock.mockImplementation(async () => refuse('rate_limited'));
+    const e = (await api.get('/events').catch((x: unknown) => x)) as ApiError;
+    expect(e).toMatchObject({ isBusy: true, retryAfter: 5, message: 'The server is busy right now. Try again in a moment.' });
+    // guessing passwords is refused with the same code: there the server is not busy
+    await expect(api.post('/auth/confirm', {})).rejects.toMatchObject({ message: 'Too many attempts. Wait a moment and try again.' });
+    fetchMock.mockImplementation(async () => refuse('dry_run_busy'));
+    await expect(api.post('/rules/test', {})).rejects.toMatchObject({ isBusy: true, message: 'Another rule test is still running. Try again in a moment.' });
   });
 
   it('returns undefined for 204', async () => {

@@ -25,6 +25,10 @@ struct Script {
     fail_auth: bool,
     /// Answer the first connection's RCPT with 451.
     transient_rcpt_first: bool,
+    /// Replies to RCPT by connection (the last one stays) for addresses that contain the text.
+    rcpt: &'static [(&'static str, &'static [&'static str])],
+    /// Never answer QUIT.
+    silent_quit: bool,
 }
 
 struct SmtpMock {
@@ -151,7 +155,9 @@ async fn session(
         } else if up.starts_with("MAIL FROM:") {
             say(&mut r, "250 2.1.0 Ok\r\n").await?;
         } else if up.starts_with("RCPT TO:") {
-            if s.transient_rcpt_first && conn_no == 1 {
+            if let Some((_, replies)) = s.rcpt.iter().find(|(who, _)| cmd.contains(who)) {
+                say(&mut r, &format!("{}\r\n", replies[(conn_no as usize - 1).min(replies.len() - 1)])).await?;
+            } else if s.transient_rcpt_first && conn_no == 1 {
                 say(&mut r, "451 4.3.0 Temporary lookup failure\r\n").await?;
             } else {
                 say(&mut r, "250 2.1.5 Ok\r\n").await?;
@@ -173,6 +179,9 @@ async fn session(
             push("<DATA>");
             say(&mut r, "250 2.0.0 Ok: queued as MOCK123\r\n").await?;
         } else if up == "QUIT" {
+            if s.silent_quit {
+                std::future::pending::<()>().await;
+            }
             say(&mut r, "221 2.0.0 Bye\r\n").await?;
             return Ok(());
         } else {
@@ -352,6 +361,88 @@ async fn transient_4xx_is_retried_on_a_new_connection() {
     assert_eq!(r.attempts, 2);
     assert_eq!(m.messages.lock().unwrap().len(), 1);
     assert!(!m.conversation(0).contains(&"DATA".to_string()));
+}
+
+const UNKNOWN: &str = "550 5.1.1 No such user";
+const LATER: &str = "451 4.7.1 Greylisted, try again later";
+
+#[tokio::test]
+async fn a_refused_recipient_does_not_stop_the_others() {
+    let m = SmtpMock::start(Script { rcpt: &[("ops@", &[UNKNOWN])], ..Script::default() }).await;
+    let c = cfg(&m, "none", json!({}));
+    let r = build_channel_with("smtp", &c, &fast_opts()).unwrap().send(&sample()).await.unwrap();
+    assert_eq!(r.attempts, 1);
+    assert_eq!(r.detail, "accepted for 1 of 2 recipient(s); refused: ops@ilios.test (550 5.1.1 No such user)");
+    assert!(r.refusals.open().is_empty() && r.refusals.list.len() == 1, "for good: {r:?}");
+    assert_eq!(m.messages.lock().unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn it_fails_when_every_recipient_is_refused() {
+    let m = SmtpMock::start(Script { rcpt: &[("@ilios.test", &[UNKNOWN])], ..Script::default() }).await;
+    let c = cfg(&m, "none", json!({}));
+    let f = build_channel_with("smtp", &c, &fast_opts()).unwrap().deliver(&sample()).await.unwrap_err();
+    assert!(matches!(f.error, NotifyError::Rejected { status: 550, .. }), "{:?}", f.error);
+    assert_eq!(f.attempts, 1, "permanent");
+    assert!(!m.conversation(0).contains(&"DATA".to_string()));
+    // one for good and one for now: it is worth trying again, and the error says so
+    let m = SmtpMock::start(Script { rcpt: &[("ops@", &[UNKNOWN]), ("zoe@", &[LATER])], ..Script::default() }).await;
+    let c = cfg(&m, "none", json!({}));
+    let f = build_channel_with("smtp", &c, &fast_opts()).unwrap().deliver(&sample()).await.unwrap_err();
+    assert!(matches!(f.error, NotifyError::Rejected { status: 451, .. }), "{:?}", f.error);
+    assert!(f.attempts > 1);
+    assert!(!m.conversation(1).iter().any(|l| l.contains("ops@")), "the answer for ops was final: {:?}", m.conversation(1));
+}
+
+#[tokio::test]
+async fn a_postponed_recipient_is_tried_again_without_the_others() {
+    let m = SmtpMock::start(Script { rcpt: &[("zoe@", &[LATER, "250 2.1.5 Ok"])], ..Script::default() }).await;
+    let c = cfg(&m, "none", json!({}));
+    let r = build_channel_with("smtp", &c, &fast_opts()).unwrap().send(&sample()).await.unwrap();
+    assert_eq!((r.attempts, r.detail.as_str()), (2, "accepted for 2 of 2 recipient(s)"));
+    assert!(r.refusals.list.is_empty());
+    let rcpt = |i: usize| m.conversation(i).into_iter().filter(|l| l.starts_with("RCPT")).collect::<Vec<_>>();
+    assert_eq!(rcpt(0).len(), 2);
+    assert_eq!(rcpt(1), vec!["RCPT TO:<zoe@ilios.test>".to_string()], "no second copy for ops");
+
+    // still postponed at the end: not a failure, because that would send ops the message again
+    let m = SmtpMock::start(Script { rcpt: &[("zoe@", &[LATER])], ..Script::default() }).await;
+    let c = cfg(&m, "none", json!({}));
+    let r = build_channel_with("smtp", &c, &fast_opts()).unwrap().send(&sample()).await.unwrap();
+    assert!(r.detail.starts_with("accepted for 1 of 2 recipient(s); refused: zoe@ilios.test (451"), "{}", r.detail);
+    assert_eq!(m.messages.lock().unwrap().len(), 1);
+    assert_eq!(r.refusals.open(), ["zoe@ilios.test"], "to be asked again later");
+}
+
+#[tokio::test]
+async fn a_later_attempt_goes_to_the_refused_only() {
+    let gone = "gone@ilios.test".to_string();
+    let m = SmtpMock::start(Script { rcpt: &[("zoe@", &[LATER])], ..Script::default() }).await;
+    let ch = build_channel_with("smtp", &cfg(&m, "none", json!({})), &fast_opts()).unwrap();
+    let r = ch.deliver_to(&sample(), &["zoe@ilios.test".into(), gone.clone()]).await.expect("others have it: no failure");
+    assert_eq!((r.refusals.total, r.refusals.open()), (1, vec!["zoe@ilios.test".to_string()]), "gone is no recipient any more");
+    assert!(m.messages.lock().unwrap().is_empty());
+    assert!(!m.conversation(0).iter().any(|l| l.contains("ops@") || l.contains("gone@")), "{:?}", m.conversation(0));
+    let r = ch.deliver_to(&sample(), &[gone]).await.unwrap();
+    assert_eq!((r.attempts, r.refusals.total), (0, 0), "nobody left to ask");
+
+    let m = SmtpMock::start(Script::default()).await;
+    let ch = build_channel_with("smtp", &cfg(&m, "none", json!({})), &fast_opts()).unwrap();
+    let r = ch.deliver_to(&sample(), &["zoe@ilios.test".into()]).await.unwrap();
+    assert!(r.refusals.list.is_empty());
+    assert_eq!(m.messages.lock().unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn an_unanswered_quit_does_not_repeat_an_accepted_message() {
+    let m = SmtpMock::start(Script { silent_quit: true, ..Script::default() }).await;
+    let c = cfg(&m, "none", json!({}));
+    // shorter than the limit for QUIT: the time for the delivery must not include it
+    let opts = ChannelOptions { timeout: std::time::Duration::from_millis(1500), ..fast_opts() };
+    let r = build_channel_with("smtp", &c, &opts).unwrap().send(&sample()).await.unwrap();
+    assert_eq!(r.attempts, 1);
+    assert_eq!(r.provider_message_id.as_deref(), Some("250 2.0.0 Ok: queued as MOCK123"));
+    assert_eq!(m.messages.lock().unwrap().len(), 1);
 }
 
 #[tokio::test]

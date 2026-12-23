@@ -74,4 +74,20 @@ describe('Audit log', () => {
       layout.restore();
     }
   });
+
+  it.each([
+    ['truncated', 'The newest entries are missing.'],
+    ['invalid_mark', 'mark of the newest entry is damaged'],
+  ])('says what is wrong when the end of the log is %s', async (tail, text) => {
+    mockServer([
+      { path: '/audit', body: { items, total: 3, limit: 100, offset: 0 } },
+      { path: '/audit/verify', body: { ok: false, entries: 3, tail } },
+    ]);
+    renderPage(<AuditPage />, { url: '/audit' });
+    await screen.findByRole('table');
+    await userEvent.click(screen.getByRole('button', { name: /verify/i }));
+    const alert = await screen.findByRole('alert');
+    expect(alert).toHaveTextContent(text);
+    expect(alert).not.toHaveTextContent('unknown');
+  });
 });

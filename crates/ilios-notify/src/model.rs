@@ -28,10 +28,15 @@ pub enum Trigger {
     /// A flood-protection digest produced by [`crate::Throttle`]. Never matched by
     /// policies; emitted by the [`crate::Dispatcher`] itself.
     ThrottleDigest,
+    /// What was held back during a maintenance window. Not chosen in a policy:
+    /// it goes where the held back notifications would have gone.
+    MaintenanceSummary,
+    /// The periodic summary. Not chosen in a policy, it has its own channels.
+    Summary,
 }
 
 impl Trigger {
-    /// Triggers a policy may subscribe to (excludes `test` and `throttle_digest`).
+    /// Triggers a policy may subscribe to.
     pub const POLICY_TRIGGERS: [Trigger; 8] = [
         Trigger::IncidentCreated,
         Trigger::IncidentEscalated,
@@ -42,6 +47,9 @@ impl Trigger {
         Trigger::RemediationPending,
         Trigger::SystemHealth,
     ];
+
+    /// Triggers that no policy can name.
+    pub const OTHER_TRIGGERS: [Trigger; 4] = [Trigger::Test, Trigger::ThrottleDigest, Trigger::MaintenanceSummary, Trigger::Summary];
 
     /// Stable snake_case identifier.
     pub const fn as_str(self) -> &'static str {
@@ -56,6 +64,8 @@ impl Trigger {
             Trigger::SystemHealth => "system_health",
             Trigger::Test => "test",
             Trigger::ThrottleDigest => "throttle_digest",
+            Trigger::MaintenanceSummary => "maintenance_summary",
+            Trigger::Summary => "summary",
         }
     }
 
@@ -72,6 +82,8 @@ impl Trigger {
             Trigger::SystemHealth => "System health",
             Trigger::Test => "Test notification",
             Trigger::ThrottleDigest => "Alerts suppressed",
+            Trigger::MaintenanceSummary => "Maintenance finished",
+            Trigger::Summary => "Summary",
         }
     }
 }
@@ -87,7 +99,7 @@ impl FromStr for Trigger {
     fn from_str(s: &str) -> Result<Self, Self::Err> {
         Trigger::POLICY_TRIGGERS
             .iter()
-            .chain([Trigger::Test, Trigger::ThrottleDigest].iter())
+            .chain(&Trigger::OTHER_TRIGGERS)
             .copied()
             .find(|t| t.as_str() == s)
             .ok_or_else(|| format!("unknown notification trigger {s:?}"))
@@ -214,6 +226,53 @@ pub struct DeliveryReceipt {
     /// Short human-readable confirmation (secrets redacted).
     #[serde(default)]
     pub detail: String,
+    /// Who did not get the message, for a channel with several recipients.
+    #[serde(default)]
+    pub refusals: Refusals,
+}
+
+/// A recipient that the provider did not accept.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Refusal {
+    pub recipient: String,
+    /// Answer of the provider (secrets redacted).
+    pub reply: String,
+    /// Refused for now only: worth another attempt later.
+    pub temporary: bool,
+}
+
+/// The recipients without the message, out of `total`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub struct Refusals {
+    pub total: usize,
+    pub list: Vec<Refusal>,
+}
+
+impl Refusals {
+    /// Recipients that a later attempt is for.
+    pub fn open(&self) -> Vec<String> {
+        self.list.iter().filter(|r| r.temporary).map(|r| r.recipient.clone()).collect()
+    }
+
+    /// Take in what became of an attempt for [`Refusals::open`]. Recipients
+    /// removed from the channel meanwhile are missing there and count no longer.
+    pub fn retried(&mut self, later: Refusals) {
+        let asked = self.open().len();
+        self.total = self.total.saturating_sub(asked.saturating_sub(later.total));
+        self.list.retain(|r| !r.temporary);
+        self.list.extend(later.list);
+    }
+}
+
+impl std::fmt::Display for Refusals {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "accepted for {} of {} recipient(s)", self.total.saturating_sub(self.list.len()), self.total)?;
+        if !self.list.is_empty() {
+            let list = self.list.iter().map(|r| format!("{} ({})", r.recipient, r.reply)).collect::<Vec<_>>().join(", ");
+            write!(f, "; refused: {}", crate::format::truncate_chars(&list, 1000))?;
+        }
+        Ok(())
+    }
 }
 
 #[cfg(test)]
@@ -222,11 +281,22 @@ mod tests {
 
     #[test]
     fn trigger_round_trip() {
-        for t in Trigger::POLICY_TRIGGERS.iter().chain([Trigger::Test, Trigger::ThrottleDigest].iter()) {
+        for t in Trigger::POLICY_TRIGGERS.iter().chain(&Trigger::OTHER_TRIGGERS) {
             assert_eq!(t.as_str().parse::<Trigger>().unwrap(), *t);
             assert_eq!(serde_json::to_value(t).unwrap(), serde_json::json!(t.as_str()));
         }
         assert!("nope".parse::<Trigger>().is_err());
+    }
+
+    #[test]
+    fn refusals_are_settled_one_by_one() {
+        let one = |name: &str, temporary| Refusal { recipient: name.into(), reply: "no".into(), temporary };
+        let mut r = Refusals { total: 5, list: vec![one("a", false), one("b", true), one("c", true), one("d", true)] };
+        assert_eq!(r.open(), ["b", "c", "d"]);
+        // b has it now, c does not, d is no longer a recipient
+        r.retried(Refusals { total: 2, list: vec![one("c", false)] });
+        assert!(r.open().is_empty());
+        assert_eq!(r.to_string(), "accepted for 2 of 4 recipient(s); refused: a (no), c (no)");
     }
 
     #[test]

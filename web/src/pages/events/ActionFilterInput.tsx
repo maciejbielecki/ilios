@@ -2,6 +2,7 @@
 
 import { useEffect, useId, useState } from 'react';
 import { Input } from '../../components/ui';
+import { t, tc } from '../../i18n';
 
 export function ActionFilterInput({
   value,
@@ -19,8 +20,8 @@ export function ActionFilterInput({
   useEffect(() => setV(value), [value]);
   useEffect(() => {
     if (v === value) return;
-    const t = setTimeout(() => onChange(v), delay);
-    return () => clearTimeout(t);
+    const ms = setTimeout(() => onChange(v), delay);
+    return () => clearTimeout(ms);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [v]);
   return (
@@ -30,8 +31,8 @@ export function ActionFilterInput({
         type="text"
         list={listId}
         value={v}
-        aria-label="Action"
-        placeholder="Action (pick or type)"
+        aria-label={tc('event', 'Action')}
+        placeholder={t('Action (pick or type)')}
         autoComplete="off"
         onChange={(e) => setV(e.target.value)}
         onKeyDown={(e) => {

@@ -15,8 +15,12 @@ use sqlx::Row;
 use tokio::io::AsyncWriteExt;
 use uuid::Uuid;
 
+use super::artifact::Artifact;
 use super::common::{PageParams, Paginated};
+use super::rollouts::{PlanBody, Platform};
+use crate::agents::compare_versions;
 use crate::audit;
+use crate::auth::alerts::{self, SelfAlert};
 use crate::auth::{Authorized, perm};
 use crate::config::Config;
 use crate::error::{ApiError, ApiResult, Path, Query};
@@ -66,7 +70,12 @@ async fn list(_a: Authorized<perm::AgentsRead>, State(st): State<AppState>, Quer
         .bind(p.offset())
         .fetch_all(&st.db)
         .await?;
-    let items = rows.iter().map(to_json).collect::<Result<Vec<_>, _>>()?;
+    let ids = rows.iter().map(|r| r.try_get("id")).collect::<Result<Vec<Uuid>, _>>()?;
+    let mut rollouts = super::rollouts::of(&st.db, &ids).await?;
+    let mut items = rows.iter().map(to_json).collect::<Result<Vec<_>, _>>()?;
+    for (id, i) in ids.iter().zip(&mut items) {
+        i["rollout"] = json!(rollouts.remove(id));
+    }
     Ok(axum::Json(Paginated::new(items, total, &p)))
 }
 
@@ -84,6 +93,28 @@ fn check_field(name: &str, v: &str, max: usize, ok: impl Fn(char) -> bool) -> Ap
         return Err(ApiError::validation(name, format!("invalid {name}")));
     }
     Ok(v.to_string())
+}
+
+/// Compare the labels of an upload with the file itself. A wrong label makes
+/// agents install a build they then report as something else, or reinstall for
+/// ever. Returns where the version was confirmed; `None` = could not be read.
+fn check_labels(a: &Artifact, file_name: &str, version: &str, os: &str, arch: &str, package: &str) -> ApiResult<Option<&'static str>> {
+    for (field, label, found) in [("package", package, a.package), ("os", os, a.os), ("arch", arch, a.arch)] {
+        if let Some(f) = found.filter(|f| *f != label) {
+            return Err(ApiError::validation(field, format!("the file is for {field} {f}, not {label}")));
+        }
+    }
+    let (found, source) = match &a.version {
+        Some(v) => (Some(v.clone()), "file"),
+        None => (super::artifact::version_in(file_name), "file_name"),
+    };
+    let Some(found) = found else { return Ok(None) };
+    // "1.2.3-1" is package revision 1 of version 1.2.3
+    let without_revision = version.rsplit_once('-').filter(|(_, r)| r.bytes().all(|b| b.is_ascii_digit())).map_or(version, |(v, _)| v);
+    if compare_versions(&found, version).is_ne() && compare_versions(&found, without_revision).is_ne() {
+        return Err(ApiError::validation("version", format!("the {} says version {found}, not {version}", source.replace('_', " "))));
+    }
+    Ok(Some(source))
 }
 
 async fn upload(auth: Authorized<perm::UpdatesManage>, State(st): State<AppState>, mut mp: Multipart) -> ApiResult<impl IntoResponse> {
@@ -116,7 +147,7 @@ async fn upload(auth: Authorized<perm::UpdatesManage>, State(st): State<AppState
                 f.flush().await.map_err(ApiError::internal)?;
                 f.sync_all().await.map_err(ApiError::internal)?;
                 file_info = Some((fname, size, h.finalize().into()));
-            } else if ["version", "os", "arch", "package", "release_notes"].contains(&name.as_str()) {
+            } else if ["version", "os", "arch", "package", "release_notes", "rollout"].contains(&name.as_str()) {
                 let t = field.text().await.map_err(|e| ApiError::bad_request(format!("multipart: {e}")))?;
                 if t.len() > 20_000 {
                     return Err(ApiError::validation(&name, "value too long"));
@@ -153,9 +184,21 @@ async fn upload(auth: Authorized<perm::UpdatesManage>, State(st): State<AppState
             return Err(ApiError::validation("package", "package must be msi, deb, rpm or binary"));
         }
         let notes = crate::api::common::bounded("release_notes", &get("release_notes"), 10_000)?;
-        Ok((version, os, arch, package, notes))
+        let mode = match get("rollout").trim() {
+            "" => st.settings.get_string(crate::rollouts::K_MODE),
+            m => m.to_string(),
+        };
+        let rollout: Option<PlanBody> = match mode.as_str() {
+            "all_at_once" => None,
+            "staged" => Some(PlanBody::default()),
+            plan => Some(
+                serde_json::from_str(plan)
+                    .map_err(|e| ApiError::validation("rollout", format!("rollout must be all_at_once, staged or a JSON object: {e}")))?,
+            ),
+        };
+        Ok((version, os, arch, package, notes, rollout))
     })();
-    let (version, os, arch, package, notes) = match parsed {
+    let (version, os, arch, package, notes, rollout) = match parsed {
         Ok(v) => v,
         Err(e) => return Err(cleanup(e).await),
     };
@@ -165,6 +208,17 @@ async fn upload(auth: Authorized<perm::UpdatesManage>, State(st): State<AppState
     if size == 0 {
         return Err(cleanup(ApiError::validation("file", "file is empty")).await);
     }
+    let artifact = {
+        let tmp = tmp.clone();
+        tokio::task::spawn_blocking(move || super::artifact::inspect(&tmp))
+            .await
+            .map_err(ApiError::internal)
+            .and_then(|r| r.map_err(ApiError::internal))
+    };
+    let version_source = match artifact.and_then(|a| check_labels(&a, &fname, &version, &os, &arch, &package)) {
+        Ok(s) => s,
+        Err(e) => return Err(cleanup(e).await),
+    };
     let signature = match st.pki.sign_update(&digest) {
         Ok(s) => s,
         Err(e) => return Err(cleanup(ApiError::internal(format!("signing failed: {e}"))).await),
@@ -207,19 +261,39 @@ async fn upload(auth: Authorized<perm::UpdatesManage>, State(st): State<AppState
         .bind(auth.user_id)
         .fetch_one(&mut *tx)
         .await?;
+        let plan = match rollout {
+            Some(b) => Some(super::rollouts::check(&mut tx, b, Platform { os: &os, arch: &arch, package: &package }).await?),
+            None => None,
+        };
+        if let Some(p) = &plan {
+            crate::rollouts::create(&mut tx, id, p, auth.user_id).await?;
+        }
         audit::append(
             &mut tx,
             &auth.audit("agent_update.publish").target("agent_update", id).details(json!({
                 "version": version, "os": os, "arch": arch, "package": package, "sha256": sha_hex, "size_bytes": size,
+                "version_confirmed_by": version_source, "rollout": plan.as_ref().map(super::rollouts::plan_json),
             })),
         )
         .await?;
         tx.commit().await?;
-        Ok(to_json(&row)?)
+        if plan.is_some() {
+            super::rollouts::check_now(&st).await;
+        }
+        let mut v = to_json(&row)?;
+        v["rollout"] = json!(super::rollouts::of(&st.db, &[id]).await?.remove(&id));
+        v["version_confirmed_by"] = json!(version_source);
+        if version_source.is_none() {
+            v["warning"] = json!("the version could not be read from this file: check that the label is right before agents install it");
+        }
+        Ok(v)
     }
     .await;
     match res {
-        Ok(v) => Ok((StatusCode::CREATED, axum::Json(v))),
+        Ok(v) => {
+            alerts::raise(&st, SelfAlert::UpdatePublished { version, os, package, by: auth.username.clone() });
+            Ok((StatusCode::CREATED, axum::Json(v)))
+        }
         Err(e) => {
             let _ = tokio::fs::remove_file(&final_path).await;
             Err(e)
@@ -255,6 +329,22 @@ async fn remove(auth: Authorized<perm::UpdatesManage>, State(st): State<AppState
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn labels_must_match_the_file() {
+        let exe = Artifact { package: Some("binary"), os: Some("windows"), arch: Some("x86_64"), version: Some("0.1.3".into()) };
+        let ok = |a: &Artifact, name: &str, v: &str, os: &str, arch: &str, p: &str| check_labels(a, name, v, os, arch, p).ok();
+        assert_eq!(ok(&exe, "a.exe", "0.1.3", "windows", "x86_64", "binary"), Some(Some("file")));
+        assert_eq!(ok(&exe, "a-0.1.4.exe", "0.1.4", "windows", "x86_64", "binary"), None, "the file decides, not its name");
+        assert_eq!(ok(&exe, "a.exe", "0.1.3", "linux", "x86_64", "binary"), None);
+        assert_eq!(ok(&exe, "a.exe", "0.1.3", "windows", "aarch64", "binary"), None);
+        assert_eq!(ok(&exe, "a.exe", "0.1.3", "windows", "x86_64", "msi"), None);
+        let deb = Artifact { package: Some("deb"), os: Some("linux"), ..Default::default() };
+        assert_eq!(ok(&deb, "ilios-agent_0.1.3-1_amd64.deb", "0.1.3", "linux", "x86_64", "deb"), Some(Some("file_name")));
+        assert_eq!(ok(&deb, "ilios-agent_0.1.3-1_amd64.deb", "0.1.3-1", "linux", "x86_64", "deb"), Some(Some("file_name")));
+        assert_eq!(ok(&deb, "ilios-agent_0.1.3-1_amd64.deb", "0.1.4", "linux", "x86_64", "deb"), None);
+        assert_eq!(ok(&deb, "agent.deb", "0.1.4", "linux", "x86_64", "deb"), Some(None));
+    }
 
     #[test]
     fn file_names_and_paths() {

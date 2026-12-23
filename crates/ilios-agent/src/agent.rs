@@ -11,25 +11,30 @@
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, Instant};
 
 use anyhow::Result;
 use chrono::{DateTime, Utc};
+use ilios_core::response::{ResponseSettings, ResponseState};
 use ilios_core::{
-    AgentHealth, AgentHello, AgentRuntimeConfig, Capability, Event, HealthState, HostInfo, ModuleHealth, ModuleManifest, ModuleReport,
-    PrivilegeLevel, Severity,
+    AgentHealth, AgentHello, AgentRuntimeConfig, Capability, DeliveryTracker, Event, HealthState, HostInfo, ModuleHealth, ModuleManifest,
+    ModuleReport, PrivilegeLevel, Severity, UpdateSettings, UpdateState,
 };
 use tokio::sync::{Notify, mpsc, watch};
 use tokio_util::sync::CancellationToken;
 
 use crate::buffer::Buffer;
 use crate::config::{AgentConfig, PrivilegeMode};
-use crate::helper_link::HelperLink;
+use crate::helper_link::{HelperBatch, HelperLink, Outputs};
 use crate::privacy::PrivacyFilter;
-use crate::runtime::{ApplyReport, ModuleRuntime, Registry, SupervisorPolicy, agent_event, effective_settings};
+use crate::rollback::{self, REPORT_INTERVAL, ServerContact, Verdict, Watch};
+use crate::runtime::{ApplyReport, ModuleRuntime, Registry, SupervisorPolicy, agent_event, backoff_delay, effective_settings};
+use crate::state_lock::StateLock;
 use crate::status::StatusSnapshot;
 use crate::transport::link::LinkTuning;
+use crate::update::BinaryCheck;
 
 /// Capacity of the collector → pipeline channel.
 pub const EVENT_CHANNEL: usize = 4096;
@@ -47,6 +52,9 @@ pub struct AgentOptions {
     pub status_interval: Duration,
     /// Started by the service manager.
     pub service: bool,
+    pub binary_check: BinaryCheck,
+    /// The lock on the state directory, if it was taken already.
+    pub lock: Option<StateLock>,
 }
 
 impl AgentOptions {
@@ -59,6 +67,8 @@ impl AgentOptions {
             update_target: None,
             status_interval: Duration::from_secs(5),
             service: false,
+            binary_check: Arc::new(crate::update::check_binary),
+            lock: None,
         }
     }
 }
@@ -73,10 +83,10 @@ pub struct LinkState {
     pub rejected_events: u64,
     pub clock_skew_ms: Option<i64>,
     pub update_status: Option<String>,
+    /// The same for the server.
+    pub update: Option<UpdateState>,
     pub server_url: Option<String>,
     pub batches: u64,
-    /// `version:sha256` of an artifact that failed verification (not retried).
-    pub rejected_update: Option<String>,
 }
 
 /// State shared by the agent's tasks.
@@ -103,9 +113,17 @@ pub struct Shared {
     pub host: HostInfo,
     pub privilege: PrivilegeLevel,
     proc: Mutex<crate::sysstat::ProcStats>,
+    /// Events given up because the buffer kept refusing them (since start).
+    lost_events: Arc<AtomicU64>,
     /// Cancelled when an update was applied and the agent must restart.
     pub restart: CancellationToken,
     pub update_target: PathBuf,
+    pub binary_check: BinaryCheck,
+    /// Updates that this process applied itself (without a helper).
+    pub rollback: rollback::Store,
+    pub contact: Arc<ServerContact>,
+    /// Signalled when the helper reports something new about host actions.
+    pub response_changed: Arc<Notify>,
     apply_lock: tokio::sync::Mutex<()>,
 }
 
@@ -202,6 +220,26 @@ impl Shared {
             privilege,
             privilege_separated: self.privilege_separated(),
             modules,
+            update: Some(UpdateSettings {
+                package: self.cfg.update.package.clone(),
+                enabled: self.cfg.update.enabled,
+                allow_package_updates: self.cfg.update.allow_package_updates,
+            }),
+            response: self.response_settings(),
+        }
+    }
+
+    /// What is reported about host actions: what the helper says, which is
+    /// the one that decides. Nothing while it is not there.
+    pub fn response_settings(&self) -> Option<ResponseSettings> {
+        match &self.helper {
+            Some(h) => h.state().response.filter(|_| h.connected()).map(|r| r.settings),
+            None => {
+                let why = "host actions need the privileged helper (privilege_mode = \"separated\")";
+                let actions: Vec<String> = self.cfg.response.allowed().iter().map(|k| k.to_string()).collect();
+                let unavailable = actions.iter().map(|a| (a.clone(), why.to_string())).collect();
+                Some(ResponseSettings { enabled: self.cfg.response.enabled, actions, unavailable })
+            }
         }
     }
 
@@ -220,13 +258,21 @@ impl Shared {
             uptime_secs: self.started.elapsed().as_secs(),
             buffered_events: events,
             buffer_bytes: bytes,
-            dropped_events: dropped,
+            dropped_events: dropped + self.lost_events.load(Ordering::Relaxed),
             sent_events: link.sent_events,
             cpu_pct: cpu,
             rss_bytes: rss,
             applied_config_version: self.applied_version(),
             last_error,
             modules: self.module_health().await,
+            update: link.update,
+            response: self
+                .helper
+                .as_ref()
+                .filter(|h| h.connected())
+                .and_then(|h| h.state().response)
+                .filter(|r| r.settings.enabled || r.state != ResponseState::default())
+                .map(|r| r.state),
         }
     }
 
@@ -249,7 +295,8 @@ impl Shared {
             h.configure(cfg.modules.clone(), cfg.privacy.clone());
         }
         // Capabilities may depend on settings.
-        let caps = self.runtime.lock().await.probe_all().await;
+        let plan = self.runtime.lock().await.probe_plan();
+        let caps = plan.run().await;
         *lock(&self.local_caps) = caps;
         *self.runtime_config.write().unwrap_or_else(|e| e.into_inner()) = cfg.clone();
         if let Err(e) = crate::fsutil::write_atomic(&self.state_dir.join(CONFIG_CACHE), &serde_json::to_vec_pretty(&cfg)?) {
@@ -317,75 +364,221 @@ impl MaxLevel for PrivilegeLevel {
     }
 }
 
-/// Privacy stage + buffer writer. Ends when `stop` fires and the channel is drained.
-async fn pipeline(
-    shared: Arc<Shared>,
-    mut rx: mpsc::Receiver<Event>,
-    mut privacy: watch::Receiver<Arc<PrivacyFilter>>,
+/// How long a batch that the buffer refuses is kept: with these values about
+/// two minutes. Meanwhile the channel fills and the collectors wait, which
+/// loses nothing for sources that keep their own records.
+const STORE_ATTEMPTS: u32 = 10;
+/// Parts of an orderly stop, one after the other: what the helper still
+/// delivers, the way into the buffer, the last batch, the connection.
+const PIPE_WAIT: Duration = Duration::from_secs(5);
+const FLUSH_WAIT: Duration = Duration::from_secs(2);
+const LINK_WAIT: Duration = Duration::from_secs(5);
+
+/// The helper stops its modules with the same grace period as this process,
+/// and then waits for acknowledgements.
+fn helper_drain(cfg: &AgentConfig) -> Duration {
+    Duration::from_secs(cfg.shutdown_timeout_secs) + crate::helper::ACK_WAIT + Duration::from_secs(2)
+}
+
+/// The service manager must not end the process before this.
+pub fn longest_stop(cfg: &AgentConfig) -> Duration {
+    helper_drain(cfg) + Duration::from_secs(1) + PIPE_WAIT + FLUSH_WAIT + LINK_WAIT
+}
+
+const STORE_BACKOFF: Duration = Duration::from_millis(500);
+const STORE_BACKOFF_MAX: Duration = Duration::from_secs(30);
+/// Repetitions while the agent stops.
+const STORE_ATTEMPTS_STOPPING: u32 = 3;
+const BUFFER_ERROR: &str = "buffer write failed";
+
+/// Writes batches to the buffer and reports what went wrong with it.
+struct Store {
+    buffer: Buffer,
+    host: String,
+    /// Shows a write error in the agent's status, `None` when it is over.
+    show_error: Box<dyn Fn(Option<String>) + Send + Sync>,
+    buffer_max_mb: Box<dyn Fn() -> u32 + Send + Sync>,
+    /// Counts for [`Shared::health`].
+    lost_total: Arc<AtomicU64>,
     stop: CancellationToken,
-) {
-    let mut last_overflow_event: Option<Instant> = None;
-    let mut pending_dropped: u64 = 0;
-    loop {
-        let first = tokio::select! {
-            ev = rx.recv() => ev,
-            _ = stop.cancelled() => None,
-        };
-        let mut batch: Vec<Event> = Vec::with_capacity(256);
-        match first {
-            Some(ev) => batch.push(ev),
-            None => {
-                // stopping: drain what is left
-                while let Ok(ev) = rx.try_recv() {
-                    batch.push(ev);
+    backoff: Duration,
+    /// Evicted / lost events that no event reports yet.
+    evicted: u64,
+    last_overflow_event: Option<Instant>,
+    lost: u64,
+    last_error: String,
+}
+
+impl Store {
+    fn new(shared: &Arc<Shared>, stop: CancellationToken) -> Self {
+        let (s, s2) = (shared.clone(), shared.clone());
+        Store {
+            buffer: shared.buffer.clone(),
+            host: shared.host.hostname.clone(),
+            show_error: Box::new(move |e| {
+                s.update_link(|l| match e {
+                    Some(e) => l.last_error = Some(format!("{BUFFER_ERROR}: {e}")),
+                    None => drop(l.last_error.take_if(|e| e.starts_with(BUFFER_ERROR))),
+                })
+            }),
+            buffer_max_mb: Box::new(move || s2.runtime_config().buffer_max_mb),
+            lost_total: shared.lost_events.clone(),
+            stop,
+            backoff: STORE_BACKOFF,
+            evicted: 0,
+            last_overflow_event: None,
+            lost: 0,
+            last_error: String::new(),
+        }
+    }
+
+    /// Write one batch, repeating while the buffer refuses it. `false` when
+    /// it was given up.
+    async fn store(&mut self, batch: Vec<Event>) -> bool {
+        let batch = Arc::new(batch);
+        let mut attempt = 0u32;
+        loop {
+            match self.buffer.insert_shared(batch.clone()).await {
+                Ok(out) => {
+                    if attempt > 0 {
+                        tracing::info!(attempt, "the buffer accepts events again");
+                        (self.show_error)(None);
+                    }
+                    self.evicted += out.evicted;
+                    self.report().await;
+                    return true;
                 }
-                if batch.is_empty() {
-                    break;
-                }
-            }
-        }
-        while batch.len() < 256 {
-            match rx.try_recv() {
-                Ok(ev) => batch.push(ev),
-                Err(_) => break,
-            }
-        }
-        let filter = privacy.borrow_and_update().clone();
-        for ev in batch.iter_mut() {
-            filter.apply(ev);
-        }
-        match shared.buffer.insert(batch).await {
-            Ok(out) => {
-                if out.evicted > 0 {
-                    pending_dropped += out.evicted;
-                    let due = last_overflow_event.is_none_or(|t| t.elapsed() >= Duration::from_secs(60));
-                    if due {
-                        let mut ev = agent_event(
-                            "buffer_overflow",
-                            Severity::Medium,
-                            format!("local event buffer full: {pending_dropped} oldest low-severity events discarded"),
-                        )
-                        .field("dropped_events", pending_dropped)
-                        .field("buffer_max_mb", shared.runtime_config().buffer_max_mb);
-                        ev.host = shared.host.hostname.clone();
-                        tracing::warn!(dropped = pending_dropped, "buffer limit reached, events evicted");
-                        if let Err(e) = shared.buffer.insert(vec![ev]).await {
-                            tracing::error!(error = %e, "cannot record buffer_overflow event");
+                Err(e) => {
+                    // Disk full / I/O error: keep running, report it.
+                    self.last_error = format!("{e:#}");
+                    attempt += 1;
+                    tracing::error!(error = %self.last_error, attempt, events = batch.len(), "cannot write events to the buffer");
+                    (self.show_error)(Some(self.last_error.clone()));
+                    let limit = if self.stop.is_cancelled() { STORE_ATTEMPTS_STOPPING } else { STORE_ATTEMPTS };
+                    if attempt >= limit {
+                        self.lost += batch.len() as u64;
+                        self.lost_total.fetch_add(batch.len() as u64, Ordering::Relaxed);
+                        tracing::error!(events = batch.len(), "events given up: the buffer keeps refusing them");
+                        return false;
+                    }
+                    let delay = backoff_delay(self.backoff, STORE_BACKOFF_MAX, attempt - 1);
+                    if self.stop.is_cancelled() {
+                        tokio::time::sleep(delay.min(STORE_BACKOFF)).await;
+                    } else {
+                        tokio::select! {
+                            _ = tokio::time::sleep(delay) => {}
+                            _ = self.stop.cancelled() => {}
                         }
-                        pending_dropped = 0;
-                        last_overflow_event = Some(Instant::now());
                     }
                 }
-                if out.inserted > 0 {
-                    shared.buffered.notify_one();
+            }
+        }
+    }
+
+    /// Events about the buffer itself. Only after a successful write: before
+    /// it they could not be stored either.
+    async fn report(&mut self) {
+        if let Some(q) = self.buffer.take_quarantined() {
+            let ev = agent_event(
+                "buffer_corrupt",
+                Severity::High,
+                "the local event buffer was damaged and has been replaced by an empty one; events that had not been sent yet are lost",
+            )
+            .field("moved_to", q.path.display().to_string())
+            .field("error", q.error.clone());
+            self.record(ev).await;
+        }
+        if self.lost > 0 {
+            let ev = agent_event("events_lost", Severity::High, format!("{} events could not be stored and are lost", self.lost))
+                .field("lost_events", self.lost)
+                .field("error", self.last_error.clone());
+            if self.record(ev).await {
+                self.lost = 0;
+            }
+        }
+        if self.evicted > 0 && self.last_overflow_event.is_none_or(|t| t.elapsed() >= Duration::from_secs(60)) {
+            tracing::warn!(dropped = self.evicted, "buffer limit reached, events evicted");
+            let ev = agent_event(
+                "buffer_overflow",
+                Severity::Medium,
+                format!("local event buffer full: {} oldest low-severity events discarded", self.evicted),
+            )
+            .field("dropped_events", self.evicted)
+            .field("buffer_max_mb", (self.buffer_max_mb)());
+            if self.record(ev).await {
+                self.evicted = 0;
+                self.last_overflow_event = Some(Instant::now());
+            }
+        }
+    }
+
+    async fn record(&self, mut ev: Event) -> bool {
+        ev.host = self.host.clone();
+        let action = ev.action.clone();
+        match self.buffer.insert(vec![ev]).await {
+            Ok(_) => true,
+            Err(e) => {
+                tracing::error!(error = %format!("{e:#}"), %action, "cannot record an agent event");
+                false
+            }
+        }
+    }
+}
+
+/// Privacy stage + buffer writer. Ends when `stop` fires and both channels are drained.
+async fn pipeline(
+    shared: Arc<Shared>,
+    stop: CancellationToken,
+    mut rx: mpsc::Receiver<Event>,
+    mut helper_rx: mpsc::Receiver<HelperBatch>,
+    mut privacy: watch::Receiver<Arc<PrivacyFilter>>,
+    tracker: DeliveryTracker,
+) {
+    let mut store = Store::new(&shared, stop.clone());
+    let mut helper_open = true;
+    loop {
+        let (first, from_helper) = tokio::select! {
+            ev = rx.recv() => (ev, None),
+            b = helper_rx.recv(), if helper_open => {
+                helper_open = b.is_some();
+                (None, b)
+            }
+            _ = stop.cancelled() => (rx.try_recv().ok(), helper_rx.try_recv().ok()),
+        };
+        if first.is_none() && from_helper.is_none() {
+            if stop.is_cancelled() {
+                break;
+            }
+            continue;
+        }
+        let filter = privacy.borrow_and_update().clone();
+        if let Some(first) = first {
+            let mut batch: Vec<Event> = Vec::with_capacity(256);
+            batch.push(first);
+            while batch.len() < 256 {
+                match rx.try_recv() {
+                    Ok(ev) => batch.push(ev),
+                    Err(_) => break,
                 }
             }
-            Err(e) => {
-                // Disk full / I/O error: keep running, report it.
-                tracing::error!(error = %e, "cannot write events to the buffer");
-                shared.update_link(|l| l.last_error = Some(format!("buffer write failed: {e:#}")));
-                tokio::time::sleep(Duration::from_millis(500)).await;
+            batch.iter_mut().for_each(|ev| filter.apply(ev));
+            let ids: Vec<_> = batch.iter().map(|e| e.id).collect();
+            if store.store(batch).await {
+                tracker.stored(ids)
+            } else {
+                tracker.abandoned(ids)
             }
+            shared.buffered.notify_one();
+        }
+        if let Some(mut b) = from_helper {
+            b.events.iter_mut().for_each(|ev| filter.apply(ev));
+            // Given up while running: counted and reported, the helper need not keep it.
+            // While stopping it stays with the helper for the next session.
+            let stored = store.store(b.events).await;
+            if stored || !stop.is_cancelled() {
+                let _ = b.done.send(stored);
+            }
+            shared.buffered.notify_one();
         }
     }
 }
@@ -407,6 +600,8 @@ pub async fn run(opts: AgentOptions, cancel: CancellationToken) -> Result<i32> {
     let cfg = opts.config.clone();
     let state_dir = cfg.state_dir.clone();
     crate::secure_state::ensure_state_dir(&state_dir)?;
+    // Before anything in the directory is opened, and until everything is closed.
+    let _lock = StateLock::or_acquire(opts.lock, &state_dir).await?;
 
     let cached = load_cached_config(&state_dir);
     let buffer = Buffer::open(&state_dir.join("buffer.db"), cached.buffer_max_mb.max(1) as u64 * 1024 * 1024)?;
@@ -425,12 +620,27 @@ pub async fn run(opts: AgentOptions, cancel: CancellationToken) -> Result<i32> {
     };
 
     let (tx, rx) = mpsc::channel(EVENT_CHANNEL);
+    let tracker = DeliveryTracker::default();
     let runtime = ModuleRuntime::new(local, host.clone(), privilege, state_dir.join("modules"), tx.clone())
+        .with_tracker(tracker.clone())
         .with_policy(opts.supervisor.clone())
         .with_stop_deadline(Duration::from_secs(cfg.shutdown_timeout_secs));
     let helper_cancel = CancellationToken::new();
-    let helper = (cfg.privilege_mode == PrivilegeMode::Separated)
-        .then(|| HelperLink::spawn(cfg.ipc_endpoint.clone(), helper_reg.ids().cloned().collect(), tx.clone(), helper_cancel.clone()));
+    let restart = CancellationToken::new();
+    let contact: Arc<ServerContact> = Arc::default();
+    let response_changed: Arc<Notify> = Arc::default();
+    let (helper_tx, helper_rx) = mpsc::channel(4);
+    let helper_drain = helper_drain(&cfg);
+    let helper = (cfg.privilege_mode == PrivilegeMode::Separated).then(|| {
+        let out = Outputs {
+            events: tx.clone(),
+            batches: helper_tx,
+            restart: restart.clone(),
+            contact: contact.clone(),
+            response: response_changed.clone(),
+        };
+        HelperLink::spawn(cfg.ipc_endpoint.clone(), helper_reg.ids().cloned().collect(), out, helper_drain, helper_cancel.clone())
+    });
     let (privacy_tx, privacy_rx) = watch::channel(Arc::new(PrivacyFilter::new(cached.privacy.clone(), salt)));
     let server_url = cfg.server_url.clone().or_else(|| crate::identity::Identity::load(&state_dir).ok().map(|i| i.server_url));
 
@@ -454,13 +664,18 @@ pub async fn run(opts: AgentOptions, cancel: CancellationToken) -> Result<i32> {
         host,
         privilege,
         proc: Mutex::new(crate::sysstat::ProcStats::new()),
-        restart: CancellationToken::new(),
+        lost_events: Arc::default(),
+        restart,
         update_target: opts.update_target.clone().unwrap_or_else(|| std::env::current_exe().unwrap_or_default()),
+        binary_check: opts.binary_check.clone(),
+        rollback: rollback::Store::new(&state_dir),
+        contact,
+        response_changed,
         apply_lock: tokio::sync::Mutex::new(()),
     });
 
     let pipeline_stop = CancellationToken::new();
-    let pipe = tokio::spawn(pipeline(shared.clone(), rx, privacy_rx, pipeline_stop.clone()));
+    let pipe = tokio::spawn(pipeline(shared.clone(), pipeline_stop.clone(), rx, helper_rx, privacy_rx, tracker));
 
     tracing::info!(
         version = crate::VERSION,
@@ -477,6 +692,12 @@ pub async fn run(opts: AgentOptions, cancel: CancellationToken) -> Result<i32> {
             .field("privilege_mode", format!("{:?}", cfg.privilege_mode).to_lowercase())
             .field("pid", std::process::id()),
     );
+
+    shared.rollback.take_reports().into_iter().for_each(|ev| shared.emit(ev));
+    let mut watch = Watch::new(shared.rollback.is_pending(), false);
+    let mut watch_tick = tokio::time::interval(rollback::TICK);
+    watch_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    let mut report_tick = tokio::time::interval_at(tokio::time::Instant::now() + 2 * REPORT_INTERVAL, REPORT_INTERVAL);
 
     let link_cancel = CancellationToken::new();
     let link = tokio::spawn(crate::transport::link::run(shared.clone(), opts.link.clone(), link_cancel.clone()));
@@ -495,30 +716,53 @@ pub async fn run(opts: AgentOptions, cancel: CancellationToken) -> Result<i32> {
             _ = status_tick.tick() => write_status(&shared, &state_dir).await,
             // A connect or disconnect is what `ilios-agent status` is asked about: do not make it wait for the tick.
             _ = shared.link_changed.notified() => write_status(&shared, &state_dir).await,
+            _ = report_tick.tick() => watch.report(shared.contact.get()),
+            _ = watch_tick.tick() => match watch.tick() {
+                Verdict::Wait => {}
+                Verdict::Stable => shared.rollback.reset_starts(),
+                Verdict::Confirm => {
+                    shared.rollback.confirm();
+                    tracing::info!(version = crate::VERSION, "update confirmed");
+                }
+                Verdict::RollBack(reason) => {
+                    tracing::error!(%reason, "undoing the update");
+                    match shared.rollback.roll_back(&shared.update_target, &reason) {
+                        Ok(()) => shared.restart.cancel(),
+                        Err(e) => tracing::error!(error = %format!("{e:#}"), "the update cannot be undone"),
+                    }
+                }
+            },
             _ = wd_tick.tick(), if watchdog.is_some() => crate::service::notify_watchdog(),
         }
     };
 
     // --- orderly shutdown -------------------------------------------------
+    if exit_code == 0 {
+        shared.rollback.reset_starts();
+    }
     crate::service::notify_stopping();
     tracing::info!("agent stopping");
     shared.emit(agent_event("agent_stop", Severity::Info, "ILIOS agent stopping").field("exit_code", exit_code));
+    // Both stop their modules at the same time.
+    helper_cancel.cancel();
     let deadline = Duration::from_secs(cfg.shutdown_timeout_secs);
     let rep = shared.runtime.lock().await.shutdown(deadline).await;
     if !rep.aborted.is_empty() {
         tracing::warn!(aborted = ?rep.aborted, "modules aborted after the shutdown deadline");
     }
-    helper_cancel.cancel();
+    if let Some(h) = &shared.helper {
+        let _ = tokio::time::timeout(helper_drain + Duration::from_secs(1), h.ended()).await;
+    }
     pipeline_stop.cancel();
-    let _ = tokio::time::timeout(Duration::from_secs(5), pipe).await;
+    let _ = tokio::time::timeout(PIPE_WAIT, pipe).await;
     // Give the transport a moment to flush the final events, then stop it.
     shared.buffered.notify_one();
-    let flush_until = tokio::time::Instant::now() + Duration::from_secs(2);
+    let flush_until = tokio::time::Instant::now() + FLUSH_WAIT;
     while shared.link_state().connected && shared.buffer.counters().0 > 0 && tokio::time::Instant::now() < flush_until {
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
     link_cancel.cancel();
-    let _ = tokio::time::timeout(Duration::from_secs(5), link).await;
+    let _ = tokio::time::timeout(LINK_WAIT, link).await;
     let mut snap = shared.snapshot().await;
     snap.connected = false;
     snap.running = false;
@@ -528,4 +772,93 @@ pub async fn run(opts: AgentOptions, cancel: CancellationToken) -> Result<i32> {
     let _ = snap.write(&state_dir);
     tracing::info!(exit_code, buffered = shared.buffer.counters().0, "agent stopped");
     Ok(exit_code)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ilios_core::EventCategory;
+
+    fn store(path: &std::path::Path, backoff: Duration) -> (Store, Arc<Mutex<Vec<Option<String>>>>) {
+        let shown: Arc<Mutex<Vec<Option<String>>>> = Arc::default();
+        let s = shown.clone();
+        let store = Store {
+            buffer: Buffer::open(path, 1 << 30).unwrap(),
+            host: "h".into(),
+            show_error: Box::new(move |e| lock(&s).push(e)),
+            buffer_max_mb: Box::new(|| 1),
+            lost_total: Arc::default(),
+            stop: CancellationToken::new(),
+            backoff,
+            evicted: 0,
+            last_overflow_event: None,
+            lost: 0,
+            last_error: String::new(),
+        };
+        store.buffer.set_busy_timeout(Duration::from_millis(1));
+        (store, shown)
+    }
+
+    fn batch(n: usize) -> Vec<Event> {
+        (0..n).map(|_| Event::new("m.x", EventCategory::Log, "log")).collect()
+    }
+
+    async fn stored(b: &Buffer, action: &str) -> Vec<Event> {
+        let all = b.peek(1000, 1 << 30).await.unwrap();
+        all.iter().map(|e| serde_json::from_slice::<Event>(&e.json).unwrap()).filter(|e| e.action == action).collect()
+    }
+
+    #[tokio::test]
+    async fn refused_batch_is_kept_until_the_buffer_works_again() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("buffer.db");
+        let (mut st, shown) = store(&path, Duration::from_millis(100));
+        let other = rusqlite::Connection::open(&path).unwrap();
+        other.execute_batch("BEGIN IMMEDIATE").unwrap();
+        let writing = tokio::spawn(async move { (st.store(batch(3)).await, st) });
+        tokio::time::timeout(Duration::from_secs(20), async {
+            while lock(&shown).is_empty() {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("the write fails");
+        assert!(!writing.is_finished());
+        other.execute_batch("ROLLBACK").unwrap();
+        let (ok, st) = writing.await.unwrap();
+        assert!(ok);
+        assert_eq!(stored(&st.buffer, "log").await.len(), 3);
+        assert!(stored(&st.buffer, "events_lost").await.is_empty());
+        let shown = lock(&shown);
+        assert!(shown[0].is_some() && shown.last().unwrap().is_none(), "the error is shown and withdrawn");
+    }
+
+    #[tokio::test]
+    async fn events_given_up_are_counted_and_reported() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("buffer.db");
+        let (mut st, _) = store(&path, Duration::from_millis(1));
+        let other = rusqlite::Connection::open(&path).unwrap();
+        other.execute_batch("BEGIN IMMEDIATE").unwrap();
+        // The delays double from 1 ms: about half a second in all.
+        assert!(!tokio::time::timeout(Duration::from_secs(20), st.store(batch(5))).await.expect("bounded"));
+        assert_eq!(st.lost_total.load(Ordering::Relaxed), 5);
+        other.execute_batch("ROLLBACK").unwrap();
+        assert!(st.store(batch(1)).await && st.store(batch(1)).await);
+        let lost = stored(&st.buffer, "events_lost").await;
+        assert_eq!(lost.len(), 1, "reported once");
+        assert_eq!((lost[0].severity, lost[0].fields["lost_events"].as_u64()), (Severity::High, Some(5)));
+    }
+
+    #[tokio::test]
+    async fn damaged_buffer_is_replaced_and_reported() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("buffer.db");
+        std::fs::write(&path, vec![0x5a; 8192]).unwrap();
+        let (mut st, _) = store(&path, Duration::from_millis(1));
+        assert!(st.store(batch(1)).await);
+        let ev = stored(&st.buffer, "buffer_corrupt").await;
+        assert_eq!((ev.len(), ev[0].severity), (1, Severity::High));
+        assert!(ev[0].fields["moved_to"].as_str().unwrap().contains("buffer.db.corrupt-"));
+    }
 }

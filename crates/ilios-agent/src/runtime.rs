@@ -21,9 +21,10 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use futures::{FutureExt as _, StreamExt as _};
 use ilios_core::{
-    Capability, Collector, CollectorContext, Event, EventCategory, EventSink, HealthHandle, HealthState, HostInfo, ModuleHealth,
-    ModuleManifest, ModuleSettings, PrivacyPolicy, PrivilegeLevel, ProbeEnv, Severity,
+    Capability, Collector, CollectorContext, DeliveryTracker, Event, EventCategory, EventSink, HealthHandle, HealthState, HostInfo,
+    ModuleHealth, ModuleManifest, ModuleSettings, PrivacyPolicy, PrivilegeLevel, ProbeEnv, Severity,
 };
 use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
@@ -229,6 +230,54 @@ pub struct ShutdownReport {
     pub aborted: Vec<String>,
 }
 
+/// A capability probe that takes longer is reported as unavailable.
+pub const PROBE_TIMEOUT: Duration = Duration::from_secs(20);
+/// Probes running at the same time.
+const PROBE_PARALLEL: usize = 8;
+
+/// Capability probes of all modules (see [`ModuleRuntime::probe_plan`]).
+pub struct ProbePlan {
+    probes: Vec<(String, Arc<dyn Collector>, ProbeEnv)>,
+    timeout: Duration,
+}
+
+impl ProbePlan {
+    pub fn with_timeout(mut self, t: Duration) -> Self {
+        self.timeout = t;
+        self
+    }
+
+    pub async fn run(self) -> BTreeMap<String, Vec<Capability>> {
+        let limit = self.timeout;
+        // Boxed: the compiler cannot prove otherwise that the stream is `Send`.
+        let probes = self.probes.into_iter().map(|(id, c, env)| {
+            async move {
+                let caps = probe(&id, c, env, limit).await;
+                (id, caps)
+            }
+            .boxed()
+        });
+        let probes: Vec<_> = probes.collect();
+        futures::stream::iter(probes).buffer_unordered(PROBE_PARALLEL).collect().await
+    }
+}
+
+/// Probe one module; a panicking or hanging probe becomes a capability report.
+pub async fn probe(id: &str, c: Arc<dyn Collector>, env: ProbeEnv, limit: Duration) -> Vec<Capability> {
+    let mut task = AbortOnDrop(tokio::spawn(async move { c.probe(&env).await }));
+    match tokio::time::timeout(limit, &mut task.0).await {
+        Ok(Ok(caps)) => caps,
+        Ok(Err(e)) => {
+            tracing::error!(module = %id, error = %e, "probe panicked");
+            vec![Capability::unavailable("probe", format!("probe failed: {}", panic_message(e)))]
+        }
+        Err(_) => {
+            tracing::error!(module = %id, limit_s = limit.as_secs(), "probe did not finish");
+            vec![Capability::unavailable("probe", format!("the capability check did not finish within {} s", limit.as_secs()))]
+        }
+    }
+}
+
 /// Supervises the collectors hosted by this process.
 pub struct ModuleRuntime {
     registry: Registry,
@@ -241,6 +290,7 @@ pub struct ModuleRuntime {
     desired: BTreeMap<String, ModuleSettings>,
     instances: HashMap<String, Instance>,
     stop_deadline: Duration,
+    tracker: Option<DeliveryTracker>,
 }
 
 impl ModuleRuntime {
@@ -264,7 +314,15 @@ impl ModuleRuntime {
             desired,
             instances: HashMap::new(),
             stop_deadline: Duration::from_secs(10),
+            tracker: None,
         }
+    }
+
+    /// What the receiver of the events reports to. Without one, events count as
+    /// stored as soon as they are in the channel.
+    pub fn with_tracker(mut self, t: DeliveryTracker) -> Self {
+        self.tracker = Some(t);
+        self
     }
 
     pub fn with_policy(mut self, p: SupervisorPolicy) -> Self {
@@ -282,27 +340,25 @@ impl ModuleRuntime {
         &self.registry
     }
 
-    /// Probe every module with its effective settings.
-    pub async fn probe_all(&self) -> BTreeMap<String, Vec<Capability>> {
-        let mut out = BTreeMap::new();
-        for (id, c) in &self.registry.modules {
-            let env = ProbeEnv {
-                host: self.host.clone(),
-                privilege: self.privilege,
-                settings: self.desired.get(id).map(|s| s.settings.clone()).unwrap_or_default(),
-            };
-            let c = c.clone();
-            // A panicking probe must not take the agent down either.
-            let caps = match tokio::spawn(async move { c.probe(&env).await }).await {
-                Ok(caps) => caps,
-                Err(e) => {
-                    tracing::error!(module = %id, error = %e, "probe panicked");
-                    vec![Capability::unavailable("probe", format!("probe failed: {}", panic_message(e)))]
-                }
-            };
-            out.insert(id.clone(), caps);
+    /// What to probe, for [`ProbePlan::run`]. Probing itself does not need the
+    /// runtime, so a caller that keeps it behind a lock can release it first.
+    pub fn probe_plan(&self) -> ProbePlan {
+        ProbePlan {
+            probes: self
+                .registry
+                .modules
+                .iter()
+                .map(|(id, c)| {
+                    let env = ProbeEnv {
+                        host: self.host.clone(),
+                        privilege: self.privilege,
+                        settings: self.desired.get(id).map(|s| s.settings.clone()).unwrap_or_default(),
+                    };
+                    (id.clone(), c.clone(), env)
+                })
+                .collect(),
+            timeout: PROBE_TIMEOUT,
         }
-        out
     }
 
     /// Current health of all hosted modules.
@@ -379,6 +435,7 @@ impl ModuleRuntime {
             privilege: self.privilege,
             state_dir: self.state_root.join(sanitize(id)),
             events: self.events.clone(),
+            tracker: self.tracker.clone(),
             health,
             policy: self.policy.clone(),
             cancel: cancel.clone(),
@@ -461,6 +518,7 @@ struct Supervisor {
     privilege: PrivilegeLevel,
     state_dir: PathBuf,
     events: mpsc::Sender<Event>,
+    tracker: Option<DeliveryTracker>,
     health: HealthHandle,
     policy: SupervisorPolicy,
     cancel: CancellationToken,
@@ -478,10 +536,14 @@ impl Supervisor {
                 break;
             }
             self.health.set(HealthState::Starting, "");
+            let mut sink = EventSink::new(self.events.clone(), &self.id, &self.host.hostname, self.health.clone());
+            if let Some(t) = &self.tracker {
+                sink = sink.tracked(t.clone());
+            }
             let ctx = CollectorContext {
                 settings: self.settings.clone(),
                 privacy: self.privacy.clone(),
-                sink: EventSink::new(self.events.clone(), &self.id, &self.host.hostname, self.health.clone()),
+                sink,
                 health: self.health.clone(),
                 cancel: self.cancel.child_token(),
                 host: self.host.clone(),
@@ -600,6 +662,8 @@ pub(crate) mod tests {
         Stubborn,
         /// Report that the data source does not exist on this host.
         Unavailable,
+        /// The capability probe never returns.
+        ProbeHangs,
     }
 
     impl Fake {
@@ -621,6 +685,9 @@ pub(crate) mod tests {
             if self.mode == FakeMode::Panic {
                 panic!("probe boom");
             }
+            if self.mode == FakeMode::ProbeHangs {
+                std::future::pending::<()>().await;
+            }
             vec![Capability::supported("fake.cap", "test")]
         }
         async fn run(&self, ctx: CollectorContext) -> Result<(), CollectorError> {
@@ -630,7 +697,7 @@ pub(crate) mod tests {
                 FakeMode::Panic => panic!("collector boom"),
                 FakeMode::Return => Ok(()),
                 FakeMode::Unavailable => Err(CollectorError::Unavailable("no such source".into())),
-                FakeMode::Stubborn => loop {
+                FakeMode::Stubborn | FakeMode::ProbeHangs => loop {
                     tokio::time::sleep(Duration::from_secs(3600)).await;
                 },
                 FakeMode::Ticker => {
@@ -724,7 +791,7 @@ pub(crate) mod tests {
     async fn unavailable_collector_is_reported_once_and_not_restarted() {
         let una = Fake::new("t.una", FakeMode::Unavailable);
         let (mut rt, mut rx, _d) = runtime(vec![una.clone() as Arc<dyn Collector>]);
-        rt.probe_all().await;
+        rt.probe_plan().run().await;
         rt.apply(&BTreeMap::new(), &PrivacyPolicy::default()).await;
         tokio::time::sleep(Duration::from_millis(500)).await;
         assert_eq!(una.runs.load(Ordering::SeqCst), 1, "no restart loop");
@@ -750,7 +817,7 @@ pub(crate) mod tests {
         let ret = Fake::new("t.return", FakeMode::Return);
         let ok = Fake::new("t.ok", FakeMode::Ticker);
         let (mut rt, mut rx, _d) = runtime(vec![fail.clone(), panic.clone(), ret.clone(), ok.clone() as Arc<dyn Collector>]);
-        let caps = rt.probe_all().await;
+        let caps = rt.probe_plan().run().await;
         assert_eq!(caps["t.ok"][0].id, "fake.cap");
         assert_eq!(caps["t.panic"][0].status, ilios_core::CapabilityStatus::Unavailable, "panicking probe isolated");
         let rep = rt.apply(&BTreeMap::new(), &PrivacyPolicy::default()).await;
@@ -785,6 +852,17 @@ pub(crate) mod tests {
         let s = rt.shutdown(Duration::from_secs(2)).await;
         assert_eq!(s.aborted, Vec::<String>::new());
         assert_eq!(s.stopped.len(), 4);
+    }
+
+    #[tokio::test]
+    async fn hanging_probe_is_reported_and_others_finish() {
+        let (rt, _rx, _d) =
+            runtime(vec![Fake::new("t.hang", FakeMode::ProbeHangs), Fake::new("t.ok", FakeMode::Ticker) as Arc<dyn Collector>]);
+        let plan = rt.probe_plan().with_timeout(Duration::from_millis(200));
+        let caps = tokio::time::timeout(Duration::from_secs(10), plan.run()).await.expect("bounded");
+        assert_eq!(caps["t.hang"][0].status, ilios_core::CapabilityStatus::Unavailable);
+        assert!(caps["t.hang"][0].detail.contains("did not finish"), "{}", caps["t.hang"][0].detail);
+        assert_eq!(caps["t.ok"][0].id, "fake.cap");
     }
 
     #[tokio::test]

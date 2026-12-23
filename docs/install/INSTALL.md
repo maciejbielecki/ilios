@@ -197,6 +197,14 @@ docker compose logs server | Select-String "agent CA"
 from `ILIOS_HOSTNAMES` and the published gRPC port), `ILIOS_HTTPS_PORT`
 (8443), `ILIOS_GRPC_PORT` (8444), optional `ILIOS_IMAGE`, `ILIOS_LOG_LEVEL`.
 
+To run a published image instead of building one, set
+`ILIOS_IMAGE=ghcr.io/maciejbielecki/ilios-server:<version>` in `.env` and use
+`docker compose pull` and `docker compose up -d --no-build`. Releases push it
+only when the repository variable `PUBLISH_IMAGE` is `true` (not done so far);
+there is no `latest` tag. Without it, every release has the same image as
+`ilios-server-image-<version>.tar.gz`: `docker load --input <file>`, then
+`ILIOS_IMAGE=ilios-server:<version>`.
+
 `deploy/docker/smoke-test.sh [--https-port 11443] [--grpc-port 11444] [--keep]`
 builds and starts a throw-away Compose project (`ilios-smoke`), waits for the
 health check, queries readiness and `/api/v1/setup/status`, and removes the
@@ -456,7 +464,9 @@ Running in the foreground (verified on Windows during development):
    With `http.tls = "internal"` browsers must trust this CA (import `ca_pem`
    into the OS or browser trust store) or show a certificate warning. With
    Windows `curl.exe` (Schannel) use `--cacert ca.pem --ssl-no-revoke`: the
-   internal CA publishes no CRL/OCSP.
+   internal CA publishes no CRL/OCSP. The page `https://<server>:8443/trust`,
+   linked from the sign-in page, offers the certificate, compares the fingerprint
+   and lists the steps for Windows, Linux, macOS and Firefox.
 3. Create the first administrator. `GET /api/v1/setup/status` returns
    `{"needs_setup": true}` while no user exists. Open
    `https://ilios.example.org:8443/` (the UI offers setup), or:
@@ -484,7 +494,7 @@ Running in the foreground (verified on Windows during development):
    `security.require_mfa_for_admins = true`
    ([../admin/ADMIN_GUIDE.md](../admin/ADMIN_GUIDE.md#2-account-security)).
 5. Create a **system** (a group of monitored hosts) and an **enrollment
-   token** for it (UI: Agents → enrollment, or `POST /api/v1/enrollment-tokens`
+   token** for it (UI: Agents → Add computer, or `POST /api/v1/enrollment-tokens`
    with `system_id`, optional `name`, `max_uses`, `expires_in_hours`). The
    response contains the bundle (`ILIOS1.…`) and install command lines.
 
@@ -557,6 +567,8 @@ replaces an existing identity.
 Units: `ilios-agent-helper.service` runs `ilios-agent helper --service` as
 root; `ilios-agent.service` runs `ilios-agent run --service --privilege-mode
 separated` as `ilios-agent`. Both are `Type=notify`.
+`ilios-agent run` in a console is refused while the service runs on the same
+`state_dir`; stop the service first. `enroll`, `status` and `collect` work beside it.
 `systemd-analyze security` rated the main unit 1.4 ("OK") and the helper 7.0
 ("MEDIUM": root, needs to install packages and replace the binary).
 
@@ -593,7 +605,8 @@ Parameters: `-From`, `-InstallDir` (default `%ProgramFiles%\ILIOS`),
 It copies `ilios-agent.exe` to `%ProgramFiles%\ILIOS`, creates
 `%ProgramData%\ILIOS\agent\agent.toml` from the example (kept if present),
 restricts the folder to SYSTEM and Administrators, registers both services
-through the binary (`ilios-agent.exe service install`):
+through the binary (`ilios-agent.exe service install`, which refuses an executable that others than
+administrators can change):
 
 * `ilios-agent-helper` — LocalSystem, privileged collectors;
 * `ilios-agent` — `NT SERVICE\ilios-agent` (virtual account), network and identity;
@@ -606,8 +619,9 @@ services.
 
 ### 9.2 MSI: a setup wizard (built, pages checked, installation not verified)
 
-1. In the ILIOS console open **Agents → Enroll an agent**, create a token and
-   copy the enrollment bundle (one line starting with `ILIOS1.`).
+1. In the ILIOS console open **Agents → Add computer**, create an
+   install code and copy it (one line starting with `ILIOS1.`; Setup calls it the
+   enrollment bundle).
 2. On the computer to monitor, double-click `ilios-agent-<v>-x64.msi`
    (Windows asks for administrator approval by itself) and paste the bundle
    on the page "Connect this computer to ILIOS".
@@ -628,7 +642,8 @@ Setup again with the new bundle.
 
 Reinstalling or updating an agent that is connected and should stay so: tick
 "No bundle: this computer is connected to ILIOS already" instead of pasting a
-bundle; the agent keeps its identity.
+bundle; the agent keeps its identity. When Setup finds an installed agent, the
+box is ticked already.
 
 Unattended, for deployment tools:
 
@@ -705,8 +720,8 @@ effective values with secrets masked.
 | `server.hostnames` | `["localhost"]` | DNS names / IPs that agents and browsers use. SANs of the server certificate; it is re-issued when the list changes. ASCII only (use punycode). |
 | `server.public_grpc_url` | `https://localhost:8444` | URL embedded in enrollment bundles; must match a hostname and the reachable gRPC port. |
 | `database.url` | `postgres://ilios:change-me@127.0.0.1:5432/ilios` (example) | PostgreSQL connection URL. Keep it out of the file with `ILIOS_DATABASE__URL`. |
-| `database.max_connections` | `20` | Pool size. |
-| `database.connect_timeout_secs` | `10` | Connection timeout. |
+| `database.max_connections` | `20` | Connections in total: two fifths for events, detection and notifications, the rest for the API and the UI (at least two each). One more reserves the database for this server. |
+| `database.connect_timeout_secs` | `10` | Connection timeout. A starting server waits up to 5 minutes for a database that does not answer yet. |
 | `http.bind` | `0.0.0.0:8443` | REST API, WebSocket and UI listener. |
 | `http.tls` | `internal` | `internal`: certificate from the ILIOS CA. `files`: `cert_file`/`key_file` (PEM; chain may hold intermediates) — implemented, not verified. `off`: plain HTTP, only behind a TLS-terminating reverse proxy or for development (no HSTS, cookie without `Secure`). |
 | `http.cert_file`, `http.key_file` | `""` | PEM files for `tls = "files"`. |
@@ -715,6 +730,8 @@ effective values with secrets masked.
 | `http.max_body_bytes` | `2097152` | Maximum JSON request body (413 above). |
 | `http.max_upload_bytes` | `536870912` | Maximum agent-update upload. |
 | `http.request_timeout_secs` | `30` | Request timeout (uploads and the WebSocket are exempt). |
+| `http.max_connections`, `http.max_connections_per_client` | `2048`, `256` | Connections in total and per client address (IPv6: per /64). `trusted_proxies` have no per-client limit. |
+| `grpc.max_connections`, `grpc.max_connections_per_client` | `8192`, `1024` | The same for agents. Raise the second when more agents share one address behind NAT. |
 | `grpc.bind` | `0.0.0.0:8444` | Agent listener: Enrollment (TLS + token) and AgentLink (mutual TLS). |
 | `security.session_idle_minutes` | `30` | Session idle expiry. |
 | `security.session_absolute_hours` | `12` | Session absolute expiry. |
@@ -777,7 +794,7 @@ in releases).
 |---|---|---|---|
 | `server_url` | from `identity.json` | `ILIOS_AGENT_SERVER_URL` | gRPC URL of the server; normally taken from the enrollment bundle. Set only to override. |
 | `state_dir` | `/var/lib/ilios-agent`, `%ProgramData%\ILIOS\agent\state` | `ILIOS_AGENT_STATE_DIR` | Identity (`agent.key`, `agent.crt`, `ca.crt`, `identity.json`), `buffer.db`, `config.json`, `privacy.salt`, `status.json`, `modules/`, `updates/`. |
-| `helper_state_dir` | `<state_dir>-helper` | `ILIOS_AGENT_HELPER_STATE_DIR` | Folder of the privileged helper: pinned update key (`update.pub`), staged packages, state of its modules. Must be writable by root / Administrators only. |
+| `helper_state_dir` | `<state_dir>-helper` | `ILIOS_AGENT_HELPER_STATE_DIR` | Folder of the privileged helper: pinned update key (`update.pub`), agent id and server address pinned with it (`server.json`), staged packages, state of host actions (`response`), state of its modules. Must be writable by root / Administrators only. |
 | `log_level` | `info` | `ILIOS_AGENT_LOG_LEVEL` | `error`…`trace` or a tracing filter. `ILIOS_AGENT_LOG` also sets the filter. |
 | `log_format` | `text` | `ILIOS_AGENT_LOG_FORMAT` | `text` or `json`. |
 | `privilege_mode` | `single` | `ILIOS_AGENT_PRIVILEGE_MODE` | `single` (one process) or `separated` (unprivileged main + privileged helper). The installed services always start the main process with `--privilege-mode separated`. |
@@ -849,8 +866,11 @@ Get-Service ilios-agent, ilios-agent-helper
 ```
 
 Under the Windows service manager the agent logs to `<parent of state_dir>\logs\agent.log`
-and `helper.log` (default `%ProgramData%\ILIOS\agent\logs\`). The files are rotated only at
-start-up (over 10 MiB, one old file `*.log.1` kept); there is no Event Log integration. On Linux use
+(default `%ProgramData%\ILIOS\agent\logs\`) and the privileged helper to
+`<helper_state_dir>\logs\helper.log` (default `%ProgramData%\ILIOS\agent\state-helper\logs\`), a
+folder that only administrators can open. A `helper.log` in the first folder is from version 0.1.3
+or earlier. A log is rotated when it reaches 10 MiB
+(one old file `*.log.1` kept); there is no Event Log integration. On Linux use
 `journalctl -u ilios-agent -u ilios-agent-helper`.
 
 In the UI the agent appears under Agents as online once it has connected;

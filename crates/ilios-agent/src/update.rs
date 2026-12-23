@@ -8,6 +8,13 @@
 //! and the version must be newer than the running one. A failing artifact is deleted and the failure
 //! reported; nothing unverified is ever executed.
 //!
+//! A download that could not be used is not repeated at the next heartbeat but
+//! after a growing delay ([`RetryLog`]).
+//!
+//! Before an executable is replaced the new one has to start and print the
+//! announced version ([`check_binary`]), and the old one is kept until the new
+//! version is confirmed ([`crate::rollback`]).
+//!
 //! Apply paths:
 //! * `binary` — atomic executable replacement, then exit with
 //!   [`crate::service::EXIT_RESTART`] so the service manager restarts the
@@ -15,16 +22,23 @@
 //!   aside, place the new one). When the agent may not write its executable
 //!   (service account) the privileged helper does it.
 //! * `deb` / `rpm` / `msi` — only with `allow_package_updates = true`, via
-//!   the privileged helper (which re-verifies); otherwise health reports
-//!   "update available — manual installation required".
+//!   the privileged helper (which re-verifies, and has the installer run
+//!   outside its own service, see [`crate::installer`]); otherwise health
+//!   reports "update available — manual installation required".
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, anyhow, bail};
+use chrono::{DateTime, Utc};
 use futures::StreamExt;
 use ilios_pki::signing;
 use ilios_proto::AgentLinkClient;
 use ilios_proto::v1::{UpdateCheckRequest, UpdateCheckResponse, UpdateDownloadRequest};
+use serde::{Deserialize, Serialize};
 use tokio::io::AsyncWriteExt;
 use tonic::transport::Channel;
 
@@ -129,18 +143,96 @@ pub async fn download(client: &mut AgentLinkClient<Channel>, info: &UpdateCheckR
     Ok(done)
 }
 
+/// Checks an executable before it replaces the installed one; gets its path
+/// and the announced version. Replaceable for tests.
+pub type BinaryCheck = Arc<dyn Fn(&Path, &str) -> Result<()> + Send + Sync>;
+
+/// Run `<exe> version` and compare. An executable that this system cannot run
+/// at all could not undo itself later.
+pub fn check_binary(exe: &Path, version: &str) -> Result<()> {
+    const LIMIT: Duration = Duration::from_secs(30);
+    let start = Instant::now();
+    let mut child = loop {
+        match Command::new(exe).arg("version").stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn() {
+            Ok(c) => break c,
+            // "Text file busy": another thread of ours forked while the file was still open for writing.
+            Err(e) if cfg!(unix) && e.raw_os_error() == Some(26) && start.elapsed() < Duration::from_secs(5) => {
+                std::thread::sleep(Duration::from_millis(100));
+            }
+            Err(e) => return Err(e).context("the new executable does not start"),
+        }
+    };
+    let status = loop {
+        if let Some(s) = child.try_wait()? {
+            break s;
+        }
+        if start.elapsed() > LIMIT {
+            let _ = child.kill();
+            let _ = child.wait();
+            bail!("the new executable did not print its version within {} s", LIMIT.as_secs());
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    };
+    let mut out = String::new();
+    if let Some(s) = child.stdout.take() {
+        use std::io::Read as _;
+        let _ = s.take(4096).read_to_string(&mut out);
+    }
+    if !status.success() {
+        bail!("the new executable failed to print its version ({status})");
+    }
+    let found = out.strip_prefix("ilios-agent ").and_then(|r| r.split_whitespace().next()).unwrap_or_default();
+    if found.is_empty() || ilios_core::version::compare_versions(found, version) != std::cmp::Ordering::Equal {
+        bail!("the new executable reports version {found:?}, announced was {version:?}");
+    }
+    Ok(())
+}
+
+/// Replace `target` by the verified `new_file`: check that it runs, keep the
+/// old one, mark the update as pending in `store`.
+pub fn apply_binary(
+    new_file: &Path,
+    target: &Path,
+    version: &str,
+    sha256: &str,
+    store: &crate::rollback::Store,
+    check: &BinaryCheck,
+) -> Result<()> {
+    // Next to the target: the state directory may be on a file system without execute permission.
+    let staged = stage_executable(new_file, target)?;
+    let r = check(&staged, version).and_then(|()| store.begin(target, version, sha256));
+    if let Err(e) = r {
+        let _ = std::fs::remove_file(&staged);
+        return Err(e);
+    }
+    place_executable(&staged, target).inspect_err(|_| {
+        let _ = std::fs::remove_file(&staged);
+        store.confirm();
+    })
+}
+
 /// Atomically replace the executable at `target` with `new_file`.
 pub fn replace_executable(new_file: &Path, target: &Path) -> Result<()> {
+    place_executable(&stage_executable(new_file, target)?, target)
+}
+
+fn stage_executable(new_file: &Path, target: &Path) -> Result<PathBuf> {
     let dir = target.parent().ok_or_else(|| anyhow!("{} has no parent directory", target.display()))?;
     let staged = dir.join(format!(".{}.new", target.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()));
+    let _ = std::fs::remove_file(&staged); // left by an interrupted update
     std::fs::copy(new_file, &staged).with_context(|| format!("cannot stage the new executable in {}", dir.display()))?;
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
         std::fs::set_permissions(&staged, std::fs::Permissions::from_mode(0o755))?;
         std::fs::File::open(&staged)?.sync_all()?;
-        std::fs::rename(&staged, target).with_context(|| format!("cannot replace {}", target.display()))?;
     }
+    Ok(staged)
+}
+
+fn place_executable(staged: &Path, target: &Path) -> Result<()> {
+    #[cfg(unix)]
+    std::fs::rename(staged, target).with_context(|| format!("cannot replace {}", target.display()))?;
     #[cfg(windows)]
     {
         // A running executable cannot be overwritten but can be renamed.
@@ -151,7 +243,7 @@ pub fn replace_executable(new_file: &Path, target: &Path) -> Result<()> {
         if had_target {
             std::fs::rename(target, &aside).with_context(|| format!("cannot move {} aside", target.display()))?;
         }
-        if let Err(e) = std::fs::rename(&staged, target) {
+        if let Err(e) = std::fs::rename(staged, target) {
             if had_target {
                 let _ = std::fs::rename(&aside, target); // roll back
             }
@@ -159,6 +251,69 @@ pub fn replace_executable(new_file: &Path, target: &Path) -> Result<()> {
         }
     }
     Ok(())
+}
+
+/// Failed attempts per update, kept in the state directory so that a restart
+/// does not start over. Without it every heartbeat would download the same
+/// file again.
+#[derive(Debug, Default, Serialize, Deserialize)]
+pub struct RetryLog {
+    attempts: BTreeMap<String, Attempt>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct Attempt {
+    failures: u32,
+    next: DateTime<Utc>,
+}
+
+/// How soon a failed step may be repeated: first delay and upper limit.
+#[derive(Debug, Clone, Copy)]
+pub struct Backoff(i64, i64);
+
+impl Backoff {
+    /// The download resumes where it stopped.
+    pub const DOWNLOAD: Backoff = Backoff(60, 600);
+    pub const APPLY: Backoff = Backoff(300, 86_400);
+    /// Wrong hash or signature: only another file or key helps.
+    pub const REJECTED: Backoff = Backoff(86_400, 86_400);
+    /// Handed to a package installer. The version changes when it succeeds.
+    pub const INSTALLING: Backoff = Backoff(3600, 86_400);
+}
+
+const RETRY_FILE: &str = "update-retry.json";
+
+impl RetryLog {
+    pub fn load(state_dir: &Path) -> RetryLog {
+        std::fs::read(state_dir.join(RETRY_FILE)).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default()
+    }
+
+    /// When the update may be tried again, if that is later than `now`.
+    pub fn wait_until(&self, key: &str, now: DateTime<Utc>) -> Option<DateTime<Utc>> {
+        let next = self.attempts.get(key)?.next;
+        // More than the largest delay ahead: the clock was set back.
+        (next > now && next - now <= chrono::Duration::seconds(Backoff::APPLY.1)).then_some(next)
+    }
+
+    /// Failed attempts so far.
+    pub fn failures(&self, key: &str) -> u32 {
+        self.attempts.get(key).map_or(0, |a| a.failures)
+    }
+
+    /// Note a failure (or the start of an installer) and return the time of
+    /// the next attempt.
+    pub fn failed(&mut self, key: &str, b: Backoff, now: DateTime<Utc>, state_dir: &Path) -> DateTime<Utc> {
+        let failures = self.attempts.get(key).map_or(0, |a| a.failures);
+        let secs = b.0.saturating_mul(1i64 << failures.min(20)).min(b.1);
+        let next = now + chrono::Duration::seconds(secs);
+        // Only this update: the others are not offered any more.
+        self.attempts = [(key.to_string(), Attempt { failures: failures + 1, next })].into();
+        let r = serde_json::to_vec(self).map_err(Into::into).and_then(|j| crate::fsutil::write_atomic(&state_dir.join(RETRY_FILE), &j));
+        if let Err(e) = r {
+            tracing::warn!(error = %format!("{e:#}"), "cannot store the time of the next update attempt");
+        }
+        next
+    }
 }
 
 /// Whether this process can replace `target` itself.
@@ -208,6 +363,50 @@ mod tests {
         assert!(verify_artifact(&f, "99.0.0", "binary", &hexd, &old, &pk).await.unwrap_err().to_string().contains("signature"));
         assert!(verify_artifact(&f, crate::VERSION, "binary", &hexd, &sign(crate::VERSION, "binary"), &pk).await.is_err());
         assert!(verify_artifact(&f, "99.0.0", "deb", &hexd, &sig, &pk).await.unwrap_err().to_string().contains("signature"));
+    }
+
+    #[test]
+    fn failed_updates_are_retried_with_growing_delays_across_restarts() {
+        let dir = tempfile::tempdir().unwrap();
+        let now = Utc::now();
+        let mut waits = Vec::new();
+        for _ in 0..12 {
+            let mut log = RetryLog::load(dir.path()); // as after a restart
+            let next = log.failed("9.0.0:ab", Backoff::APPLY, now, dir.path());
+            assert_eq!(RetryLog::load(dir.path()).wait_until("9.0.0:ab", now), Some(next));
+            waits.push((next - now).num_seconds());
+        }
+        assert_eq!(waits[..4], [300, 600, 1200, 2400]);
+        assert_eq!(waits.last(), Some(&86_400));
+        let log = RetryLog::load(dir.path());
+        assert_eq!(log.wait_until("9.0.0:cd", now), None, "another file is another update");
+        assert_eq!(log.wait_until("9.0.0:ab", now + chrono::Duration::days(1)), None);
+        assert_eq!(log.wait_until("9.0.0:ab", now - chrono::Duration::days(30)), None, "the clock was set back");
+    }
+
+    #[test]
+    fn unusable_executable_replaces_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let target = dir.path().join(if cfg!(windows) { "agent.exe" } else { "agent" });
+        std::fs::write(&target, b"old").unwrap();
+        let new = dir.path().join("new.bin");
+        std::fs::write(&new, b"not a program").unwrap();
+        let store = crate::rollback::Store::new(&dir.path().join("helper"));
+        let check: BinaryCheck = Arc::new(check_binary);
+        assert!(apply_binary(&new, &target, "9.0.0", "ab", &store, &check).is_err());
+        assert_eq!(std::fs::read(&target).unwrap(), b"old");
+        assert!(!store.is_pending());
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 2, "no staged file is left");
+        // A program that runs but is something else (this test binary).
+        let e = apply_binary(&std::env::current_exe().unwrap(), &target, "9.0.0", "ab", &store, &check).unwrap_err().to_string();
+        assert!(e.contains("version"), "{e}");
+        assert_eq!(std::fs::read(&target).unwrap(), b"old");
+        let fine: BinaryCheck = Arc::new(|_, _| Ok(()));
+        apply_binary(&new, &target, "9.0.0", "ab", &store, &fine).unwrap();
+        assert_eq!(std::fs::read(&target).unwrap(), b"not a program");
+        assert!(store.is_pending());
+        store.roll_back(&target, "test").unwrap();
+        assert_eq!(std::fs::read(&target).unwrap(), b"old");
     }
 
     #[test]

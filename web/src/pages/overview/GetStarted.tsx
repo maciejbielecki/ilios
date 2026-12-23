@@ -6,6 +6,7 @@ import { useApiQuery } from '../../api/hooks';
 import type { Agent, AiStatusResponse, ListResponse, NotificationChannel, NotificationPolicy } from '../../api/types';
 import { useAuth } from '../../auth/AuthContext';
 import { Button } from '../../components/ui';
+import { t } from '../../i18n';
 
 export interface SetupStep {
   id: 'host' | 'notify' | 'mfa' | 'ai';
@@ -38,14 +39,14 @@ export function aiUsable(s: AiStatusResponse): boolean {
 export function buildSteps(f: SetupFacts, can: { enroll: boolean }): SetupStep[] {
   const steps: SetupStep[] = [];
   if (can.enroll && f.agentCount !== null) {
-    steps.push({ id: 'host', title: 'Add your first host', why: 'ILIOS sees nothing until an agent reports from a computer you want to watch.', to: '/agents/enroll', done: f.agentCount > 0 });
+    steps.push({ id: 'host', title: t('Add your first computer'), why: t('ILIOS sees nothing until an agent reports from a computer you want to watch.'), to: '/agents/enroll', done: f.agentCount > 0 });
   }
   if (f.channels && f.policies) {
-    steps.push({ id: 'notify', title: 'Get notified', why: 'Send new incidents to e-mail, chat or a webhook so you do not have to watch this screen.', to: '/notifications', done: notificationsConfigured(f.channels, f.policies) });
+    steps.push({ id: 'notify', title: t('Get notified'), why: t('Send new incidents to e-mail, chat or a webhook so you do not have to watch this screen.'), to: '/notifications', done: notificationsConfigured(f.channels, f.policies) });
   }
-  steps.push({ id: 'mfa', title: 'Protect your account with MFA', why: 'A second factor keeps your account safe even if the password leaks.', to: '/profile', done: f.mfaEnabled });
+  steps.push({ id: 'mfa', title: t('Protect your account with MFA'), why: t('A second factor keeps your account safe even if the password leaks.'), to: '/profile', done: f.mfaEnabled });
   if (f.ai) {
-    steps.push({ id: 'ai', title: 'Turn on AI analysis', why: 'An LLM explains incidents and suggests next steps.', to: '/ai', done: aiUsable(f.ai), optional: true });
+    steps.push({ id: 'ai', title: t('Turn on AI analysis'), why: t('An LLM explains incidents and suggests next steps.'), to: '/ai', done: aiUsable(f.ai), optional: true });
   }
   return steps;
 }
@@ -55,7 +56,7 @@ export function setupComplete(steps: SetupStep[]): boolean {
   return steps.filter((s) => !s.optional).every((s) => s.done);
 }
 
-const dismissKey = (userId: string) => `ilios.getStarted.dismissed.${userId}`;
+const dismissKey = (userId: string) => 'ilios.getStarted.dismissed.' + userId;
 
 function readDismissed(userId: string): boolean {
   try {
@@ -67,7 +68,7 @@ function readDismissed(userId: string): boolean {
 
 /**
  * The first-run checklist. With `only`, just those steps and a compact one-line form: the Overview's pipeline
- * already carries "Add a host", "Set up notifications" and "Turn on AI analysis" on its own stages, so it asks
+ * already carries "Add computer", "Set up notifications" and "Turn on AI analysis" on its own stages, so it asks
  * for `only={['mfa']}` (MFA is about the account, not a stage). Dismissal is shared and remembered per user.
  */
 export function GetStarted({ only }: { only?: readonly SetupStep['id'][] } = {}) {
@@ -107,7 +108,7 @@ export function GetStarted({ only }: { only?: readonly SetupStep['id'][] } = {})
 
   if (only) {
     return (
-      <section className="ov-nudge" aria-label="Account security">
+      <section className="ov-nudge" aria-label={t('Account security')}>
         <ShieldCheck size={16} aria-hidden />
         <ul className="ov-nudge-list">
           {steps
@@ -121,8 +122,8 @@ export function GetStarted({ only }: { only?: readonly SetupStep['id'][] } = {})
               </li>
             ))}
         </ul>
-        <Button variant="ghost" size="sm" icon={<X size={14} aria-hidden />} onClick={dismiss} aria-label="Dismiss this reminder">
-          Dismiss
+        <Button variant="ghost" size="sm" icon={<X size={14} aria-hidden />} onClick={dismiss} aria-label={t('Dismiss this reminder')}>
+          {t('Dismiss')}
         </Button>
       </section>
     );
@@ -132,10 +133,10 @@ export function GetStarted({ only }: { only?: readonly SetupStep['id'][] } = {})
     <section className="panel get-started" aria-labelledby="get-started-title">
       <div className="panel-head">
         <h2 className="panel-title" id="get-started-title">
-          Get started
+          {t('Get started')}
         </h2>
-        <Button variant="ghost" icon={<X size={14} aria-hidden />} onClick={dismiss} aria-label="Dismiss the Get started checklist">
-          Dismiss
+        <Button variant="ghost" icon={<X size={14} aria-hidden />} onClick={dismiss} aria-label={t('Dismiss the Get started checklist')}>
+          {t('Dismiss')}
         </Button>
       </div>
       <ol className="get-started-list">
@@ -148,8 +149,8 @@ export function GetStarted({ only }: { only?: readonly SetupStep['id'][] } = {})
               <Link to={s.to} className="get-started-title">
                 {s.title}
               </Link>
-              {s.optional ? <span className="faint small"> (optional)</span> : null}
-              {s.done ? <span className="sr-only"> — done</span> : null}
+              {s.optional ? <span className="faint small">{' '}{t('(optional)')}</span> : null}
+              {s.done ? <span className="sr-only">{' '}{t('— done')}</span> : null}
               <span className="get-started-why muted small">{s.why}</span>
             </span>
           </li>

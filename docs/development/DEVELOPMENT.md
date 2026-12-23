@@ -45,6 +45,7 @@ modules (signed WebAssembly plugins) are covered separately in
 | `scripts/build` | release builds, dependency-policy check, third-party licence texts |
 | `scripts/install`, `scripts/ops` | Linux install scripts; backup, restore, upgrade, update publishing |
 | `scripts/e2e` | end-to-end helpers |
+| `scripts/test` | tests of `scripts/ops` and of the package scripts with stand-ins for the server, services and PostgreSQL (`ops-linux.sh` as an ordinary user, `ops-windows.ps1`) |
 | `scripts/dev` | WSL helpers, rule vocabulary check |
 | `docs/` | documentation; `docs/status/*` are the per-package as-built status files |
 
@@ -94,8 +95,8 @@ Packages: `packaging/deb/build-deb.sh`, `packaging/rpm/build-rpm.sh`,
 `dist\.tools\wix` if missing). Dependency policy (no aws-lc, OpenSSL or
 native-tls; `openssl-probe` allowed): `scripts/build/check-deps.sh`.
 
-CI definitions exist in `.github/workflows/ci.yml` and `release.yml`; they
-have not been run on GitHub yet ([../status/devops.md](../status/devops.md)).
+CI definitions exist in `.github/workflows/ci.yml` and `release.yml`
+([../status/devops.md](../status/devops.md)).
 
 **Code style.** `rustfmt.toml` sets `max_width = 140` and
 `use_small_heuristics = "Max"`. The CI style steps
@@ -221,12 +222,14 @@ A minimal `dev-agent.toml` sets `state_dir` to a scratch directory and
 `collect --module <id>` for quick checks.
 
 UI development: `cd web && npx vite` serves the UI with a proxy to the API
-(see `web/vite.config.ts` for the target).
+(see `web/vite.config.ts` for the target). Every text a person reads goes
+through `t()` and gets a Polish entry: see [TRANSLATION.md](TRANSLATION.md).
 
 ## 6. End-to-end scripts (`scripts/e2e`)
 
 | Script | Purpose |
 |---|---|
+| `windows-msi.ps1` | installs the MSIs for real: previous version, an update that fails (the old version must come back), update, uninstall. Needs Administrator and a throwaway computer; CI runs it against the latest release |
 | `bootstrap.ps1 -BaseUrl <url> -OutDir <dir> [-SystemName e2e] [-MaxUses 10]` | on a fresh server: first admin (random password stored in `<OutDir>/admin.json`), login, one system, one enrollment token; writes `ca.pem`, `cookies.txt`, `csrf.txt`, `bundle.txt` |
 | `api.ps1 -BaseUrl <url> -Dir <dir> <METHOD> <path> [json]` | authenticated REST call with the session from `bootstrap.ps1` |
 | `linux-server.sh <server-binary> <data-root> <database-url> [http-port] [grpc-port] [static-dir]` | runs a server natively on Linux in the foreground (defaults 10443 / 10444) |

@@ -279,14 +279,26 @@ whether the collector already honoured it.
 | `collect_cmdline` | `true` | When `false`: removes `process.cmdline`, `process.parent_cmdline` and `auth.command`. |
 | `collect_raw` | `false` | When `false`: removes `raw`. |
 | `collect_usernames` | `true` | When `false`: replaces `actor.user`, `process.user`, `auth.user`, `auth.target_user`, `file.owner` and `service.account` by `anon:<16 hex>` (SHA-256 over a random per-agent salt and the lower-cased name; the salt is stored in `privacy.salt` in the state directory). Values already starting with `anon:` are left alone. |
-| `redact_patterns` | three patterns (below) | Added to the built-in patterns, which always apply. Case-insensitive regexes; every match is replaced by `[REDACTED]` in `message`, `process.cmdline`, `process.parent_cmdline`, `auth.command`, `raw` and every string inside `fields` (recursively). Invalid patterns are skipped and reported. |
+| `redact_patterns` | the three patterns of 0.1.3 | Added to the built-in ones (below), which always apply. Case-insensitive regexes; every match is replaced by `[REDACTED]` in `message`, `process.cmdline`, `process.parent_cmdline`, `auth.command`, `raw` and every string inside `fields` (recursively). Invalid patterns are skipped and reported. |
 | `max_field_len` | `8192` | Truncates the same strings to this many characters (a `…` is appended). |
 
-Default redaction patterns (from `default_redactions()`):
+Replaced in any case (`crates/ilios-core/src/redact.rs`), whatever the policy says:
 
-1. `key=value` / `--flag value` secrets: `password`, `passwd`, `pwd`, `secret`, `token`, `api_key`/`api-key`, `access_key`, `authorization`.
-2. URL credentials (`://user:pass@`).
-3. `Bearer` tokens of 16 or more characters.
+1. Values with a telling name: `password`, `passwd`, `pwd`, `passphrase`, `secret`, `token`, `api_key`, `access_key`, `private_key`, `subscription-key`, `account_key`, `auth_key`, `master_key`, `authorization` and names that end in them (`client_secret`, `PGPASSWORD`, `X-Api-Key`), as `name=value`, `name: value`, `--name value`, in JSON (also numbers, objects, lists and JSON inside a string), XML and lists of arguments, and the `value` beside `"name": "password"`. `pass` counts in JSON, as `x_pass` and in `&pass=`.
+2. `Authorization` headers with their scheme (`Bearer`, `Basic`, `Digest`, …), `Bearer` tokens elsewhere, `Cookie` and `Set-Cookie`.
+3. Credentials in URLs (`://user:pass@`) and signatures of signed URLs (`sig=`, `X-Amz-Signature=`).
+4. Passwords in the arguments of `curl -u`, `mysql -p`, `sshpass`, `plink`, `psexec`, `schtasks`, `net user`, `net use`, `sqlcmd -P`, `redis-cli -a`, `docker login -p`, `ConvertTo-SecureString`, and in SQL (`IDENTIFIED BY '…'`). The command stays readable.
+5. Private keys in PEM form, JSON Web Tokens, and tokens of GitHub, GitLab, Slack and similar services by their form.
+
+A word after `password` or `token` without `=`, `:` or an option is replaced only
+when it is quoted or contains a digit, so `password changed for user bob` and `Accepted password for ann`
+stay as they are, and so do `/etc/passwd` and `PWD=/home/bob`. A value in `fields` whose name says that it is a secret is replaced
+as a whole; `true`, `false` and a plain number under a plural (`total_tokens`) stay.
+
+What is replaced ends where another command begins, so that detection still sees that command:
+after a quote or bracket that is not closed only the next word is replaced, and a quoted value ends
+at `&`, `|` or `;` when a command with arguments follows. The rest of a passphrase like
+`"one & two three"` therefore stays readable.
 
 Collectors also call `PrivacyPolicy::apply_cmdline` themselves for command
 lines they put in other places (for example `fields.command` in `linux.cron`
@@ -385,8 +397,14 @@ After commit, the server publishes `EventsIngested` on the domain bus and
 hands the batch to the detection pipeline. `software_inventory` events also
 trigger vulnerability matching when `detect.vuln` is on.
 
-The server itself does not create telemetry events; all events originate on
-agents.
+Events originate on agents, with one exception: the syslog intake of the
+server (`crates/ilios-server/src/intake/syslog/`) turns messages of registered
+devices into events. Their module is `device.syslog`, they carry the tag
+`device`, `source.kind` `syslog`, and the parsed header in `fields.syslog`:
+`{sender, transport (udp|tcp|tls), facility, severity, hostname, app, procid,
+msgid, time, data, truncated}`. Recognised logins and firewall lines use the
+actions of 5.3 and 5.4 (`login_failed`, `login_success`, `firewall_*`),
+everything else is `log` / `log_record`.
 
 ---
 
@@ -652,6 +670,18 @@ Statements tagged `sqli_suspected` are raised to at least `high`.
 | `module_unavailable` | - | `agent.core` | `low`; a module returned "unavailable"; reported once until it recovers. `fields.module_id`, `reason`. |
 | `certificate_renewed` | - | `agent.core` | `info`; `fields.not_after`. |
 | `update_rejected` | - | `agent.core` | `high`; `fields.version`, `artifact_id`. |
+| `update_rolled_back` | - | `agent.core` | `high`; the previous executable was restored. `fields.version`, `restored_version`, `reason`, `rolled_back_at`. |
+| `update_installed` | - | `agent.core` | `info`; a package installer (deb/rpm/msi) succeeded. `fields.version`, `package`. |
+| `update_failed` | - | `agent.core` | `high`; a package installer failed. `fields.version`, `package`, `error`. |
+| `update_delayed` | - | `agent.core` | `medium`; an update could not be downloaded or started and will be tried again; sent for attempts 1, 3, 5 and every 24th. `fields.version`, `package`, `step` (`download`, `start`), `attempts`, `error`. |
+| `buffer_corrupt` | - | `agent.core` | `high`; the damaged buffer file was set aside, unsent events are lost. `fields.moved_to`, `error`. |
+| `events_lost` | - | `agent.core` | `high`; events could not be stored or handed over. `fields.lost_events`, `error`. |
+| `response_isolated` | - | `agent.core` | `medium`; the computer is isolated by an order and the server has answered since. This and the next four: `fields.order_id`, `action`, `state`, `detail`. |
+| `response_process_stopped` | - | `agent.core` | `medium`; also `fields.pid`, `exe`. |
+| `response_executed` | - | `agent.core` | `medium`; an order to end the isolation was carried out. |
+| `response_refused` | - | `agent.core` | `medium`; an order was refused, nothing was done. `high` when it is not signed by the server of the agent; at most one per minute for orders without a valid signature. |
+| `response_failed` | - | `agent.core` | `high`; an order was tried without success and undone. |
+| `response_released` | - | `agent.core` | `medium`; an isolation has ended. `fields.isolation_order_id`, `since`, `reason`. |
 
 No module emits `category = vulnerability`; vulnerability findings are created
 on the server from inventory data.
@@ -666,7 +696,7 @@ Mechanism values are the `mechanism` strings the modules report in `probe()`.
 
 | Module | OS | Categories → actions | Mechanism | `source.kind` |
 |---|---|---|---|---|
-| `agent.core` | both | agent → `agent_start`, `agent_stop`, `config_applied`, `module_failed`, `module_unavailable`, `buffer_overflow`, `certificate_renewed`, `update_rejected` | agent runtime | none |
+| `agent.core` | both | agent → `agent_start`, `agent_stop`, `config_applied`, `module_failed`, `module_unavailable`, `buffer_overflow`, `certificate_renewed`, `update_rejected`, `update_rolled_back`, `update_installed`, `update_failed`, `update_delayed`, `buffer_corrupt`, `events_lost`, `response_isolated`, `response_process_stopped`, `response_executed`, `response_refused`, `response_failed`, `response_released` | agent runtime | none |
 | `agent.metrics` | both | metric → `metrics_sample`; application → `performance_anomaly` | `sysinfo`; thresholds `edge-triggered` | none |
 | `agent.fim` | both | file → `file_create`, `file_modify`, `file_delete`, `file_rename`, `file_permission_change`, `integrity_violation` | `sha256-baseline`, realtime via notify (`ReadDirectoryChangesW` / `inotify`), `rescan` / `polling` | `fim` |
 | `agent.healthcheck` | both | application → `health_ok`, `health_failed`, `api_unavailable`, `app_restart`, `performance_anomaly`; metric → `metrics_sample` | `http` / `tcp` / `process` checks, `rolling-baseline` | none |

@@ -1,6 +1,7 @@
 // Links to related resources, showing the resolved name when the API sent it.
 
 import { Link } from 'react-router';
+import { sourcePath } from '../api/intake';
 import type { OsFamily } from '../api/types';
 import { incidentRef, shortId } from '../lib/format';
 import { OsBadge } from './badges';
@@ -15,13 +16,13 @@ export function SystemRef({ id, name }: { id: string | null | undefined; name?: 
   );
 }
 
-export function AgentRef({ id, name, host, os }: { id: string | null | undefined; name?: string | null; host?: string | null; os?: OsFamily | null }) {
+export function AgentRef({ id, name, host, os, kind }: { id: string | null | undefined; name?: string | null; host?: string | null; os?: OsFamily | null; kind?: string | null }) {
   if (!id) return <span className="muted">—</span>;
   const title = name ? (host && host !== name ? `${name} · ${host}` : name) : host || id;
   return (
     <span className="row" style={{ gap: 6, flexWrap: 'nowrap' }}>
-      {os ? <OsBadge os={os} /> : null}
-      <Link to={`/agents/${id}`} title={title} className="truncate">
+      {os && kind !== 'device' ? <OsBadge os={os} /> : null}
+      <Link to={sourcePath(id, kind)} title={title} className="truncate">
         {name || <span className="mono">{shortId(id)}</span>}
       </Link>
     </span>

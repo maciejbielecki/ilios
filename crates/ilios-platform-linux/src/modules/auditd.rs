@@ -5,13 +5,15 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use async_trait::async_trait;
-use ilios_core::{Capability, Collector, CollectorContext, CollectorError, Event, EventCollector, ModuleManifest, ProbeEnv};
+use ilios_core::{
+    Capability, Collector, CollectorContext, CollectorError, CursorKeeper, Event, EventCollector, ModuleManifest, ProbeEnv, record_event_id,
+};
 use serde::Deserialize;
 use serde_json::json;
 
 use crate::audit::{Assembler, AuditEvent, MapOptions, audit_status, parse_record, to_event};
 use crate::netlink::connector_available;
-use crate::sources::{FileTailer, TailPos};
+use crate::sources::{FileTailer, SAVE_EVERY, TailPos, save_positions};
 use crate::util::{StateFile, manifest, parse_settings, readable, sleep_or_cancel, which};
 
 pub const ID: &str = "linux.auditd";
@@ -92,8 +94,12 @@ where
     let state = StateFile::new(&ctx.state_dir, state_name);
     let saved: Option<TailPos> = state.load::<BTreeMap<String, TailPos>>().and_then(|m| m.get("audit").copied());
     let mut tailer = FileTailer::new(log.to_path_buf(), saved, start_at_end);
+    let mut keeper = CursorKeeper::new(&ctx.sink, SAVE_EVERY, save_positions(ctx, state));
+    let at = |p: TailPos| BTreeMap::from([("audit".to_string(), p)]);
     let mut asm = Assembler::default();
     loop {
+        // Read before the poll: what arrives later is left for the next start.
+        let stop = ctx.cancel.is_cancelled();
         let lines = match tailer.poll() {
             Ok(l) => l,
             Err(e) => {
@@ -101,30 +107,52 @@ where
                 Vec::new()
             }
         };
-        let changed = !lines.is_empty();
+        if keeper.last().is_none()
+            && let Some(p) = tailer.began()
+        {
+            keeper.push(at(p));
+            keeper.save_now();
+        }
         let mut events = Vec::new();
         for l in lines {
             if let Some(r) = parse_record(&l.text) {
                 events.extend(asm.push(r));
             }
         }
-        events.extend(asm.flush_stale(Duration::from_secs(2)));
+        events.extend(asm.flush_stale(if stop { Duration::ZERO } else { Duration::from_secs(2) }));
         for ae in &events {
-            if let Some(ev) = handle(ae) {
+            if let Some(mut ev) = handle(ae) {
+                if let Some(id) = record_event_id(&ctx.host, ctx.sink.module_id(), &record_key(ae), &ev.action, 0) {
+                    ev.id = id;
+                }
                 ctx.sink.emit(ev).await?;
             }
         }
-        if changed && let Some(p) = tailer.position() {
-            let mut m = BTreeMap::new();
-            m.insert("audit".to_string(), p);
-            if let Err(e) = state.save(&m) {
-                ctx.health.error(format!("cannot persist audit offset: {e}"));
-            }
+        // Not while records are held back: their lines are behind the position
+        // and would be lost if the agent ended now.
+        if !asm.is_pending()
+            && let Some(p) = tailer.position()
+        {
+            keeper.push(at(p));
         }
-        if !sleep_or_cancel(&ctx.cancel, Duration::from_millis(500)).await {
+        keeper.tick();
+        if stop {
+            keeper.finish().await;
             return Ok(());
         }
+        sleep_or_cancel(&ctx.cancel, Duration::from_millis(500)).await;
     }
+}
+
+/// What identifies an audit event. The serial alone starts again with each
+/// boot; the text tells an incomplete event from the complete one.
+fn record_key(ae: &AuditEvent) -> String {
+    let mut s = format!("{}:{}", ae.ts.timestamp_millis(), ae.serial);
+    for r in &ae.records {
+        s.push('\n');
+        s.push_str(&r.raw);
+    }
+    s
 }
 
 pub struct Auditd;

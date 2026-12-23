@@ -2,6 +2,8 @@ import type { ReactNode } from 'react';
 import { ShieldOff } from 'lucide-react';
 import type { Permission } from '../api/types';
 import { useAuth } from './AuthContext';
+import { t } from '../i18n';
+import { T } from '../i18n/T';
 
 /** Renders children only when the user holds `perm` (or any of `any`). */
 export function Can({
@@ -28,10 +30,9 @@ export function RequirePerm({ perm, children }: { perm: Permission | readonly Pe
   return (
     <div className="state-panel state-forbidden" role="alert">
       <ShieldOff size={28} aria-hidden />
-      <h2>Not permitted</h2>
+      <h2>{t('Not permitted')}</h2>
       <p>
-        Your role does not include the <code>{Array.isArray(perm) ? perm.join(' / ') : String(perm)}</code> permission
-        required for this page. Ask an administrator if you need access.
+        <T text="Your role does not include the {code} permission required for this page. Ask an administrator if you need access." values={{ code: <code>{Array.isArray(perm) ? perm.join(' / ') : String(perm)}</code> }} />
       </p>
     </div>
   );

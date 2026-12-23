@@ -173,7 +173,8 @@ impl LlmProvider for OpenAiProvider {
         {
             let code = err.get("code").and_then(|c| c.as_u64()).unwrap_or(502) as u16;
             let msg = err.get("message").and_then(|m| m.as_str()).unwrap_or("provider error");
-            return Err(classify_status(code, self.core.scrub(msg), None));
+            tracing::debug!(provider = %self.core.cfg.name, code, answer = %self.core.scrub(msg), "llm provider error");
+            return Err(classify_status(code, msg, None, None));
         }
         let choice = v.pointer("/choices/0").ok_or_else(|| LlmError::InvalidResponse("response has no choices".into()))?;
         let finish = choice.get("finish_reason").and_then(|f| f.as_str()).map(|s| s.to_string());

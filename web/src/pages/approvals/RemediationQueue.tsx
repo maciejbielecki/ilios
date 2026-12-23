@@ -11,21 +11,25 @@ import { IncidentRef } from '../../components/refs';
 import { AgentLink } from '../incidents/EntityRef';
 import { JsonView } from '../../components/JsonView';
 import { Modal } from '../../components/ui';
-import { actionSentence } from './approvalModel';
+import { actionPhrase, actionSentence } from './approvalModel';
 import type { RemediationAction } from '../../api/types';
-import { humanize, proposerLabel } from '../../lib/format';
+import { proposerLabel } from '../../lib/format';
+import { orderSentences } from '../../lib/hostOrders';
+import { actionLabel, riskLabel } from '../incidents/labels';
 import {
   DecideModal,
   RecordOutcomeModal,
   RemediationDetail,
   RemediationStatus,
 } from '../incidents/RemediationPanel';
+import { t } from '../../i18n';
+import { T } from '../../i18n/T';
 
 export type QueueModal = { action: RemediationAction; kind: 'approve' | 'reject' | 'outcome' };
 
 export type QueueVariant = 'proposed' | 'task' | 'decided';
 
-const TIME_HEADER: Record<QueueVariant, string> = { proposed: 'Proposed', task: 'Approved', decided: 'Decided' };
+const TIME_HEADER: Record<QueueVariant, string> = { proposed: t('Proposed'), task: t('Approved'), decided: t('Decided') };
 
 function timeOf(variant: QueueVariant, a: RemediationAction): string | null {
   if (variant === 'proposed') return a.created_at;
@@ -60,14 +64,16 @@ export function RemediationQueue({
     { id: 'ts', header: TIME_HEADER[variant], width: 110, nowrap: true, cell: (a) => <Time value={timeOf(variant, a)} /> },
     {
       id: 'action',
-      header: 'Action',
+      header: t('Action'),
       className: 'cell-grow',
-      maxWidth: variant === 'decided' ? undefined : 700,
+      // a capped column takes the width of its longest sentence: only where that leaves the buttons in view
+      maxWidth: variant !== 'decided' && wide ? 700 : undefined,
       cell: (a) =>
         variant === 'decided' ? (
           <div style={{ minWidth: 0 }}>
-            <div className="truncate">{a.label ?? a.action_type}</div>
+            {a.executor === 'agent' ? <div style={{ overflowWrap: 'anywhere' }}>{actionPhrase(a)}</div> : <div className="truncate">{actionLabel(a)}</div>}
             <span className="mono small faint">{a.action_type}</span>
+            {a.order ? <div className="small muted" style={{ whiteSpace: 'normal', overflowWrap: 'anywhere' }}>{orderSentences(a.order).join(' ')}</div> : null}
           </div>
         ) : (
           // the sentence first; the raw parameters stay one click away
@@ -75,20 +81,20 @@ export function RemediationQueue({
             <span className="approval-sentence">{actionSentence(a)}</span>
             <details className="approval-params">
               <summary className="small muted">
-                Parameters <span className="mono">{a.action_type}</span>
+                <T text="Parameters {action}" values={{ action: <span className="mono">{a.action_type}</span> }} />
               </summary>
               <JsonView value={a.params} />
             </details>
           </div>
         ),
     },
-    { id: 'incident', header: 'Incident', width: 120, nowrap: true, cell: (a) => <IncidentRef id={a.incident_id} ref={a.incident_ref ?? undefined} /> },
+    { id: 'incident', header: t('Incident'), width: 120, nowrap: true, cell: (a) => <IncidentRef id={a.incident_id} ref={a.incident_ref ?? undefined} /> },
     ...(variant === 'decided' || wide
       ? [
-          { id: 'agent', header: 'Agent', width: 160, hideBelow: 'md' as const, cell: (a: RemediationAction) => <AgentLink id={a.agent_id} name={a.agent_name} os={a.os_family} /> },
+          { id: 'agent', header: t('Agent'), width: 160, hideBelow: 'md' as const, cell: (a: RemediationAction) => <AgentLink id={a.agent_id} name={a.agent_name} os={a.os_family} /> },
           {
             id: 'by',
-            header: 'Proposed by',
+            header: t('Proposed by'),
             width: 120,
             hideBelow: 'lg' as const,
             cell: (a: RemediationAction) => (
@@ -100,17 +106,17 @@ export function RemediationQueue({
         ]
       : []),
     ...(variant !== 'decided' && wide
-      ? [{ id: 'risk', header: 'Risk', width: 90, nowrap: true, cell: (a: RemediationAction) => <span className="small">{a.risk ? humanize(a.risk) : '—'}</span> }]
+      ? [{ id: 'risk', header: t('Risk'), width: 90, nowrap: true, cell: (a: RemediationAction) => <span className="small">{a.risk ? riskLabel(a.risk) : '—'}</span> }]
       : []),
   ];
   if (variant === 'proposed') {
-    columns.push({ id: 'exp', header: 'Expires', width: 110, nowrap: true, hideBelow: 'lg', cell: (a) => <Time value={a.expires_at} /> });
+    columns.push({ id: 'exp', header: t('Expires'), width: 110, nowrap: true, hideBelow: 'lg', cell: (a) => <Time value={a.expires_at} /> });
   }
   if (variant === 'decided') {
-    columns.push({ id: 'status', header: 'Outcome', width: 130, nowrap: true, cell: (a) => <RemediationStatus r={a} /> });
+    columns.push({ id: 'status', header: t('Outcome'), width: 130, nowrap: true, cell: (a) => <RemediationStatus r={a} /> });
     columns.push({
       id: 'decider',
-      header: 'Decided by',
+      header: t('Decided by'),
       width: 120,
       hideBelow: 'lg',
       cell: (a) => <span className="small truncate">{a.decided_by_name ?? '—'}</span>,
@@ -128,10 +134,10 @@ export function RemediationQueue({
 
   return (
     <>
-      <DataTable columns={columns} rows={rows} rowKey={(a) => a.id} onRowClick={(a) => (onSelect ? onSelect(a) : setDetailId(a.id))} activeKey={selectedId} empty={empty} pageSize={25} />
+      <DataTable columns={columns} rows={rows} rowKey={(a) => a.id} onRowClick={(a) => (onSelect ? onSelect(a) : setDetailId(a.id))} activeKey={selectedId} empty={empty} pageSize={25} stackOnPhone />
       {modal?.kind === 'outcome' ? <RecordOutcomeModal action={modal.action} onClose={() => setModal(null)} /> : null}
       {modal && modal.kind !== 'outcome' ? <DecideModal action={modal.action} kind={modal.kind} onClose={() => setModal(null)} /> : null}
-      <Modal open={detail !== null} onOpenChange={(o) => !o && setDetailId(null)} title={detail ? detail.label ?? detail.action_type : 'Remediation'} wide>
+      <Modal open={detail !== null} onOpenChange={(o) => !o && setDetailId(null)} title={detail ? actionLabel(detail) : t('Remediation')} wide>
         {detail ? <RemediationDetail r={detail} /> : null}
       </Modal>
     </>

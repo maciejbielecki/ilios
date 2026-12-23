@@ -22,7 +22,7 @@ use crate::audit;
 use crate::auth::{Authorized, perm};
 use crate::bus::DomainEvent;
 use crate::error::{ApiError, ApiResult, Json, Path, Query};
-use crate::notify_service::{self, open_config, seal_config};
+use crate::notify_service::{self, open_config, outbox, seal_config};
 use crate::state::AppState;
 
 pub fn router() -> Router<AppState> {
@@ -36,7 +36,7 @@ pub fn router() -> Router<AppState> {
         .route("/notifications/deliveries", get(list_deliveries))
 }
 
-async fn reload(st: &AppState) {
+pub(super) async fn reload(st: &AppState) {
     if let Some(s) = notify_service::service(st)
         && let Err(e) = s.reload(st).await
     {
@@ -57,7 +57,8 @@ async fn channel_kinds(_a: Authorized<perm::IntegrationsRead>) -> impl IntoRespo
 const CHANNEL_SELECT: &str = "SELECT c.id, c.name, c.kind, c.enabled, c.config_public, c.last_test_at, c.last_test_ok, c.last_test_detail,
     c.created_at, c.updated_at,
     (SELECT max(ts) FROM notification_deliveries d WHERE d.channel_id = c.id AND d.status = 'sent') AS last_sent_at,
-    (SELECT d.status FROM notification_deliveries d WHERE d.channel_id = c.id AND d.status IN ('sent', 'failed')
+    (SELECT CASE d.status WHEN 'queued' THEN 'failed' ELSE d.status END FROM notification_deliveries d
+     WHERE d.channel_id = c.id AND (d.status IN ('sent', 'failed') OR (d.status = 'queued' AND d.attempts > 0))
      ORDER BY d.ts DESC LIMIT 1) AS last_status
     FROM notification_channels c";
 
@@ -231,7 +232,8 @@ async fn update_channel(
     let public = ilios_notify::mask_secrets(&kind, &full).map_err(|e| notify_err("config", &e))?;
     let enc = seal_config(&st, id, &full).map_err(ApiError::internal)?;
     sqlx::query(
-        "UPDATE notification_channels SET name = $2, enabled = COALESCE($3, enabled), config_enc = $4, config_public = $5, updated_at = now()
+        "UPDATE notification_channels SET name = $2, enabled = COALESCE($3, enabled), config_enc = $4, config_public = $5, updated_at = now(),
+            refused_recipients = CASE WHEN $6 THEN '{}' ELSE refused_recipients END
          WHERE id = $1",
     )
     .bind(id)
@@ -239,6 +241,7 @@ async fn update_channel(
     .bind(b.enabled)
     .bind(&enc)
     .bind(&public)
+    .bind(!changed.is_empty())
     .execute(&mut *tx)
     .await?;
     audit::append(
@@ -289,9 +292,12 @@ async fn test_channel(
     let name: String = row.try_get("name")?;
     let kind: String = row.try_get("kind")?;
     let cfg = open_config(&st, id, &row.try_get::<Vec<u8>, _>("config_enc")?).map_err(ApiError::internal)?;
-    let channel: Box<dyn Channel> = ilios_notify::build_channel(&kind, &cfg).map_err(|e| notify_err("config", &e))?;
+    let channel: Box<dyn Channel> =
+        ilios_notify::build_channel_with(&kind, &cfg, &notify_service::channel_options(&st)).map_err(|e| notify_err("config", &e))?;
     let msg = Notification::test_message();
-    let (ok, attempts, detail, code) = match channel.deliver(&msg).await {
+    let result = channel.deliver(&msg).await;
+    let refusals = result.as_ref().ok().map(|r| r.refusals.clone());
+    let (ok, attempts, detail, code) = match result {
         Ok(r) => (true, r.attempts, if r.detail.is_empty() { "test message delivered".to_string() } else { r.detail }, None),
         Err(f) => (false, f.attempts, f.error.to_string(), Some(f.error.code())),
     };
@@ -319,6 +325,11 @@ async fn test_channel(
         .bind(&detail)
         .execute(&mut *tx)
         .await?;
+    let error = code.map(|c| format!("[{c}] {detail}"));
+    outbox::channel_outcome(&mut tx, id, error.as_deref(), !ok).await?;
+    if let Some(r) = refusals {
+        outbox::channel_refusals(&mut tx, id, None, &r, false).await?;
+    }
     audit::append(
         &mut tx,
         &auth
@@ -430,9 +441,6 @@ async fn clean_policy(conn: &mut sqlx::PgConnection, b: &PolicyBody) -> ApiResul
             let trig: Trigger = t.parse().map_err(|_| ApiError::validation("triggers", format!("unknown trigger {t:?}")))?;
             if !Trigger::POLICY_TRIGGERS.contains(&trig) {
                 return Err(ApiError::validation("triggers", format!("{t:?} cannot be used in a policy")));
-            }
-            if trig == Trigger::SystemHealth {
-                return Err(ApiError::validation("triggers", "system_health is not produced by this server version"));
             }
             if !out.contains(&trig.as_str().to_string()) {
                 out.push(trig.as_str().to_string());

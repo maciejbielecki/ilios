@@ -15,6 +15,7 @@ import { formatConfidence, formatNumber, humanize } from '../../lib/format';
 import { EventDrawer } from '../events/EventDrawer';
 import { AgentLink } from './EntityRef';
 import '../../styles/incident.css';
+import { t } from '../../i18n';
 
 /** Server page size limit (`PageParams::limit` ≤ 500). */
 const MAX_ROWS = 500;
@@ -24,7 +25,7 @@ const PAGE_SIZE = 10;
 const NEWEST_FIRST: SortState = { key: 'ts', dir: 'desc' };
 
 function countTitle(label: string, shown: number, total: number): string {
-  return total > shown ? `${label} (${formatNumber(shown)} of ${formatNumber(total)})` : `${label} (${formatNumber(total)})`;
+  return total > shown ? t('{label} ({shown} of {total})', { label, shown: formatNumber(shown), total: formatNumber(total) }) : `${label} (${formatNumber(total)})`;
 }
 
 /** `compact`: the table sits in a narrow column of a wide page, so the optional columns are left out. */
@@ -34,16 +35,16 @@ export function RelatedEvents({ incident, compact }: { incident: Incident; compa
   const cols: Column<IncidentEventRow>[] = [
     {
       id: 'ts',
-      header: 'Time',
+      header: t('Time'),
       width: 150,
       nowrap: true,
       sortValue: (l) => Date.parse(l.ts),
       cell: (l) => <Time value={l.ts} absolute />,
     },
-    { id: 'sev', header: 'Sev.', width: 80, cell: (l) => <SeverityBadge value={l.severity ?? l.data?.severity} compact /> },
+    { id: 'sev', header: t('Sev.'), width: 80, cell: (l) => <SeverityBadge value={l.severity ?? l.data?.severity} compact /> },
     {
       id: 'host',
-      header: 'Host',
+      header: t('Host'),
       width: 170,
       hideBelow: 'lg',
       cell: (l) => (
@@ -53,13 +54,13 @@ export function RelatedEvents({ incident, compact }: { incident: Incident; compa
         </span>
       ),
     },
-    { id: 'action', header: 'Action', width: 150, hideBelow: 'md', nowrap: true, cell: (l) => <span className="mono small">{l.action ?? '—'}</span> },
-    { id: 'msg', header: 'Message', cell: (l) => <span className="truncate" title={l.message ?? undefined}>{l.message || humanize(l.category ?? '')}</span> },
+    { id: 'action', header: t('Action'), width: 150, hideBelow: 'md', nowrap: true, cell: (l) => <span className="mono small">{l.action ?? '—'}</span> },
+    { id: 'msg', header: t('Message'), cell: (l) => <span className="truncate" title={l.message ?? undefined}>{l.message || humanize(l.category ?? '')}</span> },
   ];
   if (compact) cols.splice(cols.findIndex((c) => c.id === 'host'), 2);
   const shown = asItems(q.data).length;
   return (
-    <Panel title={q.data ? countTitle('Related events', shown, totalOf(q.data)) : 'Related events'} flush>
+    <Panel title={q.data ? countTitle(t('Related events'), shown, totalOf(q.data)) : t('Related events')} flush>
       <QueryState query={q} compact>
         {(d) => (
           <DataTable
@@ -71,7 +72,7 @@ export function RelatedEvents({ incident, compact }: { incident: Incident; compa
             dense
             defaultSort={NEWEST_FIRST}
             pageSize={PAGE_SIZE}
-            empty="No events are linked to this incident."
+            empty={t('No events are linked to this incident.')}
           />
         )}
       </QueryState>
@@ -86,11 +87,11 @@ export function Detections({ incident, compact }: { incident: Incident; compact?
   // detections carry no OS; it is the OS of the agent, which is the incident's when they share the agent
   const osOf = (d: Detection) => (d.agent_id && d.agent_id === incident.agent_id ? incident.os_family : null);
   const cols: Column<Detection>[] = [
-    { id: 'ts', header: 'Time', width: 150, nowrap: true, sortValue: (d) => Date.parse(d.ts), cell: (d) => <Time value={d.ts} absolute /> },
-    { id: 'sev', header: 'Sev.', width: 80, cell: (d) => <SeverityBadge value={d.severity} compact /> },
+    { id: 'ts', header: t('Time'), width: 150, nowrap: true, sortValue: (d) => Date.parse(d.ts), cell: (d) => <Time value={d.ts} absolute /> },
+    { id: 'sev', header: t('Sev.'), width: 80, cell: (d) => <SeverityBadge value={d.severity} compact /> },
     {
       id: 'rule',
-      header: 'Rule',
+      header: t('Rule'),
       cell: (d) => (
         <div style={{ minWidth: 0 }}>
           {d.source === 'rule' ? (
@@ -106,15 +107,15 @@ export function Detections({ incident, compact }: { incident: Incident; compact?
     },
     {
       id: 'agent',
-      header: 'Agent',
+      header: t('Agent'),
       width: 150,
       hideBelow: 'lg',
-      cell: (d) => (d.agent_id ? <AgentLink id={d.agent_id} name={d.agent_name} host={d.host} os={osOf(d)} /> : <span className="mono small">{d.host || '—'}</span>),
+      cell: (d) => (d.agent_id ? <AgentLink id={d.agent_id} name={d.agent_name} host={d.host} os={osOf(d)} kind={d.agent_kind} /> : <span className="mono small">{d.host || '—'}</span>),
     },
-    { id: 'src', header: 'Source', width: 100, hideBelow: 'xl', cell: (d) => <span className="small">{humanize(d.source)}</span> },
-    { id: 'conf', header: 'Conf.', width: 60, align: 'right', hideBelow: 'lg', nowrap: true, cell: (d) => <span className="mono small">{formatConfidence(d.confidence)}</span> },
-    { id: 'ev', header: 'Events', width: 64, align: 'right', hideBelow: 'xl', nowrap: true, cell: (d) => <span className="mono small">{d.event_ids.length}</span> },
-    { id: 'sup', header: '', width: 90, nowrap: true, cell: (d) => (d.suppressed ? <Badge tone="muted">suppressed</Badge> : null) },
+    { id: 'src', header: t('Source'), width: 100, hideBelow: 'xl', cell: (d) => <span className="small">{humanize(d.source)}</span> },
+    { id: 'conf', header: t('Conf.'), width: 60, align: 'right', hideBelow: 'lg', nowrap: true, cell: (d) => <span className="mono small">{formatConfidence(d.confidence)}</span> },
+    { id: 'ev', header: t('Events'), width: 64, align: 'right', hideBelow: 'xl', nowrap: true, cell: (d) => <span className="mono small">{d.event_ids.length}</span> },
+    { id: 'sup', header: '', width: 90, nowrap: true, cell: (d) => (d.suppressed ? <Badge tone="muted">{t('suppressed')}</Badge> : null) },
   ];
   // the table's own box decides, not the viewport: in a narrow column the secondary columns go (0 = not measured, e.g. jsdom)
   const boxRef = useRef<HTMLDivElement>(null);
@@ -123,32 +124,32 @@ export function Detections({ incident, compact }: { incident: Incident; compact?
   const slim = !roomy ? cols.filter((c) => !['agent', 'src', 'conf', 'ev'].includes(c.id)) : cols;
   const shown = asItems(q.data).length;
   return (
-    <Panel title={q.data ? countTitle('Detections', shown, totalOf(q.data)) : 'Detections'} flush>
+    <Panel title={q.data ? countTitle(t('Detections'), shown, totalOf(q.data)) : t('Detections')} flush>
       <div ref={boxRef}>
       <QueryState query={q} compact>
-        {(d) => <DataTable columns={slim} rows={asItems(d)} rowKey={(x) => x.id} onRowClick={setSel} dense defaultSort={NEWEST_FIRST} pageSize={PAGE_SIZE} empty="No detections." />}
+        {(d) => <DataTable columns={slim} rows={asItems(d)} rowKey={(x) => x.id} onRowClick={setSel} dense defaultSort={NEWEST_FIRST} pageSize={PAGE_SIZE} empty={t('No detections.')} />}
       </QueryState>
       </div>
-      <Modal open={sel !== null} onOpenChange={(o) => !o && setSel(null)} title={sel?.title ?? 'Detection'} wide>
+      <Modal open={sel !== null} onOpenChange={(o) => !o && setSel(null)} title={sel?.title ?? t('Detection')} wide>
         {sel ? (
           <div className="stack">
             {sel.summary ? <p style={{ margin: 0 }}>{sel.summary}</p> : null}
             <KeyValue
               cols={2}
               items={[
-                ['Rule', <Mono>{sel.rule_id}</Mono>],
-                ['Source', humanize(sel.source)],
-                ['Severity', <SeverityBadge value={sel.severity} compact />],
-                ['Confidence', formatConfidence(sel.confidence)],
-                ['Agent', sel.agent_id ? <AgentLink id={sel.agent_id} name={sel.agent_name} host={sel.host} os={osOf(sel)} /> : null],
-                ['System', sel.system_name ?? null],
-                ['Detected', <Time value={sel.ts} absolute />],
-                ['Suppressed', sel.suppressed ? 'yes' : 'no'],
+                [t('Rule'), <Mono>{sel.rule_id}</Mono>],
+                [t('Source'), humanize(sel.source)],
+                [t('Severity'), <SeverityBadge value={sel.severity} compact />],
+                [t('Confidence'), formatConfidence(sel.confidence)],
+                [sel.agent_kind === 'device' ? t('Device') : t('Agent'), sel.agent_id ? <AgentLink id={sel.agent_id} name={sel.agent_name} host={sel.host} os={osOf(sel)} kind={sel.agent_kind} /> : null],
+                [t('System'), sel.system_name ?? null],
+                [t('Detected'), <Time value={sel.ts} absolute />],
+                [t('Suppressed'), sel.suppressed ? t('yes') : t('no')],
               ]}
             />
-            <div className="section-title">Context (matched values, counters, thresholds)</div>
+            <div className="section-title">{t('Context (matched values, counters, thresholds)')}</div>
             <JsonView value={sel.context} />
-            <div className="section-title">Grouping key</div>
+            <div className="section-title">{t('Grouping key')}</div>
             <span className="mono small break">{sel.group_key}</span>
           </div>
         ) : null}

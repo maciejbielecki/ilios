@@ -37,15 +37,22 @@ pub mod error;
 pub mod fsutil;
 pub mod grpc;
 pub mod healthcheck;
+pub mod host_actions;
 pub mod http;
 pub mod ingest;
+pub mod intake;
 pub mod logfile;
+pub mod maintenance_windows;
 pub mod pki;
 pub mod realtime;
+pub mod rollouts;
 pub mod service;
 pub mod settings;
 pub mod setup;
 pub mod state;
+pub mod summary;
+pub mod supervisor;
+pub mod system_status;
 
 // Reserved entry points of other work packages.
 pub mod ai_service;
@@ -56,12 +63,14 @@ pub mod plugins;
 use std::future::Future;
 use std::net::SocketAddr;
 use std::sync::{Arc, RwLock};
+use std::time::Duration;
 
 use anyhow::Context as _;
 use chrono::Utc;
 use tokio::net::TcpListener;
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
+use tokio_util::task::AbortOnDropHandle;
 
 pub use crate::config::Config;
 pub use crate::error::{ApiError, ApiResult};
@@ -76,6 +85,8 @@ use crate::ingest::IngestedBatch;
 pub const INGEST_CHANNEL_CAPACITY: usize = 1024;
 /// Capacity of the domain-event broadcast bus.
 pub const BUS_CAPACITY: usize = 4096;
+/// Longest time background tasks get to finish their work at shutdown.
+pub const SHUTDOWN_DRAIN: Duration = Duration::from_secs(15);
 
 /// Initialise `tracing` from the logging section (`RUST_LOG` wins).
 ///
@@ -129,11 +140,20 @@ pub struct App {
     https: Option<SharedTls>,
     grpc_tls: SharedTls,
     ingest_rx: mpsc::Receiver<Arc<IngestedBatch>>,
+    lock: db::instance::InstanceLock,
 }
 
 impl App {
     /// Validate `config`, prepare storage, database and PKI, bind listeners.
+    /// Fails at once when the database does not answer.
     pub async fn build(config: Config) -> anyhow::Result<App> {
+        Self::build_waiting(config, Duration::ZERO).await
+    }
+
+    /// Like [`App::build`], but wait up to `db_wait` for a database that does
+    /// not answer yet (after a reboot PostgreSQL may start later). Another
+    /// server on the same database gets a minute to end.
+    pub async fn build_waiting(config: Config, db_wait: Duration) -> anyhow::Result<App> {
         config.validate().map_err(|e| anyhow::anyhow!("{e}"))?;
         let http_bind = config.http_bind().map_err(|e| anyhow::anyhow!("{e}"))?;
         let grpc_bind = config.grpc_bind().map_err(|e| anyhow::anyhow!("{e}"))?;
@@ -148,12 +168,19 @@ impl App {
         let audit_key = audit::AuditKey::from_master(&master);
         drop(master);
 
-        let db = db::connect(&config.database).await?;
-        db::migrate(&db).await?;
+        let _starting = service::extend_start_timeout();
+        db::wait_until_reachable(&config.database, db_wait).await?;
+        let db::Pools { api: db, work: db_work } = db::connect_pools(&config).await?;
+        let lock = db::instance::acquire(&config.database, db::instance::WAIT).await?;
+        db::migrate(&db_work).await?;
         // before anything can append: load the audit key, convert a legacy chain once
         audit::install_key(&db, audit_key).await.context("loading the audit key")?;
-        audit::seal_legacy_chain(&db, &config.server.data_dir).await.context("checking the audit chain")?;
-        db::ensure_partitions(&db).await.context("creating event partitions")?;
+        audit::seal_legacy_chain(&db_work, &config.server.data_dir).await.context("checking the audit chain")?;
+        // Events are stored without them as well (events_default), so that is no
+        // reason to stay down: `maintenance` tries again, `system_status` reports it.
+        if let Err(e) = db::ensure_partitions(&db_work).await {
+            tracing::error!("not every event partition could be created: {e}");
+        }
 
         let settings = settings::Settings::new(settings::builtin_definitions(&config));
         settings.reload(&db).await.context("loading settings")?;
@@ -188,6 +215,8 @@ impl App {
             http_tls: https.is_some(),
             config: Arc::new(config),
             db,
+            db_work,
+            tasks: supervisor::Supervisor::default(),
             secrets,
             bus: bus::Bus::new(BUS_CAPACITY),
             settings,
@@ -200,7 +229,7 @@ impl App {
             trusted_proxies,
             started_at: Utc::now(),
         }));
-        Ok(App { state, http_listener, grpc_listener, http_addr, grpc_addr, https, grpc_tls, ingest_rx })
+        Ok(App { state, http_listener, grpc_listener, http_addr, grpc_addr, https, grpc_tls, ingest_rx, lock })
     }
 
     /// Shared state (for tests and embedding).
@@ -225,28 +254,50 @@ impl App {
 
     /// Run until `shutdown` completes, then stop gracefully.
     pub async fn run(self, shutdown: impl Future<Output = ()> + Send + 'static) -> anyhow::Result<()> {
-        let App { state, http_listener, grpc_listener, http_addr, grpc_addr, https, grpc_tls, ingest_rx } = self;
+        let App { state, http_listener, grpc_listener, http_addr, grpc_addr, https, grpc_tls, ingest_rx, lock } = self;
+        let lock = Arc::new(lock);
+        // an aborted server must not leave workers behind
+        let _abort = state.tasks.abort_guard();
         let cancel = CancellationToken::new();
-        {
+        let _shutdown_watch = {
             let cancel = cancel.clone();
-            tokio::spawn(async move {
+            AbortOnDropHandle::new(tokio::spawn(async move {
                 shutdown.await;
                 cancel.cancel();
-            });
-        }
+            }))
+        };
 
+        state.settings.register(db::maintenance::setting_definitions());
+        state.settings.register(rollouts::setting_definitions());
+        state.settings.register(host_actions::setting_definitions());
+        {
+            let (st, lock) = (state.clone(), lock.clone());
+            state.tasks.spawn("database.lock", move || db::instance::keep(st.clone(), lock.clone()));
+        }
+        // the certificate for listeners other than HTTP, which may be plain
+        let server_tls = match &https {
+            Some(t) => t.clone(),
+            None => Arc::new(RwLock::new(state.pki.https_tls_config()?)),
+        };
         // reserved entry points of other work packages
         pipeline::start(state.clone(), ingest_rx).await.context("starting the pipeline")?;
         ai_service::start(state.clone()).await.context("starting the AI service")?;
         notify_service::start(state.clone()).await.context("starting the notification service")?;
         plugins::start(state.clone()).await.context("starting the plugin host")?;
 
-        let mut tasks = tokio::task::JoinSet::new();
-        tasks.spawn(agents::liveness_loop(state.clone(), cancel.clone()));
+        {
+            let st = state.clone();
+            state.tasks.spawn("agents.liveness", move || agents::liveness_loop(st.clone()));
+            let st = state.clone();
+            state.tasks.spawn("maintenance.windows", move || maintenance_windows::run(st.clone()));
+            let st = state.clone();
+            state.tasks.spawn("audit.watch", move || auth::alerts::watch(st.clone()));
+        }
         {
             let st = state.clone();
             let grpc_tls = grpc_tls.clone();
-            let https = if matches!(state.config.http.tls, HttpTls::Internal) { https.clone() } else { None };
+            // files are not re-issued by ILIOS
+            let internal = (!matches!(state.config.http.tls, HttpTls::Files)).then(|| server_tls.clone());
             let on_cert_change = move || {
                 match st.pki.grpc_tls_config() {
                     Ok(c) => {
@@ -256,7 +307,7 @@ impl App {
                     }
                     Err(e) => tracing::error!("rebuilding gRPC TLS config: {e:#}"),
                 }
-                if let Some(h) = &https {
+                if let Some(h) = &internal {
                     match st.pki.https_tls_config() {
                         Ok(c) => {
                             if let Ok(mut g) = h.write() {
@@ -268,40 +319,66 @@ impl App {
                 }
                 tracing::info!("server certificate re-issued; new connections use it");
             };
-            tasks.spawn(db::maintenance_loop(state.clone(), cancel.clone(), on_cert_change));
+            let (st, on_cert_change) = (state.clone(), Arc::new(on_cert_change));
+            state.tasks.spawn("maintenance", move || {
+                let on_cert_change = on_cert_change.clone();
+                db::maintenance::run(st.clone(), move || on_cert_change())
+            });
+        }
+        {
+            let st = state.clone();
+            state.tasks.spawn("retention", move || db::maintenance::retention_loop(st.clone()));
+            let st = state.clone();
+            state.tasks.spawn("search.indexes", move || db::search_index::run(st.clone()));
+        }
+        intake::start(&state, server_tls);
+        system_status::start(&state);
+        {
+            let st = state.clone();
+            state.tasks.spawn("summary", move || summary::run(st.clone()));
+            let st = state.clone();
+            state.tasks.spawn("agents.rollouts", move || rollouts::run(st.clone()));
         }
 
         let app = http::router(state.clone());
-        let listener = http::HttpListener::start(http_listener, https.clone(), cancel.clone())?;
+        let (h, proxies) = (&state.config.http, &state.trusted_proxies);
+        let limits = http::limits::ConnLimits::new(h.max_connections, h.max_connections_per_client, proxies);
+        let listener = http::HttpListener::start(http_listener, https.clone(), limits, cancel.clone());
         let scheme = if https.is_some() { "https" } else { "http" };
         tracing::info!("HTTP API and UI listening on {scheme}://{http_addr}");
         tracing::info!("agent gRPC listening on {grpc_addr} (TLS, agent CA {})", state.pki.ca_fingerprint());
 
         let http_task = {
             let cancel = cancel.clone();
-            tokio::spawn(async move {
+            AbortOnDropHandle::new(tokio::spawn(async move {
                 let r = http::serve(app, listener, cancel.clone()).await;
                 cancel.cancel();
                 r.map_err(anyhow::Error::from)
-            })
+            }))
         };
         let grpc_task = {
             let cancel = cancel.clone();
             let st = state.clone();
-            tokio::spawn(async move {
+            AbortOnDropHandle::new(tokio::spawn(async move {
                 let r = grpc::serve(st, grpc_listener, grpc_tls, cancel.clone()).await;
                 cancel.cancel();
                 r
-            })
+            }))
         };
         service::notify_ready();
 
-        cancel.cancelled().await;
+        let mut result = Ok(());
+        tokio::select! {
+            _ = cancel.cancelled() => {}
+            reason = state.tasks.failed() => {
+                result = Err(anyhow::anyhow!("{reason}"));
+                cancel.cancel();
+            }
+        }
         service::notify_stopping();
         tracing::info!("shutting down");
-        let mut result = Ok(());
         for (name, t) in [("HTTP", http_task), ("gRPC", grpc_task)] {
-            match tokio::time::timeout(std::time::Duration::from_secs(15), t).await {
+            match tokio::time::timeout(Duration::from_secs(15), t).await {
                 Ok(Ok(Ok(()))) => {}
                 Ok(Ok(Err(e))) => {
                     tracing::error!("{name} server failed: {e:#}");
@@ -311,8 +388,12 @@ impl App {
                 Err(_) => tracing::warn!("{name} server did not stop within 15 s"),
             }
         }
-        tasks.shutdown().await;
+        // nothing is ingested any more: evaluate and send what is waiting, but
+        // not for long. What stays behind is in the database.
+        state.tasks.shutdown(SHUTDOWN_DRAIN).await;
         state.db.close().await;
+        state.db_work.close().await;
+        lock.release().await;
         tracing::info!("stopped");
         result
     }

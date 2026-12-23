@@ -99,12 +99,19 @@ if [ "$1" = configure ]; then
   getent passwd ilios >/dev/null || useradd --system --gid ilios --home-dir /var/lib/ilios --no-create-home \
     --shell /usr/sbin/nologin --comment "ILIOS server" ilios
   install -d -m 0700 -o ilios -g ilios /var/lib/ilios
-  chown root:ilios /etc/ilios/server.toml && chmod 0640 /etc/ilios/server.toml
+  chown root:ilios /etc/ilios/server.toml
+  chmod 0640 /etc/ilios/server.toml
   [ ! -f /etc/ilios/server.env ] || { chown root:ilios /etc/ilios/server.env; chmod 0640 /etc/ilios/server.env; }
   if [ -d /run/systemd/system ]; then
     systemctl daemon-reload >/dev/null || true
     if [ -n "$2" ]; then
+      was_active=no
+      if systemctl is-active --quiet ilios-server.service; then was_active=yes; fi
       systemctl try-restart ilios-server.service >/dev/null || true
+      if [ "$was_active" = yes ] && ! systemctl is-active --quiet ilios-server.service; then
+        echo "WARNING: ilios-server ran before the upgrade and does not run now. The cause: journalctl -u ilios-server" >&2
+        echo "  To go back, install the old package and restore the database backup (https://github.com/maciejbielecki/ilios/blob/main/docs/install/UPGRADE.md)." >&2
+      fi
     fi
   fi
   if [ -z "$2" ]; then
@@ -188,11 +195,20 @@ if [ "$1" = configure ]; then
   getent passwd ilios-agent >/dev/null || useradd --system --gid ilios-agent --home-dir /nonexistent --no-create-home \
     --shell /usr/sbin/nologin --comment "ILIOS agent" ilios-agent
   install -d -m 0700 -o ilios-agent -g ilios-agent /var/lib/ilios-agent
-  chown root:ilios-agent /etc/ilios/agent.toml && chmod 0640 /etc/ilios/agent.toml
+  chown root:ilios-agent /etc/ilios/agent.toml
+  chmod 0640 /etc/ilios/agent.toml
   if [ -d /run/systemd/system ]; then
     systemctl daemon-reload >/dev/null || true
     if [ -n "$2" ]; then
+      active=""
+      for u in ilios-agent-helper ilios-agent; do
+        if systemctl is-active --quiet "$u.service"; then active="$active $u"; fi
+      done
       systemctl try-restart ilios-agent-helper.service ilios-agent.service >/dev/null || true
+      for u in $active; do
+        systemctl is-active --quiet "$u.service" ||
+          echo "WARNING: $u ran before the upgrade and does not run now. The cause: journalctl -u $u" >&2
+      done
     fi
   fi
   if [ -z "$2" ]; then
@@ -209,6 +225,8 @@ cat > "$R/DEBIAN/prerm" <<'EOF'
 #!/bin/sh
 set -e
 if [ "$1" = remove ] && [ -d /run/systemd/system ]; then
+  # an isolation ordered by the server would otherwise last until its end
+  /usr/bin/ilios-agent response release >/dev/null 2>&1 || true
   systemctl disable --now ilios-agent.service ilios-agent-helper.service >/dev/null 2>&1 || true
 fi
 exit 0

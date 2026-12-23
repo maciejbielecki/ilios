@@ -21,7 +21,7 @@ use serde::{Deserialize, Serialize};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 
 /// IPC protocol version.
-pub const IPC_VERSION: u32 = 2;
+pub const IPC_VERSION: u32 = 3;
 
 /// Largest accepted frame (16 MiB, same as the gRPC message limit).
 pub const MAX_FRAME_BYTES: usize = ilios_proto::MAX_MESSAGE_BYTES;
@@ -50,7 +50,28 @@ pub enum ToHelper {
         sha256: String,
         signature: String,
     },
-    /// Stop all modules and close the session.
+    /// The main process is done with the batch: it is in the durable buffer, or
+    /// (`stored` = false) was given up after many attempts.
+    Ack {
+        seq: u64,
+        stored: bool,
+    },
+    /// Sent while the main process runs: what it knows about the server.
+    Contact {
+        contact: crate::rollback::Contact,
+    },
+    /// An order of the server for a host action, unchanged
+    /// ([`crate::response`]).
+    Order {
+        document: String,
+        signature: String,
+    },
+    /// The server has answered a request sent after the isolation by this
+    /// order was reported.
+    Answered {
+        order: uuid::Uuid,
+    },
+    /// Stop all modules, deliver what they still emit and close the session.
     Stop,
 }
 
@@ -58,12 +79,41 @@ pub enum ToHelper {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum FromHelper {
-    Hello { version: u32, pid: u32, privilege: PrivilegeLevel, manifests: Vec<ModuleManifest> },
-    Capabilities { modules: BTreeMap<String, Vec<Capability>> },
-    Events { events: Vec<Event> },
-    Health { modules: BTreeMap<String, ModuleHealth> },
-    InstallResult { ok: bool, message: String },
-    Error { message: String },
+    Hello {
+        version: u32,
+        pid: u32,
+        privilege: PrivilegeLevel,
+        manifests: Vec<ModuleManifest>,
+        /// Updates that were undone (see [`crate::rollback`]); not worth a download.
+        #[serde(default)]
+        refused_updates: Vec<String>,
+    },
+    Capabilities {
+        modules: BTreeMap<String, Vec<Capability>>,
+    },
+    /// Kept by the helper, and sent again to the next session, until `Ack`.
+    Events {
+        seq: u64,
+        events: Vec<Event>,
+    },
+    Health {
+        modules: BTreeMap<String, ModuleHealth>,
+    },
+    /// Host actions: what is allowed and what is going on. Sent after `Hello`
+    /// and after every change.
+    Response {
+        settings: ilios_core::response::ResponseSettings,
+        state: ilios_core::response::ResponseState,
+    },
+    InstallResult {
+        ok: bool,
+        message: String,
+    },
+    Error {
+        message: String,
+    },
+    /// The executable was replaced: the main process has to start again too.
+    Restart,
 }
 
 /// Write one frame.
@@ -148,14 +198,14 @@ mod tests {
         let ev = Event::new("m.x", EventCategory::Log, "log").message(big.clone());
         let writer = tokio::spawn(async move {
             write_frame(&mut a, &ToHelper::Hello { version: IPC_VERSION }).await.unwrap();
-            write_frame(&mut a, &FromHelper::Events { events: vec![ev] }).await.unwrap();
+            write_frame(&mut a, &FromHelper::Events { seq: 1, events: vec![ev] }).await.unwrap();
             write_frame(&mut a, &ToHelper::Stop).await.unwrap();
         });
         let m: ToHelper = read_frame(&mut b).await.unwrap().unwrap();
         assert_eq!(m, ToHelper::Hello { version: IPC_VERSION });
         let m: FromHelper = read_frame(&mut b).await.unwrap().unwrap();
         match m {
-            FromHelper::Events { events } => assert_eq!(events[0].message.len(), big.len()),
+            FromHelper::Events { events, .. } => assert_eq!(events[0].message.len(), big.len()),
             other => panic!("{other:?}"),
         }
         let m: ToHelper = read_frame(&mut b).await.unwrap().unwrap();

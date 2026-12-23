@@ -3,7 +3,7 @@ import { act, fireEvent, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event';
 import { fx as eventFx } from '../../test/fixtures/events';
 import { fx } from '../../test/fixtures/rules';
-import { mockServer, renderPage } from '../../test/harness';
+import { apiError, mockServer, renderPage } from '../../test/harness';
 import RuleEditorPage from './RuleEditorPage';
 import { RULE_TEMPLATES } from './ruleTemplates';
 
@@ -76,6 +76,25 @@ describe('Rule editor', () => {
     const req = calls.find((c) => c.path === '/rules/test');
     expect(req?.body).toMatchObject({ range: '24h', yaml: fx.ruleBuiltin.yaml });
     expect((req?.body as Record<string, unknown>).limit).toBeUndefined();
+  });
+
+  it('says that another rule test is running and repeats this one on request', async () => {
+    let busy = true;
+    const { calls } = mockServer([
+      ...common,
+      { path: '/rules/windows-powershell-encoded', body: fx.ruleBuiltin },
+      { method: 'POST', path: '/rules/test', status: () => (busy ? 429 : 200), headers: { 'Retry-After': '5' }, body: () => (busy ? apiError('dry_run_busy', 'other users are running dry-runs') : fx.ruleTest) },
+    ]);
+    renderPage(<RuleEditorPage />, { url: '/rules/windows-powershell-encoded', routePath: '/rules/:id' });
+    await screen.findByRole('heading', { name: 'PowerShell with encoded command' });
+    await userEvent.click(screen.getByRole('button', { name: /Run test/ }));
+    expect(await screen.findByText('Another rule test is still running. Try again in a moment.')).toBeInTheDocument();
+    expect(screen.queryByText('Events scanned')).not.toBeInTheDocument();
+    busy = false;
+    await userEvent.click(screen.getByRole('button', { name: 'Try again' }));
+    expect(await screen.findByText('Events scanned')).toBeInTheDocument();
+    expect(screen.queryByText(/Another rule test/)).not.toBeInTheDocument();
+    expect(calls.filter((c) => c.path === '/rules/test')).toHaveLength(2);
   });
 
   it('offers reset (not delete) for an overridden built-in rule', async () => {

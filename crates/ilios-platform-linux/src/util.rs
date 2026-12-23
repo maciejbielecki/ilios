@@ -3,7 +3,8 @@
 
 use std::collections::HashMap;
 use std::fs;
-use std::io::Write;
+use std::io::{Read, Write};
+use std::os::fd::AsRawFd;
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
@@ -135,6 +136,26 @@ pub fn euid() -> u32 {
 /// True when the file can be opened for reading by this process.
 pub fn readable(path: &Path) -> bool {
     fs::File::open(path).is_ok()
+}
+
+/// Open a regular file for reading, for paths other users can write to. The
+/// helper runs as root: a FIFO put there would block it, and merely opening
+/// some devices has an effect (`/dev/watchdog` starts a countdown). The path
+/// is therefore resolved without opening the object (`O_PATH`), and what is
+/// read is exactly the object that was looked at. Links are followed.
+pub fn open_regular(path: &Path) -> std::io::Result<fs::File> {
+    let at = fs::OpenOptions::new().read(true).custom_flags(libc::O_PATH).open(path)?;
+    if !at.metadata()?.is_file() {
+        return Err(std::io::Error::new(std::io::ErrorKind::InvalidInput, "not a regular file"));
+    }
+    fs::OpenOptions::new().read(true).custom_flags(libc::O_NONBLOCK).open(format!("/proc/self/fd/{}", at.as_raw_fd()))
+}
+
+/// The text of a file other users can write to: at most the first 4 MiB.
+pub fn read_user_text(path: &Path) -> std::io::Result<String> {
+    let mut data = Vec::new();
+    open_regular(path)?.take(4 * 1024 * 1024).read_to_end(&mut data)?;
+    Ok(String::from_utf8_lossy(&data).into_owned())
 }
 
 /// Read a small text file, trimmed; `None` on error.
@@ -295,6 +316,31 @@ mod tests {
         assert_eq!(v, vec![1, 2, 3]);
         let mode = fs::metadata(sf.path()).unwrap().mode() & 0o777;
         assert_eq!(mode, 0o600);
+        fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn user_files_cannot_block_the_reader() {
+        let dir = std::env::temp_dir().join(format!("ilios-open-test-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let fifo = dir.join("fifo");
+        let c = std::ffi::CString::new(fifo.to_str().unwrap()).unwrap();
+        // SAFETY: a valid NUL-terminated path.
+        assert_eq!(unsafe { libc::mkfifo(c.as_ptr(), 0o600) }, 0);
+        std::os::unix::fs::symlink(&fifo, dir.join("link")).unwrap();
+        std::os::unix::fs::symlink("/dev/zero", dir.join("zero")).unwrap();
+        fs::write(dir.join("keys"), b"a\xffb").unwrap();
+        std::os::unix::fs::symlink(dir.join("keys"), dir.join("good")).unwrap();
+        let (tx, rx) = std::sync::mpsc::channel();
+        let d = dir.clone();
+        std::thread::spawn(move || {
+            let refused = ["fifo", "link", "zero", "."].iter().all(|n| read_user_text(&d.join(n)).is_err());
+            let _ = tx.send((refused, read_user_text(&d.join("good"))));
+        });
+        let (refused, good) = rx.recv_timeout(Duration::from_secs(10)).expect("the reader is blocked");
+        assert!(refused);
+        assert_eq!(good.unwrap(), "a\u{fffd}b");
         fs::remove_dir_all(&dir).ok();
     }
 

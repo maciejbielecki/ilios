@@ -149,6 +149,8 @@ pub struct ProviderRow {
     pub enabled: bool,
     /// Admin override: `is_local` is trusted without the address check.
     pub trusted_endpoint: bool,
+    /// A provider that is not local may be reached at a private address.
+    pub private_allowed: bool,
     pub updated_at: DateTime<Utc>,
     pub config: ProviderConfig,
 }
@@ -156,7 +158,7 @@ pub struct ProviderRow {
 /// Load one provider (decrypting its API key and extra headers).
 pub async fn load_provider(state: &AppState, id: Uuid) -> anyhow::Result<Option<ProviderRow>> {
     let row = sqlx::query(
-        "SELECT id, name, kind, base_url, api_key_enc, extra_headers_enc, is_local, trusted_endpoint, enabled, timeout_secs, max_retries, settings, updated_at
+        "SELECT id, name, kind, base_url, api_key_enc, extra_headers_enc, is_local, trusted_endpoint, private_allowed, enabled, timeout_secs, max_retries, settings, updated_at
          FROM llm_providers WHERE id = $1",
     )
     .bind(id)
@@ -190,6 +192,7 @@ fn provider_from_row(state: &AppState, r: &sqlx::postgres::PgRow) -> anyhow::Res
         id,
         enabled: r.try_get("enabled")?,
         trusted_endpoint: r.try_get("trusted_endpoint")?,
+        private_allowed: r.try_get("private_allowed")?,
         updated_at: r.try_get("updated_at")?,
         config: cfg,
     })
@@ -197,9 +200,14 @@ fn provider_from_row(state: &AppState, r: &sqlx::postgres::PgRow) -> anyhow::Res
 
 /// Build a provider client from a stored configuration. A provider marked
 /// local that is not a trusted endpoint gets the address checks of
-/// [`locality`]: before every request, and in its resolver.
+/// [`locality`]: before every request, and in its resolver. One that is not
+/// local reaches private addresses only when an administrator saved it so.
 pub fn build(row: &ProviderRow) -> Result<Arc<dyn LlmProvider>, ilios_ai::LlmError> {
     let cfg = &row.config;
+    if !cfg.is_local && !row.private_allowed && !row.trusted_endpoint && !locality::proxy_configured() {
+        let opts = ilios_ai::BuildOptions { address_filter: Some(locality::is_public_ip), ..Default::default() };
+        return ilios_ai::build_provider_with(cfg, opts);
+    }
     if !cfg.is_local || row.trusted_endpoint {
         return ilios_ai::build_provider(cfg);
     }
@@ -265,7 +273,7 @@ impl AiService {
         self.sync_policy(&policy);
         let disabled = disabled_kinds(state).await?;
         let rows = sqlx::query(
-            "SELECT id, name, kind, base_url, api_key_enc, extra_headers_enc, is_local, trusted_endpoint, enabled, timeout_secs, max_retries, settings, updated_at
+            "SELECT id, name, kind, base_url, api_key_enc, extra_headers_enc, is_local, trusted_endpoint, private_allowed, enabled, timeout_secs, max_retries, settings, updated_at
              FROM llm_providers",
         )
         .fetch_all(&state.db)
@@ -419,44 +427,61 @@ pub async fn start(state: AppState) -> anyhow::Result<()> {
     }
     state.ext.insert(svc.clone());
 
-    // job workers
-    tokio::spawn(worker::run_queue(state.clone(), svc.clone(), rx));
+    // incidents whose analysis the previous process did not finish
+    let unfinished = worker::unfinished(&state).await?;
 
-    // bus subscriber
-    let mut bus = state.bus.subscribe();
-    let st = state.clone();
+    // job workers
+    let rx = Arc::new(tokio::sync::Mutex::new(rx));
+    {
+        let (st, svc) = (state.clone(), svc.clone());
+        state.tasks.spawn("ai.jobs", move || worker::run_queue(st.clone(), svc.clone(), rx.clone()));
+    }
+    let (st, sv) = (state.clone(), svc.clone());
     tokio::spawn(async move {
-        loop {
-            match bus.recv().await {
-                Ok(ev) => {
-                    let incident = match ev {
-                        DomainEvent::IncidentCreated { incident_id } => Some(incident_id),
-                        DomainEvent::IncidentUpdated { incident_id, change: IncidentChange::Escalated } => Some(incident_id),
-                        _ => None,
-                    };
-                    if let Some(id) = incident {
-                        let (st, svc) = (st.clone(), svc.clone());
-                        tokio::spawn(async move {
-                            if let Err(e) = maybe_auto_analyze(&st, &svc, id).await {
-                                tracing::warn!(incident = %id, "automatic AI analysis not queued: {e:#}");
-                            }
-                        });
-                    }
-                }
-                Err(tokio::sync::broadcast::error::RecvError::Lagged(n)) => {
-                    tracing::warn!(
-                        missed = n,
-                        "AI service lagged behind the domain bus; some incidents were not considered for automatic analysis"
-                    );
-                }
-                Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
-            }
-            if st.db.is_closed() {
-                break;
-            }
+        if let Err(e) = worker::requeue(&st, &sv, unfinished).await {
+            tracing::warn!("unfinished AI analyses not queued again: {e:#}");
         }
     });
+
+    // subscribed here: incidents created while the start goes on count as well
+    let mut first = Some(state.bus.subscribe());
+    let st = state.clone();
+    state.tasks.spawn("ai.auto", move || {
+        let bus = first.take().unwrap_or_else(|| st.bus.subscribe());
+        auto_analysis(st.clone(), svc.clone(), bus)
+    });
     Ok(())
+}
+
+/// Queue an analysis of new and escalated incidents.
+async fn auto_analysis(state: AppState, svc: Arc<AiService>, mut bus: tokio::sync::broadcast::Receiver<DomainEvent>) {
+    use tokio::sync::broadcast::error::RecvError;
+    let stop = state.tasks.stop_token();
+    loop {
+        let ev = tokio::select! {
+            _ = stop.cancelled() => return,
+            ev = bus.recv() => ev,
+        };
+        let id = match ev {
+            Ok(DomainEvent::IncidentCreated { incident_id })
+            | Ok(DomainEvent::IncidentUpdated { incident_id, change: IncidentChange::Escalated }) => incident_id,
+            Ok(_) => continue,
+            Err(RecvError::Lagged(n)) => {
+                tracing::warn!(
+                    missed = n,
+                    "AI service lagged behind the domain bus; some incidents were not considered for automatic analysis"
+                );
+                continue;
+            }
+            Err(RecvError::Closed) => return,
+        };
+        let (st, svc) = (state.clone(), svc.clone());
+        tokio::spawn(async move {
+            if let Err(e) = maybe_auto_analyze(&st, &svc, id).await {
+                tracing::warn!(incident = %id, "automatic AI analysis not queued: {e:#}");
+            }
+        });
+    }
 }
 
 /// The task used for automatic analysis: investigation when routed, else
@@ -477,6 +502,9 @@ async fn maybe_auto_analyze(state: &AppState, svc: &Arc<AiService>, incident: Uu
     };
     if !policy.auto_applies(ilios_core::Severity::from_i16(sev)) {
         return Ok(());
+    }
+    if crate::intake::syslog::only_from_device(&state.db, incident).await? {
+        return Ok(()); // possibly forged: must not spend the token budget unasked
     }
     let Some(task) = auto_task(svc) else {
         tracing::debug!(incident = %incident, "no AI route configured for automatic analysis");

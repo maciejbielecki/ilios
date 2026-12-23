@@ -206,6 +206,7 @@ async fn import(auth: Authorized<perm::RulesWrite>, State(st): State<AppState>, 
         return Err(ApiError::validation("body", "expected an OSV advisory object or an array of them"));
     }
     let mut tx = st.db.begin().await?;
+    let started: DateTime<Utc> = sqlx::query_scalar("SELECT now()").fetch_one(&mut *tx).await?;
     let (list, errors) = vuln::import(&mut tx, body).await?;
     if list.is_empty() {
         let msg = errors.first().map(|e| e.message.clone()).unwrap_or_else(|| "no advisories in the document".into());
@@ -220,6 +221,6 @@ async fn import(auth: Authorized<perm::RulesWrite>, State(st): State<AppState>, 
     .await?;
     tx.commit().await?;
     let imported = list.len();
-    let findings_created = vuln::match_imported(&st, list).await?;
+    let findings_created = vuln::match_imported(&st, list, started).await?;
     Ok(axum::Json(json!({ "imported": imported, "findings_created": findings_created, "errors": errors })))
 }

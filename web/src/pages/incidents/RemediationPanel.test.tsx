@@ -12,7 +12,8 @@ import {
   remProposedManual,
   remServerSucceeded,
 } from '../../test/fixtures/incidents';
-import { ManualInstructions, RemediationPanel } from './RemediationPanel';
+import { hostOrder, hostRemediation, STOP_PARAMS } from '../../test/fixtures/hostActions';
+import { ManualInstructions, RemediationDetail, RemediationPanel } from './RemediationPanel';
 
 const UUID = incidentDetail.id;
 /** The harness user's id (see test/harness.tsx). */
@@ -38,6 +39,81 @@ describe('RemediationPanel', () => {
     const post = calls.find((c) => c.method === 'POST')!;
     expect(post.path).toBe(`/remediations/${remProposedManual.id}/approve`);
     expect(post.body).toEqual({ note: 'go' });
+  });
+
+  it('approving an isolation names the computer, the action and the time, and needs a second click', async () => {
+    const r = hostRemediation({ incident_id: UUID });
+    const { calls } = mockServer(
+      [
+        { path: `/incidents/${UUID}/remediations`, body: page([r]) },
+        { method: 'POST', path: `/remediations/${r.id}/approve`, body: { ...r, status: 'executing', order: hostOrder('waiting') } },
+      ],
+      { role: 'admin' },
+    );
+    renderPage(<RemediationPanel incident={incidentDetail} />);
+    await userEvent.click(await screen.findByRole('button', { name: 'Approve' }));
+    const dialog = await screen.findByRole('dialog');
+    expect(calls.some((c) => c.method === 'POST')).toBe(false);
+    expect(within(dialog).getByText('win-e2e')).toBeInTheDocument();
+    expect(within(dialog).getByText('Isolate the computer from the network for 4 hours')).toBeInTheDocument();
+    expect(within(dialog).getByText(/loses its network at once/)).toBeInTheDocument();
+    expect(within(dialog).queryByText(/operator task/)).not.toBeInTheDocument();
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Approve and send the order' }));
+    expect(await screen.findByText('Approved: the order waits for the computer')).toBeInTheDocument();
+  });
+
+  it('approving the end of a process names the process; a refusal of the server is said in words', async () => {
+    const r = hostRemediation({ incident_id: UUID, action_type: 'agent_stop_process', params: STOP_PARAMS });
+    mockServer(
+      [
+        { path: `/incidents/${UUID}/remediations`, body: page([r]) },
+        { method: 'POST', path: `/remediations/${r.id}/approve`, status: 409, body: apiError('order_pending', 'an order stop_process for this computer is not finished yet') },
+      ],
+      { role: 'admin' },
+    );
+    renderPage(<RemediationPanel incident={incidentDetail} />);
+    await userEvent.click(await screen.findByRole('button', { name: 'Approve' }));
+    const dialog = await screen.findByRole('dialog');
+    expect(within(dialog).getByText('Stop process C:\\Users\\bob\\evil.exe (pid 4242)')).toBeInTheDocument();
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Approve and send the order' }));
+    expect(await within(dialog).findByRole('alert')).toHaveTextContent(/has not finished an earlier order of this kind yet/);
+  });
+
+  it('says what became of an order in the list and in the details', async () => {
+    const r = hostRemediation({ status: 'failed', order: hostOrder('refused', { detail: 'host actions are not enabled in agent.toml' }), decided_by_name: 'admin' });
+    mockServer([{ path: `/incidents/${UUID}/remediations`, body: page([r, remProposedManual]) }], { role: 'viewer' });
+    const list = renderPage(<RemediationPanel incident={incidentDetail} />);
+    expect(await screen.findByText('Refused by the computer')).toBeInTheDocument();
+    expect(screen.getByText('The computer refused and changed nothing: host actions are not enabled in agent.toml.')).toBeInTheDocument();
+    list.unmount();
+    renderPage(<RemediationDetail r={hostRemediation({ status: 'expired', order: hostOrder('expired', { detail: 'the agent did not connect while the order was valid' }) })} />);
+    expect(await screen.findByText('Expired without an answer in time: the agent did not connect while the order was valid.')).toBeInTheDocument();
+    expect(screen.getByText('The agent on the computer, by a signed order')).toBeInTheDocument();
+  });
+
+  it('a manual task no longer claims that agents take no orders at all', async () => {
+    mockServer([]);
+    renderPage(<RemediationDetail r={remApprovedManual} />);
+    expect(await screen.findByText(/ILIOS does not do this one itself/)).toBeInTheDocument();
+    expect(screen.queryByText(/no remote command channel/)).not.toBeInTheDocument();
+  });
+
+  it('a process is not offered for typing in the proposal dialog, and an agent action points to its computer', async () => {
+    const agentEntry = (action_type: string, label: string) => ({ ...remCatalog[0]!, action_type, label, executor: 'agent' as const, requires_agent: true, params_schema: { type: 'object', properties: {} } });
+    mockServer(
+      [
+        { path: `/incidents/${UUID}/remediations`, body: page([]) },
+        { path: '/remediation/catalog', body: [agentEntry('agent_isolate_host', 'Isolate host (by the agent)'), agentEntry('agent_stop_process', 'Stop process (by the agent)')] },
+        { path: '/agents', body: page([]) },
+      ],
+      { role: 'admin' },
+    );
+    renderPage(<RemediationPanel incident={incidentDetail} />);
+    await userEvent.click(await screen.findByRole('button', { name: 'Propose action' }));
+    const select = await screen.findByLabelText(/^Action/);
+    expect(within(select).queryByText(/Stop process/)).not.toBeInTheDocument();
+    await userEvent.selectOptions(select, 'agent_isolate_host');
+    expect(screen.getByRole('link', { name: 'its page' })).toHaveAttribute('href', `/agents/${incidentDetail.agent_id}`);
   });
 
   it('records the outcome of an approved manual task and shows its instructions', async () => {

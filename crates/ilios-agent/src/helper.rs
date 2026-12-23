@@ -13,12 +13,13 @@
 //! The main process is not trusted: it faces the network and may be
 //! compromised. Nothing it sends or stores decides what is executed here.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, VecDeque};
 use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use anyhow::{Context, Result, bail};
-use ilios_core::{Event, HostInfo, ModuleManifest, PrivilegeLevel};
+use ilios_core::{DeliveryTracker, Event, HostInfo, ModuleManifest, PrivilegeLevel, Severity};
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
@@ -26,13 +27,23 @@ use tokio_util::sync::CancellationToken;
 use crate::config::AgentConfig;
 use crate::ipc::transport::IpcListener;
 use crate::ipc::{FromHelper, IPC_VERSION, ToHelper, write_frame};
-use crate::runtime::{AbortOnDrop, ModuleRuntime, Registry, needs_elevation};
+use crate::outbox::Outbox;
+use crate::response::{self, Now, Responder};
+use crate::rollback::{self, Verdict, Watch};
+use crate::runtime::{AbortOnDrop, ModuleRuntime, Registry, agent_event, needs_elevation};
+use crate::state_lock::StateLock;
+use crate::worker::Worker;
 
 /// Largest event batch sent in one frame.
 const BATCH_EVENTS: usize = 500;
 const BATCH_BYTES: usize = 4 * 1024 * 1024;
+/// Longest time an event waits for others.
 const BATCH_DELAY: Duration = Duration::from_millis(200);
 const HEALTH_INTERVAL: Duration = Duration::from_secs(2);
+/// Messages about host actions waiting; the server repeats its orders.
+const ORDER_QUEUE: usize = 8;
+/// How long the end of a session waits for outstanding acknowledgements.
+pub(crate) const ACK_WAIT: Duration = Duration::from_secs(5);
 
 /// Whether a module runs in the helper under this configuration.
 pub fn runs_in_helper(m: &ModuleManifest, cfg: &AgentConfig) -> bool {
@@ -52,25 +63,79 @@ pub struct HelperEnv {
     /// Local update policy from `agent.toml`.
     pub update: crate::config::UpdatePolicy,
     pub shutdown_timeout: Duration,
+    /// Events the main process has not confirmed; outlives the sessions.
+    pub outbox: Arc<Outbox>,
+    /// Watches an update that is not confirmed yet.
+    pub watch: Arc<Mutex<Watch>>,
+    pub binary_check: crate::update::BinaryCheck,
+    /// Cancelled when the executable was replaced and the helper must restart.
+    pub restart: CancellationToken,
+    /// Host actions; [`HelperEnv::new`] sets one that refuses everything.
+    pub response: Arc<Responder>,
+    /// Their thread: ending an isolation must not wait for a collector.
+    pub response_thread: Option<Worker>,
+}
+
+impl HelperEnv {
+    /// `helper_dir` must have been prepared.
+    pub fn new(registry: Registry, helper_dir: PathBuf, update: crate::config::UpdatePolicy, shutdown_timeout: Duration) -> HelperEnv {
+        HelperEnv {
+            registry,
+            host: crate::platform::host_info(),
+            privilege: crate::platform::privilege(),
+            module_state: helper_dir.join("modules"),
+            response: Arc::new(Responder::new(&AgentConfig::default(), &helper_dir, response::Tools::system())),
+            watch: Arc::new(Mutex::new(Watch::new(rollback::Store::new(&helper_dir).is_pending(), true))),
+            response_thread: Worker::start("ilios-response").inspect_err(|e| tracing::error!("{e:#}")).ok(),
+            helper_dir,
+            update,
+            shutdown_timeout,
+            outbox: Arc::default(),
+            binary_check: Arc::new(crate::update::check_binary),
+            restart: CancellationToken::new(),
+        }
+    }
+
+    fn watch(&self) -> std::sync::MutexGuard<'_, Watch> {
+        self.watch.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Queue an event of the helper itself.
+    fn emit(&self, mut ev: Event) {
+        ev.host = self.host.hostname.clone();
+        // What does not fit is counted there.
+        let _ = self.outbox.push(vec![ev], 1024);
+    }
+
+    /// Run something of the [`Responder`], which may block, and emit its events.
+    async fn respond(&self, f: impl FnOnce(&Responder) -> Vec<Event> + Send + 'static) {
+        let r = self.response.clone();
+        let job = move || f(&r);
+        let done = match &self.response_thread {
+            Some(t) => t.run(job).await,
+            None => tokio::task::spawn_blocking(job).await.map_err(anyhow::Error::from),
+        };
+        match done {
+            Ok(events) => events.into_iter().for_each(|ev| self.emit(ev)),
+            Err(e) => tracing::error!(error = %e, "a host action was interrupted"),
+        }
+    }
 }
 
 /// Entry point of `ilios-agent helper`.
-pub async fn run_helper(cfg: AgentConfig, cancel: CancellationToken) -> Result<()> {
+///
+/// Returns the exit code: [`crate::service::EXIT_RESTART`] when the executable
+/// was replaced. `service`: started by the service manager. `lock`: the one on
+/// the helper's directory, if it was taken already.
+pub async fn run_helper(cfg: AgentConfig, service: bool, lock: Option<StateLock>, cancel: CancellationToken) -> Result<i32> {
     let (_, registry) = Registry::builtin().split(|m| runs_in_helper(m, &cfg));
     let helper_dir = cfg.helper_dir();
     crate::trust::prepare(&helper_dir)?;
+    let _lock = StateLock::or_acquire(lock, &helper_dir).await?;
     crate::trust::adopt_key_once(&helper_dir, &cfg.state_dir)?;
-    let module_state = helper_dir.join("modules");
-    crate::trust::migrate_module_state(&cfg.state_dir.join("helper-modules"), &module_state);
-    let env = HelperEnv {
-        registry,
-        host: crate::platform::host_info(),
-        privilege: crate::platform::privilege(),
-        module_state,
-        helper_dir,
-        update: cfg.update.clone(),
-        shutdown_timeout: Duration::from_secs(cfg.shutdown_timeout_secs),
-    };
+    crate::trust::migrate_module_state(&cfg.state_dir.join("helper-modules"), &helper_dir.join("modules"));
+    let mut env = HelperEnv::new(registry, helper_dir, cfg.update.clone(), Duration::from_secs(cfg.shutdown_timeout_secs));
+    env.response = Arc::new(Responder::new(&cfg, &env.helper_dir, response::Tools::system()));
     tracing::info!(
         modules = ?env.registry.ids().collect::<Vec<_>>(),
         privilege = ?env.privilege,
@@ -80,12 +145,25 @@ pub async fn run_helper(cfg: AgentConfig, cancel: CancellationToken) -> Result<(
     if env.privilege != PrivilegeLevel::Full {
         tracing::warn!("helper is not running with full privileges; privileged modules will report reduced capabilities");
     }
+    // Before anything that can fail: an isolation must not stay longer than ordered.
+    env.respond(|r| r.start(Now::get())).await;
+    let _host_actions = (!env.response.is_idle()).then(|| {
+        let env = env.clone();
+        AbortOnDrop(tokio::spawn(async move {
+            loop {
+                tokio::time::sleep(response::TICK).await;
+                env.respond(|r| r.tick(Now::get())).await;
+            }
+        }))
+    });
     let mut listener = IpcListener::bind(&cfg.ipc_endpoint, &cfg.agent_user).await?;
     crate::service::notify_ready();
+    let _housekeeping = AbortOnDrop(tokio::spawn(housekeeping(env.clone(), service)));
     loop {
         let stream = tokio::select! {
             s = listener.accept() => s,
             _ = cancel.cancelled() => break,
+            _ = env.restart.cancelled() => break,
         };
         let stream = match stream {
             Ok(s) => s,
@@ -102,8 +180,61 @@ pub async fn run_helper(cfg: AgentConfig, cancel: CancellationToken) -> Result<(
         }
     }
     crate::service::notify_stopping();
+    if env.restart.is_cancelled() {
+        tracing::info!("exiting for a restart with the replaced executable");
+        return Ok(crate::service::EXIT_RESTART);
+    }
+    rollback::Store::new(&env.helper_dir).reset_starts();
     tracing::info!("privileged collector helper stopped");
-    Ok(())
+    Ok(0)
+}
+
+/// Follows a pending update and picks up the results of package installers.
+async fn housekeeping(env: HelperEnv, service: bool) {
+    let store = rollback::Store::new(&env.helper_dir);
+    store.take_reports().into_iter().for_each(|ev| env.emit(ev));
+    let mut tick = tokio::time::interval(rollback::TICK);
+    tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    loop {
+        tick.tick().await;
+        if let Some(ev) = crate::installer::take_result(&env.helper_dir) {
+            tracing::info!(result = %ev.message, "package installer finished");
+            env.emit(ev);
+        }
+        let (verdict, silent) = {
+            let mut w = env.watch();
+            (w.tick(), w.main_silent())
+        };
+        match verdict {
+            Verdict::Wait => {}
+            Verdict::Stable => store.reset_starts(),
+            Verdict::Confirm => {
+                store.confirm();
+                tracing::info!(version = crate::VERSION, "update confirmed");
+            }
+            Verdict::RollBack(reason) => {
+                tracing::error!(%reason, "undoing the update");
+                let r = std::env::current_exe().context("cannot locate own executable").and_then(|exe| store.roll_back(&exe, &reason));
+                match r {
+                    Ok(()) => {
+                        // A main process that reports is told by the session; a silent one may hang.
+                        // Only as a service: a helper started by hand has nothing to do with the installed agent.
+                        if silent && service {
+                            restart_main().await;
+                        }
+                        env.restart.cancel();
+                    }
+                    Err(e) => tracing::error!(error = %format!("{e:#}"), "the update cannot be undone"),
+                }
+            }
+        }
+    }
+}
+
+async fn restart_main() {
+    if let Err(e) = tokio::task::spawn_blocking(crate::service::restart_main).await.unwrap_or(Ok(())) {
+        tracing::warn!(error = %format!("{e:#}"), "cannot restart the main process");
+    }
 }
 
 /// Serve one main-process session until it ends, `Stop` arrives or
@@ -130,7 +261,17 @@ where
     }));
 
     let (ev_tx, mut ev_rx) = mpsc::channel::<Event>(4096);
-    let mut runtime = ModuleRuntime::new(env.registry.clone(), env.host.clone(), env.privilege, env.module_state.clone(), ev_tx);
+    // Of this session, like the modules. A batch of an earlier session does not
+    // concern them: they have read its records again.
+    let tracker = DeliveryTracker::default();
+    let ack = |seq: u64, stored: bool| {
+        if let Some(b) = env.outbox.ack(seq) {
+            let ids = b.events.iter().map(|e| e.id);
+            if stored { tracker.stored(ids) } else { tracker.abandoned(ids) }
+        }
+    };
+    let mut runtime = ModuleRuntime::new(env.registry.clone(), env.host.clone(), env.privilege, env.module_state.clone(), ev_tx)
+        .with_tracker(tracker.clone());
 
     out_tx
         .send(FromHelper::Hello {
@@ -138,28 +279,66 @@ where
             pid: std::process::id(),
             privilege: env.privilege,
             manifests: env.registry.manifests(),
+            refused_updates: rollback::Store::new(&env.helper_dir).refused(),
         })
         .await
         .ok();
-    out_tx.send(FromHelper::Capabilities { modules: runtime.probe_all().await }).await.ok();
+
+    let mut report = env.response.subscribe();
+    report.mark_changed();
+    // One after the other, and beside the session: stopping a process or resolving a name takes a moment.
+    // Not aborted with the session, so that no result is lost.
+    let (order_tx, mut order_rx) = mpsc::channel::<ToHelper>(ORDER_QUEUE);
+    let orders = env.clone();
+    tokio::spawn(async move {
+        while let Some(m) = order_rx.recv().await {
+            orders
+                .respond(move |r| match m {
+                    ToHelper::Order { document, signature } => r.order(document.as_bytes(), &signature, Now::get()),
+                    ToHelper::Answered { order } => r.answered(order, Now::get()),
+                    _ => Vec::new(),
+                })
+                .await;
+        }
+    });
+
+    env.watch().main_connected();
+    let lost = env.outbox.take_lost();
+    if lost > 0 {
+        let msg = format!("{lost} events of privileged modules could not be handed over and are lost");
+        env.emit(agent_event("events_lost", Severity::High, msg).field("lost_events", lost));
+    }
 
     // Event forwarder: batches by count / bytes / delay.
-    let fwd_tx = out_tx.clone();
+    let outbox = env.outbox.clone();
+    let ending = CancellationToken::new();
+    let no_wait = ending.clone();
+    let fwd_tracker = tracker.clone();
     let mut forwarder = AbortOnDrop(tokio::spawn(async move {
+        let flush = async |batch: &mut Vec<Event>, bytes: &mut usize| {
+            tokio::select! {
+                _ = outbox.wait_for_room() => {}
+                _ = no_wait.cancelled() => {}
+            }
+            if let Err(lost) = outbox.push(std::mem::take(batch), std::mem::take(bytes)) {
+                fwd_tracker.abandoned(lost.iter().map(|e| e.id));
+            }
+        };
         let mut batch: Vec<Event> = Vec::new();
         let mut bytes = 0usize;
+        // Counted from the first event: with a pause of BATCH_DELAY instead, a
+        // steady trickle of events would be held back until a batch is full.
+        let mut due = tokio::time::Instant::now();
         loop {
             let ev = if batch.is_empty() {
-                ev_rx.recv().await
+                let ev = ev_rx.recv().await;
+                due = tokio::time::Instant::now() + BATCH_DELAY;
+                ev
             } else {
-                match tokio::time::timeout(BATCH_DELAY, ev_rx.recv()).await {
+                match tokio::time::timeout_at(due, ev_rx.recv()).await {
                     Ok(e) => e,
                     Err(_) => {
-                        let events = std::mem::take(&mut batch);
-                        bytes = 0;
-                        if fwd_tx.send(FromHelper::Events { events }).await.is_err() {
-                            break;
-                        }
+                        flush(&mut batch, &mut bytes).await;
                         continue;
                     }
                 }
@@ -168,42 +347,70 @@ where
             let size = serde_json::to_vec(&ev).map(|v| v.len()).unwrap_or(usize::MAX);
             if size > crate::buffer::MAX_EVENT_BYTES {
                 tracing::warn!(module = %ev.module, size, "oversized event dropped in helper");
+                fwd_tracker.stored([ev.id]);
                 continue;
             }
             if bytes + size > BATCH_BYTES && !batch.is_empty() {
-                let events = std::mem::take(&mut batch);
-                bytes = 0;
-                if fwd_tx.send(FromHelper::Events { events }).await.is_err() {
-                    break;
-                }
+                flush(&mut batch, &mut bytes).await;
             }
             bytes += size;
             batch.push(ev);
             if batch.len() >= BATCH_EVENTS {
-                let events = std::mem::take(&mut batch);
-                bytes = 0;
-                if fwd_tx.send(FromHelper::Events { events }).await.is_err() {
-                    break;
-                }
+                flush(&mut batch, &mut bytes).await;
             }
         }
-        if !batch.is_empty() {
-            let _ = fwd_tx.send(FromHelper::Events { events: batch }).await;
+        flush(&mut batch, &mut bytes).await;
+    }));
+
+    // Sender: everything unconfirmed, beginning with what earlier sessions left.
+    let (outbox, ev_out) = (env.outbox.clone(), out_tx.clone());
+    let sender = AbortOnDrop(tokio::spawn(async move {
+        let mut sent = 0;
+        loop {
+            let b = outbox.next_after(sent).await;
+            sent = b.seq;
+            if ev_out.send(FromHelper::Events { seq: b.seq, events: b.events.to_vec() }).await.is_err() {
+                break;
+            }
         }
     }));
 
+    let mut _probing: Option<AbortOnDrop<()>> = None;
     let mut health_tick = tokio::time::interval(HEALTH_INTERVAL);
+    // Whether the main process still listens when the loop ends.
+    let mut main_gone = false;
+    // Messages that arrived while a configuration was applied.
+    let mut later: VecDeque<Result<Option<ToHelper>>> = VecDeque::new();
     let result: Result<()> = loop {
         tokio::select! {
             _ = session.cancelled() => break Ok(()),
+            _ = env.restart.cancelled() => {
+                let _ = out_tx.send(FromHelper::Restart).await;
+                break Ok(());
+            }
+            Ok(()) = report.changed() => {
+                let r = report.borrow_and_update().clone();
+                let _ = out_tx.send(FromHelper::Response { settings: r.settings, state: r.state }).await;
+            }
             _ = health_tick.tick() => {
                 let _ = out_tx.try_send(FromHelper::Health { modules: runtime.health() });
             }
-            msg = rd.recv() => {
+            msg = async {
+                match later.pop_front() {
+                    Some(m) => m,
+                    None => rd.recv().await,
+                }
+            } => {
                 let msg = match msg {
                     Ok(Some(m)) => m,
-                    Ok(None) => break Ok(()),
-                    Err(e) => break Err(e),
+                    Ok(None) => {
+                        main_gone = true;
+                        break Ok(());
+                    }
+                    Err(e) => {
+                        main_gone = true;
+                        break Err(e);
+                    }
                 };
                 match msg {
                     ToHelper::Hello { version } if version != IPC_VERSION => {
@@ -212,13 +419,32 @@ where
                     }
                     ToHelper::Hello { .. } => {}
                     ToHelper::Configure { modules, privacy } => {
-                        let rep = runtime.apply(&modules, &privacy).await;
+                        let rep = {
+                            let apply = runtime.apply(&modules, &privacy);
+                            tokio::pin!(apply);
+                            // A module that stops waits for the acknowledgement of its last events.
+                            loop {
+                                let open = !matches!(later.back(), Some(Ok(None) | Err(_)));
+                                tokio::select! {
+                                    rep = &mut apply => break rep,
+                                    msg = rd.recv(), if open => match msg {
+                                        Ok(Some(ToHelper::Ack { seq, stored })) => ack(seq, stored),
+                                        other => {
+                                            if !matches!(other, Ok(Some(_))) {
+                                                tracker.close();
+                                            }
+                                            later.push_back(other);
+                                        }
+                                    }
+                                }
+                            }
+                        };
                         tracing::info!(started = ?rep.started, restarted = ?rep.restarted, stopped = ?rep.stopped, "helper modules configured");
                         let _ = out_tx.send(FromHelper::Health { modules: runtime.health() }).await;
+                        // Capabilities may depend on settings.
+                        _probing = Some(start_probe(&runtime, &out_tx));
                     }
-                    ToHelper::Probe => {
-                        let _ = out_tx.send(FromHelper::Capabilities { modules: runtime.probe_all().await }).await;
-                    }
+                    ToHelper::Probe => _probing = Some(start_probe(&runtime, &out_tx)),
                     ToHelper::InstallPackage { path, version, kind, sha256, signature } => {
                         let r = install_package(&env, &path, &version, &kind, &sha256, &signature).await;
                         let (ok, message) = match r {
@@ -227,21 +453,75 @@ where
                         };
                         let _ = out_tx.send(FromHelper::InstallResult { ok, message }).await;
                     }
-                    ToHelper::Stop => break Ok(()),
+                    ToHelper::Ack { seq, stored } => ack(seq, stored),
+                    ToHelper::Contact { contact } => env.watch().report(contact),
+                    m @ (ToHelper::Order { .. } | ToHelper::Answered { .. }) => {
+                        if order_tx.try_send(m).is_err() {
+                            tracing::warn!("too many orders at once; one is left out until the server repeats it");
+                        }
+                    }
+                    ToHelper::Stop => {
+                        env.watch().main_stopped();
+                        break Ok(());
+                    }
                 }
             }
         }
     };
-    let rep = runtime.shutdown(env.shutdown_timeout).await;
-    if !rep.aborted.is_empty() {
-        tracing::warn!(aborted = ?rep.aborted, "helper modules aborted after the shutdown deadline");
+    drop(_probing);
+    let gone = CancellationToken::new();
+    if main_gone {
+        gone.cancel();
+        tracker.close();
     }
-    drop(runtime);
-    let _ = tokio::time::timeout(Duration::from_secs(2), &mut forwarder.0).await;
+    let finish = async {
+        let rep = runtime.shutdown(env.shutdown_timeout).await;
+        if !rep.aborted.is_empty() {
+            tracing::warn!(aborted = ?rep.aborted, "helper modules aborted after the shutdown deadline");
+        }
+        drop(runtime);
+        ending.cancel();
+        let _ = tokio::time::timeout(Duration::from_secs(2), &mut forwarder.0).await;
+        tokio::select! {
+            _ = env.outbox.wait_until_empty() => {}
+            _ = gone.cancelled() => {}
+            _ = tokio::time::sleep(ACK_WAIT) => {}
+        }
+    };
+    tokio::pin!(finish);
+    // Acknowledgements keep coming while the modules stop.
+    loop {
+        tokio::select! {
+            _ = &mut finish => break,
+            msg = rd.recv(), if !gone.is_cancelled() => match msg {
+                Ok(Some(ToHelper::Ack { seq, stored })) => ack(seq, stored),
+                Ok(Some(_)) => {}
+                Ok(None) | Err(_) => {
+                    gone.cancel();
+                    tracker.close();
+                }
+            }
+        }
+    }
+    let kept = env.outbox.pending();
+    if kept > 0 {
+        tracing::warn!(events = kept, "events not confirmed by the main process; they are sent again to its next session");
+    }
+    drop(sender);
     let _ = out_tx.send(FromHelper::Health { modules: BTreeMap::new() }).await;
     drop(out_tx);
     let _ = tokio::time::timeout(Duration::from_secs(2), &mut writer.0).await;
     result
+}
+
+/// Probe the modules without keeping the session waiting: a slow probe must
+/// not delay the start of the modules.
+fn start_probe(runtime: &ModuleRuntime, out: &mpsc::Sender<FromHelper>) -> AbortOnDrop<()> {
+    let (plan, out) = (runtime.probe_plan(), out.clone());
+    AbortOnDrop(tokio::spawn(async move {
+        let modules = plan.run().await;
+        let _ = out.send(FromHelper::Capabilities { modules }).await;
+    }))
 }
 
 /// Verify and install an update: the agent executable or a package.
@@ -268,40 +548,24 @@ async fn install_package(env: &HelperEnv, path: &str, version: &str, kind: &str,
     }
     if kind == "binary" {
         let target = std::env::current_exe().context("cannot locate own executable")?;
-        crate::update::replace_executable(staged.path(), &target)?;
-        // Restart the helper on the new binary (the service manager restarts it).
-        tokio::spawn(async {
+        let store = rollback::Store::new(&env.helper_dir);
+        let (check, version, sha256) = (env.binary_check.clone(), version.to_string(), sha256.to_string());
+        let replaced = format!("executable {} replaced", target.display());
+        tokio::task::spawn_blocking(move || crate::update::apply_binary(staged.path(), &target, &version, &sha256, &store, &check))
+            .await
+            .context("the replacement was interrupted")??;
+        // Restart the helper on the new binary (the service manager restarts it),
+        // a moment after the main process has got the answer and does the same.
+        let restart = env.restart.clone();
+        tokio::spawn(async move {
             tokio::time::sleep(Duration::from_secs(1)).await;
-            tracing::info!("exiting for restart after binary update");
-            std::process::exit(crate::service::EXIT_RESTART);
+            restart.cancel();
         });
-        return Ok(format!("executable {} replaced", target.display()));
+        return Ok(replaced);
     }
-    // Absolute paths: never whatever PATH or the current directory offers.
-    let mut cmd = match kind {
-        "deb" => {
-            let mut c = tokio::process::Command::new("/usr/bin/dpkg");
-            c.arg("-i").arg(staged.path());
-            c
-        }
-        "rpm" => {
-            let mut c = tokio::process::Command::new("/usr/bin/rpm");
-            c.arg("-U").arg("--replacepkgs").arg(staged.path());
-            c
-        }
-        _ => {
-            let root = std::env::var_os("SystemRoot").map(PathBuf::from).unwrap_or_else(|| PathBuf::from(r"C:\Windows"));
-            let mut c = tokio::process::Command::new(root.join("System32").join("msiexec.exe"));
-            c.arg("/i").arg(staged.path()).arg("/qn").arg("/norestart");
-            c
-        }
-    };
-    let out = cmd.output().await.with_context(|| format!("cannot run the {kind} installer"))?;
-    if out.status.success() {
-        Ok(format!("{kind} package installed"))
-    } else {
-        bail!("{kind} installer failed ({}): {}", out.status, String::from_utf8_lossy(&out.stderr).chars().take(2000).collect::<String>())
-    }
+    let (dir, v, k) = (env.helper_dir.clone(), version.to_string(), kind.to_string());
+    tokio::task::spawn_blocking(move || crate::installer::start(&dir, staged, &v, &k)).await.context("the installer was not started")??;
+    Ok(format!("{kind} installer started"))
 }
 
 #[cfg(test)]
@@ -320,6 +584,21 @@ mod tests {
         install_package(env, &pkg.to_string_lossy(), version, "deb", &hex::encode(d), &sig).await.unwrap_err().to_string()
     }
 
+    /// Collectors that hang may occupy the whole blocking pool.
+    #[test]
+    fn host_actions_do_not_wait_for_collectors() {
+        let rt = tokio::runtime::Builder::new_current_thread().max_blocking_threads(1).enable_all().build().unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let env = HelperEnv::new(Registry::default(), dir.path().to_path_buf(), Default::default(), Duration::from_secs(1));
+        let (release, wait) = std::sync::mpsc::channel::<()>();
+        rt.block_on(async {
+            let _busy = tokio::task::spawn_blocking(move || wait.recv());
+            let ran = tokio::time::timeout(Duration::from_secs(5), env.respond(|r| r.tick(Now::get()))).await;
+            release.send(()).unwrap();
+            ran.expect("not blocked by the pool");
+        });
+    }
+
     #[tokio::test]
     async fn only_the_pinned_key_and_the_local_policy_count() {
         let dir = tempfile::tempdir().unwrap();
@@ -327,15 +606,7 @@ mod tests {
         std::fs::create_dir_all(&state).unwrap();
         let helper_dir = dir.path().join("state-helper");
         crate::trust::prepare(&helper_dir).unwrap();
-        let mut env = HelperEnv {
-            registry: Registry::build(vec![]),
-            host: HostInfo::default(),
-            privilege: PrivilegeLevel::Full,
-            module_state: helper_dir.join("modules"),
-            helper_dir: helper_dir.clone(),
-            update: Default::default(),
-            shutdown_timeout: Duration::from_secs(1),
-        };
+        let mut env = HelperEnv::new(Registry::build(vec![]), helper_dir.clone(), Default::default(), Duration::from_secs(1));
         let (attacker, _) = generate_keypair();
         let (server, server_pub) = generate_keypair();
         assert!(attempt(&env, &attacker, "99.0.0", &state).await.contains("not allowed in agent.toml"));

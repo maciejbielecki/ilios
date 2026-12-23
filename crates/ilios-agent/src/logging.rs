@@ -8,9 +8,9 @@
 //!   sequences literally.
 //! * JSON logs never contain colour codes.
 //! * With a log file (Windows service mode, see `main.rs`), lines are
-//!   appended to that file instead of stderr; the file is rotated once at
-//!   start-up when it is larger than [`ROTATE_AT_BYTES`] (`<name>.log` →
-//!   `<name>.log.1`, one old file kept).
+//!   appended to that file instead of stderr. A file that would become larger
+//!   than [`ROTATE_AT_BYTES`] is renamed first, at start-up and while running
+//!   (`<name>.log` → `<name>.log.1`, one old file kept).
 
 use std::io::IsTerminal as _;
 use std::path::{Path, PathBuf};
@@ -18,7 +18,7 @@ use std::sync::{Arc, Mutex};
 
 use crate::config::{AgentConfig, LogFormat};
 
-/// A log file larger than this is renamed to `<file>.1` at start-up.
+/// A log file is renamed to `<file>.1` when it reaches this size.
 pub const ROTATE_AT_BYTES: u64 = 10 * 1024 * 1024;
 
 /// Whether log lines get ANSI colour codes (pure decision, see module docs).
@@ -26,20 +26,60 @@ pub fn want_ansi(format: LogFormat, to_file: bool, stderr_is_terminal: bool, no_
     format == LogFormat::Text && !to_file && stderr_is_terminal && no_color.is_none_or(str::is_empty) && !windows
 }
 
-/// Open (create, append) the log file, creating its directory and rotating
-/// it once when it is larger than [`ROTATE_AT_BYTES`].
-pub fn open_log_file(path: &Path) -> std::io::Result<std::fs::File> {
-    if let Some(d) = path.parent()
-        && !d.as_os_str().is_empty()
-    {
-        std::fs::create_dir_all(d)?;
+/// An append-only log file that limits its own size.
+pub struct LogFile {
+    path: PathBuf,
+    file: std::fs::File,
+    len: u64,
+    /// Size at which the next rotation is due (later after a failed one).
+    rotate_at: u64,
+}
+
+impl LogFile {
+    /// Open (or create) the file and its directory.
+    pub fn open(path: &Path) -> std::io::Result<LogFile> {
+        if let Some(d) = path.parent()
+            && !d.as_os_str().is_empty()
+        {
+            std::fs::create_dir_all(d)?;
+        }
+        let (file, len) = Self::append(path)?;
+        let mut f = LogFile { path: path.to_path_buf(), file, len, rotate_at: ROTATE_AT_BYTES };
+        f.rotate_if_due(0);
+        Ok(f)
     }
-    if std::fs::metadata(path).map(|m| m.len() > ROTATE_AT_BYTES).unwrap_or(false) {
-        let mut rotated = path.as_os_str().to_owned();
-        rotated.push(".1");
-        let _ = std::fs::rename(path, PathBuf::from(rotated));
+
+    fn append(path: &Path) -> std::io::Result<(std::fs::File, u64)> {
+        let file = std::fs::OpenOptions::new().create(true).append(true).open(path)?;
+        let len = file.metadata()?.len();
+        Ok((file, len))
     }
-    std::fs::OpenOptions::new().create(true).append(true).open(path)
+
+    fn rotate_if_due(&mut self, more: usize) {
+        if self.len == 0 || self.len + more as u64 <= self.rotate_at {
+            return;
+        }
+        let mut old = self.path.as_os_str().to_owned();
+        old.push(".1");
+        // The open handle does not prevent the rename: Rust opens files with FILE_SHARE_DELETE.
+        match std::fs::rename(&self.path, PathBuf::from(old)).and_then(|()| Self::append(&self.path)) {
+            Ok((file, len)) => (self.file, self.len, self.rotate_at) = (file, len, ROTATE_AT_BYTES),
+            // Another program may hold the file. Keep writing, try again later.
+            Err(_) => self.rotate_at = self.len + ROTATE_AT_BYTES / 10,
+        }
+    }
+}
+
+impl std::io::Write for LogFile {
+    fn write(&mut self, b: &[u8]) -> std::io::Result<usize> {
+        self.rotate_if_due(b.len());
+        let n = self.file.write(b)?;
+        self.len += n as u64;
+        Ok(n)
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        self.file.flush()
+    }
 }
 
 /// Install the global `tracing` subscriber. Level from `ILIOS_AGENT_LOG`
@@ -51,7 +91,7 @@ pub fn init(cfg: &AgentConfig, log_file: Option<&Path>) {
     let filter = EnvFilter::try_from_env("ILIOS_AGENT_LOG")
         .or_else(|_| EnvFilter::try_new(&cfg.log_level))
         .unwrap_or_else(|_| EnvFilter::new("info"));
-    let file = log_file.and_then(|p| match open_log_file(p) {
+    let file = log_file.and_then(|p| match LogFile::open(p) {
         Ok(f) => Some(Arc::new(Mutex::new(f))),
         Err(e) => {
             // Nowhere else to report it before logging exists; under a
@@ -78,7 +118,7 @@ pub fn init(cfg: &AgentConfig, log_file: Option<&Path>) {
     };
 }
 
-struct LockedFile(Arc<Mutex<std::fs::File>>);
+struct LockedFile(Arc<Mutex<LogFile>>);
 
 impl std::io::Write for LockedFile {
     fn write(&mut self, b: &[u8]) -> std::io::Result<usize> {
@@ -114,13 +154,28 @@ mod tests {
         use std::io::Write as _;
         let dir = tempfile::tempdir().unwrap();
         let p = dir.path().join("logs").join("agent.log");
-        open_log_file(&p).unwrap().write_all(b"one\n").unwrap();
-        open_log_file(&p).unwrap().write_all(b"two\n").unwrap();
+        LogFile::open(&p).unwrap().write_all(b"one\n").unwrap();
+        LogFile::open(&p).unwrap().write_all(b"two\n").unwrap();
         assert_eq!(std::fs::read_to_string(&p).unwrap(), "one\ntwo\n");
         // Larger than the limit → renamed to agent.log.1 at the next open.
         std::fs::OpenOptions::new().write(true).open(&p).unwrap().set_len(ROTATE_AT_BYTES + 1).unwrap();
-        open_log_file(&p).unwrap().write_all(b"three\n").unwrap();
+        LogFile::open(&p).unwrap().write_all(b"three\n").unwrap();
         assert_eq!(std::fs::read_to_string(&p).unwrap(), "three\n");
         assert_eq!(std::fs::metadata(dir.path().join("logs").join("agent.log.1")).unwrap().len(), ROTATE_AT_BYTES + 1);
+    }
+
+    #[test]
+    fn log_file_is_rotated_while_in_use() {
+        use std::io::Write as _;
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("helper.log");
+        let mut f = LogFile::open(&p).unwrap();
+        let line = vec![b'x'; 1024 * 1024];
+        for _ in 0..25 {
+            f.write_all(&line).unwrap();
+        }
+        let size = |n: &str| std::fs::metadata(dir.path().join(n)).unwrap().len();
+        assert_eq!((size("helper.log"), size("helper.log.1")), (5 * 1024 * 1024, ROTATE_AT_BYTES));
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 2, "one old file is kept");
     }
 }

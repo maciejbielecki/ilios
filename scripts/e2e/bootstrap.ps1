@@ -9,6 +9,8 @@ param(
     [int] $MaxUses = 10
 )
 $ErrorActionPreference = "Stop"
+# Reads optional properties of the answers; a caller in strict mode (windows-msi.ps1) would pass that mode on.
+Set-StrictMode -Off
 New-Item -ItemType Directory -Force $OutDir | Out-Null
 $OutDir = (Resolve-Path $OutDir).Path
 $ca = Join-Path $OutDir "ca.pem"

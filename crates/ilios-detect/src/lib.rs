@@ -218,9 +218,10 @@
 //! ```
 //!
 //! Fires when a `trigger` event is not followed by an `expected` event with
-//! the same key (and host) within `within`. The deadline is evaluated against
-//! the newest event time seen minus the out-of-order tolerance, or by
-//! [`Engine::tick`].
+//! the same key (and host) within `within`. Every host is looked at by itself:
+//! the detection comes when the host's own events are past the deadline by the
+//! out-of-order tolerance, or from [`Engine::tick`] when the deadline has
+//! passed by that much and nothing has arrived from the host for that long.
 //!
 //! ## Templates
 //!
@@ -286,6 +287,7 @@ mod engine;
 mod field;
 mod modules;
 mod rule;
+mod sigma;
 pub mod suppress;
 mod template;
 mod testing;
@@ -305,6 +307,7 @@ pub use engine::{Engine, EngineConfig, EngineLimits, EngineStats, RuleLoadError}
 pub use field::{FieldPath, KNOWN_PATHS, Scalar};
 pub use modules::detection_modules;
 pub use rule::{Absence, Detect, MAX_WINDOW_SECS, Rule, RuleTest, Sequence, SequenceStep, Threshold, validate};
+pub use sigma::{MAX_SIGMA_DOCUMENTS, SigmaBudget, SigmaDocument, convert_sigma, convert_sigma_within};
 pub use suppress::{Suppression, SuppressionSet};
 pub use template::{CONTEXT_NAMES, Template};
 pub use testing::{TestFailure, run_rule_tests, test_rule};

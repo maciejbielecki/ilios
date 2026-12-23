@@ -16,6 +16,7 @@ use super::common::{PageParams, Paginated, comma_list};
 use crate::audit;
 use crate::auth::{Authorized, perm};
 use crate::error::{ApiError, ApiResult, Json, Path, Query};
+use crate::host_actions::ORDER_COLUMNS;
 use crate::pipeline::remediation::{self as rem, ROW_COLUMNS, ROW_FROM};
 use crate::state::AppState;
 
@@ -67,16 +68,17 @@ pub async fn list_rows(
         .bind(action_type)
         .fetch_one(&st.db)
         .await?;
-    let rows =
-        sqlx::query(sqlf!("SELECT {ROW_COLUMNS} FROM {ROW_FROM} WHERE {filter} ORDER BY r.created_at DESC, r.id LIMIT $5 OFFSET $6"))
-            .bind(&statuses)
-            .bind(incident_id)
-            .bind(agent_id)
-            .bind(action_type)
-            .bind(p.limit())
-            .bind(p.offset())
-            .fetch_all(&st.db)
-            .await?;
+    let rows = sqlx::query(sqlf!(
+        "SELECT {ROW_COLUMNS}, {ORDER_COLUMNS} FROM {ROW_FROM} WHERE {filter} ORDER BY r.created_at DESC, r.id LIMIT $5 OFFSET $6"
+    ))
+    .bind(&statuses)
+    .bind(incident_id)
+    .bind(agent_id)
+    .bind(action_type)
+    .bind(p.limit())
+    .bind(p.offset())
+    .fetch_all(&st.db)
+    .await?;
     let hours = st.settings.get_i64("remediation.proposal_expiry_hours");
     let items = rows.iter().map(|r| rem::row_json(r, hours)).collect::<Result<Vec<_>, _>>()?;
     Ok(Paginated::new(items, total, p))
@@ -116,6 +118,8 @@ async fn approve(
     Path(id): Path<Uuid>,
     body: axum::body::Bytes,
 ) -> ApiResult<impl IntoResponse> {
+    // the approval is a person's decision; a script's token must not stand in for it
+    auth.require_session()?;
     let note = note_of(&body)?;
     Ok(axum::Json(rem::approve(&st, &auth, id, &note).await?))
 }
@@ -158,6 +162,7 @@ async fn settings(_a: Authorized<perm::RemediationRead>, State(st): State<AppSta
     Ok(axum::Json(json!({
         "require_distinct_approver": rem::require_distinct_approver(&st.settings),
         "proposal_expiry_hours": st.settings.get_i64("remediation.proposal_expiry_hours"),
+        "host_actions": crate::host_actions::enabled(&st.settings),
     })))
 }
 
@@ -215,8 +220,10 @@ async fn put_policy(
     Path(at): Path<String>,
     Json(b): Json<PolicyBody>,
 ) -> ApiResult<impl IntoResponse> {
-    if rem::action(&at).is_none() {
-        return Err(ApiError::not_found("remediation policy"));
+    auth.require_session()?;
+    let def = rem::action(&at).ok_or_else(|| ApiError::not_found("remediation policy"))?;
+    if def.executor == "agent" && b.allow_ai_proposal == Some(true) {
+        return Err(ApiError::validation("allow_ai_proposal", "a host action can be proposed only by a user"));
     }
     if b.require_approval == Some(false) {
         return Err(ApiError::validation(

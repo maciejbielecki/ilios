@@ -7,6 +7,7 @@ import { useVirtualizer } from '@tanstack/react-virtual';
 import { ArrowDown, ArrowUp, ArrowUpDown } from 'lucide-react';
 import { cx } from './ui';
 import { useMediaQuery } from '../lib/useMediaQuery';
+import { t } from '../i18n';
 
 export interface Column<T> {
   id: string;
@@ -70,6 +71,11 @@ export interface DataTableProps<T> {
   dense?: boolean;
   /** Client-side pagination: rows per page. */
   pageSize?: number;
+  /**
+   * On a phone each row becomes a block with its cells below each other, named by the column header, instead of a
+   * table that has to be scrolled sideways to reach the buttons at its end. For short lists with actions.
+   */
+  stackOnPhone?: boolean;
   /** The table (and its sticky header) never grows beyond this many px and stays at the left of its wrapper. */
   maxWidth?: number;
   /** `data-testid` of the `<table>`; its header cells get `<testId>-col-<column id>`. Every th/td has `data-col`. */
@@ -107,6 +113,20 @@ function CellBox<T>({ col, children, th, hug, grow }: { col: Column<T>; children
   );
 }
 
+const INTERACTIVE = 'a[href], button, input, select, textarea, label, summary, [role="button"], [role="switch"], [role="checkbox"], [contenteditable="true"]';
+
+/**
+ * True when an event of a clickable row belongs to a control inside it (a link, a button, a checkbox), or came
+ * through a React portal (a dialog opened from a cell). The row must not act on those as well.
+ */
+export function fromNestedControl(e: { target: EventTarget; currentTarget: HTMLElement }): boolean {
+  const target = e.target;
+  if (!(target instanceof Element) || target === e.currentTarget) return false;
+  if (!e.currentTarget.contains(target)) return true;
+  const control = target.closest(INTERACTIVE);
+  return control !== null && control !== e.currentTarget && e.currentTarget.contains(control);
+}
+
 /** On hover: if the text of a capped cell is cut, show all of it as the tooltip. */
 function titleIfCut(e: React.MouseEvent<HTMLTableCellElement>) {
   const td = e.currentTarget;
@@ -133,6 +153,7 @@ export function DataTable<T>({
   caption,
   dense,
   pageSize,
+  stackOnPhone,
   maxWidth,
   testId,
 }: DataTableProps<T>) {
@@ -205,6 +226,9 @@ export function DataTable<T>({
   }
 
   function onRowKey(e: KeyboardEvent<HTMLTableRowElement>, row: T) {
+    // Enter on a link inside the row follows the link, Space on a switch flips it: neither opens the row.
+    // The arrows still move between rows from a link or a button, but not out of a field or a dialog.
+    if (fromNestedControl(e) && (e.key === 'Enter' || e.key === ' ' || !e.currentTarget.contains(e.target as Node) || (e.target as Element).matches('input, select, textarea'))) return;
     if ((e.key === 'Enter' || e.key === ' ') && onRowClick) {
       e.preventDefault();
       onRowClick(row);
@@ -226,9 +250,11 @@ export function DataTable<T>({
   const table = (
     <div className={cx('table-wrap', dense && 'dense')} ref={scrollRef} style={{ maxHeight: virtual ? maxHeight : undefined }}>
       <table
-        className={cx('table', fit && 'table-fit', shrink && 'table-shrink', growCol && 'table-grow', maxWidth !== undefined && 'has-table-max')}
+        className={cx('table', fit && 'table-fit', shrink && 'table-shrink', growCol && 'table-grow', stackOnPhone && 'table-stack', maxWidth !== undefined && 'has-table-max')}
         style={maxWidth !== undefined ? ({ '--table-max': `${maxWidth}px` } as CSSProperties) : undefined}
         data-testid={testId}
+        // `display: block` would take the table semantics away
+        role={stackOnPhone ? 'table' : undefined}
       >
         {caption ? <caption className="sr-only">{caption}</caption> : null}
         <thead>
@@ -271,9 +297,10 @@ export function DataTable<T>({
             return (
               <tr
                 key={k}
+                role={stackOnPhone ? 'row' : undefined}
                 className={cx(onRowClick && 'clickable', activeKey === k && 'active', rowClassName?.(row))}
                 tabIndex={onRowClick ? 0 : undefined}
-                onClick={onRowClick ? () => onRowClick(row) : undefined}
+                onClick={onRowClick ? (e) => (fromNestedControl(e) ? undefined : onRowClick(row)) : undefined}
                 onKeyDown={(e) => onRowKey(e, row)}
               >
                 {columns.map((c) => (
@@ -282,6 +309,8 @@ export function DataTable<T>({
                     style={{ textAlign: c.align, maxWidth: c.maxWidth }}
                     className={cx(c.className, c.nowrap && 'nowrap', c.maxWidth !== undefined && 'has-max', c === growCol && 'is-grow', c.hideBelow && `hide-${c.hideBelow}`)}
                     data-col={c.id}
+                    role={stackOnPhone ? 'cell' : undefined}
+                    data-label={stackOnPhone && typeof c.header === 'string' && c.header !== '' ? c.header : undefined}
                     onMouseEnter={c.maxWidth !== undefined ? titleIfCut : undefined}
                   >
                     <CellBox col={c} hug={!!growCol && c !== growCol} grow={c === growCol}>
@@ -295,7 +324,7 @@ export function DataTable<T>({
           {padBottom > 0 ? <SpacerRow columns={columns} height={padBottom} /> : null}
         </tbody>
       </table>
-      {sorted.length === 0 ? <EmptyState>{empty ?? 'No entries.'}</EmptyState> : null}
+      {sorted.length === 0 ? <EmptyState>{empty ?? t('No entries.')}</EmptyState> : null}
     </div>
   );
 
@@ -352,15 +381,15 @@ export function Pager({
   const from = total === 0 ? 0 : offset + 1;
   const to = Math.min(total, offset + limit);
   return (
-    <nav className="pager" aria-label="Pagination">
+    <nav className="pager" aria-label={t('Pagination')}>
       <span className="muted">
-        {from}–{to} of {total}
+        {t('{from}–{to} of {total}', { from, to, total })}
       </span>
       <button type="button" className="btn btn-ghost btn-sm" disabled={offset === 0} onClick={() => onOffset(Math.max(0, offset - limit))}>
-        Previous
+        {t('Previous')}
       </button>
       <button type="button" className="btn btn-ghost btn-sm" disabled={to >= total} onClick={() => onOffset(offset + limit)}>
-        Next
+        {t('Next')}
       </button>
     </nav>
   );

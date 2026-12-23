@@ -15,7 +15,8 @@
       restart on failure after 5 s (WixToolset.Util ServiceConfig, counter reset after 1 day)
     %ProgramData%\ILIOS\agent\agent.toml (never overwritten, kept on uninstall)
     %ProgramData%\ILIOS\agent\state and \logs: SYSTEM + Administrators full, the service account modify
-      (the services write logs\agent.log and logs\helper.log; ilios-agent service install does not create logs\)
+      (the service writes logs\agent.log; ilios-agent service install does not create logs\)
+    %ProgramData%\ILIOS\agent\state-helper: the helper's own folder, SYSTEM + Administrators only
   Wizard (double click): Welcome, "Connect this computer to ILIOS" (paste the enrollment bundle),
   Install, Finish. The MSI then enrolls the agent, starts both services and waits until they run.
   A step that fails rolls the installation back; its reason is in %ProgramData%\ILIOS\setup-error.txt.
@@ -65,10 +66,14 @@
     <!-- Wizard input. Secure: passed from the wizard to the elevated installation. Hidden: not logged. -->
     <Property Id="ENROLL_BUNDLE" Secure="yes" Hidden="yes" />
     <Property Id="ENROLL_BUNDLE_FILE" Secure="yes" />
+    <!-- Updating a connected computer: "No bundle" is ticked already. A pasted bundle still wins.
+         An earlier version that was never connected cannot be told apart here (see the header):
+         EnrollAgent fails then, and the text of error 1722 says what to do. -->
+    <SetProperty Id="ILIOS_KEEP" Value="1" After="FindRelatedProducts" Sequence="ui" Condition="WIX_UPGRADE_DETECTED" />
     <Property Id="ARPNOMODIFY" Value="1" />
     <UIRef Id="IliosAgentUI" />
     <UI>
-      <Error Id="1722" Message="ILIOS Agent could not be set up, so nothing was installed. The reason is in the file C:\ProgramData\ILIOS\setup-error.txt (step: [2])." />
+      <Error Id="1722" Message="This version of ILIOS Agent was not installed; one that was here before stays. The reason is in the file C:\ProgramData\ILIOS\setup-error.txt (step: [2]). If you left &quot;No bundle&quot; ticked and this computer was never connected to ILIOS, run setup again, clear that box and paste an enrollment bundle." />
     </UI>
 
 
@@ -81,13 +86,16 @@
                           Description="ILIOS privileged collector helper: hosts the collectors that need LocalSystem; no network access, no identity material."
                           Type="ownProcess" Start="auto" ErrorControl="normal" Account="LocalSystem"
                           Arguments="helper --service" Vital="yes">
+            <!-- util: restart after a failure; ServiceConfig: also when the service ends with an error instead of crashing. -->
             <util:ServiceConfig FirstFailureActionType="restart" SecondFailureActionType="restart" ThirdFailureActionType="restart" RestartServiceDelayInSeconds="5" ResetPeriodInDays="1" />
+            <ServiceConfig FailureActionsWhen="failedToStopOrReturnedError" OnInstall="yes" OnReinstall="yes" />
           </ServiceInstall>
           <ServiceInstall Id="MainService" Name="ilios-agent" DisplayName="ILIOS Agent"
                           Description="ILIOS monitoring agent: buffers events locally and delivers them to the ILIOS server over mutual TLS."
                           Type="ownProcess" Start="auto" ErrorControl="normal" Account="NT SERVICE\ilios-agent"
                           Arguments="run --service --privilege-mode separated" Vital="yes">
             <util:ServiceConfig FirstFailureActionType="restart" SecondFailureActionType="restart" ThirdFailureActionType="restart" RestartServiceDelayInSeconds="5" ResetPeriodInDays="1" />
+            <ServiceConfig FailureActionsWhen="failedToStopOrReturnedError" OnInstall="yes" OnReinstall="yes" />
           </ServiceInstall>
           <ServiceControl Id="StopRemoveMain" Name="ilios-agent" Stop="both" Remove="uninstall" Wait="yes" />
           <ServiceControl Id="StopRemoveHelper" Name="ilios-agent-helper" Stop="both" Remove="uninstall" Wait="yes" />
@@ -142,6 +150,13 @@
               </CreateFolder>
             </Component>
           </Directory>
+          <Directory Id="AgentHelperDir" Name="state-helper">
+            <Component Id="AgentHelperFolder" Permanent="yes" Bitness="always64" Guid="5C4C1E5E-3E0B-4F0E-9E25-6B1C4A7D2E04">
+              <CreateFolder>
+                <PermissionEx Sddl="D:PAI(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)" />
+              </CreateFolder>
+            </Component>
+          </Directory>
           <Directory Id="AgentLogDir" Name="logs">
             <Component Id="AgentLogFolder" Permanent="yes" Bitness="always64" Guid="5C4C1E5E-3E0B-4F0E-9E25-6B1C4A7D2E02">
               <CreateFolder>
@@ -161,6 +176,7 @@
       <ComponentRef Id="AgentConfigFolder" />
       <ComponentRef Id="AgentConfig" />
       <ComponentRef Id="AgentStateFolder" />
+      <ComponentRef Id="AgentHelperFolder" />
       <ComponentRef Id="AgentLogFolder" />
       <ComponentRef Id="EnrollAnswers" />
     </Feature>
@@ -210,7 +226,7 @@
         <Control Id="Title" Type="Text" X="15" Y="6" Width="300" Height="15" Transparent="yes" NoPrefix="yes" Text="{\WixUI_Font_Title}Connect this computer to ILIOS" />
         <Control Id="Description" Type="Text" X="25" Y="23" Width="300" Height="15" Transparent="yes" NoPrefix="yes" Text="The agent needs an enrollment bundle from your ILIOS server." />
         <Control Id="BannerLine" Type="Line" X="0" Y="44" Width="370" Height="0" />
-        <Control Id="How" Type="Text" X="25" Y="56" Width="320" Height="36" NoPrefix="yes" Text="In the ILIOS console open Agents, choose &quot;Enroll an agent&quot; and copy the enrollment bundle. It is one long line that starts with ILIOS1. Paste it below (Ctrl+V)." />
+        <Control Id="How" Type="Text" X="25" Y="56" Width="320" Height="36" NoPrefix="yes" Text="In the ILIOS console open Agents, choose &quot;Add computer&quot; and copy the enrollment bundle. It is one long line that starts with ILIOS1. Paste it below (Ctrl+V)." />
         <Control Id="BundleLabel" Type="Text" X="25" Y="98" Width="320" Height="10" NoPrefix="yes" Text="Enrollment bundle:" />
         <Control Id="BundleEdit" Type="Edit" X="25" Y="110" Width="320" Height="62" Multiline="yes" Property="ENROLL_BUNDLE" Text="{8192}" />
         <Control Id="Note" Type="Text" X="25" Y="177" Width="320" Height="20" NoPrefix="yes" Text="Setup uses the bundle once to register this computer, then starts the ILIOS agent. A connection this computer had before is replaced. The server must be reachable now." />
@@ -230,7 +246,7 @@
       </Dialog>
 
       <Dialog Id="IliosBundleInvalidDlg" Width="270" Height="95" Title="[ProductName] Setup">
-        <Control Id="Text" Type="Text" X="20" Y="15" Width="230" Height="45" NoPrefix="yes" Text="Paste the enrollment bundle first: the whole line that starts with ILIOS1., copied from the ILIOS console (Agents, Enroll an agent)." />
+        <Control Id="Text" Type="Text" X="20" Y="15" Width="230" Height="45" NoPrefix="yes" Text="Paste the enrollment bundle first: the whole line that starts with ILIOS1., copied from the ILIOS console (Agents, Add computer). If this computer is connected already, tick the box instead." />
         <Control Id="OK" Type="PushButton" X="107" Y="68" Width="56" Height="17" Default="yes" Cancel="yes" Text="!(loc.WixUIOK)">
           <Publish Event="EndDialog" Value="Return" />
         </Control>

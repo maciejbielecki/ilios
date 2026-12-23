@@ -60,13 +60,34 @@ pub(crate) struct HttpCore {
     client: reqwest::Client,
     retry: RetryPolicy,
     extra: HeaderMap,
+    filter: AddressFilter,
+}
+
+/// Which addresses a provider may be reached at. Link-local and cloud
+/// metadata addresses are refused for every provider.
+#[derive(Clone, Copy)]
+struct AddressFilter(Option<fn(IpAddr) -> bool>);
+
+impl AddressFilter {
+    fn allows(self, ip: IpAddr) -> bool {
+        !ilios_core::net::is_link_local_or_metadata(ip) && self.0.is_none_or(|f| f(ip))
+    }
+
+    /// Check an address literal in `url`: the client never resolves those.
+    fn check_literal(self, url: &str) -> Result<(), LlmError> {
+        let ip = crate::config::url_host_port(url).and_then(|(host, _)| host.parse::<IpAddr>().ok());
+        match ip {
+            Some(ip) if !self.allows(ip) => Err(LlmError::BlockedByPolicy(format!("the address {ip} is not allowed for this provider"))),
+            _ => Ok(()),
+        }
+    }
 }
 
 /// DNS resolver returning only addresses accepted by `filter`: a name with
 /// any refused address does not resolve (fail closed), so the connection
 /// can only go to addresses that passed the check.
 struct FilteringResolver {
-    filter: fn(IpAddr) -> bool,
+    filter: AddressFilter,
 }
 
 impl reqwest::dns::Resolve for FilteringResolver {
@@ -78,7 +99,7 @@ impl reqwest::dns::Resolve for FilteringResolver {
             if addrs.is_empty() {
                 return Err(format!("{host} did not resolve to any address").into());
             }
-            if let Some(bad) = addrs.iter().find(|a| !filter(a.ip())) {
+            if let Some(bad) = addrs.iter().find(|a| !filter.allows(a.ip())) {
                 return Err(format!("{host} resolves to {}, which is not allowed for this provider", bad.ip()).into());
             }
             Ok(Box::new(addrs.into_iter()) as reqwest::dns::Addrs)
@@ -110,9 +131,11 @@ impl HttpCore {
             // x-goog-api-key) would otherwise be replayed to another host.
             .redirect(reqwest::redirect::Policy::none())
             .user_agent(concat!("ilios-ai/", env!("CARGO_PKG_VERSION")));
-        if let Some(filter) = address_filter {
+        let filter = AddressFilter(address_filter);
+        builder = builder.dns_resolver(FilteringResolver { filter });
+        if address_filter.is_some() {
             // a proxy would be resolved instead of the target: never use one here
-            builder = builder.no_proxy().dns_resolver(FilteringResolver { filter });
+            builder = builder.no_proxy();
         }
         let client = builder.build().map_err(|e| LlmError::Config(format!("http client: {}", e.without_url())))?;
         let mut extra = HeaderMap::new();
@@ -122,7 +145,7 @@ impl HttpCore {
             val.set_sensitive(true);
             extra.insert(name, val);
         }
-        Ok(HttpCore { cfg: cfg.clone(), base: cfg.effective_base_url(), client, retry, extra })
+        Ok(HttpCore { cfg: cfg.clone(), base: cfg.effective_base_url(), client, retry, extra, filter })
     }
 
     pub fn key(&self) -> Option<&SecretString> {
@@ -181,6 +204,7 @@ impl HttpCore {
     }
 
     async fn send_once(&self, method: Method, url: &str, auth: &HeaderMap, body: Option<&Value>) -> Result<Value, LlmError> {
+        self.filter.check_literal(url)?;
         let mut rb = self.client.request(method, url).headers(self.extra.clone()).headers(auth.clone());
         if let Some(b) = body {
             let bytes = serde_json::to_vec(b).map_err(|e| LlmError::Config(format!("serialize request: {e}")))?;
@@ -206,9 +230,12 @@ impl HttpCore {
                 status.as_u16()
             )));
         }
-        let detail = self.scrub(&error_message(&buf));
+        // The text goes to the server log only. Errors are stored and shown to
+        // people who may not configure providers, and a base URL can point at
+        // any internal service.
+        tracing::debug!(provider = %self.cfg.name, status = status.as_u16(), answer = %self.scrub(&error_message(&buf)), "llm provider error");
         let retry_after = parse_retry_after(&headers).or_else(|| body_retry_delay(&buf));
-        Err(classify_status(status.as_u16(), detail, retry_after))
+        Err(classify_status(status.as_u16(), &error_message(&buf), error_code(&buf).map(|c| self.scrub(&c)).as_deref(), retry_after))
     }
 
     pub async fn get_json(&self, url: &str, auth: &HeaderMap) -> Result<HttpOk, LlmError> {
@@ -239,6 +266,22 @@ fn error_message(body: &[u8]) -> String {
     let text = String::from_utf8_lossy(body);
     let t = text.trim();
     if t.is_empty() { "(empty response body)".to_string() } else { truncate(t, MAX_DETAIL) }
+}
+
+/// The machine-readable error code of the usual API error formats
+/// (`insufficient_quota`, `model_not_found`, `RESOURCE_EXHAUSTED`): a short
+/// identifier, never free text.
+fn error_code(body: &[u8]) -> Option<String> {
+    let v: Value = serde_json::from_slice(body).ok()?;
+    ["/error/code", "/error/status", "/error/type"]
+        .iter()
+        .filter_map(|p| v.pointer(p)?.as_str())
+        .find(|s| is_error_code(s))
+        .map(str::to_string)
+}
+
+fn is_error_code(s: &str) -> bool {
+    (3..=48).contains(&s.len()) && s.chars().all(|c| c.is_ascii_alphabetic() || c == '_')
 }
 
 /// `Retry-After` (seconds) or `retry-after-ms`.
@@ -312,5 +355,14 @@ mod tests {
         assert_eq!(error_message(br#"{"error":{"message":"bad key"}}"#), "bad key");
         assert_eq!(error_message(br#"{"error":"model not found"}"#), "model not found");
         assert_eq!(error_message(b""), "(empty response body)");
+        assert_eq!(
+            error_code(br#"{"error":{"message":"x","type":"invalid_request_error","code":"model_not_found"}}"#).as_deref(),
+            Some("model_not_found")
+        );
+        assert_eq!(
+            error_code(br#"{"error":{"message":"x","code":429,"status":"RESOURCE_EXHAUSTED"}}"#).as_deref(),
+            Some("RESOURCE_EXHAUSTED")
+        );
+        assert_eq!(error_code(br#"{"error":{"code":"AKIA1234567890","type":"free text here"}}"#), None);
     }
 }

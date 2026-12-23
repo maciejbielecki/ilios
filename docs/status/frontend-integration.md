@@ -298,7 +298,7 @@ A duplicate upload gets 409, shown with the server's message.
 
 Live: `GET /agent-updates` returned an empty list on 2026-12-18; part B's test upload had been removed. Upload and delete are covered by tests with the real response shape. **The parent did not re-run an upload live.**
 
-## AI Center and LLM Providers (part C)
+## AI page and LLM Providers (part C)
 
 Pages: `pages/ai/AiCenterPage.tsx`, `ProvidersPage.tsx`.
 
@@ -346,7 +346,7 @@ RBAC:
 * Provider, model, route and policy writes need `ai:write` (operator and admin).
 * Viewers see the policy read-only and get no write controls (tested).
 
-## Integrations (part C)
+## Notifications page (part C)
 
 Page: `pages/integrations/IntegrationsPage.tsx`, with tabs for channels, policies and the delivery log.
 
@@ -379,7 +379,7 @@ RBAC: reading needs `integrations:read`; writes and test sends need `integration
 
 ## Modules (part C, server modules and plugins part)
 
-Page: `pages/modules/ModulesPage.tsx`, tabs "Server modules & plugins" and "Trusted signers". The "Agent modules" tab is from the earlier frontend team and was not regressed.
+Page: `pages/modules/ModulesPage.tsx`, tab "Advanced" with "Server modules & plugins" and "Trusted signers". The "Agent modules" tab is from the earlier frontend team and was not regressed.
 
 Endpoints:
 * `GET /modules` (a bare array, with `health`, `source`, `signature_status`, `signer_name`, `running`, `toggle_supported`, `settings_supported` and `plugin`)

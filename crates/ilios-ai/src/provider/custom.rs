@@ -74,6 +74,7 @@ impl CustomSettings {
             .ok_or_else(|| LlmError::Config("custom: settings.response_text_pointer is required".into()))?;
         let api_key_header = cfg.setting_str("api_key_header").unwrap_or_else(|| "Authorization".into());
         HeaderName::from_bytes(api_key_header.as_bytes()).map_err(|_| LlmError::Config("custom: invalid api_key_header".into()))?;
+        crate::config::check_header_allowed(&api_key_header)?;
         let models_url = cfg.setting_str("models_url");
         if let Some(u) = &models_url {
             let parsed = url::Url::parse(u).map_err(|e| LlmError::Config(format!("custom: invalid models_url: {e}")))?;

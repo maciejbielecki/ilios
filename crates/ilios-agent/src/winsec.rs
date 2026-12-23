@@ -12,12 +12,12 @@ use anyhow::{Result, bail};
 use windows_sys::Win32::Foundation::{CloseHandle, FILETIME, HANDLE, LocalFree};
 use windows_sys::Win32::Security::Authorization::{
     ConvertSecurityDescriptorToStringSecurityDescriptorW, ConvertSidToStringSidW, ConvertStringSecurityDescriptorToSecurityDescriptorW,
-    SDDL_REVISION_1, SE_FILE_OBJECT, SetNamedSecurityInfoW,
+    GetSecurityInfo, SDDL_REVISION_1, SE_FILE_OBJECT, SE_KERNEL_OBJECT, SetNamedSecurityInfoW,
 };
 use windows_sys::Win32::Security::{
     ACL, DACL_SECURITY_INFORMATION, GetFileSecurityW, GetSecurityDescriptorDacl, GetTokenInformation, LookupAccountNameW,
-    PROTECTED_DACL_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR, SECURITY_ATTRIBUTES, SID_NAME_USE, TOKEN_ELEVATION, TOKEN_QUERY, TOKEN_USER,
-    TokenElevation, TokenUser,
+    OWNER_SECURITY_INFORMATION, PROTECTED_DACL_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR, SECURITY_ATTRIBUTES, SID_NAME_USE, TOKEN_QUERY,
+    TOKEN_USER, TokenUser,
 };
 use windows_sys::Win32::System::ProcessStatus::{K32GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS};
 use windows_sys::Win32::System::Threading::{
@@ -26,6 +26,9 @@ use windows_sys::Win32::System::Threading::{
 
 /// SID of LocalSystem.
 pub const SYSTEM_SID: &str = "S-1-5-18";
+/// SID of BUILTIN\Administrators: the owner of what LocalSystem and elevated
+/// administrators create.
+pub const ADMINISTRATORS_SID: &str = "S-1-5-32-544";
 
 fn wide(s: &str) -> Vec<u16> {
     s.encode_utf16().chain(std::iter::once(0)).collect()
@@ -50,23 +53,10 @@ fn token_of(process: HANDLE) -> Option<OwnedHandle> {
     if ok == 0 { None } else { Some(OwnedHandle(token)) }
 }
 
-/// True when the current process token is elevated (or is LocalSystem).
+/// True when this process has administrator rights (or is LocalSystem). Not for
+/// the agent's own service account, whose token Windows reports as elevated.
 pub fn process_is_elevated() -> bool {
-    // SAFETY: GetCurrentProcess returns a pseudo handle that needs no closing.
-    let Some(token) = token_of(unsafe { GetCurrentProcess() }) else { return false };
-    let mut elev = TOKEN_ELEVATION { TokenIsElevated: 0 };
-    let mut len = 0u32;
-    // SAFETY: buffer is a TOKEN_ELEVATION of the size passed; `len` is a valid out pointer.
-    let ok = unsafe {
-        GetTokenInformation(
-            token.0,
-            TokenElevation,
-            &mut elev as *mut _ as *mut c_void,
-            std::mem::size_of::<TOKEN_ELEVATION>() as u32,
-            &mut len,
-        )
-    };
-    ok != 0 && elev.TokenIsElevated != 0
+    ilios_pki::secure_fs::runs_as_administrator()
 }
 
 fn sid_to_string(sid: *mut c_void) -> Option<String> {
@@ -123,6 +113,36 @@ pub fn process_user_sid(pid: u32) -> Option<String> {
     let h = OwnedHandle(h);
     let token = token_of(h.0)?;
     token_user_sid(&token)
+}
+
+/// SID of the owner of a kernel object such as a named pipe. The handle needs
+/// `READ_CONTROL`, which `GENERIC_READ` includes.
+///
+/// Windows lets a process make only its own user, or a group its token holds
+/// as an owner (Administrators, when elevated), the owner of an object.
+pub fn object_owner_sid(object: &impl std::os::windows::io::AsRawHandle) -> Result<String> {
+    let mut owner: *mut c_void = ptr::null_mut();
+    let mut sd: PSECURITY_DESCRIPTOR = ptr::null_mut();
+    // SAFETY: the handle is borrowed from a live object; `owner` and `sd` are valid out pointers.
+    let rc = unsafe {
+        GetSecurityInfo(
+            object.as_raw_handle() as HANDLE,
+            SE_KERNEL_OBJECT,
+            OWNER_SECURITY_INFORMATION,
+            &mut owner,
+            ptr::null_mut(),
+            ptr::null_mut(),
+            ptr::null_mut(),
+            &mut sd,
+        )
+    };
+    if rc != 0 {
+        bail!("cannot read the owner: {}", std::io::Error::from_raw_os_error(rc as i32));
+    }
+    let sid = if owner.is_null() { None } else { sid_to_string(owner) };
+    // SAFETY: `sd` was allocated by GetSecurityInfo with LocalAlloc; `owner` points into it and is not used again.
+    unsafe { LocalFree(sd) };
+    sid.ok_or_else(|| anyhow::anyhow!("the object has no owner"))
 }
 
 /// Resolve an account name (e.g. `NT SERVICE\ilios-agent`) to a SID string.

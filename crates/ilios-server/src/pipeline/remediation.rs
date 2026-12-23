@@ -9,8 +9,11 @@
 //! * `executor = "server"` actions are performed by the server itself after
 //!   approval, through the same code paths as the corresponding API calls,
 //!   and the outcome is recorded in `result`.
-//! * `executor = "manual"` actions act on a monitored host. ILIOS has no
-//!   remote-command channel to agents in this version, so approving one
+//! * `executor = "agent"` actions are the three host actions of
+//!   [`crate::host_actions`]: approving one signs an order for the agent.
+//!   Off by default, proposed and approved only by people.
+//! * `executor = "manual"` actions act on a monitored host. ILIOS cannot
+//!   perform them (there is no general command channel to agents): approving one
 //!   creates a tracked manual task (`status = approved`) with operator
 //!   instructions for the host's OS; an operator records the outcome
 //!   (`succeeded` / `failed`) through the API. Manual actions are never
@@ -29,6 +32,8 @@ use crate::audit;
 use crate::auth::AuthContext;
 use crate::bus::DomainEvent;
 use crate::error::{ApiError, ApiResult};
+use crate::host_actions::{self, ORDER_COLUMNS};
+use crate::settings::Settings;
 use crate::state::AppState;
 
 /// One catalog entry (`GET /remediation/catalog`).
@@ -43,8 +48,9 @@ pub struct ActionDef {
     pub os: Vec<&'static str>,
     /// `low`, `medium` or `high`.
     pub risk: &'static str,
-    /// `server` (performed by ILIOS after approval) or `manual` (tracked
-    /// operator task with instructions).
+    /// `server` (performed by ILIOS after approval), `agent` (ordered from
+    /// the agent after approval) or `manual` (tracked operator task with
+    /// instructions).
     pub executor: &'static str,
     /// The action targets an agent (`agent_id` required; defaults to the
     /// incident's agent).
@@ -243,6 +249,44 @@ fn build_catalog() -> Vec<ActionDef> {
             true,
             false,
         ),
+        def(
+            "agent_isolate_host",
+            "Isolate host (by the agent)",
+            "The agent cuts the computer off the network for some hours. The ILIOS server, DNS and DHCP stay reachable; it ends by itself.",
+            obj(json!({ "hours": { "type": "integer", "minimum": 1, "maximum": 72, "default": 4 } }), &[]),
+            "high",
+            "agent",
+            true,
+            false,
+        ),
+        def(
+            "agent_release_host",
+            "End the isolation (by the agent)",
+            "The agent ends an isolation before its time.",
+            obj(json!({}), &[]),
+            "low",
+            "agent",
+            true,
+            false,
+        ),
+        def(
+            "agent_stop_process",
+            "Stop process (by the agent)",
+            "The agent ends the process of an event, if the same process is still running. pid, start_time and exe are filled in from the event.",
+            obj(
+                json!({
+                    "event_id": { "type": "string", "maxLength": 36 },
+                    "pid": { "type": "integer" },
+                    "start_time": { "type": "string", "maxLength": 64 },
+                    "exe": { "type": "string", "maxLength": 4096 },
+                }),
+                &["event_id"],
+            ),
+            "high",
+            "agent",
+            true,
+            false,
+        ),
     ]
 }
 
@@ -258,15 +302,17 @@ pub fn action(action_type: &str) -> Option<&'static ActionDef> {
 }
 
 /// One `remediation_policies` row per catalog action (server actions start
-/// disabled, manual ones enabled; approval always required).
+/// disabled, the others enabled: host actions have locks of their own;
+/// approval always required).
 pub async fn seed_policies(db: &PgPool) -> anyhow::Result<()> {
     for a in catalog() {
         sqlx::query(
             "INSERT INTO remediation_policies (action_type, enabled, require_approval, allow_ai_proposal)
-             VALUES ($1, $2, true, true) ON CONFLICT (action_type) DO NOTHING",
+             VALUES ($1, $2, true, $3) ON CONFLICT (action_type) DO NOTHING",
         )
         .bind(a.action_type)
-        .bind(a.executor == "manual")
+        .bind(a.executor != "server")
+        .bind(a.executor != "agent")
         .execute(db)
         .await?;
     }
@@ -307,6 +353,9 @@ pub fn decide(policy: Option<&Policy>, proposed_by_type: &str) -> Value {
     let (allowed, reason) = match policy {
         None => (false, "no policy exists for this action"),
         Some(p) if !p.enabled => (false, "the action is disabled by policy"),
+        Some(p) if proposed_by_type != "user" && crate::host_actions::kind_of(&p.action_type).is_some() => {
+            (false, "a host action can be proposed only by a user")
+        }
         Some(p) if proposed_by_type == "ai" && !p.allow_ai_proposal => (false, "AI proposals of this action are not allowed by policy"),
         Some(_) => (true, "allowed; approval by a user with remediation:approve is required"),
     };
@@ -439,7 +488,7 @@ pub struct ProposalInput {
 /// proposal the policy forbids is stored with `status = blocked_by_policy`.
 /// Writes the timeline entry; the caller publishes `RemediationProposed`
 /// after commit. Returns the new id.
-pub async fn propose(conn: &mut PgConnection, input: &ProposalInput, actor: &Actor) -> ApiResult<Uuid> {
+pub async fn propose(conn: &mut PgConnection, settings: &Settings, input: &ProposalInput, actor: &Actor) -> ApiResult<Uuid> {
     let def = action(&input.action_type).ok_or_else(|| {
         ApiError::validation("action_type", format!("unknown action {:?} (see GET /remediation/catalog)", input.action_type))
     })?;
@@ -459,15 +508,22 @@ pub async fn propose(conn: &mut PgConnection, input: &ProposalInput, actor: &Act
     }
     if def.requires_agent {
         let a = agent_id.ok_or_else(|| ApiError::validation("agent_id", "this action needs an agent (agent_id)"))?;
-        let ok: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM agents WHERE id = $1)").bind(a).fetch_one(&mut *conn).await?;
+        let ok: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM agents WHERE id = $1 AND kind = 'agent')")
+            .bind(a)
+            .fetch_one(&mut *conn)
+            .await?;
         if !ok {
-            return Err(ApiError::validation("agent_id", "agent does not exist"));
+            return Err(ApiError::validation("agent_id", "agent does not exist, or it is a device without an agent"));
         }
     } else if let Some(a) = agent_id {
         let ok: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM agents WHERE id = $1)").bind(a).fetch_one(&mut *conn).await?;
         if !ok {
             return Err(ApiError::validation("agent_id", "agent does not exist"));
         }
+    }
+    let mut params = input.params.clone();
+    if let (Some(kind), Some(a)) = (host_actions::kind_of(def.action_type), agent_id) {
+        params = host_actions::check_proposal(&mut *conn, settings, kind, a, &params, actor).await?;
     }
     let policy = load_policy(&mut *conn, def.action_type).await?;
     let decision = decide(policy.as_ref(), input.proposed_by_type);
@@ -483,7 +539,7 @@ pub async fn propose(conn: &mut PgConnection, input: &ProposalInput, actor: &Act
     .bind(input.incident_id)
     .bind(def.action_type)
     .bind(agent_id)
-    .bind(&input.params)
+    .bind(&params)
     .bind(&rationale)
     .bind(input.proposed_by_type)
     .bind(&input.proposed_by)
@@ -619,30 +675,39 @@ pub async fn housekeeping(state: &AppState) -> anyhow::Result<()> {
     for id in pending {
         validate_pending(state, id).await?;
     }
+    host_actions::housekeeping(state).await?;
     Ok(())
 }
 
 /// Validate proposals inserted by other services as soon as they announce
 /// them on the bus.
 pub fn spawn_watcher(state: AppState) {
-    let mut rx = state.bus.subscribe();
-    tokio::spawn(async move {
-        loop {
-            match rx.recv().await {
-                Ok(DomainEvent::RemediationProposed { remediation_id, .. }) => {
-                    if state.db.is_closed() {
-                        break;
-                    }
-                    if let Err(e) = validate_pending(&state, remediation_id).await {
-                        tracing::warn!(%remediation_id, "validating a remediation proposal failed: {e:#}");
-                    }
-                }
-                Ok(_) => {}
-                Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {}
-                Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
-            }
-        }
+    let mut first = Some(state.bus.subscribe());
+    let tasks = state.tasks.clone();
+    tasks.spawn("remediation.watcher", move || {
+        let bus = first.take().unwrap_or_else(|| state.bus.subscribe());
+        watch_proposals(state.clone(), bus)
     });
+}
+
+async fn watch_proposals(state: AppState, mut bus: tokio::sync::broadcast::Receiver<DomainEvent>) {
+    use tokio::sync::broadcast::error::RecvError;
+    let stop = state.tasks.stop_token();
+    loop {
+        let ev = tokio::select! {
+            _ = stop.cancelled() => return,
+            ev = bus.recv() => ev,
+        };
+        match ev {
+            Ok(DomainEvent::RemediationProposed { remediation_id, .. }) => {
+                if let Err(e) = validate_pending(&state, remediation_id).await {
+                    tracing::warn!(%remediation_id, "validating a remediation proposal failed: {e:#}");
+                }
+            }
+            Ok(_) | Err(RecvError::Lagged(_)) => {}
+            Err(RecvError::Closed) => return,
+        }
+    }
 }
 
 /// Operator instructions for a manual action on `os` (`windows`/`linux`).
@@ -848,14 +913,16 @@ pub fn manual_instructions(action_type: &str, os: &str, params: &Value, host: &s
     steps
 }
 
-/// JSON shape of a `remediation_actions` row.
+/// Together with [`host_actions::ORDER_COLUMNS`] the JSON shape of a
+/// `remediation_actions` row.
 pub const ROW_COLUMNS: &str = "r.id, r.incident_id, i.number AS incident_number, r.action_type, r.agent_id, a.name AS agent_name,
     a.os_family, r.params, r.rationale, r.proposed_by_type, r.proposed_by, pu.username AS proposed_by_name, r.status, r.policy_decision, r.decided_by,
     u.username AS decided_by_name, r.decided_at, r.decision_note, r.result, r.created_at, r.updated_at";
 
 pub const ROW_FROM: &str = "remediation_actions r LEFT JOIN incidents i ON i.id = r.incident_id
     LEFT JOIN agents a ON a.id = r.agent_id LEFT JOIN users u ON u.id = r.decided_by
-    LEFT JOIN users pu ON r.proposed_by_type = 'user' AND pu.id::text = r.proposed_by";
+    LEFT JOIN users pu ON r.proposed_by_type = 'user' AND pu.id::text = r.proposed_by
+    LEFT JOIN response_orders o ON o.remediation_id = r.id";
 
 pub fn row_json(r: &sqlx::postgres::PgRow, expiry_hours: i64) -> Result<Value, sqlx::Error> {
     let action_type: String = r.try_get("action_type")?;
@@ -887,6 +954,8 @@ pub fn row_json(r: &sqlx::postgres::PgRow, expiry_hours: i64) -> Result<Value, s
         "decided_at": r.try_get::<Option<DateTime<Utc>>, _>("decided_at")?,
         "decision_note": r.try_get::<String, _>("decision_note")?,
         "result": r.try_get::<Value, _>("result")?,
+        // executor "agent": the signed order (null before the approval)
+        "order": host_actions::order_json(r)?,
         "created_at": created,
         "updated_at": r.try_get::<DateTime<Utc>, _>("updated_at")?,
         "expires_at": (status == "proposed").then(|| created + Duration::hours(expiry_hours)),
@@ -895,7 +964,7 @@ pub fn row_json(r: &sqlx::postgres::PgRow, expiry_hours: i64) -> Result<Value, s
 
 /// Fetch one remediation row as JSON.
 pub async fn fetch(state: &AppState, id: Uuid) -> ApiResult<Value> {
-    let r = sqlx::query(sqlf!("SELECT {ROW_COLUMNS} FROM {ROW_FROM} WHERE r.id = $1"))
+    let r = sqlx::query(sqlf!("SELECT {ROW_COLUMNS}, {ORDER_COLUMNS} FROM {ROW_FROM} WHERE r.id = $1"))
         .bind(id)
         .fetch_optional(&state.db)
         .await?
@@ -993,6 +1062,10 @@ pub async fn approve(state: &AppState, auth: &AuthContext, id: Uuid, note: &str)
         .with_details(json!({ "setting": K_REQUIRE_DISTINCT_APPROVER })));
     }
     let def = action(&l.action_type).ok_or_else(|| ApiError::conflict("unknown_action", "the action is not in the catalog"))?;
+    let host_action = host_actions::kind_of(def.action_type);
+    if host_action.is_some() {
+        auth.require_confirmed()?;
+    }
     // re-evaluate parameters and policy at decision time
     if let Err(f) = validate_params(def, &l.params) {
         return Err(ApiError::validation_fields(f));
@@ -1012,6 +1085,21 @@ pub async fn approve(state: &AppState, auth: &AuthContext, id: Uuid, note: &str)
     let note = crate::api::common::bounded("note", note, 4000)?;
     let (status, result) = if def.executor == "server" {
         ("executing", json!({ "executor": "server" }))
+    } else if let Some(kind) = host_action {
+        let agent = l.agent_id.ok_or_else(|| ApiError::conflict("no_agent", "the agent does not exist any more"))?;
+        match host_actions::create_order(&mut tx, state, auth, id, kind, agent, &l.params).await {
+            Ok(order) => ("executing", json!({ "executor": "agent", "order_id": order })),
+            Err(e) => {
+                // nothing is written: the row stays `proposed`
+                drop(tx);
+                let entry =
+                    auth.audit("remediation.approve").target("remediation", id).outcome(audit::Outcome::Denied).details(
+                        json!({ "action_type": l.action_type, "incident_id": l.incident_id, "agent_id": agent, "reason": e.code }),
+                    );
+                audit::record_best_effort(&state.db, &entry).await;
+                return Err(e);
+            }
+        }
     } else {
         let (os, host) = match l.agent_id {
             Some(a) => {
@@ -1053,6 +1141,8 @@ pub async fn approve(state: &AppState, auth: &AuthContext, id: Uuid, note: &str)
     if let Some(inc) = l.incident_id {
         let summary = if def.executor == "server" {
             format!("Remediation approved: {} (executing on the server)", def.label)
+        } else if host_action.is_some() {
+            format!("Remediation approved: {} (a signed order waits for the agent)", def.label)
         } else {
             format!("Remediation approved: {} (manual task for an operator)", def.label)
         };
@@ -1068,6 +1158,9 @@ pub async fn approve(state: &AppState, auth: &AuthContext, id: Uuid, note: &str)
     }
     tx.commit().await?;
     state.bus.publish(DomainEvent::RemediationDecided { remediation_id: id });
+    if host_action.is_some() {
+        crate::notify_service::wake(state);
+    }
 
     if def.executor == "server" {
         let outcome = execute_server_action(state, auth, id, def, &l).await;
@@ -1248,10 +1341,7 @@ pub async fn record_result(state: &AppState, auth: &AuthContext, id: Uuid, statu
     let mut result: Value = r.try_get("result")?;
     let def = action(&action_type);
     if def.is_none_or(|d| d.executor != "manual") {
-        return Err(ApiError::conflict(
-            "not_manual",
-            "outcomes are recorded only for manual actions; server actions record their own result",
-        ));
+        return Err(ApiError::conflict("not_manual", "outcomes are recorded only for manual actions; the others record their own result"));
     }
     if cur != "approved" {
         return Err(ApiError::conflict("invalid_state", format!("the remediation is {cur}; only approved manual tasks take an outcome")));
@@ -1310,7 +1400,22 @@ mod tests {
             "rotate_credentials",
             "collect_forensics",
         ];
-        assert_eq!(catalog().len(), server.len() + manual.len());
+        let agent = ["agent_isolate_host", "agent_release_host", "agent_stop_process"];
+        assert_eq!(catalog().len(), server.len() + manual.len() + agent.len());
+        for a in catalog() {
+            assert_eq!(a.executor == "agent", host_actions::kind_of(a.action_type).is_some(), "{}", a.action_type);
+            assert_eq!(a.executor == "agent", agent.contains(&a.action_type));
+        }
+        let iso = action("agent_isolate_host").unwrap();
+        for (p, ok) in [
+            (json!({}), true),
+            (json!({ "hours": 72 }), true),
+            (json!({ "hours": 0 }), false),
+            (json!({ "hours": 73 }), false),
+            (json!({ "command": "x" }), false),
+        ] {
+            assert_eq!(validate_params(iso, &p).is_ok(), ok, "{p}");
+        }
         for a in server {
             assert_eq!(action(a).unwrap().executor, "server");
         }
@@ -1388,5 +1493,11 @@ mod tests {
         let off = Policy { enabled: false, ..p };
         assert_eq!(decide(Some(&off), "user")["allowed"], json!(false));
         assert_eq!(decide(None, "user")["allowed"], json!(false));
+        // host actions: whatever the policy says
+        let host = Policy { action_type: "agent_isolate_host".into(), enabled: true, allow_ai_proposal: true, ..off };
+        assert_eq!(decide(Some(&host), "user")["allowed"], json!(true));
+        for by in ["ai", "rule"] {
+            assert_eq!(decide(Some(&host), by)["allowed"], json!(false), "{by}");
+        }
     }
 }

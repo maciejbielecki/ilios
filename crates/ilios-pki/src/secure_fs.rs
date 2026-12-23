@@ -17,6 +17,39 @@ use std::path::{Path, PathBuf};
 /// Creates or atomically replaces `path` with `bytes`, readable only by its
 /// owner (see module docs). The parent directory must exist.
 pub fn write_private_file(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    write_restricted(path, bytes, create_new_private)
+}
+
+/// [`write_private_file`] for what a privileged process trusts. Written by an
+/// administrator it does not get an entry for that user, whose programs that
+/// are not elevated could change it (Windows; the same elsewhere).
+pub fn write_admin_file(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    write_restricted(path, bytes, |p| {
+        let f = fs::OpenOptions::new().write(true).create_new(true).open(p)?;
+        restrict_to_admins(p)?;
+        Ok(f)
+    })
+}
+
+/// Give `path`, a file or a directory, the permissions of [`write_admin_file`].
+/// The current user keeps access when it is not an administrator (tests, an
+/// agent started by hand).
+pub fn restrict_to_admins(path: &Path) -> io::Result<()> {
+    #[cfg(windows)]
+    {
+        let user = if imp::is_admin() { None } else { Some(imp::current_user_sid()?) };
+        imp::set_acl(path, path.is_dir(), user.as_deref())?;
+        imp::own_by_admins(path);
+        Ok(())
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        fs::set_permissions(path, fs::Permissions::from_mode(if path.is_dir() { 0o700 } else { 0o600 }))
+    }
+}
+
+fn write_restricted(path: &Path, bytes: &[u8], create_new: impl Fn(&Path) -> io::Result<fs::File>) -> io::Result<()> {
     let file_name = path.file_name().ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "path has no file name"))?;
     let dir = match path.parent() {
         Some(p) if !p.as_os_str().is_empty() => p.to_path_buf(),
@@ -28,7 +61,7 @@ pub fn write_private_file(path: &Path, bytes: &[u8]) -> io::Result<()> {
     let tmp = dir.join(tmp_name);
 
     let result = (|| {
-        let mut f = create_new_private(&tmp)?;
+        let mut f = create_new(&tmp)?;
         f.write_all(bytes)?;
         f.sync_all()?;
         drop(f);
@@ -82,6 +115,22 @@ pub fn admin_controlled(path: &Path, control: Control) -> io::Result<Result<(), 
     imp::admin_controlled(path, control)
 }
 
+/// [`admin_controlled`] without counting the current user as an administrator:
+/// for files that will run with more rights than that user's own programs
+/// have (a service executable; the user's programs are not elevated).
+#[cfg(windows)]
+pub fn admins_only(path: &Path, control: Control) -> io::Result<Result<(), String>> {
+    imp::controlled_by(path, control, imp::NOBODY)
+}
+
+/// Whether this process acts with the rights of the Administrators group
+/// (LocalSystem does). A service account does not, although Windows can report
+/// its token as elevated.
+#[cfg(windows)]
+pub fn runs_as_administrator() -> bool {
+    imp::is_admin()
+}
+
 /// Refuses a configuration file that ordinary users could have written, for
 /// a privileged process (Windows; does nothing elsewhere, where only root can
 /// write to `/etc/ilios`).
@@ -122,12 +171,22 @@ pub fn check_privileged_config(path: &Path, default_location: bool) -> io::Resul
 /// privileged account and verifies with [`admin_controlled`] that nobody
 /// prepared it beforehand.
 pub fn create_admin_dir(path: &Path) -> io::Result<()> {
+    admin_dir(path, restrict_dir)
+}
+
+/// [`create_admin_dir`] without access for the user behind an elevated
+/// administrator (see [`write_admin_file`]).
+pub fn create_admins_only_dir(path: &Path) -> io::Result<()> {
+    admin_dir(path, restrict_to_admins)
+}
+
+fn admin_dir(path: &Path, restrict: impl Fn(&Path) -> io::Result<()>) -> io::Result<()> {
     fs::create_dir_all(path)?;
     // Before touching permissions: they must not be applied through a link.
     if let Err(why) = imp::admin_owned(path)? {
         return Err(io::Error::new(io::ErrorKind::PermissionDenied, why));
     }
-    restrict_dir(path)?;
+    restrict(path)?;
     imp::own_by_admins(path);
     match imp::admin_controlled(path, Control::Exclusive)? {
         Ok(()) => Ok(()),
@@ -310,9 +369,14 @@ mod imp {
 
     /// Replaces the DACL of `path` with a protected owner-only DACL.
     pub(super) fn set_private_acl(path: &Path, dir: bool) -> io::Result<()> {
-        let sid = current_user_sid()?;
+        set_acl(path, dir, Some(&current_user_sid()?))
+    }
+
+    /// Full control for SYSTEM, Administrators and `user`, nothing for others.
+    pub(super) fn set_acl(path: &Path, dir: bool, user: Option<&str>) -> io::Result<()> {
         let inh = if dir { "OICI" } else { "" };
-        let sddl = wide_str(&format!("D:P(A;{inh};FA;;;SY)(A;{inh};FA;;;BA)(A;{inh};FA;;;{sid})"));
+        let user = user.map(|sid| format!("(A;{inh};FA;;;{sid})")).unwrap_or_default();
+        let sddl = wide_str(&format!("D:P(A;{inh};FA;;;SY)(A;{inh};FA;;;BA){user}"));
         let mut sd: PSECURITY_DESCRIPTOR = null_mut();
         // SAFETY: `sddl` is NUL-terminated; `sd` is a valid out pointer.
         if unsafe { ConvertStringSecurityDescriptorToSecurityDescriptorW(sddl.as_ptr(), SDDL_REVISION_1, &mut sd, null_mut()) } == 0 {
@@ -413,7 +477,15 @@ mod imp {
             || (sid == "LA" && me.ends_with("-500"))
     }
 
+    /// In place of the current user's SID. The suffix makes [`trusted_sid`]
+    /// accept the built-in Administrator, whose programs are always elevated.
+    pub(super) const NOBODY: &str = "-500";
+
     pub(super) fn admin_owned(path: &Path) -> io::Result<Result<(), String>> {
+        owned_by(path, &current_user_sid()?)
+    }
+
+    fn owned_by(path: &Path, me: &str) -> io::Result<Result<(), String>> {
         use std::os::windows::fs::MetadataExt as _;
         const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
         if std::fs::symlink_metadata(path)?.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
@@ -421,7 +493,7 @@ mod imp {
         }
         let sddl = security_sddl(path, OWNER_SECURITY_INFORMATION)?;
         let owner = sddl.strip_prefix("O:").unwrap_or_default();
-        Ok(if trusted_sid(owner, &current_user_sid()?) {
+        Ok(if trusted_sid(owner, me) {
             Ok(())
         } else {
             Err(format!("{} is owned by {owner}, not by SYSTEM or Administrators", path.display()))
@@ -429,11 +501,15 @@ mod imp {
     }
 
     pub(super) fn admin_controlled(path: &Path, control: super::Control) -> io::Result<Result<(), String>> {
-        if let Err(why) = admin_owned(path)? {
+        controlled_by(path, control, &current_user_sid()?)
+    }
+
+    pub(super) fn controlled_by(path: &Path, control: super::Control, me: &str) -> io::Result<Result<(), String>> {
+        if let Err(why) = owned_by(path, me)? {
             return Ok(Err(why));
         }
         let sddl = dacl_sddl(path)?;
-        Ok(match foreign_writer(&sddl, &current_user_sid()?, control) {
+        Ok(match foreign_writer(&sddl, me, control) {
             None => Ok(()),
             Some(who) => Err(format!("{} can be changed by {who}", path.display())),
         })
@@ -564,6 +640,27 @@ mod imp {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(windows)]
+    #[test]
+    fn what_administrators_write_is_not_for_their_other_programs() {
+        let dir = tempfile::tempdir().unwrap();
+        let writer = |p: &Path| imp::foreign_writer(&imp::dacl_sddl(p).unwrap(), imp::NOBODY, Control::Exclusive);
+        let (sub, file) = (dir.path().join("d"), dir.path().join("f"));
+        create_admins_only_dir(&sub).unwrap();
+        write_admin_file(&file, b"x").unwrap();
+        for p in [&sub, &file] {
+            assert_eq!(writer(p).is_none(), runs_as_administrator(), "{}", p.display());
+            // As an elevated administrator writes it.
+            imp::set_acl(p, p.is_dir(), None).unwrap();
+            assert_eq!(writer(p), None);
+        }
+        // The state of the agent and of the server stays open to its account.
+        write_private_file(&file, b"y").unwrap();
+        let me = imp::current_user_sid().unwrap();
+        assert!(imp::dacl_sddl(&file).unwrap().contains(&me) || me.ends_with("-500"));
+        assert!(is_private(&file).unwrap());
+    }
 
     #[test]
     fn write_replace_and_check() {

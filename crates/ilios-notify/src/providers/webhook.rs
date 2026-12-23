@@ -276,7 +276,7 @@ impl Channel for WebhookChannel {
             r.body(body.clone())
         };
         let (reply, attempts) = self.http.send(&self.url, build, classify_status).await?;
-        Ok(DeliveryReceipt { attempts, detail: format!("HTTP {}", reply.status), provider_message_id: None })
+        Ok(DeliveryReceipt { attempts, detail: format!("HTTP {}", reply.status), provider_message_id: None, ..Default::default() })
     }
 }
 

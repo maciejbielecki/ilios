@@ -20,7 +20,7 @@ use serde::Deserialize;
 use serde_json::json;
 
 use crate::logparse::{self, Multiline, MultilineSettings, Parser, ParserKind, RateLimiter};
-use crate::tail::{Cursor, EncodingSetting, FileSet, Line};
+use crate::tail::{Cursor, EncodingSetting, FileSet, Groups, Line};
 use crate::util;
 
 /// Module id.
@@ -172,7 +172,7 @@ struct Source {
     files: FileSet,
     parser: Parser,
     /// One multiline grouper per file.
-    groups: BTreeMap<String, Multiline>,
+    groups: Groups,
     limiter: RateLimiter,
     last_summary: Instant,
 }
@@ -316,7 +316,7 @@ impl Collector for LogfileCollector {
             match FileSet::new(&s.paths, &s.exclude, true, s.encoding, cfg.max_line_bytes) {
                 Ok(mut fs) => {
                     for p in fs.matching() {
-                        match std::fs::File::open(&p) {
+                        match util::open_regular_follow(&p) {
                             Ok(_) => found += 1,
                             Err(e) => errors.push(format!("{} ({e})", p.display())),
                         }
@@ -349,13 +349,14 @@ impl Collector for LogfileCollector {
             ctx.health.degraded("no log sources configured");
         }
         let mut cursors: BTreeMap<String, Cursor> = util::load_state(&ctx.state_dir, STATE_FILE).unwrap_or_default();
+        let mut keeper = util::keep_state(&ctx, STATE_FILE);
         let mut sources = Vec::new();
         for s in &cfg.sources {
             sources.push(Source {
                 files: FileSet::new(&s.paths, &s.exclude, s.start_at == StartAt::End, s.encoding, cfg.max_line_bytes)
                     .map_err(|e| util::config_err(ID, e))?,
                 parser: Parser::new(s.parser, s.pattern.as_deref()).map_err(|e| util::config_err(ID, e))?,
-                groups: BTreeMap::new(),
+                groups: Groups::default(),
                 limiter: RateLimiter::new(s.rate_limit_per_sec, s.burst),
                 last_summary: Instant::now(),
                 cfg: s.clone(),
@@ -365,7 +366,7 @@ impl Collector for LogfileCollector {
         let refresh_every = Duration::from_secs(cfg.glob_refresh_secs.max(1));
         let summary_every = Duration::from_secs(cfg.rate_limit_summary_secs.max(1));
         let mut last_refresh: Option<Instant> = None;
-        let mut last_save = Instant::now();
+        let mut last_report = Instant::now();
         loop {
             let refresh = last_refresh.is_none_or(|t| t.elapsed() >= refresh_every);
             let c2 = cursors.clone();
@@ -380,24 +381,18 @@ impl Collector for LogfileCollector {
                     let mut lines: Vec<Line> = Vec::new();
                     s.files.poll(&mut lines, 4 * 1024 * 1024);
                     let mut records = Vec::new();
+                    let multiline = s.cfg.multiline.as_ref();
+                    let new_group = || {
+                        Multiline::new(multiline, max_line).unwrap_or_else(|_| {
+                            // validated at startup; fall back to single-line
+                            #[allow(clippy::unwrap_used)]
+                            Multiline::new(None, max_line).unwrap()
+                        })
+                    };
                     for l in lines {
-                        let key = util::path_key(&l.path);
-                        let g = s.groups.entry(key.clone()).or_insert_with(|| {
-                            Multiline::new(s.cfg.multiline.as_ref(), max_line).unwrap_or_else(|_| {
-                                // validated at startup; fall back to single-line
-                                #[allow(clippy::unwrap_used)]
-                                Multiline::new(None, max_line).unwrap()
-                            })
-                        });
-                        let mut out = Vec::new();
-                        g.push(l.text, &mut out);
-                        records.extend(out.into_iter().map(|r| (key.clone(), r)));
+                        s.groups.push(l, new_group, &mut records);
                     }
-                    for (key, g) in s.groups.iter_mut() {
-                        let mut out = Vec::new();
-                        g.flush(false, &mut out);
-                        records.extend(out.into_iter().map(|r| (key.clone(), r)));
-                    }
+                    s.groups.flush(false, &mut records);
                     batches.push(records);
                 }
                 (srcs, batches)
@@ -407,6 +402,12 @@ impl Collector for LogfileCollector {
             sources = srcs;
             if refresh {
                 last_refresh = Some(Instant::now());
+            }
+            let known = cursors.len();
+            sources.iter().for_each(|s| Groups::began(&s.files, &mut cursors));
+            if cursors.len() > known {
+                keeper.push(cursors.clone());
+                keeper.save_now();
             }
 
             for (s, records) in sources.iter_mut().zip(batches) {
@@ -440,28 +441,34 @@ impl Collector for LogfileCollector {
             }
 
             for s in &sources {
-                s.files.cursors(&mut cursors);
+                s.groups.cursors(&s.files, &mut cursors);
             }
-            if last_save.elapsed() >= Duration::from_secs(5) {
-                save(&ctx, &cursors);
-                last_save = Instant::now();
+            keeper.push(cursors.clone());
+            keeper.tick();
+            if last_report.elapsed() >= Duration::from_secs(5) {
+                last_report = Instant::now();
                 report_health(&ctx, &sources);
             }
             if util::sleep_or_cancel(&ctx.cancel, poll).await {
-                // records still grouped by multiline would otherwise be lost
-                // (their lines are already behind the persisted offset)
+                // Report the records that are still open; one that is not accepted
+                // is read again at the next start, from the cursor pushed above.
                 for s in sources.iter_mut() {
-                    for (path, g) in s.groups.iter_mut() {
-                        let mut out = Vec::new();
-                        g.flush(true, &mut out);
-                        for rec in out {
-                            let parsed = s.parser.parse(&rec);
-                            let ev = record_event(ID, &s.cfg.name, path, &rec, parsed, s.cfg.category, &ctx.privacy, &s.cfg.tags);
-                            ctx.sink.try_emit(ev);
+                    let mut out = Vec::new();
+                    s.groups.flush(true, &mut out);
+                    let mut done = BTreeMap::new();
+                    s.groups.cursors(&s.files, &mut done);
+                    for (path, rec) in out {
+                        let parsed = s.parser.parse(&rec);
+                        let ev = record_event(ID, &s.cfg.name, &path, &rec, parsed, s.cfg.category, &ctx.privacy, &s.cfg.tags);
+                        if ctx.sink.try_emit(ev)
+                            && let Some(c) = done.remove(&path)
+                        {
+                            cursors.insert(path, c);
                         }
                     }
                 }
-                save(&ctx, &cursors);
+                keeper.push(cursors);
+                keeper.finish().await;
                 return Ok(());
             }
         }
@@ -483,12 +490,6 @@ fn rate_event(source: &str, suppressed: u64, started: bool, rate: f64) -> Event 
         .field("log.rate_limit_state", if started { "started" } else { "summary" })
 }
 
-fn save(ctx: &CollectorContext, cursors: &BTreeMap<String, Cursor>) {
-    if let Err(e) = util::save_state(&ctx.state_dir, STATE_FILE, cursors) {
-        ctx.health.error(format!("cannot persist offsets: {e}"));
-    }
-}
-
 fn report_health(ctx: &CollectorContext, sources: &[Source]) {
     let errors: Vec<String> =
         sources.iter().flat_map(|s| s.files.errors.iter().map(move |(p, e)| format!("{}: {p}: {e}", s.cfg.name))).take(5).collect();
@@ -506,7 +507,9 @@ const DOCS: &str = r#"# Application log files (`agent.logfile`)
 
 Each entry of `sources` tails the files matching its `paths` globs
 (re-expanded every `glob_refresh_secs`). Offsets are persisted in the state
-directory, so nothing is lost or duplicated across agent restarts. Rotation
+directory once the events before them are stored, so nothing is lost or
+duplicated across agent restarts; after a crash the last records can be
+reported twice. Rotation
 by rename (logrotate `create`) is handled by draining the old file before
 switching; `copytruncate` is detected by the size shrinking below the offset.
 UTF-8 and UTF-16 (BOM-detected) files are supported. Compressed rotated files

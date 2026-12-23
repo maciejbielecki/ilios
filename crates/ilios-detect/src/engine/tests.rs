@@ -353,6 +353,39 @@ fn absence_via_tick_and_watermark() {
 }
 
 #[test]
+fn a_late_backlog_raises_no_absence_and_a_silent_host_does() {
+    let on = |host: &str, action: &str, s: i64| Event { host: host.into(), ..app(action, "nightly", s) };
+    let mut e = engine(vec![rule(ABSENT)]);
+    // The server was away for 10 hours. `db` delivers what it kept, in two
+    // batches; another host is up to date already.
+    let now = 36_000;
+    e.arriving(at(now));
+    assert!(e.process(&on("web", "other", now)).is_empty());
+    assert!(e.process(&on("db", "backup_start", 0)).is_empty());
+    assert!(e.process(&on("web", "other", now + 5)).is_empty(), "the time of another host says nothing about this one");
+    assert!(e.tick(at(now + 30)).is_empty(), "the rest is on its way");
+    e.arriving(at(now + 40));
+    assert!(e.process(&on("db", "backup_done", 180)).is_empty());
+    assert!(e.tick(at(now + 4000)).is_empty());
+
+    // really absent: the host's own later events show it ...
+    assert!(e.process(&on("db", "backup_start", 200)).is_empty());
+    assert_eq!(e.process(&on("db", "other", 200 + 3600 + 301)).len(), 1);
+    // ... or it is not heard of any more
+    let now = now + 5000;
+    e.arriving(at(now));
+    assert!(e.process(&on("db", "backup_start", 5000)).is_empty());
+    assert!(e.tick(at(now + 299)).is_empty());
+    assert_eq!(e.tick(at(now + 300)).len(), 1);
+    // after a pause of the server everybody gets the time to report again
+    assert!(e.process(&on("db", "backup_start", now)).is_empty());
+    e.resumed(at(now + 90_000));
+    assert!(e.tick(at(now + 90_000)).is_empty());
+    assert_eq!(e.tick(at(now + 90_300)).len(), 1);
+    assert_eq!(e.stats().absence_pending, 0);
+}
+
+#[test]
 fn hot_reload_keeps_state_of_unchanged_rules_only() {
     let mut e = engine(vec![rule(BRUTE), rule(SEQ)]);
     let evs: Vec<Event> = (0..9).map(|i| auth("login_failed", "z", "10.5.5.5", i)).collect();
@@ -430,4 +463,42 @@ fn process_batch_sorts_by_time() {
     let mut evs: Vec<Event> = (0..5).map(|i| auth("login_failed", "k", "10.1.1.1", i)).collect();
     evs.insert(0, auth("login_success", "k", "10.1.1.1", 10));
     assert_eq!(e.process_batch(&evs).len(), 1);
+}
+
+#[test]
+fn a_threshold_above_the_group_capacity_can_be_reached() {
+    // more events than `max_events_per_group` (2000) keeps by default
+    let src = BRUTE.replace("count: 10", "count: 3000").replace("window: 5m", "window: 1h");
+    let mut e = engine(vec![rule(&src)]);
+    let evs: Vec<Event> = (0..3000).map(|i| auth("login_failed", "root", "203.0.113.5", i)).collect();
+    let d = run(&mut e, &evs);
+    assert_eq!(d.len(), 1);
+    assert_eq!(d[0].context["count"], 3000);
+    // and what the parser accepts is what can work
+    assert!(validate(&BRUTE.replace("count: 10", "count: 100000")).is_ok());
+    assert!(validate(&BRUTE.replace("count: 10", "count: 100001")).is_err());
+}
+
+#[test]
+fn windows_of_old_events_survive_the_clock() {
+    // events of yesterday, evaluated now (after an outage), with ticks in between
+    let now = at(86_400);
+    let mut e = engine(vec![rule(BRUTE)]);
+    e.tick(now);
+    let evs: Vec<Event> = (0..10).map(|i| auth("login_failed", "root", "203.0.113.5", i)).collect();
+    assert!(run(&mut e, &evs[..6]).is_empty());
+    e.tick(now + Duration::seconds(30));
+    assert_eq!(run(&mut e, &evs[6..]).len(), 1);
+    // the state still goes away by itself
+    e.tick(now + Duration::hours(3));
+    assert_eq!(e.stats().groups_expired, 1);
+}
+
+#[test]
+fn reset_state_drops_windows_and_keeps_rules() {
+    let mut e = engine(vec![rule(BRUTE)]);
+    let evs: Vec<Event> = (0..19).map(|i| auth("login_failed", "root", "203.0.113.5", i)).collect();
+    assert!(run(&mut e, &evs[..9]).is_empty());
+    e.reset_state();
+    assert_eq!(run(&mut e, &evs[9..]).len(), 1, "ten new events are needed, and the rule is still there");
 }

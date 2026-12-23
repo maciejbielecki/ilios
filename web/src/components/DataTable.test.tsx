@@ -242,3 +242,41 @@ describe('DataTable column maxWidth', () => {
     container.querySelectorAll('td').forEach((c) => expect(c.style.maxWidth).toBe(''));
   });
 });
+
+describe('controls inside a clickable row', () => {
+  const setup = () => {
+    const onRow = vi.fn();
+    const onButton = vi.fn();
+    const cols: Column<Row>[] = [
+      { id: 'name', header: 'Name', cell: (r) => <span>{r.name}</span> },
+      { id: 'host', header: 'Host', cell: () => <a href="#host">host-1</a> },
+      { id: 'act', header: '', cell: () => <button type="button" onClick={onButton}><span>Delete</span></button> },
+    ];
+    render(<DataTable columns={cols} rows={make(1)} rowKey={(r) => String(r.id)} onRowClick={onRow} />);
+    return { onRow, onButton };
+  };
+
+  it('a click on a link or a button does not open the row; a click on the text does', async () => {
+    const { onRow, onButton } = setup();
+    await userEvent.click(screen.getByRole('link', { name: 'host-1' }));
+    await userEvent.click(screen.getByText('Delete'));
+    expect(onButton).toHaveBeenCalledTimes(1);
+    expect(onRow).not.toHaveBeenCalled();
+    await userEvent.click(screen.getByText('row-1'));
+    expect(onRow).toHaveBeenCalledTimes(1);
+  });
+
+  it('Enter and Space on a link or a button stay with it; Enter on the row opens it', async () => {
+    const { onRow, onButton } = setup();
+    screen.getByRole('link', { name: 'host-1' }).focus();
+    await userEvent.keyboard('{Enter}');
+    screen.getByRole('button', { name: 'Delete' }).focus();
+    await userEvent.keyboard('{Enter}');
+    await userEvent.keyboard(' ');
+    expect(onButton).toHaveBeenCalledTimes(2);
+    expect(onRow).not.toHaveBeenCalled();
+    screen.getByText('row-1').closest('tr')!.focus();
+    await userEvent.keyboard('{Enter}');
+    expect(onRow).toHaveBeenCalledTimes(1);
+  });
+});

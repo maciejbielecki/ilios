@@ -24,6 +24,7 @@ ExecStart=/usr/bin/ilios-server --config /etc/ilios/server.toml run
 EnvironmentFile=-/etc/ilios/server.env
 Restart=on-failure
 RestartSec=5
+# the server extends this itself while it waits for the database or migrates it
 TimeoutStartSec=120
 TimeoutStopSec=60
 LimitNOFILE=65536

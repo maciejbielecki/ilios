@@ -10,12 +10,14 @@ says so; what does exist is listed in [VERIFIED_FEATURES.md](VERIFIED_FEATURES.m
 Today the server matches OSV advisories against each agent's software
 inventory (dpkg and rpm packages on Linux, installed programs from the
 registry on Windows) and keeps findings up to date as packages change.
-Advisories arrive only when an administrator imports them.
+Advisories arrive when an administrator imports them or switches the
+synchronisation on.
 
-1. **Optional advisory synchronisation.** A scheduled download of OSV data,
-   off by default, with a configurable source so that an internal mirror can
-   be used and no machine has to reach the internet. Per-ecosystem selection,
-   so a Debian-only site does not fetch npm. The matching engine is unchanged.
+1. **Optional advisory synchronisation.** Implemented on the server: a
+   scheduled download of OSV data, off by default, per ecosystem, from the
+   public OSV storage or an internal mirror
+   ([ADMIN_GUIDE](admin/ADMIN_GUIDE.md), section 5.9), with its page in the web
+   UI. A download from the public storage has not been tried yet.
 
 2. **Project dependencies.** An agent module that reads lock files
    (`Cargo.lock`, `package-lock.json`, `requirements.txt` and similar) in

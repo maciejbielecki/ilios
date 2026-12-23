@@ -16,7 +16,9 @@ export interface MockRoute {
   method?: string;
   /** Path below `/api/v1` without query string, or a RegExp tested against it. */
   path: string | RegExp;
-  status?: number;
+  /** A function lets the answer change between requests (refused first, answered later). */
+  status?: number | (() => number);
+  headers?: Record<string, string>;
   /** Response body (JSON) or a function of the request. */
   body?: unknown | ((req: RecordedRequest) => unknown);
 }
@@ -53,29 +55,34 @@ export function permsOf(role: Role): Permission[] {
   return ROLE_PERMS[role];
 }
 
-function meFor(perms: Permission[], role: Role): MeResponse {
+function meFor(perms: Permission[], role: Role, mfa = false): MeResponse {
   return {
     user: {
       id: '00000000-0000-0000-0000-0000000000aa', username: 'tester', email: null, display_name: 'Tester', role,
-      mfa_enabled: false, disabled: false, must_change_password: false, last_login_at: null,
+      mfa_enabled: mfa, disabled: false, must_change_password: false, last_login_at: null,
       created_at: '2026-12-17T00:00:00Z',
     },
     permissions: perms,
     csrf_token: 'csrf-test',
-    mfa_enabled: false,
+    mfa_enabled: mfa,
   };
 }
 
-function json(status: number, body: unknown): Response {
+/** `/auth/me` of the test user with more fields, for a route of `mockServer`. */
+export function meWith(more: Partial<MeResponse>, role: Role = 'admin'): MeResponse {
+  return { ...meFor(permsOf(role), role, !!more.second_factors?.length), ...more };
+}
+
+function json(status: number, body: unknown, headers: Record<string, string> = {}): Response {
   if (status === 204 || body === undefined) return new Response(null, { status: status === 200 ? 204 : status });
-  return new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } });
+  return new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json', ...headers } });
 }
 
 /**
  * Install a fake server. Unmatched routes answer a bare 404 (like the real
  * server for unknown routes). Returns the list of recorded requests.
  */
-export function mockServer(routes: MockRoute[], opts: { perms?: Permission[]; role?: Role } = {}) {
+export function mockServer(routes: MockRoute[], opts: { perms?: Permission[]; role?: Role; mfa?: boolean } = {}) {
   const role = opts.role ?? 'admin';
   const perms = opts.perms ?? permsOf(role);
   const calls: RecordedRequest[] = [];
@@ -95,16 +102,18 @@ export function mockServer(routes: MockRoute[], opts: { perms?: Permission[]; ro
       body = init.body;
     }
     const req: RecordedRequest = { method, path, query: url.searchParams, body };
-    if (path === '/setup/status') return json(200, { needs_setup: false });
-    if (path === '/auth/me') return json(200, meFor(perms, role));
-    if (path === '/auth/ws-ticket') return json(404, undefined);
-    calls.push(req);
     const r = routes.find(
       (x) => (x.method ?? 'GET').toUpperCase() === method && (typeof x.path === 'string' ? x.path === path : x.path.test(path)),
     );
+    // a session exists unless the test says otherwise
+    if (!r && path === '/setup/status') return json(200, { needs_setup: false });
+    if (!r && path === '/auth/me') return json(200, meFor(perms, role, opts.mfa));
+    if (!r && path === '/auth/ws-ticket') return json(404, undefined);
+    calls.push(req);
     if (!r) return new Response('', { status: 404 });
+    const status = typeof r.status === 'function' ? r.status() : (r.status ?? 200);
     const b = typeof r.body === 'function' ? (r.body as (q: RecordedRequest) => unknown)(req) : r.body;
-    return json(r.status ?? 200, b);
+    return json(status, b, r.headers);
   });
   vi.stubGlobal('fetch', fetchMock);
   return { calls, fetchMock };

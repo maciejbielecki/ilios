@@ -116,7 +116,9 @@ Implemented in `crates/ilios-server/src/http/mod.rs`; verified by
 | CORS | None. There is deliberately no CORS layer; no `Access-Control-Allow-Origin` is ever sent. The UI is same-origin. |
 | Body limit | `http.max_body_bytes` (default 2 MiB) → 413. Agent-update uploads: `http.max_upload_bytes` (default 512 MiB). Plugin uploads: 32 MiB. |
 | Request timeout | `http.request_timeout_secs` (default 30 s) → 408. Uploads and the WebSocket are excluded. |
-| TLS handshakes | At most 256 concurrent handshakes, 10 s handshake timeout (`grpc/mod.rs` `MAX_HANDSHAKES`, `HANDSHAKE_TIMEOUT`), for both listeners. |
+| TLS handshakes | At most 256 concurrent handshakes per listener, of which one client gets only a share; 10 s timeout (`http/limits.rs`, `grpc/mod.rs`). |
+| Slow requests | Headers must arrive within 20 s (120 s from a trusted proxy); a silent gRPC connection is closed after 10 s. Verified: `half_sent_requests_are_closed` (HTTPS listener only). |
+| Connections | `http.max_connections` (2048) and `http.max_connections_per_client` (256); `[grpc]` 8192 and 1024. A client is an IPv4 address or an IPv6 /64; trusted proxies have no per-client limit. Verified: `one_client_cannot_take_all_connections`. |
 | Unknown `/api/*` routes | Bare 404 with an empty body. |
 
 ### Client IP and trusted proxies
@@ -168,6 +170,7 @@ Server side: `crates/ilios-server/src/grpc/enroll.rs`; token API:
   (`UPDATE … SET uses = uses + 1 WHERE token_hash = $1 AND revoked_at IS NULL AND expires_at > now() AND uses < max_uses`).
   If the CSR is then rejected, the transaction is rolled back and the use is
   not consumed. Every attempt, successful or not, is audited (`agent.enroll`).
+* Enrollment messages above 512 KiB are refused before they are decoded.
 * The response carries the client certificate, the CA PEM and the Ed25519
   **update public key**, which the agent pins in `identity.json`.
 * Verified: `full_agent_path` (single use), `enrollment_pinning_and_errors`
@@ -246,6 +249,7 @@ Alternatives: `--ca-file ca.pem` trusts the given CA file instead of a pin.
 * `RenewCertificate` issues a new certificate from a new CSR (same rules as
   enrollment), records it and audits `agent.certificate_renew`. The agent
   swaps the identity files atomically and reconnects.
+* An agent gets at most six certificates in an hour.
 * A renewal revokes every older certificate of the agent except the one that
   asked for it, which stays valid (until the next renewal or its expiry) so that
   the agent can store the new one.
@@ -298,7 +302,9 @@ State directory contents: `agent.key`, `agent.crt`, `ca.crt`, `identity.json`, `
 * Policy: at least 10 characters, at most 1024 bytes, must not contain the
   username (case-insensitive), must not be one repeated character.
 * Unknown usernames are verified against a dummy hash so they take as long as
-  real ones, and get the same `401 invalid_credentials`.
+  real ones, get the same `401 invalid_credentials` and, after as many failures,
+  the same `423` (counted in memory, `auth/unknown.rs`). At most a few hashes are
+  computed at a time, so logins cannot exhaust memory.
 * Lockout: after `security.login_max_failures` (default 5) failed checks the
   account is locked for `security.login_lockout_minutes` (default 15).
   A locked account gets **`423 account_locked`** with `Retry-After`. Failed
@@ -324,9 +330,17 @@ State directory contents: `agent.key`, `agent.crt`, `ca.crt`, `identity.json`, `
   absolute expiry `security.session_absolute_hours` (default 12). A session
   that still waits for MFA lives 5 minutes.
 * Server-side revocation: logout, `DELETE /auth/sessions/{id}`; a password
-  change or admin reset revokes the user's other sessions, and an admin reset
-  also revokes the user's API tokens. Disabled users' sessions stop working
+  change or admin reset revokes the user's other sessions and API tokens (the
+  user can exempt tokens when changing the own password). Disabled users' sessions stop working
   immediately and their tokens are revoked.
+* **Confirmation.** Changing users, creating API tokens, approving host actions
+  and switching off the four-eyes rule (section 13) needs the caller's own
+  password, with MFA also a second factor, from the last 10 minutes
+  (`sessions.confirmed_until`, set by the login and by `POST /auth/confirm`);
+  otherwise `403 reauth_required`. A session taken over from an unlocked screen
+  can therefore not reset accounts or leave a token behind. Verified:
+  `user_management_needs_a_confirmed_session`,
+  `confirmation_asks_for_the_second_factor`.
 * Verified: `session_expiry_revocation_and_password_change`; manual run showed
   `HttpOnly; SameSite=Strict; Secure` (server-foundation.md).
 
@@ -345,18 +359,24 @@ MFA verify and `/auth/me`. Bearer-token requests do not need it. Verified:
 * Format `ilios_pat_<random>`; **only the SHA-256 is stored**, plus an
   8-character display prefix.
 * Effective permissions = role permissions ∩ scopes (no scopes = the role's
-  permissions). Optional expiry; revocable; disabled owners' tokens stop
+  permissions). Expiry after 90 days unless chosen otherwise; revocable; disabled owners' tokens stop
   working.
-* Account-security operations require an interactive session: bearer callers
-  get **`403 session_required`** on `/auth/password`, `/auth/mfa/*` and
-  `POST /auth/tokens`, and on `PUT /settings/{key}` for `security.*` and
-  `remediation.*`.
-* A token cannot create, change or reset an account whose role can do more than
-  the token (403 `forbidden`), so `users:manage` alone does not lead to an
-  administrator.
+* Operations that change who controls ILIOS or what leaves it require an
+  interactive session: bearer callers get **`403 session_required`** on
+  `/auth/password`, `/auth/confirm`, `/auth/mfa/*`, `/auth/passkeys`,
+  `/auth/sessions`, `/auth/tokens` (except revoking itself), every change of `/users`, approving a
+  remediation, remediation policies, AI egress (its policy, and where a provider
+  is: adding one or changing its address, `is_local` or `trusted_endpoint`), and
+  `PUT /settings/{key}` for
+  `security.*`, `remediation.*`, `monitoring.*`, `notifications.*` and
+  `retention.*`. A leaked token of an administrator can still do everything else
+  its scopes allow, including publishing agent updates (`updates:manage`): give
+  tokens scopes.
 * A token stops working while its owner has to change the password, or is an
   administrator without the required MFA.
-* Verified: `api_tokens_scopes_and_revocation`, `tests/security_review.rs`.
+* Verified: `api_tokens_scopes_and_revocation`, `tests/security_review.rs`,
+  `api_tokens_expire_and_end_with_the_password`,
+  `tokens_cannot_change_egress_security_or_approve`.
 
 ### MFA
 
@@ -374,7 +394,38 @@ MFA verify and `/auth/me`. Bearer-token requests do not need it. Verified:
   `security.require_mfa_for_admins` (its default comes from
   `[security] require_mfa_for_admins`). When on, an admin without MFA gets a
   restricted session (`403 mfa_enrollment_required` except `/auth/me`,
-  `/auth/logout`, `/auth/mfa/setup|enable`).
+  `/auth/logout`, `/auth/password`, `/auth/confirm` and the routes that set up an
+  authenticator app or a passkey).
+* **Passkeys** (`auth/webauthn/`, `auth/passkeys.rs`): WebAuthn with ES256, EdDSA
+  and RS256, verified with `ring`; CBOR is read by a small decoder that accepts
+  only the canonical form. Checked are purpose, challenge, exact origin, no
+  embedding, the hash of the host name, user presence, signature and counter;
+  attestation is not evaluated. Challenges carry a MAC with a key of the process,
+  belong to one purpose and session, live 5 minutes and work once. A login
+  without a password needs user verification. A counter that does not grow is
+  refused and opens an incident. Adding and removing needs a confirmed session.
+  A password reset does not remove passkeys; `reset-mfa` does. An authenticator app
+  next to a passkey needs a confirmed session too, and existing recovery codes stay.
+  Verified: unit tests with answers recorded from Microsoft Edge (virtual
+  authenticator) and mutated ones, `passkey_as_second_factor_login_and_confirmation`,
+  `copied_passkey_is_refused_and_reported`,
+  `passkey_next_to_an_authenticator_app_and_recovery`.
+* **Login provider** (`auth/oidc/`, `api/sso.rs`): OpenID Connect, authorization
+  code with PKCE (S256). State, nonce and verifier travel sealed with the master
+  key in an `HttpOnly; SameSite=Lax` cookie of the browser that started the login
+  (`__Host-` prefix with TLS), for 10 minutes. The ID token must be signed with
+  RS256 or ES256 by a published key and is checked for issuer, audience, `azp`,
+  expiry, nonce and `iss` of the answer; `none` and HMAC are refused. Keys are
+  cached for an hour and read again for an unknown key. Accounts are linked by
+  issuer and `sub` only. The client secret is sealed together with the issuer.
+  Requests to the provider need https (except on this computer), follow no
+  redirects and never go to link-local or metadata addresses; private addresses
+  are allowed. Failures record a reason, never a code or token. A login counts as
+  confirmation only with a recent `auth_time`, also after a second factor of ILIOS.
+  A password reset by an administrator or on the command line removes a link that
+  somebody added to the account, but not that of an account the provider made; the
+  answers of resets and password changes name the link that is left. Verified: unit tests of
+  `auth/oidc` and `tests/integration/sso.rs` with a provider in the test process.
 * The UI shows the TOTP secret and the `otpauth://` URI as text; no QR service
   is contacted (frontend.md).
 * Verified: `mfa_enrollment_login_and_recovery`,
@@ -413,13 +464,14 @@ in memory) or the session cookie **with a same-origin `Origin` header**
 
 ### Rate limiting
 
-`crates/ilios-server/src/auth/ratelimit.rs`: per-client-IP token buckets, in
-memory.
+`crates/ilios-server/src/auth/ratelimit.rs`: per-client-IP token buckets (IPv6:
+per /64), in memory.
 
 * General class: every `/api/v1` request, `security.rate_limit_per_minute`
   (default 600).
 * Strict class: `security.auth_rate_limit_per_minute` (default 20) for login,
-  setup, MFA verify, password change, MFA disable and gRPC `Enroll`.
+  setup, MFA verify, confirmation, password change, MFA disable and gRPC
+  `Enroll`.
 * Rejections are `429` with `Retry-After`; gRPC `Enroll` returns
   `RESOURCE_EXHAUSTED`. Verified: `rate_limits`.
 
@@ -459,6 +511,7 @@ memory.
 | Agent CA private key, update-signing private key | `pki_authorities.private_enc` | `pki_authorities.private_enc` |
 | Server TLS private key (`http.tls = internal`, gRPC) | `<data_dir>/tls/server.key.enc` | `file.tls/server.key`, row id = certificate fingerprint |
 | TOTP secrets | `users.mfa_secret_enc`, `users.mfa_pending_secret_enc` | same |
+| Client secret of the login provider | `oidc_provider.client_secret_enc` | same, row id = issuer |
 | LLM provider API keys and extra headers | `llm_providers.api_key_enc`, `llm_providers.extra_headers_enc` | same |
 | Notification channel configuration (full, including secrets) | `notification_channels.config_enc` | same |
 
@@ -503,8 +556,8 @@ files` key file is read from disk as provided.
 ### Losing the master key
 
 Without the master key the server cannot decrypt the agent CA key, the
-update-signing key, the server TLS key, TOTP secrets, LLM keys or channel
-configurations. Start-up fails with
+update-signing key, the server TLS key, TOTP secrets, LLM keys, the client
+secret of the login provider or channel configurations. Start-up fails with
 `agent CA private key (is the master key the one this database was created with?)`.
 In practice that means: every agent must be re-enrolled against a new CA,
 every agent must be re-enrolled to pin a new update key, MFA must be re-enrolled
@@ -542,14 +595,18 @@ Signature primitives: `crates/ilios-pki/src/signing.rs`.
   `DownloadUpdate` is resumable.
 * Before anything is applied, the agent checks the SHA-256 and verifies the
   Ed25519 signature against the **pinned** key. A failing artifact is deleted,
-  not re-downloaded, and an `update_rejected` event is emitted. An older version
+  not downloaded again for a day, and an `update_rejected` event is emitted. An older version
   than the installed one is refused. The helper copies the package into its own
   folder first and verifies the copy. Verified:
   lifecycle test with a tampered artifact and a wrong-key signature
   (agent-core.md).
 * Agent policy (`agent.toml` `[update]`): `enabled = true` by default.
   `package = "binary"` updates replace the executable atomically and exit with
-  code 75 so the service manager restarts the agent. `deb`/`rpm`/`msi` updates
+  code 75 so the service manager restarts the agent. The new file must first
+  print the announced version. The previous executable and the marker of the
+  pending update are in the helper's folder, which only administrators can
+  change; the agent account cannot make the helper restore anything else
+  (`rollback.rs`). `deb`/`rpm`/`msi` updates
   are installed only with `allow_package_updates = true` (default `false`),
   through the privileged helper, which enforces both switches and re-verifies
   hash and signature itself.
@@ -643,8 +700,17 @@ and [MODULE_CONTRACT.md](../modules/MODULE_CONTRACT.md).
   (verified: `audit_chain_verifies_and_detects_tampering`), and so is a chain
   that a database writer recomputed with plain SHA-256 (verified:
   `audit_chain_is_keyed`).
-* **Not detected:** deleting the newest entries (tail truncation); that needs
-  an anchor outside the database (see the hardening checklist). Anyone who
+* Deleting the newest entries is detected by a mark outside the database:
+  `<data_dir>/audit-chain.tail` holds id, number and hash of a recent last entry,
+  sealed with an HMAC of the audit key (`audit/tail.rs`). It is written about a
+  second after the chain grew, always from committed rows, so a crash leaves it
+  behind the database, never ahead. A mark the database does not meet is kept as
+  evidence until `ilios-server admin accept-audit-tail`, which is recorded in the
+  chain. The server compares both at the start, every hour and in
+  `GET /audit/verify` (verified: `deleted_newest_audit_entries_are_noticed`).
+* **Not detected:** entries deleted within about a second of being written, and
+  entries deleted by somebody who also removes the mark: the server then creates
+  a new one, visible as `audit.tail_created`. Anyone who
   holds the master key (server host, `ILIOS_MASTER_KEY`, a backup of the data
   directory) can still recompute the chain. There is no master-key rotation:
   a replaced master key makes the whole chain fail verification (as well as
@@ -676,8 +742,10 @@ shipped service definitions start the main process with
   connection.
 * **Helper**: root / LocalSystem. Runs only the collectors that need elevation
   and streams their events to main. It opens no network connection and holds
-  no identity material. On Linux the unit enforces `PrivateNetwork=yes` and
-  `IPAddressDeny=any`; on Windows there is no OS-level network restriction for
+  no identity material. On Linux the unit enforces
+  `RestrictAddressFamilies=AF_UNIX AF_NETLINK` (an internet socket cannot be
+  created) and `IPAddressDeny=any`; it stays in the host's network namespace,
+  because the network and process collectors read that namespace. On Windows there is no OS-level network restriction for
   the helper service.
 * Which modules run in the helper is derived from the free-text `permissions`
   of the module manifests (word matching on `root`, `Administrator`, `CAP_*`,
@@ -695,12 +763,30 @@ shipped service definitions start the main process with
   `first_pipe_instance`, remote clients rejected, a protected DACL that grants
   access only to `SYSTEM`, the helper's own account and the agent account, and
   a check of the connecting client's token SID against the same set. Main
-  checks that the server is `SYSTEM` or itself when it can query the token;
-  otherwise it logs `sid=unverifiable`.
+  reads the owner of the pipe and refuses it unless that is `SYSTEM`,
+  `Administrators` or its own account. An ordinary user who takes the name
+  while the helper is down can only be the owner under their own SID.
 * Framing: length-delimited JSON, frames above 16 MiB refused, cancel-safe
   reader.
 * Commands main can send: `Hello`, `Configure`, `Probe`, `InstallPackage`
-  (the helper re-verifies SHA-256 and signature), `Stop`.
+  (the helper re-verifies SHA-256 and signature; on Windows it opens packages on
+  local drives only), `Ack`, `Contact`, `Order` (a signed order for a host
+  action, passed on unchanged and verified by the helper, section 13), `Answered`
+  (the server answered after an isolation; it only confirms the one in
+  force), `Stop`. With false `Contact` reports, or none, main can make the
+  helper undo an update that is not confirmed yet, which brings back the version that
+  ran before. `Unanswered` counts at most once per 30 seconds, so that
+  takes half an hour.
+* The helper logs into its own folder (`<helper_state_dir>\logs` on Windows). In
+  the folder of the main process the agent account could plant links that
+  LocalSystem would follow.
+* On Windows the files in the helper's folder are for `SYSTEM` and
+  `Administrators` only, also when an administrator's command wrote them
+  (`pin-update-key`, `response check`): programs of the same user that are not
+  elevated cannot change the pinned key or server. The helper corrects files of
+  earlier versions when it starts.
+* `service install` (Windows) refuses an executable that others than
+  administrators can change, or in a folder where they can.
 
 ### What was verified
 
@@ -722,12 +808,14 @@ shipped service definitions start the main process with
   `RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6`, `UMask=0077`,
   `WatchdogSec=90`.
 * `crates/ilios-agent/dist/ilios-agent-helper.service`: `User=root`,
-  `PrivateNetwork=yes`, `IPAddressDeny=any`,
-  `RestrictAddressFamilies=AF_UNIX AF_NETLINK`, `ProtectHome=read-only`,
-  `PrivateTmp`. No `ProtectSystem`, because it must read system telemetry and
-  install verified packages.
-* `systemd-analyze security` in WSL: main **1.4 OK**, helper **7.0 MEDIUM**
-  (agent-core.md).
+  `IPAddressDeny=any`, `RestrictAddressFamilies=AF_UNIX AF_NETLINK`,
+  `ProtectHome=read-only`, no `CAP_SYS_TIME` / `CAP_WAKE_ALARM`,
+  `MemoryMax=1G`, `TasksMax=256`. No `ProtectSystem`, because it must read
+  system telemetry and install verified packages. No `PrivateNetwork`,
+  `PrivateTmp` or `ProtectClock`: they hid the host's sockets, its `/tmp` and,
+  with older systemd versions, `/dev/kmsg` from the collectors.
+* `systemd-analyze security` in WSL: main **1.4 OK**, helper **7.8 EXPOSED**
+  (7.0 before `PrivateNetwork` was removed).
 * `deploy/systemd/ilios-server.service`: `User=ilios`, `Type=notify`,
   `StateDirectory=ilios` mode 0700, `UMask=0077`, `NoNewPrivileges`,
   `ProtectSystem=strict`, `PrivateUsers`, `MemoryDenyWriteExecute`,
@@ -748,11 +836,26 @@ policy:
   `process.parent_cmdline` and `auth.command` are removed.
 * `collect_raw` (default **false**): when false, `raw` is removed.
 * `redact_patterns`: case-insensitive regexes; matches become `[REDACTED]` in
-  the message, command lines, raw record and every string inside `fields`.
-  Built-in patterns cover `password|secret|token|api_key|…` assignments, URL
-  credentials and bearer tokens. They always apply; a policy can only add
-  patterns.
-* `max_field_len` (default 8192) truncates those strings.
+  the message, command lines (also `service.exe`), `auth.reason`, registry data,
+  metric labels, the raw record and every string inside `fields`. A value whose
+  name says that it is a secret (`fields.password`, a registry value
+  `DefaultPassword`) is replaced as a whole, also a number or an object.
+  Secrets in common forms are replaced in any case
+  (`crates/ilios-core/src/redact.rs`; the list is in
+  [EVENT_VOCABULARY.md](../architecture/EVENT_VOCABULARY.md)). They are part of the program, not of the
+  policy: a policy can only add patterns, and an upgrade of the agent is
+  enough to get new ones. The built-in patterns of 0.1.3 and earlier are ignored when
+  a stored policy names them, because the new ones cover them. Paths and names
+  (files, processes, services, registry keys, hosts,
+  tags) get only the unmistakable forms, so that
+  a path like `…\1Password 7\…` stays readable. Identifiers with a fixed form
+  (hashes, SIDs, addresses, states) are not redacted; `KEPT` in `privacy.rs`
+  lists them, and a new event field does not compile without a decision.
+  This is recognition by form, not a guarantee: a password in a sentence that
+  consists of letters only ("password correcthorse") or in a format of its own
+  is not found. The server applies the same to messages of syslog devices. Texts for
+  the AI go through further patterns of their own (`crates/ilios-ai/src/privacy.rs`).
+* `max_field_len` (default 8192) truncates free text, not paths and names.
 * `collect_usernames` (default true): when false, user fields become
   `anon:<16 hex>`, a SHA-256 over a random per-agent salt (`privacy.salt`,
   0600) and the lower-cased name. Stable on one agent, not joinable across
@@ -810,13 +913,11 @@ policy:
 * Secrets are redacted from every error, receipt and log (see section 4).
 * URL rules: `http`/`https` only, no embedded credentials, no fragment.
 * **Redirects are never followed** (a 3xx is a `Rejected` error).
-* **SSRF:** the library has an `AddressPolicy` with
-  `allow_private_addresses` (default `true`, for self-hosted LANs). With
-  `false`, loopback, RFC 1918, link-local (incl. `169.254.169.254`), CGNAT,
-  ULA etc. are refused after DNS resolution. **The server builds every channel
-  with the default policy, so in a running server private destinations are
-  always allowed; there is no server or channel setting to change this.**
-  Residual risk with the policy enabled: DNS rebinding between ILIOS' lookup
+* **SSRF:** link-local addresses and cloud metadata services (incl.
+  `169.254.169.254`) are always refused after DNS resolution (`AddressPolicy`).
+  Loopback, RFC 1918, CGNAT, ULA etc. are allowed, for self-hosted LANs, until an
+  administrator sets `notifications.allow_private_addresses` to false.
+  Residual risk: DNS rebinding between ILIOS' lookup
   and the HTTP client's own lookup.
 * **Webhook signing:** HMAC-SHA256 over the body in
   `X-Ilios-Signature: sha256=<hex>`, plus `X-Ilios-Timestamp`.
@@ -827,7 +928,8 @@ policy:
   data received before the handshake is rejected); AUTH over
   `security = none` requires `allow_insecure_auth`. With `tls_ca_pem` only that
   CA is trusted.
-* Throttle and dedup state is in memory and lost on restart.
+* Throttle and dedup state is stored in the database and survives a restart. A
+  message that was being sent when the server stopped can arrive twice.
 * All providers were verified against in-process mocks only (notify.md).
 
 ---
@@ -863,17 +965,27 @@ policy:
   `blocked_by_policy`.
 * **What "local" means** (`ai_service/locality.rs`): `is_local = true` is
   accepted only when the provider's base URL points to a loopback, RFC 1918,
-  link-local, CGNAT (100.64.0.0/10) or IPv6 ULA / link-local address, or to a
+  CGNAT (100.64.0.0/10) or IPv6 ULA address, or to a
   host name that resolves **only** to such addresses. A hosted kind (OpenAI,
   Anthropic, OpenRouter, Gemini) on its default endpoint is never local. The
   check runs when the provider is saved and again before every request; if it
   fails the request is not sent and the run is `blocked_by_policy`. The HTTP
   client of a local provider resolves through a filter that admits only such
   addresses and uses no proxy (`ilios-ai/src/provider/http.rs`).
+* **Provider addresses.** Link-local addresses and cloud metadata services are
+  refused for every provider, on saving and on every connection. Without
+  `ai:egress` a provider that is not local may only have public addresses; this
+  is stored with the provider and enforced by its resolver. (With a proxy in the
+  environment the proxy resolves names, so only the check on saving applies.)
+  Providers saved by earlier versions keep working with private addresses. The
+  text of upstream errors is neither returned nor stored. Verified:
+  `ai_providers_cannot_reach_internal_addresses`, `provider_answers_are_not_shown`.
 * **`trusted_endpoint`**: an administrator (`ai:egress`) can assert that an
   endpoint outside those ranges is local (not possible for a hosted default
   endpoint). The flag is reset when a user without `ai:egress` changes the
-  provider's `base_url`; every change is audited.
+  provider's `base_url`; every change is audited. API tokens cannot add a provider
+  or change its address, `is_local` or this flag. A token with `ai:write` can still
+  choose among the providers that exist (models and routes).
 * **Egress-relevant policy** (`local_only`, `external.*`, `local.*`) can be
   changed only with `ai:egress`, through `PUT /ai/policy` or
   `PATCH /modules/ai.analysis`; other AI settings stay on `ai:write`.
@@ -902,15 +1014,19 @@ policy:
 
 `crates/ilios-server/src/pipeline/remediation.rs`, `api/remediation.rs`:
 
-* A fixed, typed catalog of 13 actions. `executor = "server"` actions
+* A fixed, typed catalog of 16 actions. `executor = "server"` actions
   (`disable_agent`, `revoke_agent`, `create_suppression`,
   `add_threat_indicator`, `mark_false_positive`) are carried out by the server
   itself after approval. `executor = "manual"` actions act on a monitored host
-  and become operator tasks with per-OS instructions.
-* **ILIOS has no remote command channel to agents.** No proposal, approval or
-  AI output can execute anything on a monitored host.
+  and become operator tasks with per-OS instructions. The three
+  `executor = "agent"` actions are the host actions described below; they are
+  off by default.
+* **There is no general command channel to agents.** No script, command line,
+  file name or free text can be sent to a host. Without the host actions, no
+  proposal, approval or AI output executes anything on a monitored host.
 * One policy per action (`remediation_policies`). Seeded with
-  `require_approval = true` and `allow_ai_proposal = true` for every action;
+  `require_approval = true` for every action and `allow_ai_proposal = true` for
+  all but the host actions;
   server actions start disabled, manual actions enabled. Changing a policy
   requires `settings:write`. `require_approval: false` is refused with 422:
   automatic remediation is not supported.
@@ -926,7 +1042,7 @@ policy:
   `approved`/`executing`; policies cannot disable it.
 * **Four-eyes rule:** while `remediation.require_distinct_approver` is `true`
   (default; changed with `PUT /settings/{key}`, `settings:write`, admin only,
-  audited) a user cannot approve a remediation they proposed: 409
+  audited; switching it off needs a confirmed session) a user cannot approve a remediation they proposed: 409
   `self_approval_forbidden`, recorded in the audit log with outcome denied.
   Rejecting one's own proposal is allowed; AI and rule proposals are not
   affected. `GET /remediation/settings` (`remediation:read`) shows the value.
@@ -939,6 +1055,150 @@ policy:
   (server-pipeline.md); `remediation_proposals_follow_policy`
   (server-ai-notify.md).
 
+### Host actions (signed orders)
+
+Three actions can be carried out by an agent: `isolate_host` (1 to 72 hours,
+default 4), `release_host` and `stop_process`. There is no fourth one, and
+none takes free text. Three locks have to be open at the same time:
+
+1. the server setting `remediation.host_actions` (default `false`; changing it
+   needs `settings:write` and a confirmed session);
+2. on the computer itself, `[response] enabled = true` and the action in
+   `actions` of `agent.toml` (default: absent, off). The server cannot change
+   it, and there is no environment variable for it. The agent reports only
+   whether and what is allowed;
+3. for every single action, the approval of a user with `remediation:approve`
+   in a confirmed session. The four-eyes rule applies. API
+   tokens can neither propose nor approve host actions; proposals of the AI and
+   of rules are refused for them whatever the policy says.
+
+**The order.** An approval makes the server sign one JSON document:
+
+```json
+{"v":1,"id":"0197…","agent_id":"0197…",
+ "action":{"type":"isolate_host","hours":4},
+ "issued_at":"2026-12-23T10:00:00Z","expires_at":"2026-12-23T10:15:00Z"}
+```
+
+`action` is `{"type":"isolate_host","hours":1..72}`, `{"type":"release_host"}`
+or `{"type":"stop_process","pid":…,"start_time":"…","exe":"…"}`; the values of
+the last one are copied by the server from a stored event of that computer.
+Unknown fields make an order invalid. The signature is Ed25519 with the
+update-signing key over `"ILIOS-RESPONSE-V1" || 0x00 || document`, that is over
+the exact bytes sent, so nothing has to be put into a canonical form. The prefix keeps
+signatures of updates, plugins and orders apart. Orders are valid for 15 minutes.
+
+**Where it is checked.**
+
+| Where | Check |
+|---|---|
+| Server, when proposed and again when approved | the setting; the target is an active computer with an agent, not a device; its agent reported the action as allowed and possible; no other open order of the same kind; for isolating and stopping, no update of the agent in progress. For `stop_process`, the event belongs to that computer and names pid, start time and executable |
+| Server, when approved | session, confirmation, permission, four-eyes rule; audit entry in the same transaction as the order |
+| Server, when delivered (answer to a heartbeat) | the setting is still on, the order is waiting and has not expired, and belongs to the agent of the client certificate |
+| Agent main process | nothing. It passes document and signature on and cannot change them |
+| Privileged helper, in this order | `[response]` of its own `agent.toml`; size; a pinned key exists; the signature with the **pinned** key; the strict format; agent id equal to the pinned one; id not used before; action allowed on this computer; time window (issued at most 5 minutes in the future, not expired, valid for at most an hour). The id is stored on disk **before** anything is done |
+| Privileged helper, per action | below |
+
+The helper takes the key, the agent id and the address of the server from its
+own folder, which only administrators can change. They are pinned together (see
+section 5); `ilios-agent pin-update-key` replaces all of them after a new enrollment.
+
+When the address of the server is a name, the helper needs its IP addresses. It
+takes the first of these that gives any: `server_addresses` in `agent.toml`, its own
+lookup, the addresses stored in `server.json`. The last ones are needed on Linux,
+where the sandbox of the helper has no internet sockets, so a lookup over plain DNS
+fails. They are found and stored only by `ilios-agent response check` and
+`pin-update-key`, which an administrator runs outside of the sandbox. The main
+process is never asked: an address it names would stay open in an isolation.
+`response check` shows what the running helper has found (`response/status.json`
+in its folder), not what the command itself could do.
+
+**`isolate_host`.** It is refused, and reported as unavailable, when one of
+the server's addresses is loopback or an address of this computer: the agent there
+would reach the server and confirm the isolation while the console and all other agents
+are cut off. The name of the server is looked at too when `server_addresses` is
+set. When the helper cannot find out the addresses of the computer, it refuses as
+well: an isolation that does not happen is visible and can be done by hand, a server
+that is cut off cannot be used to undo it. On Linux it is refused as well when the helper is not in
+the network namespace of the host: the service unit up to 0.1.3 had `PrivateNetwork=yes`, an
+update of the executable alone leaves that unit, and rules set up there change nothing.
+
+Allowed remain: loopback, TCP to the addresses (above) and port of
+the ILIOS server, DNS (port 53), DHCP and the neighbour discovery of IPv6.
+Everything else is dropped in both directions, including forwarded traffic of
+containers on Linux. Existing rules and profiles of the firewall are not touched:
+
+* Linux: an own nftables table `inet ilios_isolation`, loaded in one
+  transaction. The drop rules apply only while a set element with a kernel
+  timeout exists, so the kernel ends the isolation by itself, also when the
+  agent has crashed or was removed.
+* Windows: filters in an own sublayer of the Windows Filtering Platform, added in one
+  transaction in a dynamic session: Windows removes them when the helper
+  process ends, however it ends.
+
+It ends by itself at the end of the time, without the server. The helper keeps
+the end on disk and puts the isolation back in force after a restart or reboot
+only for the time that is left. If the main process does not report an answer of the
+server to a heartbeat sent after isolating within 2 minutes, the isolation is lifted and the
+order has failed. On Linux the first timeout is only a little longer than these
+2 minutes and is extended after the answer. A failure half-way is undone. When a newer
+isolation fails, a confirmed one that it was to replace goes on until its own end. Rules that
+something else removed (`nft flush ruleset`, a restart of the Base Filtering Engine), or that are missing after
+a restart of the computer, are set up again
+within seconds; when that fails for 2 minutes, the isolation ends and is reported. When rules cannot be
+removed, the computer counts as isolated until they are, or until the kernel has ended them at the time set.
+
+A local administrator ends it at any time with `ilios-agent response release`. Ending
+does not depend on the disk or on collectors: the rules are removed first, `release_host` is
+carried out also when its id cannot be stored (a second use could only end another isolation,
+within the 15 minutes of the order), and host actions have a thread of their own. On Windows only the
+helper can remove the filters; when it does not, the command fails and says to restart
+the service, which removes them.
+
+**`stop_process`.** The process is opened first and then compared: pid, start
+time and executable path have to be those of the event. Then exactly that process is
+ended (pidfd on Linux, the opened handle on Windows), so a pid that was reused
+in between is not hit. Refused are pid 0, 1 and 4, kernel threads, the
+processes of ILIOS, init, session manager, logon and session processes of the
+system, and on Windows every process that the system marks as critical.
+
+**Results** come back as `response_*` events and in the heartbeat. Every step
+is in the audit log (`response.order`, `response.result`), on the timeline
+of the incident, and sent as a `system_health` notification.
+
+Verified: `response::tests::*`, `response::process::tests::*` (Windows and
+Linux, with a child process of the test), `tests/host_actions.rs`; the nftables rules in a
+network namespace (`a_throw_away_network_namespace_is_isolated`, needs
+`ILIOS_TEST_NETNS=1` and `unshare -n`); lookups and reports of the helper in a
+transient unit with the sandbox of its service (Ubuntu, `hosts: files dns`, 2026-12-23). Implemented, not verified: the filters on Windows (never
+run), an isolation through the installed services.
+
+**What is not closed:**
+
+* **Whoever holds the signing key can sign orders** for every computer that
+  allows them, without an approval and without an entry in the audit log. It is
+  the same key that signs agent updates; where `update.enabled = true` that
+  attacker can install any program with full rights anyway. Host actions
+  add a risk of their own only on computers that do not take updates.
+* DNS stays open during an isolation and can be used as a slow tunnel.
+* The computer of the ILIOS server is recognised only by its addresses. It is not
+  when agents reach the server through a reverse proxy, a load balancer or a
+  port forwarding on another machine: the isolation cuts the proxy off too, so it should be lifted
+  after the 2 minutes. Nor is it when the server runs in a container or a virtual
+  machine of that computer and the agent uses that one's address: the isolation
+  is then confirmed and stays. Do not allow `isolate_host` on such a computer.
+* Whoever can falsify DNS answers when an administrator runs `response check`, or
+  when the helper looks the name up, chooses an address that stays open on
+  the port of the server. The agent does not accept another server there (mutual TLS), so
+  the isolation is lifted after 2 minutes unless the real address is among them.
+* On Windows, traffic that the computer only forwards (virtual machines, shared
+  connections) is not covered.
+* The result is what the computer says. A compromised agent account cannot
+  give orders, but it can hold them back and report false results.
+* A program that already runs with administrator rights can lift the isolation.
+
+See THREAT_MODEL.md 4.12 for the four cases of a theft.
+
 ---
 
 ## 14. No telemetry to the developers
@@ -950,6 +1210,10 @@ A search of all non-test Rust sources for hard-coded outbound URLs finds only:
 * default API endpoints of notification kinds (Telegram, Slack, ntfy) in
   `crates/ilios-notify/src/providers/`, used only when an administrator
   creates such a channel;
+* the default address of the OSV advisories (`https://storage.googleapis.com/osv-vulnerabilities`),
+  used only while the synchronisation is switched on;
+* the suggested threat lists (`intake/threat_lists.rs`), shown in the UI and
+  contacted only when somebody checks or adds one;
 * documentation links and XML/JSON-Schema namespace identifiers, which are
   never fetched.
 
@@ -959,6 +1223,10 @@ The outbound connections ILIOS makes are therefore:
 |---|---|---|
 | Server | LLM providers | only if configured and AI is enabled |
 | Server | notification services | only if a channel is configured |
+| Server | the login provider (OpenID Connect) | only if one is configured: when somebody logs in, confirms or links an account through it, and when its settings are saved or tested |
+| Server | the addresses of threat lists | only for lists that somebody switched on or checks before adding; the request contains nothing but the address, with the list's key if it needs one |
+| Server | OSV advisories, or a mirror (`base_url`) | only while the synchronisation is on; names the chosen ecosystems, never the inventory |
+| Server | `monitoring.heartbeat_url` | every minute while the server is healthy, only if set; a request without data |
 | Server | PostgreSQL | always (`database.url`) |
 | Agent | its own server (`server_url`) | always, after enrollment |
 | Agent (`agent.healthcheck`) | the HTTP/TCP targets an administrator configured | only if that module is configured |
@@ -1046,7 +1314,8 @@ Each item uses settings that exist in the code.
 * [ ] Keep the external data policy (`ai.external.allow_*`) at its strict
   defaults.
 * [ ] Point notification channels only at destinations you control; the
-  server does not block private addresses (see section 11).
+  server blocks private addresses only with
+  `notifications.allow_private_addresses = false` (see section 11).
 * [ ] Set a webhook `secret` and verify `X-Ilios-Signature` and
   `X-Ilios-Timestamp` in the receiver.
 
@@ -1054,15 +1323,16 @@ Each item uses settings that exist in the code.
 
 * [ ] Add trusted signers only for keys whose owners you know; revoke signers
   you no longer trust.
-* [ ] Review `allow_ai_proposal` per remediation action; it is `true` for
-  every action after seeding.
+* [ ] Review `allow_ai_proposal` per remediation action; after seeding it is
+  `true` for every action except the three host actions, where it is `false` and
+  cannot be changed.
 
 **Audit**
 
 * [ ] Run `GET /api/v1/audit/verify` regularly and export the audit log
   (`GET /api/v1/audit`) to storage outside the ILIOS database. Compare the
-  newest exported hash with the live chain to detect tail truncation or a
-  recomputed chain.
+  newest exported hash with the live chain to detect a chain recomputed by
+  somebody who has the master key.
 
 ---
 

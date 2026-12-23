@@ -6,6 +6,7 @@
 use axum::http::{HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use serde_json::{Value, json};
+use sqlx::postgres::{PgDatabaseError, PgSeverity};
 
 /// Error returned by REST handlers.
 #[derive(Debug)]
@@ -122,7 +123,30 @@ impl From<sqlx::Error> for ApiError {
                 _ => {}
             }
         }
+        if database_unreachable(&e) {
+            tracing::warn!("the database cannot be used: {e}");
+            return ApiError::new(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "database_unavailable",
+                "the server cannot reach its database, or the database is overloaded; try again in a moment",
+            )
+            .with_retry_after(5);
+        }
         ApiError::internal(e)
+    }
+}
+
+/// No usable connection, as opposed to a statement that failed.
+fn database_unreachable(e: &sqlx::Error) -> bool {
+    match e {
+        sqlx::Error::PoolTimedOut | sqlx::Error::PoolClosed | sqlx::Error::Io(_) => true,
+        // class 08: connection exceptions. FATAL: the database ended or refused the connection (it
+        // stops or starts, has too many connections, refuses the login, or the database is gone or closed)
+        sqlx::Error::Database(db) => {
+            db.code().is_some_and(|c| c.starts_with("08"))
+                || db.try_downcast_ref::<PgDatabaseError>().is_some_and(|e| matches!(e.severity(), PgSeverity::Fatal | PgSeverity::Panic))
+        }
+        _ => false,
     }
 }
 
@@ -219,4 +243,18 @@ fn json_error_field(msg: &str) -> String {
         return path.to_string();
     }
     "body".into()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_missing_database_is_not_an_internal_error() {
+        for e in [sqlx::Error::PoolTimedOut, sqlx::Error::PoolClosed, sqlx::Error::Io(std::io::ErrorKind::ConnectionReset.into())] {
+            let e = ApiError::from(e);
+            assert_eq!((e.status, e.code, e.retry_after), (StatusCode::SERVICE_UNAVAILABLE, "database_unavailable", Some(5)));
+        }
+        assert_eq!(ApiError::from(sqlx::Error::RowNotFound).code, "internal_error");
+    }
 }

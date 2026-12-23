@@ -7,6 +7,8 @@ name: Release
 #   gh attestation verify <file> --repo <owner>/<repository>
 # GitHub does not store attestations for a private repository of a personal
 # account, so a private repository gets the release without them.
+# What ends up in a release is built from the tagged sources with one named Rust version and
+# without the caches that the CI runs of other branches write to.
 on:
   push:
     tags: ["v*"]
@@ -18,6 +20,9 @@ permissions:
 env:
   CARGO_TERM_COLOR: always
   CARGO_INCREMENTAL: "0"
+  # Raise deliberately, after CI passed with it. The oldest version that can build ILIOS is
+  # rust-version in Cargo.toml.
+  RUST_VERSION: "1.100.0"
 
 jobs:
   linux:
@@ -25,15 +30,14 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
-        with:
-          toolchain: stable
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+      - name: Rust
+        run: |
+          rustup toolchain install "$RUST_VERSION" --profile minimal
+          rustup default "$RUST_VERSION"
+          rustc -vV
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: 24
-          cache: npm
-          cache-dependency-path: web/package-lock.json
       - name: rpmbuild
         run: sudo apt-get update && sudo apt-get install -y --no-install-recommends rpm
       - name: release tree + tarball (includes THIRD-PARTY-LICENSES.txt)
@@ -67,10 +71,12 @@ jobs:
         shell: pwsh
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-      - name: Rust stable-x86_64-pc-windows-gnu
+      - name: Rust (x86_64-pc-windows-gnu)
         run: |
-          rustup toolchain install stable-x86_64-pc-windows-gnu --profile minimal
-          rustup default stable-x86_64-pc-windows-gnu
+          rustup toolchain install "$env:RUST_VERSION-x86_64-pc-windows-gnu" --profile minimal
+          if ($LASTEXITCODE -ne 0) { throw "cannot install Rust $env:RUST_VERSION" }
+          rustup default "$env:RUST_VERSION-x86_64-pc-windows-gnu"
+          rustc -vV
       - name: MinGW gcc
         run: |
           if (-not (Get-Command gcc -ErrorAction SilentlyContinue)) {
@@ -80,12 +86,9 @@ jobs:
               "C:\msys64\mingw64\bin" | Out-File -Append $env:GITHUB_PATH
             }
           }
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: 24
-          cache: npm
-          cache-dependency-path: web/package-lock.json
       - name: release tree + portable zip (includes THIRD-PARTY-LICENSES.txt)
         run: ./scripts/build/build-release.ps1
       - name: MSIs (WiX 5 as a .NET tool from nuget.org)
@@ -105,7 +108,7 @@ jobs:
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - name: build
-        run: docker build -f deploy/docker/Dockerfile -t "ilios-server:${GITHUB_REF_NAME#v}" .
+        run: docker build -f deploy/docker/Dockerfile --build-arg "RUST_VERSION=$RUST_VERSION" -t "ilios-server:${GITHUB_REF_NAME#v}" .
       - name: save
         run: |
           mkdir -p out
@@ -163,3 +166,31 @@ jobs:
           gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --draft --verify-tag \
             --title "ILIOS ${GITHUB_REF_NAME#v}" --notes "$notes" \
             release/*
+
+  # Optional: runs only when the repository variable PUBLISH_IMAGE is "true" (Settings, Secrets and
+  # variables, Actions, Variables). Pushes the image of the docker job, the same one that is
+  # attached to the release, as ghcr.io/<owner>/ilios-server:<version>. No "latest" tag: an update
+  # of the server is a decision. A new package is private until its owner makes it public.
+  image:
+    name: Docker image to ghcr.io
+    needs: [docker, publish]
+    if: startsWith(github.ref, 'refs/tags/v') && vars.PUBLISH_IMAGE == 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      packages: write
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: docker
+          path: image
+      - name: push
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          version="${GITHUB_REF_NAME#v}"
+          target="ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/ilios-server:$version"
+          docker load --input "image/ilios-server-image-$version.tar.gz"
+          docker tag "ilios-server:$version" "$target"
+          printf '%s' "$GH_TOKEN" | docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
+          docker push "$target"
+          docker logout ghcr.io

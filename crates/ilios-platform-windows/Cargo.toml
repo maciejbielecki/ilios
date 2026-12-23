@@ -19,6 +19,7 @@ async-trait.workspace = true
 tracing.workspace = true
 
 [target.'cfg(windows)'.dependencies]
+regex.workspace = true
 roxmltree = "0.21"
 windows = { version = "0.101", features = [
     "Wdk_System_Threading",

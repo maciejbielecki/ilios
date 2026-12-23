@@ -406,6 +406,11 @@ impl Multiline {
         }
     }
 
+    /// A record has begun and may still be continued.
+    pub fn is_open(&self) -> bool {
+        !self.buf.is_empty()
+    }
+
     fn take(&mut self) -> Option<String> {
         if self.buf.is_empty() {
             return None;

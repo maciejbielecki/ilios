@@ -4,7 +4,8 @@
 //!
 //! The admin connection URL comes from `ILIOS_TEST_DATABASE_URL` (default
 //! `postgres://ilios:ilios_dev_only@127.0.0.1:5432/postgres`). When the
-//! database is unreachable the tests print `SKIPPED` and pass.
+//! database is unreachable the tests print `SKIPPED` and pass; with
+//! `ILIOS_TEST_DATABASE_URL` set they fail instead.
 
 #![allow(dead_code)]
 
@@ -42,6 +43,17 @@ fn with_database(url: &str, db: &str) -> String {
     }
 }
 
+/// Without a database the tests are skipped, unless one was named: then its
+/// absence is a failure (CI must not report tests that did not run as passed).
+fn unavailable(why: &str) -> Option<TestDb> {
+    assert!(
+        std::env::var_os("ILIOS_TEST_DATABASE_URL").is_none(),
+        "ILIOS_TEST_DATABASE_URL is set, but the test database is unusable: {why}"
+    );
+    eprintln!("SKIPPED: test database {why}; set ILIOS_TEST_DATABASE_URL");
+    None
+}
+
 /// A database that exists for one test.
 pub struct TestDb {
     pub url: String,
@@ -55,16 +67,16 @@ impl TestDb {
         let mut conn = match tokio::time::timeout(Duration::from_secs(5), sqlx::PgConnection::connect(&admin)).await {
             Ok(Ok(c)) => c,
             Ok(Err(e)) => {
-                eprintln!("SKIPPED: test database not reachable ({e}); set ILIOS_TEST_DATABASE_URL");
-                return None;
+                return unavailable(&format!("not reachable ({e})"));
             }
             Err(_) => {
-                eprintln!("SKIPPED: test database connection timed out; set ILIOS_TEST_DATABASE_URL");
-                return None;
+                return unavailable("connection timed out");
             }
         };
         let name = format!("ilios_test_{:016x}", rand::rng().random::<u64>());
-        sqlx::query(sqlx::AssertSqlSafe(format!("CREATE DATABASE {name}"))).execute(&mut conn).await.ok()?;
+        if let Err(e) = sqlx::query(sqlx::AssertSqlSafe(format!("CREATE DATABASE {name}"))).execute(&mut conn).await {
+            return unavailable(&format!("cannot create {name} ({e})"));
+        }
         let _ = conn.close().await;
         Some(TestDb { url: with_database(&admin, &name), name, admin })
     }

@@ -11,9 +11,11 @@ use std::time::Duration;
 
 use anyhow::{Result, anyhow, bail};
 use chrono::Utc;
-use ilios_core::{AgentRuntimeConfig, Severity};
+use ilios_core::{AgentRuntimeConfig, Severity, UpdatePhase, UpdateState};
 use ilios_proto::AgentLinkClient;
-use ilios_proto::v1::{EventBatch, EventEnvelope, GetConfigRequest, HeartbeatRequest, HelloRequest, RenewCertificateRequest};
+use ilios_proto::v1::{
+    EventBatch, EventEnvelope, GetConfigRequest, HeartbeatRequest, HelloRequest, RenewCertificateRequest, SignedOrder, UpdateCheckResponse,
+};
 use tokio_util::sync::CancellationToken;
 use tonic::codec::CompressionEncoding;
 use tonic::transport::Channel;
@@ -22,10 +24,15 @@ use uuid::Uuid;
 use super::conn::{self, ChannelOptions, explain_status};
 use crate::agent::Shared;
 use crate::identity::Identity;
+use crate::rollback::Contact;
 use crate::runtime::{agent_event, backoff_delay};
+use crate::update::{Backoff, RetryLog};
 
 /// Clock difference that triggers a warning.
 pub const CLOCK_SKEW_WARN_MS: i64 = 30_000;
+
+/// How long the server has for its answer while an isolation waits for it.
+const ISOLATED_ANSWER: Duration = Duration::from_secs(15);
 
 /// Transport tunables (shortened in tests).
 #[derive(Debug, Clone)]
@@ -117,6 +124,13 @@ pub async fn run(shared: Arc<Shared>, tuning: LinkTuning, cancel: CancellationTo
             l.connected = false;
             l.last_error = Some(err.clone());
         });
+        if shared.contact.get() != Contact::Answered {
+            let there = match shared.link_state().server_url.map(|u| conn::parse_url(&u)) {
+                Some(Ok(t)) => conn::reachable(&t).await,
+                _ => false,
+            };
+            shared.contact.set(if there { Contact::Unanswered } else { Contact::Unreachable });
+        }
         let delay = backoff_delay(tuning.backoff_base, tuning.backoff_max, attempt);
         attempt = attempt.saturating_add(1);
         tracing::warn!(error = %err, retry_in_s = delay.as_secs_f32(), "server connection failed; events stay buffered");
@@ -166,9 +180,12 @@ fn note_clock(shared: &Shared, server_ms: i64) {
 }
 
 async fn send_hello(shared: &Shared, client: &mut Client) -> Result<i64> {
+    let isolation = unconfirmed_isolation(shared);
     let hello = shared.hello().await;
     let resp =
         client.hello(HelloRequest { hello_json: serde_json::to_vec(&hello)? }).await.map_err(|s| status_err("Hello", s))?.into_inner();
+    shared.contact.set(Contact::Answered);
+    isolation_answered(shared, isolation);
     note_clock(shared, resp.server_time_unix_ms);
     if resp.contract_version != 0 && resp.contract_version != ilios_core::CONTRACT_VERSION {
         tracing::warn!(server = resp.contract_version, agent = ilios_core::CONTRACT_VERSION, "contract version mismatch");
@@ -213,18 +230,26 @@ async fn session(
     heartbeat.tick().await; // first tick is immediate; Hello just happened
     let mut send_at: Option<tokio::time::Instant> = Some(tokio::time::Instant::now());
     let mut helper_seen = shared.privilege_separated();
+    let mut response_seen = shared.response_settings();
     let mut renew_backoff_until: Option<tokio::time::Instant> = None;
     loop {
         let sleep_until = send_at.unwrap_or_else(|| tokio::time::Instant::now() + Duration::from_secs(3600));
         tokio::select! {
             _ = cancel.cancelled() => return Ok(SessionEnd::Cancelled),
             _ = heartbeat.tick() => {
+                let isolation = unconfirmed_isolation(shared);
                 let health = shared.health().await;
-                let resp = client
-                    .heartbeat(HeartbeatRequest { health_json: serde_json::to_vec(&health)?, agent_time_unix_ms: Utc::now().timestamp_millis() })
-                    .await
-                    .map_err(|s| status_err("Heartbeat", s))?
-                    .into_inner();
+                let req = HeartbeatRequest { health_json: serde_json::to_vec(&health)?, agent_time_unix_ms: Utc::now().timestamp_millis() };
+                let call = client.heartbeat(req);
+                let resp = if isolation.is_some() {
+                    // A connection that the isolation has cut must be noticed while there is time for a new one.
+                    tokio::time::timeout(ISOLATED_ANSWER, call).await.map_err(|_| anyhow!("Heartbeat: no answer after isolating"))?
+                } else {
+                    call.await
+                };
+                let resp = resp.map_err(|s| status_err("Heartbeat", s))?.into_inner();
+                isolation_answered(shared, isolation);
+                pass_on_orders(shared, resp.orders);
                 note_clock(shared, resp.server_time_unix_ms);
                 let mut need_hello = resp.resend_hello;
                 if resp.config_version != shared.applied_version() {
@@ -236,6 +261,11 @@ async fn session(
                         heartbeat = tokio::time::interval(Duration::from_secs(hb_secs as u64));
                         heartbeat.tick().await;
                     }
+                }
+                let response = shared.response_settings();
+                if response != response_seen {
+                    response_seen = response;
+                    need_hello = true;
                 }
                 let sep = shared.privilege_separated();
                 if sep != helper_seen {
@@ -276,6 +306,8 @@ async fn session(
                     });
                 }
             }
+            // An isolation waits for an answer, a result for its report.
+            _ = shared.response_changed.notified() => heartbeat.reset_immediately(),
             _ = shared.buffered.notified() => {
                 if send_at.is_none() {
                     let cfg = shared.runtime_config();
@@ -292,6 +324,27 @@ async fn session(
                 send_at = if more { Some(tokio::time::Instant::now()) } else { None };
             }
         }
+    }
+}
+
+/// Orders of the server for host actions: only passed on (see [`crate::response`]).
+fn pass_on_orders(shared: &Shared, orders: Vec<SignedOrder>) {
+    for o in orders {
+        match (&shared.helper, String::from_utf8(o.document)) {
+            (Some(h), Ok(document)) => h.order(document, o.signature),
+            _ => tracing::warn!("an order of the server cannot be passed on: there is no privileged helper"),
+        }
+    }
+}
+
+fn unconfirmed_isolation(shared: &Shared) -> Option<Uuid> {
+    shared.helper.as_ref()?.unconfirmed_isolation()
+}
+
+/// `isolation`: the one that was in force before the request was sent.
+fn isolation_answered(shared: &Shared, isolation: Option<Uuid>) {
+    if let (Some(h), Some(id)) = (&shared.helper, isolation) {
+        h.answered(id);
     }
 }
 
@@ -356,7 +409,7 @@ async fn renew(shared: &Shared, client: &mut Client, ident: &Identity) -> Result
         }
     }
     let (nb, na) = crate::enroll::check_issued(&resp.certificate_pem, &key_pem, ident.agent_id, &ca_pem)?;
-    let new_ident = Identity::store_renewed(&shared.state_dir, &key_pem, &resp.certificate_pem, nb, na)?;
+    let new_ident = Identity::store_renewed(&shared.state_dir, ident.agent_id, &key_pem, &resp.certificate_pem, nb, na)?;
     shared.emit(
         agent_event("certificate_renewed", Severity::Info, format!("agent certificate renewed, valid until {na}"))
             .field("not_after", na.to_rfc3339()),
@@ -370,12 +423,33 @@ async fn run_update(shared: &Arc<Shared>, mut client: Client, update_key: &str) 
     let info =
         client.check_update(crate::update::check_request(&policy.package)).await.map_err(|s| status_err("CheckUpdate", s))?.into_inner();
     if !info.available {
-        shared.update_link(|l| l.update_status = None);
+        shared.update_link(|l| {
+            l.update_status = None;
+            l.update = None;
+        });
         return Ok(());
     }
-    let key = format!("{}:{}", info.version, info.sha256);
-    if shared.link_state().rejected_update.as_deref() == Some(key.as_str()) {
-        return Ok(()); // already rejected; do not download it again
+    let set = |phase: UpdatePhase, msg: String| {
+        shared.update_link(|l| {
+            l.update = Some(UpdateState { version: info.version.clone(), phase, detail: msg.clone() });
+            l.update_status = Some(msg);
+        });
+    };
+    let key = crate::rollback::update_key(&info.version, &info.sha256);
+    let undone_by_helper = shared.helper.as_ref().is_some_and(|h| h.state().refused_updates.contains(&key));
+    if undone_by_helper || shared.rollback.refused().contains(&key) {
+        let msg = format!("update {} was undone on this computer and is not installed again automatically", info.version);
+        set(UpdatePhase::Refused, msg);
+        return Ok(());
+    }
+    let mut retry = RetryLog::load(&shared.state_dir);
+    if let Some(next) = retry.wait_until(&key, Utc::now()) {
+        // After a restart the reason is only in the log and in the event.
+        if shared.link_state().update.is_none_or(|u| u.version != info.version) {
+            let msg = format!("update {}: the last attempt did not succeed; next one after {}", info.version, minute(next));
+            set(UpdatePhase::Delayed, msg);
+        }
+        return Ok(());
     }
     if policy.package != "binary" && !policy.allow_package_updates {
         let msg = format!(
@@ -383,16 +457,43 @@ async fn run_update(shared: &Arc<Shared>, mut client: Client, update_key: &str) 
             info.version, policy.package
         );
         tracing::warn!("{msg}");
-        shared.update_link(|l| l.update_status = Some(msg));
+        set(UpdatePhase::Manual, msg);
         return Ok(());
     }
-    shared.update_link(|l| l.update_status = Some(format!("downloading update {}", info.version)));
+    set(UpdatePhase::Downloading, format!("downloading update {}", info.version));
     let dir = shared.state_dir.join("updates");
-    let path = crate::update::download(&mut client, &info, &dir).await?;
+    let mut failed = |b: Backoff| {
+        let next = retry.failed(&key, b, Utc::now(), &shared.state_dir);
+        (minute(next), retry.failures(&key))
+    };
+    // An update that cannot be downloaded or started: the server learns why.
+    let delayed = |step: &str, e: &anyhow::Error, (next, attempts): (String, u32)| {
+        let msg = format!("update failed: update {} ({step}): {e:#}; next attempt after {next}", info.version);
+        tracing::error!("{msg}");
+        if report_delay(attempts) {
+            shared.emit(
+                agent_event("update_delayed", Severity::Medium, msg.clone())
+                    .field("version", info.version.clone())
+                    .field("package", policy.package.clone())
+                    .field("step", step)
+                    .field("attempts", attempts)
+                    .field("error", format!("{e:#}")),
+            );
+        }
+        set(UpdatePhase::Delayed, msg);
+    };
+    let path = match crate::update::download(&mut client, &info, &dir).await {
+        Ok(p) => p,
+        Err(e) => {
+            delayed("download", &e, failed(Backoff::DOWNLOAD));
+            return Ok(());
+        }
+    };
     if let Err(e) =
         crate::update::verify_artifact(&path, &info.version, &policy.package, &info.sha256, &info.signature_v2, update_key).await
     {
         let _ = std::fs::remove_file(&path);
+        failed(Backoff::REJECTED);
         let msg = format!("update {} rejected and deleted: {e:#}", info.version);
         tracing::error!("{msg}");
         shared.emit(
@@ -400,51 +501,60 @@ async fn run_update(shared: &Arc<Shared>, mut client: Client, update_key: &str) 
                 .field("version", info.version.clone())
                 .field("artifact_id", info.artifact_id.clone()),
         );
-        shared.update_link(|l| {
-            l.update_status = Some(msg);
-            l.rejected_update = Some(key);
-        });
+        set(UpdatePhase::Refused, msg);
         return Ok(());
     }
     tracing::info!(version = %info.version, "update verified (SHA-256 + Ed25519)");
-    match policy.package.as_str() {
-        "binary" => {
-            let target = shared.update_target.clone();
-            if crate::update::can_write(&target) {
-                crate::update::replace_executable(&path, &target)?;
-            } else if let Some(h) = shared.helper.as_ref().filter(|h| h.connected()) {
-                h.install_package(
-                    path.display().to_string(),
-                    info.version.clone(),
-                    "binary".into(),
-                    info.sha256.clone(),
-                    info.signature_v2.clone(),
-                )
-                .await?;
-            } else {
-                bail!("cannot replace {} (no write access and no privileged helper)", target.display());
-            }
-            let _ = std::fs::remove_file(&path);
+    set(UpdatePhase::Installing, format!("installing update {}", info.version));
+    let applied = apply_update(shared, &path, &info, &policy.package, &key).await;
+    let _ = std::fs::remove_file(&path);
+    match applied {
+        Err(e) => delayed("start", &e, failed(Backoff::APPLY)),
+        Ok(()) if policy.package == "binary" => {
             let msg = format!("update {} applied; restarting", info.version);
             tracing::info!("{msg}");
-            shared.update_link(|l| l.update_status = Some(msg));
+            set(UpdatePhase::Installing, msg);
             shared.restart.cancel();
         }
-        kind => {
-            let Some(h) = shared.helper.as_ref().filter(|h| h.connected()) else {
-                bail!("{kind} updates are installed through the privileged helper, which is not connected");
-            };
-            let r = h
-                .install_package(
-                    path.display().to_string(),
-                    info.version.clone(),
-                    kind.into(),
-                    info.sha256.clone(),
-                    info.signature_v2.clone(),
-                )
-                .await?;
-            shared.update_link(|l| l.update_status = Some(format!("update {}: {r}", info.version)));
+        Ok(()) => {
+            // The installer restarts the agent. If it fails, this one goes on running and tries again later.
+            let (next, _) = failed(Backoff::INSTALLING);
+            let msg =
+                format!("update {}: {} installer started (next attempt after {next} if it does not succeed)", info.version, policy.package);
+            set(UpdatePhase::Installing, msg);
         }
     }
+    Ok(())
+}
+
+/// The delays grow, so the first attempts say it all; later ones only recall it.
+fn report_delay(attempts: u32) -> bool {
+    matches!(attempts, 1 | 3 | 5) || attempts.is_multiple_of(24)
+}
+
+fn minute(t: chrono::DateTime<Utc>) -> String {
+    t.format("%Y-%m-%d %H:%M UTC").to_string()
+}
+
+/// Replace the executable, or have the helper do it or start the package installer.
+async fn apply_update(shared: &Arc<Shared>, path: &std::path::Path, info: &UpdateCheckResponse, package: &str, key: &str) -> Result<()> {
+    let target = shared.update_target.clone();
+    if package == "binary" && crate::update::can_write(&target) {
+        let (s, path, version, sha256) = (shared.clone(), path.to_path_buf(), info.version.clone(), info.sha256.clone());
+        return tokio::task::spawn_blocking(move || {
+            crate::update::apply_binary(&path, &target, &version, &sha256, &s.rollback, &s.binary_check)
+        })
+        .await?;
+    }
+    let Some(h) = shared.helper.as_ref().filter(|h| h.connected()) else {
+        if package == "binary" {
+            bail!("cannot replace {} (no write access and no privileged helper)", target.display());
+        }
+        bail!("{package} updates are installed through the privileged helper, which is not connected");
+    };
+    let done = h
+        .install_package(path.display().to_string(), info.version.clone(), package.into(), info.sha256.clone(), info.signature_v2.clone())
+        .await?;
+    tracing::info!(update = %key, "{done}");
     Ok(())
 }

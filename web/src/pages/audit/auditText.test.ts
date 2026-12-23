@@ -25,10 +25,27 @@ describe('auditSentence', () => {
     [{ action: 'http.post /auth/ws-ticket', actor_name: 'anonymous', actor_id: null, outcome: 'denied' as const }, 'An unauthenticated request to POST /auth/ws-ticket was refused'],
     [{ action: 'vulnerability.import' }, 'admin imported vulnerability data'],
     [{ action: 'remediation.approve', details: { title: 'Disable account' } }, "admin approved the remediation 'Disable account'"],
+    [{ action: 'auth.sso_login', outcome: 'failure' as const, actor_id: null, actor_name: '' }, 'A sign-in through the login provider was refused'],
+    [{ action: 'sso.provider_update', target_id: '1' }, 'admin saved the login provider'],
+    [{ action: 'device.create', details: { name: 'Router' } }, "admin added the device 'Router'"],
+    [{ action: 'threat_list.sync', actor_type: 'system' as const, actor_name: '', actor_id: null, details: { name: 'URLhaus' } }, "ILIOS updated the entries of the threat list 'URLhaus'"],
     [{ action: 'signer.revoke' }, 'admin revoked an update signer'],
+    [{ action: 'response.order', details: { action: 'isolate_host' } }, 'admin approved an order for a computer: isolate the computer'],
+    [{ action: 'response.result', actor_type: 'agent' as const, actor_name: 'db-01', details: { action: 'stop_process', state: 'executed' } }, 'db-01 carried out an order: stop a process'],
+    [{ action: 'response.result', actor_type: 'agent' as const, actor_name: 'db-01', outcome: 'failure' as const, details: { action: 'stop_process', state: 'refused' } }, 'db-01 refused an order: stop a process'],
+    [{ action: 'response.result', actor_type: 'system' as const, actor_name: 'host-actions', outcome: 'failure' as const, details: { action: 'isolate_host', state: 'expired' } }, 'An order expired because the computer did not answer: isolate the computer'],
+    [{ action: 'response.released', actor_type: 'agent' as const, actor_name: 'db-01', details: { reason: 'the time is over' } }, 'db-01 reported that its isolation has ended'],
   ])('%j', (o, text) => {
     expect(auditSentence(entry(o))).toBe(text);
   });
+});
+
+it.each([
+  'auth.passkey_add', 'auth.passkey_remove', 'auth.passkey_rename', 'auth.sso_link', 'auth.sso_unlink', 'sso.provider_update', 'sso.provider_delete',
+  'sso.provider_test', 'device.create', 'device.update', 'device.delete', 'threat_list.create', 'threat_list.update', 'threat_list.delete',
+  'threat_list.run', 'threat_list.preview', 'rule.import', 'vulnerability.sync_run', 'vulnerability.sync_settings',
+])('has a sentence of its own for %s', (action) => {
+  expect(auditSentence(entry({ action }))).toMatch(/^admin (?!did “)/);
 });
 
 describe('audit summary', () => {
@@ -40,15 +57,17 @@ describe('audit summary', () => {
     entry({ id: 5, action: 'auth.login_password', outcome: 'denied' }),
     entry({ id: 6, action: 'auth.login', outcome: 'success' }),
     entry({ id: 7, action: 'rule.delete', outcome: 'denied' }),
+    entry({ id: 8, action: 'auth.sso_login', outcome: 'failure', actor_id: null, actor_name: '' }),
+    entry({ id: 9, action: 'auth.confirm', actor_name: 'eva' }),
   ];
   it('counts successful changes, the people behind them and failed sign-ins', () => {
-    expect(auditStats(es)).toEqual({ changes: 3, people: 2, failedSignIns: 2 });
+    expect(auditStats(es)).toEqual({ changes: 3, people: 2, failedSignIns: 3 });
   });
   it('reads like the example', () => {
-    const h = auditHeadline({ changes: 38, people: 2, failedSignIns: 3 }, 'the last 7 days');
+    const h = auditHeadline({ changes: 38, people: 2, failedSignIns: 3 });
     expect(h.lead + h.rest).toBe('38 changes in the last 7 days by 2 people; 3 failed sign-ins.');
-    const q = auditHeadline({ changes: 1, people: 1, failedSignIns: 0 }, 'the last 7 days', true);
+    const q = auditHeadline({ changes: 1, people: 1, failedSignIns: 0 }, true);
     expect(q.lead + q.rest).toBe('At least 1 change in the last 7 days by 1 person; no failed sign-ins.');
-    expect(auditHeadline({ changes: 0, people: 0, failedSignIns: 1 }, 'the last 7 days').rest).toBe(' in the last 7 days; 1 failed sign-in.');
+    expect(auditHeadline({ changes: 0, people: 0, failedSignIns: 1 }).rest).toBe(' in the last 7 days; 1 failed sign-in.');
   });
 });

@@ -8,15 +8,22 @@
 //!   `async fn h(auth: Authorized<perm::UsersManage>, ...)`. It derefs to
 //!   [`AuthContext`].
 //!
-//! Sub-modules: passwords, sessions, API tokens, TOTP MFA, rate limiting,
-//! client IP resolution.
+//! Sub-modules: passwords, sessions, API tokens, TOTP MFA, passkeys, OpenID Connect, rate limiting,
+//! client IP resolution, failed logins of unknown names, alerts about attacks
+//! on ILIOS itself.
 
+pub mod alerts;
 pub mod clientip;
 pub mod mfa;
+pub mod oidc;
+pub mod passkeys;
 pub mod password;
 pub mod ratelimit;
 pub mod session;
+pub mod sso_link;
 pub mod tokens;
+pub mod unknown;
+pub mod webauthn;
 
 use std::marker::PhantomData;
 use std::ops::Deref;
@@ -25,6 +32,7 @@ use std::sync::{Arc, Mutex};
 use axum::extract::{FromRequestParts, OriginalUri};
 use axum::http::request::Parts;
 use axum::http::{Method, StatusCode, header};
+use chrono::{DateTime, Utc};
 use ilios_core::{Permission, Role};
 use serde_json::json;
 use uuid::Uuid;
@@ -42,8 +50,17 @@ pub const CSRF_HEADER: &str = "x-csrf-token";
 /// How the caller authenticated.
 #[derive(Debug, Clone)]
 pub enum AuthVia {
-    Session { session_id: Uuid, csrf_token: String },
-    ApiToken { token_id: Uuid },
+    Session {
+        session_id: Uuid,
+        csrf_token: String,
+        /// The user proved who they are recently, valid until then.
+        confirmed_until: Option<DateTime<Utc>>,
+        /// The login provider vouches for a second factor.
+        provider_mfa: bool,
+    },
+    ApiToken {
+        token_id: Uuid,
+    },
 }
 
 /// The authenticated caller.
@@ -71,21 +88,6 @@ impl AuthContext {
         if self.has(p) { Ok(()) } else { Err(forbidden(p)) }
     }
 
-    /// `Err(403)` unless the caller holds every permission of `role`: an API
-    /// token limited to `users:manage` must not create, or take over, an
-    /// account that can do more than the token itself.
-    pub fn require_covers(&self, role: Role) -> Result<(), ApiError> {
-        match role.permissions().iter().find(|p| !self.has(**p)) {
-            None => Ok(()),
-            Some(p) => Err(ApiError::new(
-                StatusCode::FORBIDDEN,
-                "forbidden",
-                format!("an account with the role {role} can do more than this API token allows; log in to manage it"),
-            )
-            .with_details(json!({ "required": p.as_str() }))),
-        }
-    }
-
     pub fn session_id(&self) -> Option<Uuid> {
         match &self.via {
             AuthVia::Session { session_id, .. } => Some(*session_id),
@@ -108,6 +110,19 @@ impl AuthContext {
                 "session_required",
                 "this operation requires an interactive session, not an API token",
             ))
+        }
+    }
+
+    /// `Err(403 session_required)` for API tokens, `Err(403 reauth_required)`
+    /// for a session whose user has not recently proven who they are (login or
+    /// `POST /auth/confirm`): neither a leaked token nor an unlocked screen may
+    /// change accounts or create credentials.
+    pub fn require_confirmed(&self) -> Result<(), ApiError> {
+        self.require_session()?;
+        match &self.via {
+            AuthVia::Session { confirmed_until: Some(_), .. } => Ok(()),
+            _ => Err(ApiError::new(StatusCode::FORBIDDEN, "reauth_required", "confirm that it is you first (POST /api/v1/auth/confirm)")
+                .with_details(json!({ "code_required": self.mfa_enabled }))),
         }
     }
 
@@ -182,11 +197,22 @@ fn full_path(parts: &Parts) -> String {
 /// Paths a restricted session (password change / MFA enrollment pending) may use.
 fn allowed_when_restricted(path: &str, mfa_enrollment: bool) -> bool {
     let p = path.trim_end_matches('/');
-    let base = ["/api/v1/auth/me", "/api/v1/auth/logout", "/api/v1/auth/password"];
+    // Setting a first password and adding another factor need a recent
+    // confirmation, so that must be possible in every restricted state.
+    let base = [
+        "/api/v1/auth/me",
+        "/api/v1/auth/logout",
+        "/api/v1/auth/password",
+        "/api/v1/auth/confirm",
+        "/api/v1/auth/confirm/passkey/options",
+        "/api/v1/auth/oidc/confirm/start",
+    ];
     if base.contains(&p) {
         return true;
     }
-    mfa_enrollment && (p == "/api/v1/auth/mfa/setup" || p == "/api/v1/auth/mfa/enable")
+    let enrollment =
+        ["/api/v1/auth/mfa/setup", "/api/v1/auth/mfa/enable", "/api/v1/auth/passkeys", "/api/v1/auth/passkeys/register/options"];
+    mfa_enrollment && enrollment.contains(&p)
 }
 
 impl FromRequestParts<AppState> for AuthContext {
@@ -262,13 +288,14 @@ impl FromRequestParts<AppState> for AuthContext {
             }
             if s.role == Role::Admin
                 && !s.mfa_enabled
+                && !s.provider_mfa
                 && state.settings.get_bool("security.require_mfa_for_admins")
                 && !allowed_when_restricted(&full_path(parts), true)
             {
                 return Err(ApiError::new(
                     StatusCode::FORBIDDEN,
                     "mfa_enrollment_required",
-                    "administrators must enable MFA first (POST /api/v1/auth/mfa/setup, then /auth/mfa/enable)",
+                    "administrators must set up a second factor first: an authenticator app (POST /api/v1/auth/mfa/setup, then /auth/mfa/enable) or a passkey",
                 ));
             }
             AuthContext {
@@ -276,7 +303,12 @@ impl FromRequestParts<AppState> for AuthContext {
                 username: s.username,
                 role: s.role,
                 permissions: s.role.permissions().to_vec(),
-                via: AuthVia::Session { session_id: s.session_id, csrf_token: s.csrf_token },
+                via: AuthVia::Session {
+                    session_id: s.session_id,
+                    csrf_token: s.csrf_token,
+                    confirmed_until: s.confirmed_until,
+                    provider_mfa: s.provider_mfa,
+                },
                 mfa_enabled: s.mfa_enabled,
                 ip: ip.clone(),
                 user_agent: user_agent.clone(),
@@ -393,7 +425,11 @@ mod tests {
     fn restricted_paths() {
         assert!(allowed_when_restricted("/api/v1/auth/password", false));
         assert!(!allowed_when_restricted("/api/v1/auth/mfa/setup", false));
+        assert!(
+            allowed_when_restricted("/api/v1/auth/confirm", false) && allowed_when_restricted("/api/v1/auth/oidc/confirm/start", false)
+        );
         assert!(allowed_when_restricted("/api/v1/auth/mfa/setup", true));
+        assert!(allowed_when_restricted("/api/v1/auth/passkeys", true) && !allowed_when_restricted("/api/v1/auth/passkeys", false));
         assert!(!allowed_when_restricted("/api/v1/users", true));
     }
 }

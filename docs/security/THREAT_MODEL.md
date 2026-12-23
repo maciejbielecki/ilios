@@ -65,17 +65,20 @@ D denial of service, E elevation of privilege.
 
 | | Threat | Implemented mitigation | Residual risk |
 |---|---|---|---|
-| S | Credential guessing | Argon2id (`auth/password.rs`), lockout with 423 after `login_max_failures`, strict per-IP rate limit (`auth/ratelimit.rs`), constant-time handling of unknown users | Lockout can be used to lock out a known user (DoS by design). Rate limits are per IP, in memory, per process. |
+| S | Credential guessing | Argon2id (`auth/password.rs`), lockout with 423 after `login_max_failures`, strict per-IP rate limit (`auth/ratelimit.rs`), constant-time handling of unknown users, the same lockout answer for them | Lockout can be used to lock out a known user (DoS by design). Rate limits are per IP, in memory, per process. |
 | S | Session theft | Opaque token, only SHA-256 stored (`auth/session.rs`), `HttpOnly; SameSite=Strict; Secure`, idle + absolute expiry, revocation | With `http.tls = off` the cookie has no `Secure` flag and no HSTS is sent; the proxy must add them. |
-| S | Second factor bypass | TOTP + recovery codes, replay protection, `require_mfa_for_admins` (`api/auth.rs`) | MFA is optional by default. TOTP replay protection is per process and lost on restart. |
+| S | Second factor bypass | TOTP, passkeys and recovery codes, replay protection, `require_mfa_for_admins` (`api/auth.rs`) | MFA is optional by default. TOTP replay protection is per process and lost on restart. |
 | S | Unclaimed fresh install | `POST /setup` works only while no user exists (advisory lock) | Until setup is done, the first client to reach 8443 becomes admin. |
+| E | Leaked administrator API token | No token can change users, sessions, tokens, security or egress settings or approve remediation; 90 days default lifetime; ends with a password change (`auth/mod.rs`, `api/settings.rs`) | What the scopes allow otherwise, including agent updates with `updates:manage`, and with `ai:write` the choice among the AI providers that people have set up. |
+| S | Forged or replayed login through the provider | PKCE, state and nonce bound to the browser, signature and claims of the ID token checked (`auth/oidc/`) | Whoever controls the provider controls every linked account and, with a mapped group, becomes administrator; that opens an incident. Disabling somebody there does not end open sessions |
+| E | Session left open or stolen | Changing users and creating tokens needs the password (and second factor) from the last 10 minutes (`POST /auth/confirm`) | Within 10 minutes of a login no confirmation is asked. Everything else works with the session alone. |
 | T | CSRF | `X-CSRF-Token` on cookie-authenticated mutations, `SameSite=Strict`, no CORS | — |
 | T | Cross-site WebSocket hijacking | Ticket (30 s, single use) or cookie + same-origin `Origin` (`realtime.rs`) | Ticket travels in the query string and may appear in proxy logs for its 30 s lifetime. |
 | T | XSS / clickjacking | CSP without inline scripts, `X-Frame-Options: DENY`, `frame-ancestors 'none'`, `nosniff`; AI report Markdown treated as untrusted, HTML reports in a `sandbox=""` iframe (frontend.md) | CSP allows `'unsafe-inline'` styles. UI pages were not verified against a live server by the frontend team. |
-| R | Denying an action | Hash-chained audit log; generic `http.<method> <route>` entries for calls handlers do not audit (`audit.rs`, `http/mod.rs`) | Tail truncation is not detected; see 4.5. |
+| R | Denying an action | Hash-chained audit log; generic `http.<method> <route>` entries for calls handlers do not audit (`audit.rs`, `http/mod.rs`) | See 4.5. |
 | I | Eavesdropping | TLS 1.2/1.3 via rustls + ring; HSTS | Browsers must trust the internal CA; operators who click through warnings lose the protection. |
 | I | Secrets in API responses | Write-only LLM keys (`has_api_key`), masked channel secrets (`********`) | — |
-| D | Request floods | Per-IP token buckets, body limit, 30 s request timeout, 256 concurrent TLS handshakes, 10 s handshake timeout | Without `trusted_proxies`, all clients behind a proxy share one bucket. In-memory buckets do not survive restarts. |
+| D | Request floods | Per-IP token buckets, body limit, 30 s request timeout, 20 s for the headers, limits for connections and TLS handshakes in total and per client (`http/limits.rs`) | Without `trusted_proxies`, all clients behind a proxy share one bucket and one connection limit. An attacker with many addresses can still use up the total. In-memory buckets do not survive restarts. |
 | E | Privilege escalation via API | Permission guard on every route (`permission_matrix_per_role`), scopes ∩ role for tokens, `session_required` for account-security operations | See the insider table in 4.10. |
 
 ### 4.2 Agent ⇄ server (gRPC, port 8444)
@@ -99,7 +102,7 @@ D denial of service, E elevation of privilege.
 
 | | Threat | Implemented mitigation | Residual risk |
 |---|---|---|---|
-| S | Another local user poses as main or helper | Linux: socket 0600 + `SO_PEERCRED` uid check both ways. Windows: protected DACL, `first_pipe_instance`, remote clients rejected, client SID check (`ipc/transport.rs`) | Windows two-account setup (LocalSystem helper, `NT SERVICE\ilios-agent` main) not verified; main may log `sid=unverifiable` for the helper. |
+| S | Another local user poses as main or helper | Linux: socket 0600 + `SO_PEERCRED` uid check both ways. Windows: protected DACL, `first_pipe_instance`, remote clients rejected, client SID check, and main refuses a pipe that is not owned by SYSTEM, Administrators or itself (`ipc/transport.rs`) | Whoever takes the pipe name first keeps the helper from serving it (denial of service, reported as `module_failed`). |
 | T | Forged events from the helper | Only an authorised peer can connect | Events from the helper are trusted by main. |
 | E | Compromised main escalates through the helper | Fixed command set. Packages are copied to a folder only the helper can write and verified there, against a key only root / Administrator can change; version, OS and package type are part of the signature; `allow_package_updates` is enforced in the helper; its state files are written without following links (`helper.rs`, `trust.rs`) | The key is adopted from the main account once, at the first start of the helper (Linux, upgrades); see section 5, item 10. |
 | D | Oversized frames | 16 MiB frame cap, cancel-safe reader | Killing the helper stops privileged collectors; main reports `module_failed`. |
@@ -119,7 +122,7 @@ D denial of service, E elevation of privilege.
 | | Threat | Implemented mitigation | Residual risk |
 |---|---|---|---|
 | T | SQL injection | Bound parameters everywhere; `sqlf!` only for structure | — |
-| T | Tampering with rows | Keyed audit chain (HMAC-SHA256 with a key derived from the master key, never stored in the database) detects edits, deletions in the middle and a chain recomputed without the key (`audit.rs`) | Tail truncation undetected. Whoever holds the master key can recompute the chain. Restoring a pre-upgrade database under a data directory that already holds `audit-chain.keyed` needs that file removed (see SECURITY.md §7). Role, status and settings columns are not integrity-protected. |
+| T | Tampering with rows | Keyed audit chain (HMAC-SHA256 with a key derived from the master key, never stored in the database) detects edits, deletions in the middle and a chain recomputed without the key (`audit.rs`); a sealed mark in the data directory detects deleted newest entries (`audit/tail.rs`) | Entries deleted within about a second, or together with the mark (then `audit.tail_created` appears). Whoever holds the master key can recompute the chain. Restoring a pre-upgrade database under a data directory that already holds `audit-chain.keyed` needs that file removed (see SECURITY.md §7). Role, status and settings columns are not integrity-protected. |
 | I | Reading backups | Secrets sealed with the master key and bound to their row (AAD) | Telemetry, incidents, AI results, the audit log and masked channel configs are plaintext. Recovery codes are unsalted SHA-256 of about 50-bit values. |
 | I | Eavesdropping on the DB link | sqlx built with rustls/ring | Setup connects to a database on another computer only encrypted and writes `sslmode=require`; the server warns at start about a remote database without it. `require` does not check the certificate (use `verify-full`). Not verified against a real remote server; the default URL uses `127.0.0.1`. |
 
@@ -127,7 +130,8 @@ D denial of service, E elevation of privilege.
 
 | | Threat | Implemented mitigation | Residual risk |
 |---|---|---|---|
-| I | Telemetry leaves the network | Data policy per class, pseudonymization, secrets always redacted, local-only mode (`ilios-ai/src/privacy.rs`, `ai_service/policy.rs`). `is_local` is accepted only for loopback, RFC 1918, link-local, CGNAT and IPv6 ULA/link-local addresses (host names must resolve only to such addresses), never for a hosted kind on its default endpoint, and is re-checked before every request; a failed check is `blocked_by_policy` and nothing is sent. Local providers connect only to addresses that pass the same filter and use no proxy (`ai_service/locality.rs`, `ilios-ai/src/provider/http.rs`). `trusted_endpoint` and the egress-relevant policy fields need `ai:egress` (admin only). | The save-time / pre-request check and the connection resolve the name separately (each result is filtered). An administrator can mark any non-hosted endpoint trusted. Redaction is heuristic. |
+| I | Telemetry leaves the network | Data policy per class, pseudonymization, secrets always redacted, local-only mode (`ilios-ai/src/privacy.rs`, `ai_service/policy.rs`). `is_local` is accepted only for loopback, RFC 1918, CGNAT and IPv6 ULA addresses (host names must resolve only to such addresses), never for a hosted kind on its default endpoint, and is re-checked before every request; a failed check is `blocked_by_policy` and nothing is sent. Local providers connect only to addresses that pass the same filter and use no proxy (`ai_service/locality.rs`, `ilios-ai/src/provider/http.rs`). `trusted_endpoint` and the egress-relevant policy fields need `ai:egress` (admin only). | The save-time / pre-request check and the connection resolve the name separately (each result is filtered). An administrator can mark any non-hosted endpoint trusted. Redaction is heuristic. |
+| E/I | SSRF via provider URLs | Link-local and metadata addresses always refused, private ones need `ai:egress`; upstream error texts are not returned (`ilios-ai/src/provider/http.rs`, `api/ai.rs`) | Behind an outgoing proxy the proxy resolves names. Providers saved before this check may keep private addresses. |
 | T | Prompt injection via telemetry | Fixed system part, random 128-bit boundary, neutralization and character stripping, injection heuristic, strict JSON validation | Heuristics reduce, not remove, the risk; a model can still be steered within the allowed output schema. |
 | T | Malicious model output | Strict schema, one repair retry then `invalid_output`, confidence bounded ±0.15, never changes status, remediation proposals only within policy, approval always required | Wrong but well-formed advice is possible; it is labelled as AI and advisory. |
 | E | Model gets capabilities | No tools / function calling / shell / SQL / network | — |
@@ -139,10 +143,11 @@ D denial of service, E elevation of privilege.
 |---|---|---|---|
 | I | Secrets in errors/logs | Redaction in every error and receipt | — |
 | I | Stored channel secret sent to another server | Changing the server of a channel needs its secrets again (`ilios_notify::merge_secrets`) | — |
-| E/I | SSRF via channel URLs | Only http/https, no credentials in URL, redirects not followed | The server always allows private destinations; `allow_private_addresses = false` exists only in the library and is not exposed by the server. An `integrations:write` user can make the server send requests to internal addresses. With the library policy, DNS rebinding would remain. |
+| E/I | SSRF via channel URLs | Only http/https, no credentials in URL, redirects not followed | Link-local and metadata addresses are refused, private ones only with `notifications.allow_private_addresses = false` (default true). Until then an `integrations:write` user can make the server send requests to internal addresses. DNS rebinding remains. |
+| E/I | SSRF via threat lists and the advisory mirror (`rules:write`) | The same address filter as for channels, redirects not followed, sizes and times limited, checking a list and changing the mirror need a login session and are audited (`ilios-notify/src/download.rs`, `api/threat_lists.rs`, `api/osv_sync.rs`) | The same setting decides about private addresses, so by default an account with `rules:write` can make the server fetch from internal addresses. Checking a list shows up to 20 entries and 10 rejected lines (100 characters each) of the answer, and errors tell whether something answers there. |
 | S/T | Forged webhooks at the receiver | HMAC-SHA256 `X-Ilios-Signature` + `X-Ilios-Timestamp` | Replay protection depends on the receiver. |
 | I | SMTP downgrade | STARTTLS mandatory when configured; insecure AUTH needs `allow_insecure_auth` | — |
-| D | Alert storms | Throttle with digest, dedup | State in memory, lost on restart; a restart can re-send alerts. |
+| D | Alert storms | Throttle with digest, dedup; their state is stored in the database and survives a restart | A message that was being sent when the server stopped can arrive twice. |
 
 ### 4.8 Plugin sandbox ⇄ host
 
@@ -158,7 +163,7 @@ D denial of service, E elevation of privilege.
 
 | | Threat | Implemented mitigation | Residual risk |
 |---|---|---|---|
-| E | Local access bypasses the API | `admin create-user` / `reset-password` audit as `system`/`cli`; key files owner-only; systemd unit runs as `ilios` with hardening | Anyone who can read the config and the master key, or run as the service account, controls the platform. |
+| E | Local access bypasses the API | `admin create-user` / `reset-password` / `reset-mfa` audit as `system`/`cli`; key files owner-only; systemd unit runs as `ilios` with hardening | Anyone who can read the config and the master key, or run as the service account, controls the platform. |
 | E | A local user plants the configuration before the installation (Windows) | Installers and services refuse a configuration file or folder at the default location that other accounts own or can write (`secure_fs::check_privileged_config`, `Assert-AdminOwned`) | Installation as Administrator not run end to end. |
 | I | Passwords on command lines | Database scripts pass them through standard input or `PGPASSWORD` | `--db-url` with a password is visible while the command runs; use `ILIOS_DATABASE__URL`. |
 | I | Key files readable | `secure_fs` owner-only files (Unix 0600, Windows protected DACL) | Permissions of an existing `master.key` are not re-checked at load. |
@@ -199,11 +204,57 @@ key (or the running server process) can sign any build. The agent-local
 switches `update.enabled` and `allow_package_updates` are the defence on
 hosts where that is not acceptable.
 
+### 4.12 Host actions (`isolate_host`, `release_host`, `stop_process`)
+
+Off by default, in two places. How an order looks and where it is checked:
+SECURITY.md section 13. On a computer without `[response] enabled = true` none
+of the four attackers below gets anything done with an order.
+
+| Stolen | Can | Cannot |
+|---|---|---|
+| **Session of an administrator** | Propose host actions. While the session counts as confirmed (up to 10 minutes after a login or `POST /auth/confirm`): approve those of somebody else, or switch the four-eyes rule off and approve its own; both are audited. Reject proposals. See which computers allow what | Approve its own proposals while the four-eyes rule is on. Without confirming again after these 10 minutes (password and second factor, passkey or login provider): approve, switch `remediation.host_actions` on, or switch the four-eyes rule off. Allow anything on a computer that does not allow it. Send anything but the three actions; isolate longer than 72 hours; stop a process that is in no event, or one of the system. |
+| **Server** (its process, or database and master key) | Sign any of the three orders for every computer that allows them, without approval and unseen in the audit log. Isolate again and again. Send agent updates, which is worse: they run any program with full rights where `update.enabled = true` | Run a command or a script by an order. Change `[response]` on a computer. Isolate a computer for longer than 72 hours with one order, or against `ilios-agent response release`. Stop processes that the helper protects |
+| **Main process of an agent** (the unprivileged account) | Hold orders back. Say that the server answers when it does not, so a legitimate isolation stays until its end although the server is unreachable; or not say it, so an isolation is lifted after 2 minutes. Report false results. Pass the same order again (refused: used id) | Make an order, change one, or use one made for another computer or one that has expired: signature, agent id, time window and used ids are checked by the helper with data this account cannot write. Name another address as the ILIOS server. Change `[response]` |
+| **Signing key alone** (without a way to the agents) | Sign valid orders and updates | Deliver them: an agent takes orders only from the server it is connected to with mutual TLS. Together with a compromised main process on a computer: the three actions there |
+
+Replay: an order names one agent, is valid for 15 minutes and its id is accepted once; ids are kept on
+disk for 90 days, so a clock that was set back does not make an old order valid again soon.
+
+Denial of service: isolation is itself one. It ends by itself (kernel timeout on
+Linux, end of the helper process on Windows, the stored end time on both), is
+undone when the server cannot be reached with it, and can be ended locally.
+
+Residual risk: the signing key is shared with agent updates. A separate key for orders would not help
+while both are kept by the same server.
+*Operator:* allow host actions only on computers where they are wanted; keep
+`remediation.require_distinct_approver` on; watch the audit entries `response.*`
+and the event `response_refused` with `high` severity (an order with a wrong
+signature reached a computer).
+
+### 4.13 Devices without an agent ⇄ server (syslog)
+
+Off by default: nothing listens until `[syslog]` in `server.toml` names an
+address. Syslog has no authentication. A device is recognised by the address its
+messages come from, and nothing else.
+
+| | Threat | Implemented mitigation | Residual risk |
+|---|---|---|---|
+| S | Forged messages of a registered device | Messages of unregistered addresses are dropped. Incidents that consist only of device events get no automatic AI analysis, and no action can be directed at a device (`intake/syslog/mod.rs`) | Over UDP, whoever reaches the port can write any sender address, and so invent logins, attacks and incidents under the name of a device or bury real ones. Over TCP and TLS the address is harder to forge, but every program on or behind that address can still write: with TLS only the server shows a certificate. |
+| T/I | Reading or changing messages on the way | TLS listener (`tls_bind`) | UDP and TCP are not protected. Many devices offer nothing else. |
+| R | Hiding by silence | `silence_minutes` reports a device that sends nothing | Off by default; forged messages keep it quiet. UDP loses messages without a trace. |
+| T | Hostile text in messages | Length limited, control characters removed, treated as untrusted text like all telemetry | See 4.6 for text that is meant for the AI. |
+| D | Flooding | Limits per device (`max_per_minute`) and for all (`max_per_second`), a bounded queue, limits for connections per address and in total. Senders that are not registered have 16 connections of their own, two per address, and cannot take those of the devices | Forged datagrams use up the limit of the device they name, so its real messages are dropped (counted and shown in the system status). |
+
+*Operator:* allow the port only from the network of the devices, best one of their
+own; prefer TLS or TCP; treat device events as hints and confirm them on the
+device before acting.
+
 ## 5. Residual risks and gaps
 
 **Remediation four-eyes: mitigated, residual risk remains.** With
 `remediation.require_distinct_approver = true` (default; changing it needs
-`settings:write`, admin only, audited) a user cannot approve a remediation
+`settings:write`, admin only, audited, and to switch it off a confirmed
+session) a user cannot approve a remediation
 they proposed (409 `self_approval_forbidden`, audited as denied;
 `pipeline/remediation.rs`, test `remediation_self_approval_is_refused`).
 Rejecting one's own proposal is allowed; AI and rule proposals are not
@@ -245,9 +296,10 @@ Each item states the risk plainly and what an operator can do about it.
    authentication; encrypt and access-control backups; export the audit log
    to external storage.
 
-4. **Audit tail truncation is undetectable** (deleting the newest entries
-   leaves a valid chain). The chain is keyed, so rebuilding it needs the
-   master key, not only database write access.
+4. **The audit log can be cut by whoever controls the server host.** Deleting the
+   newest entries in the database is detected by a mark in the data directory;
+   somebody who can also delete that file leaves only an `audit.tail_created`
+   entry. Rebuilding the chain needs the master key.
    *Operator:* export `GET /api/v1/audit` regularly to write-once storage and
    compare the last exported hash with the live chain.
 
@@ -258,19 +310,17 @@ Each item states the risk plainly and what an operator can do about it.
    *Operator:* revoke agents promptly; shorten `agents.certificate_days` if
    needed.
 
-6. **TOTP replay protection is per process.** Running several server
-   processes or restarting the server allows a captured code to be reused
-   within its time window.
-   *Operator:* run a single server process per database; combine MFA with
-   TLS so codes cannot be captured in transit.
+6. **TOTP replay protection is per process.** Restarting the server allows a
+   captured code to be reused within its time window. A second server on the
+   same database does not start (`db/instance.rs`).
+   *Operator:* use TLS so codes cannot be captured in transit; passkeys do
+   not have this problem.
 
-7. **Throttle, dedup, circuit-breaker, rate-limit, WebSocket-ticket and
-   TOTP-replay state is in memory.** A restart re-sends throttled alerts,
-   resets rate limits and breaker state. Detection engine state (threshold
+7. **Circuit-breaker, rate-limit, WebSocket-ticket and TOTP-replay state is in
+   memory.** A restart resets rate limits and breaker state. Detection engine state (threshold
    windows, sequences) is also in memory; behaviour baselines are saved every
    5 minutes.
-   *Operator:* expect duplicate notifications after a restart; avoid
-   unnecessary restarts during incidents.
+   *Operator:* avoid unnecessary restarts during incidents.
 
 8. **Panic behaviour in release builds.** `docs/status/agent-core.md` recorded
    `panic = "abort"` in the release profile, which let one collector
@@ -308,10 +358,10 @@ Each item states the risk plainly and what an operator can do about it.
     are rolled out manually; leave `allow_package_updates = false` unless
     package updates are wanted.
 
-12. **Notification SSRF.** The server always permits private destinations;
-    the library's `allow_private_addresses = false` is not reachable from the
-    server. Even with it, DNS rebinding between lookup and connection remains.
-    *Operator:* restrict `integrations:write`; apply egress filtering on the
+12. **SSRF by notifications, threat lists and the advisory mirror.** Private
+    destinations are permitted by default. Even with `notifications.allow_private_addresses = false`, DNS rebinding between
+    lookup and connection remains.
+    *Operator:* set it to false if no channel, list or mirror is in your network; restrict `integrations:write` and `rules:write`; apply egress filtering on the
     server host.
 
 13. **Secret redaction and injection detection are heuristic.** Unknown
@@ -393,15 +443,17 @@ Each item states the risk plainly and what an operator can do about it.
     `http.tls = "off"` there is no HSTS and no `Secure` cookie flag.
     *Operator:* prefer `internal` or `files`; otherwise add both at the proxy.
 
-25. **Attacks on ILIOS itself are recorded, not alerted.** Failed logins,
-    lockouts, denied requests and configuration changes are in the audit log;
-    they do not create incidents. The rules `agent-tamper-command` and
+25. **Only some attacks on ILIOS itself are alerted.** Locked accounts, many
+    failed logins, reset second factors, new administrators, published agent
+    updates and a damaged audit log open an incident (`auth/alerts.rs`); denied
+    requests and other configuration changes are only in the audit log. Somebody
+    who controls the server can suppress the alerts. The rules `agent-tamper-command` and
     `ilios-secret-access` notice commands against the agent and the key files
     on monitored hosts, and only what a command line shows.
     *Operator:* enroll the ILIOS server host as an agent; review the audit log.
 
-26. **A locked account answers 423, an unknown name 401.** After enough failed
-    attempts this tells an attacker that the account exists.
+26. **User names are not secret.** Unknown names are answered like accounts, but
+    the count of failures for them is lost on a restart, the one for accounts is not.
     *Operator:* do not rely on user names being secret; use MFA.
 
 27. **`agent.healthcheck` can be pointed at internal addresses** by whoever

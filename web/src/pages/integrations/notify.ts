@@ -2,34 +2,85 @@ import { useMemo } from 'react';
 import { useApiQuery } from '../../api/hooks';
 import type { NotificationChannel, NotificationDelivery, NotificationPolicy, Page } from '../../api/types';
 import { humanize } from '../../lib/format';
+import { severityRank } from '../../lib/severity';
+import { t, tn, tServer } from '../../i18n';
 
 const TRIGGER_LABEL: Record<string, string> = {
-  incident_created: 'Incident created',
-  incident_escalated: 'Incident escalated',
-  incident_status_changed: 'Incident status changed',
-  incident_ai_analyzed: 'Incident analysed by AI',
-  agent_offline: 'Agent went offline',
-  agent_online: 'Agent came back online',
-  remediation_pending: 'Remediation awaiting approval',
-  test: 'Test message',
-  throttle_digest: 'Summary of held-back alerts',
+  incident_created: t('Incident created'),
+  incident_escalated: t('Incident escalated'),
+  incident_status_changed: t('Incident status changed'),
+  incident_ai_analyzed: t('Incident analysed by AI'),
+  agent_offline: t('Agent went offline'),
+  agent_online: t('Agent came back online'),
+  remediation_pending: t('Remediation awaiting approval'),
+  system_health: t('ILIOS itself has a problem'),
+  test: t('Test message'),
+  throttle_digest: t('Summary of held-back alerts'),
+  summary: t('Regular summary'),
+  maintenance_summary: t('Summary after maintenance'),
 };
 
 /** Plain-words name of a notification trigger (falls back to a humanised id). */
-export function triggerLabel(t: string): string {
-  return TRIGGER_LABEL[t] ?? humanize(t);
+export function triggerLabel(txt: string): string {
+  return TRIGGER_LABEL[txt] ?? humanize(txt);
+}
+
+const DELIVERY_LABEL: Record<string, string> = { queued: t('Being sent'), deduplicated: t('Skipped as a repeat'), throttled: t('Held back by the limit') };
+
+/** The state of a delivery in words. A message its channel has refused so far is still on its way. */
+export function deliveryWord(d: Pick<NotificationDelivery, 'status' | 'attempts'>): string {
+  if (d.status === 'queued' && d.attempts > 0) return t('Will be tried again');
+  return DELIVERY_LABEL[d.status] ?? humanize(d.status);
+}
+
+/** Filter choice for a status: it covers both kinds of `queued`. */
+export function deliveryStatusLabel(status: string): string {
+  return status === 'queued' ? t('Not sent yet') : (DELIVERY_LABEL[status] ?? humanize(status));
+}
+
+export function deliveryTone(d: Pick<NotificationDelivery, 'status' | 'attempts'>): 'good' | 'bad' | 'warn' | 'neutral' | 'info' | 'muted' {
+  switch (d.status) {
+    case 'sent':
+      return 'good';
+    case 'failed':
+      return 'bad';
+    case 'throttled':
+      return 'warn';
+    case 'queued':
+      return d.attempts > 0 ? 'warn' : 'info';
+    case 'deduplicated':
+      return 'muted';
+    default:
+      return 'neutral';
+  }
+}
+
+/**
+ * Why a policy never sends a trigger although it names it (ilios-notify policy.rs `matches`), as a sentence; null
+ * when it does. Messages about computers belong to no incident category, those about ILIOS itself to no system
+ * either; "came back online" has the severity Low. The minimum severity does not apply to offline computers and
+ * to ILIOS itself.
+ */
+export function neverSent(trigger: string, p: Pick<NotificationPolicy, 'system_ids' | 'categories'> & { min_severity: unknown }): string | null {
+  const [systems, categories] = [(p.system_ids ?? []).length > 0, (p.categories ?? []).length > 0];
+  if (trigger === 'system_health' && (systems || categories)) return t('Messages about ILIOS itself are not sent by a policy that is limited to systems or incident categories. Make a separate policy for them.');
+  if (trigger === 'agent_offline' && categories) return t('Messages about offline computers are not sent by a policy that is limited to incident categories. Make a separate policy for them.');
+  if (trigger === 'agent_online' && categories) return t('Messages about computers that came back are not sent by a policy that is limited to incident categories.');
+  if (trigger === 'agent_online' && severityRank(p.min_severity) > 1) return t('“Agent came back online” counts as Low, so it is not sent with this minimum severity.');
+  return null;
 }
 
 /** "5 min", "1 h 30 min", "2 days": whole units, at most two of them. */
 export function durationWords(secs: number): string {
   const s = Math.max(0, Math.round(secs));
-  const join = (a: number, au: string, b: number, bu: string) => (b ? `${a} ${au} ${b} ${bu}` : `${a} ${au}`);
-  if (s < 60) return `${s} s`;
-  if (s < 3600) return join(Math.floor(s / 60), 'min', s % 60, 's');
-  if (s < 86400) return join(Math.floor(s / 3600), 'h', Math.floor((s % 3600) / 60), 'min');
-  const d = Math.floor(s / 86400);
-  const h = Math.floor((s % 86400) / 3600);
-  return join(d, d === 1 ? 'day' : 'days', h, 'h');
+  const seconds = (n: number) => t('{n} s', { n });
+  const minutes = (n: number) => t('{n} min', { n });
+  const hours = (n: number) => t('{n} h', { n });
+  const join = (big: string, rest: number, small: (n: number) => string) => (rest ? `${big} ${small(rest)}` : big);
+  if (s < 60) return seconds(s);
+  if (s < 3600) return join(minutes(Math.floor(s / 60)), s % 60, seconds);
+  if (s < 86400) return join(hours(Math.floor(s / 3600)), Math.floor((s % 3600) / 60), minutes);
+  return join(tn(Math.floor(s / 86400), '{n} day', '{n} days'), Math.floor((s % 86400) / 3600), hours);
 }
 
 /**
@@ -40,8 +91,8 @@ export function durationWords(secs: number): string {
  * `dedupSecs`; 0 means they are not suppressed.
  */
 export function describeThrottle(max: number, windowSecs: number, dedupSecs: number): { limit: string; repeats: string; text: string } {
-  const limit = max > 0 && windowSecs > 0 ? `At most ${max} per ${durationWords(windowSecs)}` : 'No limit';
-  const repeats = dedupSecs > 0 ? `repeats suppressed for ${durationWords(dedupSecs)}` : 'repeats not suppressed';
+  const limit = max > 0 && windowSecs > 0 ? t('At most {max} per {time}', { max, time: durationWords(windowSecs) }) : t('No limit');
+  const repeats = dedupSecs > 0 ? t('repeats suppressed for {time}', { time: durationWords(dedupSecs) }) : t('repeats not suppressed');
   return { limit, repeats, text: `${limit} · ${repeats}` };
 }
 
@@ -70,30 +121,30 @@ export function policyScope(
 ): { text: string; title: string } {
   const sys = p.system_ids ?? [];
   const cats = p.categories ?? [];
-  const systems = sys.length === 0 ? 'All systems' : sys.length === 1 ? sysName(sys[0]!) : `${sys.length} systems`;
-  const categories = cats.length === 0 ? 'all categories' : cats.length === 1 ? humanize(cats[0]!) : `${humanize(cats[0]!)} +${cats.length - 1}`;
+  const systems = sys.length === 0 ? t('All systems') : sys.length === 1 ? sysName(sys[0]!) : tn(sys.length, '{n} system', '{n} systems');
+  const categories = cats.length === 0 ? t('all categories') : cats.length === 1 ? humanize(cats[0]!) : `${humanize(cats[0]!)} +${cats.length - 1}`;
   // same wording as `text`, with every system and category listed
-  const title = `${sys.length ? sys.map(sysName).join(', ') : 'All systems'} · ${cats.length ? cats.map(humanize).join(', ') : 'all categories'}`;
+  const title = `${sys.length ? sys.map(sysName).join(', ') : t('All systems')} · ${cats.length ? cats.map(humanize).join(', ') : t('all categories')}`;
   return { text: `${systems} · ${categories}`, title };
 }
 
 const KIND_AUDIENCE: Record<string, string> = {
-  email: 'to people, by e-mail',
-  smtp: 'to people, by e-mail',
-  webhook: 'to another system',
-  telegram: 'to a chat',
-  discord: 'to a chat',
-  slack: 'to a chat',
-  matrix: 'to a chat',
-  ntfy: 'a push message to phones',
-  gotify: 'a push message to phones',
+  email: t('to people, by e-mail'),
+  smtp: t('to people, by e-mail'),
+  webhook: t('to another system'),
+  telegram: t('to a chat'),
+  discord: t('to a chat'),
+  slack: t('to a chat'),
+  matrix: t('to a chat'),
+  ntfy: t('a push message to phones'),
+  gotify: t('a push message to phones'),
 };
 
 /** One line saying who a channel type reaches ("to people, by e-mail"); falls back to the server's description. */
 export function kindAudience(kind: string, description = ''): string {
   const known = KIND_AUDIENCE[kind];
   if (known) return known;
-  const first = description.split(/(?<=[.!?])\s/)[0] ?? '';
+  const first = tServer(description).split(/(?<=[.!?])\s/)[0] ?? '';
   return first.replace(/\.$/, '');
 }
 

@@ -1,7 +1,13 @@
 //! Dashboard aggregates (`dashboard:read`). Reads events, agents, systems
 //! and the incident/detection tables (filled by the PIPELINE package).
+//!
+//! The UI asks again whenever something changes, for every open browser. An
+//! answer is therefore computed once and reused for a moment ([`Cache`]).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
+use std::future::Future;
+use std::sync::{Arc, Mutex};
+use std::time::Instant;
 
 use axum::Router;
 use axum::extract::State;
@@ -15,6 +21,7 @@ use uuid::Uuid;
 
 use super::common::{bucket_starts, bucket_width, severity_str, time_window};
 use crate::auth::{Authorized, perm};
+use crate::db::limits::heavy_read;
 use crate::error::{ApiError, ApiResult, Query};
 use crate::state::AppState;
 
@@ -22,10 +29,46 @@ pub fn router() -> Router<AppState> {
     Router::new().route("/dashboard/overview", get(overview)).route("/dashboard/timeseries", get(timeseries))
 }
 
+/// Shortest time an answer is reused.
+const REUSE_MIN: std::time::Duration = std::time::Duration::from_secs(2);
+/// Longest time an answer is reused.
+const REUSE_MAX: std::time::Duration = std::time::Duration::from_secs(60);
+
+type Slot = Arc<tokio::sync::Mutex<Option<(Instant, Value)>>>;
+
+/// Answers by request. Requests for the same answer wait for one computation;
+/// an answer that took long is kept longer (ten times its cost), so that the
+/// dashboard never occupies the database with more than a tenth of its time.
+#[derive(Default)]
+struct Cache(Mutex<HashMap<String, Slot>>);
+
+impl Cache {
+    async fn get(&self, key: String, compute: impl Future<Output = ApiResult<Value>>) -> ApiResult<Value> {
+        let slot = {
+            let mut m = self.0.lock().unwrap_or_else(|p| p.into_inner());
+            if m.len() >= 200 {
+                let now = Instant::now();
+                m.retain(|_, s| s.try_lock().map_or(true, |v| v.as_ref().is_some_and(|(until, _)| *until > now)));
+            }
+            m.entry(key).or_default().clone()
+        };
+        let mut slot = slot.lock().await;
+        if let Some((until, v)) = &*slot
+            && *until > Instant::now()
+        {
+            return Ok(v.clone());
+        }
+        let started = Instant::now();
+        let v = compute.await?;
+        *slot = Some((Instant::now() + (started.elapsed() * 10).clamp(REUSE_MIN, REUSE_MAX), v.clone()));
+        Ok(v)
+    }
+}
+
 /// Incident statuses counted as "open".
 pub const LIVE_STATUSES: [&str; 3] = ["open", "investigating", "contained"];
 
-#[derive(Deserialize)]
+#[derive(Debug, Deserialize)]
 struct OverviewQuery {
     system_id: Option<Uuid>,
     range: Option<String>,
@@ -44,10 +87,19 @@ fn counts(rows: &[sqlx::postgres::PgRow], sev: bool) -> Result<Map<String, Value
 }
 
 async fn overview(
-    _a: Authorized<perm::DashboardRead>,
+    auth: Authorized<perm::DashboardRead>,
     State(st): State<AppState>,
     Query(q): Query<OverviewQuery>,
 ) -> ApiResult<impl IntoResponse> {
+    let cache = st.ext.get_or_insert_with(Cache::default);
+    let answer = cache.get(format!("{q:?}"), async {
+        let _turn = heavy_read(&st, auth.user_id).await?;
+        compute_overview(&st, &q).await
+    });
+    Ok(axum::Json(answer.await?))
+}
+
+async fn compute_overview(st: &AppState, q: &OverviewQuery) -> ApiResult<Value> {
     let (from, to) = time_window(q.range.as_deref(), q.from, q.to, Duration::hours(24))?;
     let sid = q.system_id;
     let db = &st.db;
@@ -56,7 +108,7 @@ async fn overview(
         sqlx::query_scalar("SELECT count(*) FROM systems WHERE ($1::uuid IS NULL OR id = $1)").bind(sid).fetch_one(db).await?;
 
     let agents = sqlx::query(
-        "SELECT id, status, last_seen_at, os_family FROM agents WHERE ($1::uuid IS NULL OR system_id = $1) AND status <> 'revoked'",
+        "SELECT id, status, last_seen_at, os_family FROM agents WHERE ($1::uuid IS NULL OR system_id = $1) AND status <> 'revoked' AND kind = 'agent'",
     )
     .bind(sid)
     .fetch_all(db)
@@ -68,7 +120,7 @@ async fn overview(
         let status: String = r.try_get("status")?;
         let seen: Option<DateTime<Utc>> = r.try_get("last_seen_at")?;
         let os: String = r.try_get("os_family")?;
-        let on = crate::agents::is_online(&st, id, &status, seen);
+        let on = crate::agents::is_online(st, id, &status, seen);
         total += 1;
         online += on as i64;
         let e = by_os.entry(os).or_default();
@@ -183,7 +235,7 @@ async fn overview(
         }));
     }
 
-    Ok(axum::Json(json!({
+    Ok(json!({
         "from": from, "to": to,
         "systems": systems,
         "agents": { "total": total, "online": online, "offline": total - online, "by_os": by_os },
@@ -193,10 +245,10 @@ async fn overview(
         "top_rules": top_rules,
         "top_hosts": top_hosts,
         "recent_incidents": recent_incidents,
-    })))
+    }))
 }
 
-#[derive(Deserialize)]
+#[derive(Debug, Deserialize)]
 struct TsQuery {
     metric: Option<String>,
     range: Option<String>,
@@ -232,10 +284,19 @@ fn ts_source(metric: &str, group: &str) -> Option<(&'static str, &'static str, &
 }
 
 async fn timeseries(
-    _a: Authorized<perm::DashboardRead>,
+    auth: Authorized<perm::DashboardRead>,
     State(st): State<AppState>,
     Query(q): Query<TsQuery>,
 ) -> ApiResult<impl IntoResponse> {
+    let cache = st.ext.get_or_insert_with(Cache::default);
+    let answer = cache.get(format!("{q:?}"), async {
+        let _turn = heavy_read(&st, auth.user_id).await?;
+        compute_timeseries(&st, &q).await
+    });
+    Ok(axum::Json(answer.await?))
+}
+
+async fn compute_timeseries(st: &AppState, q: &TsQuery) -> ApiResult<Value> {
     let metric = q.metric.as_deref().unwrap_or("events");
     if !["events", "incidents", "detections"].contains(&metric) {
         return Err(ApiError::validation("metric", "metric must be events, incidents or detections"));
@@ -273,5 +334,30 @@ async fn timeseries(
         }
     }
     let series: Vec<Value> = series.into_iter().map(|(k, v)| json!({ "key": k, "values": v })).collect();
-    Ok(axum::Json(json!({ "buckets": buckets, "series": series, "bucket_secs": width.num_seconds(), "from": from, "to": to })))
+    Ok(json!({ "buckets": buckets, "series": series, "bucket_secs": width.num_seconds(), "from": from, "to": to }))
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::atomic::{AtomicU32, Ordering};
+
+    use super::*;
+
+    #[tokio::test]
+    async fn concurrent_requests_share_one_computation() {
+        let (cache, n) = (Cache::default(), AtomicU32::new(0));
+        let ask = |key: &str| {
+            cache.get(key.to_string(), async {
+                tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+                Ok(json!(n.fetch_add(1, Ordering::SeqCst)))
+            })
+        };
+        let (a, b) = tokio::join!(ask("x"), ask("x"));
+        assert_eq!((a.ok(), b.ok()), (Some(json!(0)), Some(json!(0))));
+        assert_eq!(ask("x").await.ok(), Some(json!(0)), "reused for a moment");
+        assert_eq!(ask("y").await.ok(), Some(json!(1)), "another question, another answer");
+        // an error is not kept
+        assert!(cache.get("z".into(), async { Err(ApiError::not_found("x")) }).await.is_err());
+        assert_eq!(ask("z").await.ok(), Some(json!(2)));
+    }
 }

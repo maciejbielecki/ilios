@@ -41,6 +41,7 @@ import { scrollIntoViewWhenStable } from '../lib/scrollIntoViewWhenStable';
 
 export { scrollIntoViewWhenStable } from '../lib/scrollIntoViewWhenStable';
 import { Drawer, IconButton, cx } from './ui';
+import { t } from '../i18n';
 
 export const SPLIT_MIN_WIDTH = 1500;
 /** Docks from `minWidth`, undocks below `minWidth - SPLIT_HYSTERESIS`. */
@@ -129,13 +130,13 @@ export function SplitView({ open, onClose, title, detail, children, minWidth = S
       ref={rootRef}
       className={cx('split-view', showPane && 'has-pane', docked && open && 'has-open-pane', className)}
       onFocusCapture={(e) => {
-        const t = e.target as HTMLElement;
-        if (rootRef.current?.contains(t) && !paneRef.current?.contains(t)) lastOutside.current = t;
+        const entry = e.target as HTMLElement;
+        if (rootRef.current?.contains(entry) && !paneRef.current?.contains(entry)) lastOutside.current = entry;
       }}
     >
       <div className="split-master">{typeof children === 'function' ? children(docked) : children}</div>
       {ready && docked && !open && pinned ? (
-        <aside className="split-pane is-placeholder" role="complementary" aria-label="Details">
+        <aside className="split-pane is-placeholder" role="complementary" aria-label={t('Details')}>
           <div className="split-pane-body">{placeholder}</div>
         </aside>
       ) : null}
@@ -158,7 +159,7 @@ export function SplitView({ open, onClose, title, detail, children, minWidth = S
             </h2>
             <div className="split-pane-actions">
               {actions}
-              <IconButton label="Close details" onClick={close}>
+              <IconButton label={t('Close details')} onClick={close}>
                 <X size={16} />
               </IconButton>
             </div>

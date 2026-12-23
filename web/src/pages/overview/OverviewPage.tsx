@@ -12,16 +12,21 @@ import { FlowDiagram } from '../../components/FlowDiagram';
 import { PageGuide, PageGuideTrigger } from '../../components/PageGuide';
 import { Summary } from '../../components/Summary';
 import { Page, PageHeader, Panel, Stat } from '../../components/ui';
-import { formatCompact, formatCount, formatNumber, humanize } from '../../lib/format';
+import { formatCompact, formatNumber, humanize } from '../../lib/format';
 import { SEVERITY_LABEL, severityRank } from '../../lib/severity';
 import { SEVERITY_COLORS, useResolvedTheme } from '../../lib/theme';
 import { useUrlState } from '../../lib/urlState';
 import '../../styles/overview.css';
+import { MaintenanceNotice } from '../../components/MaintenanceNotice';
 import { GetStarted } from './GetStarted';
-import { buildPipeline, buildSummary, hostCounts, remainingAttention } from './model';
+import { buildPipeline, buildSummary, hostCounts, rangeShort, remainingAttention } from './model';
 import { NeedsAttentionList } from './NeedsAttention';
 import { TopHosts, TopRules } from './TopLists';
-import { useOverviewFacts } from './useOverviewFacts';
+import { hasSystemProblem, SystemStatusBanner } from '../status/SystemStatusBanner';
+import { troubled, useSystemStatus } from '../status/systemStatus';
+import { DASHBOARD_POLL_MS, useOverviewFacts } from './useOverviewFacts';
+import { t, tn } from '../../i18n';
+import { T } from '../../i18n/T';
 
 function osCount(v: DashboardOverview['agents']['by_os'][OsFamily]): { total?: number; online?: number; offline?: number } {
   if (typeof v === 'number') return { total: v };
@@ -30,7 +35,7 @@ function osCount(v: DashboardOverview['agents']['by_os'][OsFamily]): { total?: n
 
 /** `2/3` online of total; `none` when no agent of that OS is enrolled. */
 function osOnline(c: { total?: number; online?: number }): string {
-  if (c.total === 0) return 'none';
+  if (c.total === 0) return t('none');
   return `${formatNumber(c.online ?? c.total)}${c.online !== undefined && c.total !== undefined ? `/${c.total}` : ''}`;
 }
 
@@ -71,19 +76,24 @@ export default function OverviewPage() {
   const navigate = useNavigate();
   const bucket = BUCKET_FOR_RANGE[f.range] ?? '1h';
   const { facts, overview, loading } = useOverviewFacts(f.range, f.system_id);
-  const evTs = useApiQuery<TimeSeries>('/dashboard/timeseries', { metric: 'events', range: f.range, bucket, group_by: 'category', system_id: f.system_id });
-  const incTs = useApiQuery<TimeSeries>('/dashboard/timeseries', { metric: 'incidents', range: f.range, bucket, group_by: 'severity', system_id: f.system_id });
+  const evTs = useApiQuery<TimeSeries>('/dashboard/timeseries', { metric: 'events', range: f.range, bucket, group_by: 'category', system_id: f.system_id }, { refetchInterval: DASHBOARD_POLL_MS });
+  const incTs = useApiQuery<TimeSeries>('/dashboard/timeseries', { metric: 'incidents', range: f.range, bucket, group_by: 'severity', system_id: f.system_id }, { refetchInterval: DASHBOARD_POLL_MS });
 
-  const summary = loading ? null : buildSummary(facts);
-  const rest = summary ? remainingAttention(facts, summary.covered) : [];
+  const status = useSystemStatus(DASHBOARD_POLL_MS);
+
+  // the banner about ILIOS itself already tells of messages that are not delivered
+  const told = troubled(status.data).some((c) => c.id === 'notifications');
+  const said = told ? { ...facts, failedDeliveries: 0 } : facts;
+  const summary = loading ? null : buildSummary(said);
+  const rest = summary ? remainingAttention(said, summary.covered) : [];
   const pipeline = buildPipeline(facts);
 
   return (
     <Page className="stack">
       <PageHeader
         icon={<Gauge size={20} />}
-        title="Overview"
-        subtitle="Live security posture across all monitored systems"
+        title={t('Overview')}
+        subtitle={t('Live security posture across all monitored systems')}
         actions={
           <div className="row ov-header-actions">
             <PageGuideTrigger id={GUIDE} />
@@ -92,27 +102,29 @@ export default function OverviewPage() {
           </div>
         }
       />
-      {overview.data && !loading ? <OverviewSummary summary={summary} /> : overview.data ? <div className="skeleton" style={{ height: 44 }} aria-hidden /> : null}
+      <SystemStatusBanner query={status} />
+      <MaintenanceNotice />
+      {/* "nothing needs you" would contradict the banner */}
+      {overview.data && !loading ? <OverviewSummary summary={summary?.tone === 'ok' && hasSystemProblem(status) ? null : summary} /> : overview.data ? <div className="skeleton" style={{ height: 44 }} aria-hidden /> : null}
 
-      <PageGuide id={GUIDE} title="How this page works">
+      <PageGuide id={GUIDE} title={t('How this page works')}>
         <p>
-          The sentence above says whether anything needs you; each stage below is one step of ILIOS, with the state of this installation. Click a stage to open
-          it. New here? <Link to="/how-it-works">How ILIOS works</Link> explains it in a few minutes.
+          <T text="The sentence above says whether anything needs you; each stage below is one step of ILIOS, with the state of this installation. Click a stage to open it. New here? <a>How ILIOS works</a> explains it in a few minutes." tags={{ a: (c) => <Link to="/how-it-works">{c}</Link> }} />
         </p>
       </PageGuide>
 
       <div className="dash-grid ov-grid">
         <Panel
-          title="How ILIOS works, and where this installation stands"
+          title={t('How ILIOS works, and where this installation stands')}
           className="col-12 ov-pipeline"
           actions={
             <Link to="/how-it-works" className="small">
-              How ILIOS works
+              {t('How ILIOS works')}
             </Link>
           }
         >
           {overview.data ? (
-            <FlowDiagram layout="pipeline" label="ILIOS pipeline and the state of each stage" nodes={pipeline.nodes} edges={pipeline.edges} />
+            <FlowDiagram layout="pipeline" label={t('ILIOS pipeline and the state of each stage')} nodes={pipeline.nodes} edges={pipeline.edges} />
           ) : (
             <QueryState query={overview} skeletonRows={3}>
               {() => null}
@@ -124,8 +136,9 @@ export default function OverviewPage() {
           <QueryState query={overview} skeletonRows={3}>
             {(o) => {
               // computers, as everywhere on this page (the server's aggregate counts agent identities)
-              const hc = hostCounts(facts) ?? { total: 0, online: 0, offline: 0, windows: 0, linux: 0 };
+              const hc = hostCounts(facts) ?? { total: 0, online: 0, offline: 0, away: 0, windows: 0, linux: 0 };
               const offline = hc.offline;
+              const missing = hc.offline - hc.away;
               const topCategory = Object.entries(o.events?.by_category ?? {}).sort((a, b) => b[1] - a[1])[0];
               const win = facts.agents ? undefined : osCount(o.agents?.by_os?.windows);
               const lin = facts.agents ? undefined : osCount(o.agents?.by_os?.linux);
@@ -133,9 +146,9 @@ export default function OverviewPage() {
               return (
                 <div className="grid-stats">
                   <Stat
-                    label="Agents online"
+                    label={t('Agents online')}
                     to={offline > 0 ? `/agents?online=false${f.system_id ? `&system_id=${encodeURIComponent(f.system_id)}` : ''}` : '/agents'}
-                    tone={offline > 0 ? (hc.online === 0 ? 'bad' : 'warn') : hc.total > 0 ? 'good' : 'default'}
+                    tone={missing > 0 ? (hc.online === 0 ? 'bad' : 'warn') : hc.total > 0 ? 'good' : 'default'}
                     value={
                       <>
                         {formatNumber(hc.online)}
@@ -144,7 +157,7 @@ export default function OverviewPage() {
                     }
                     hint={
                       <>
-                        <span>{offline > 0 ? `${formatNumber(offline)} not reporting` : hc.total > 0 ? 'all reporting' : 'none enrolled yet'}</span>
+                        <span>{missing > 0 ? tn(missing, '{n} not reporting', '{n} not reporting') : offline > 0 ? t('the others are often switched off') : hc.total > 0 ? t('all reporting') : t('none enrolled yet')}</span>
                         <span className="row" style={{ gap: 4 }}>
                           <OsBadge os="windows" /> <span className="mono">{win ? osOnline(win) : hc.windows}</span>
                         </span>
@@ -155,7 +168,7 @@ export default function OverviewPage() {
                     }
                   />
                   <Stat
-                    label="Open incidents"
+                    label={t('Open incidents')}
                     to="/incidents"
                     tone={(sev.critical ?? 0) + (sev.high ?? 0) > 0 ? 'bad' : 'default'}
                     value={formatNumber(o.incidents?.open)}
@@ -173,13 +186,13 @@ export default function OverviewPage() {
                     }
                   />
                   <Stat
-                    label={`Events (${f.range})`}
+                    label={t('Events ({range})', { range: rangeShort(f.range) })}
                     to="/logs"
                     tone="accent"
                     value={formatCompact(o.events?.total)}
-                    hint={topCategory ? `mostly ${humanize(topCategory[0])}` : 'nothing collected in this range'}
+                    hint={topCategory ? t('mostly {category}', { category: humanize(topCategory[0]) }) : t('nothing collected in this range')}
                   />
-                  <Stat label={`Detections (${f.range})`} to="/rules" value={formatNumber(o.detections?.total)} hint={`across ${formatCount(o.systems, 'monitored system')}`} />
+                  <Stat label={t('Detections ({range})', { range: rangeShort(f.range) })} to="/rules" value={formatNumber(o.detections?.total)} hint={tn(o.systems, 'across {n} monitored system', 'across {n} monitored systems')} />
                 </div>
               );
             }}
@@ -187,24 +200,24 @@ export default function OverviewPage() {
         </div>
         {/* what the sentence did not say, and the account nudge; empty (and collapsed) when there is nothing to add */}
         <div className="col-12 col-3xl-4 ov-extras">
-          <NeedsAttentionList rows={rest} title="Also needs attention" />
+          <NeedsAttentionList rows={rest} title={t('Also needs attention')} />
           <GetStarted only={['mfa']} />
         </div>
 
-        <Panel title="Event volume by category" className="col-6 col-2xl-4 col-3xl-3 ov-events">
-          <QueryState query={evTs}>{(d) => <TimeSeriesChart data={d} groupBy="category" label="Event volume by category" />}</QueryState>
+        <Panel title={t('Event volume by category')} className="col-6 col-2xl-4 col-3xl-3 ov-events">
+          <QueryState query={evTs}>{(d) => <TimeSeriesChart data={d} groupBy="category" label={t('Event volume by category')} />}</QueryState>
         </Panel>
-        <Panel title="New incidents by severity" className="col-6 col-2xl-4 col-3xl-3 ov-incidents">
-          <QueryState query={incTs}>{(d) => <TimeSeriesChart data={d} groupBy="severity" label="Incidents by severity" />}</QueryState>
+        <Panel title={t('New incidents by severity')} className="col-6 col-2xl-4 col-3xl-3 ov-incidents">
+          <QueryState query={incTs}>{(d) => <TimeSeriesChart data={d} groupBy="severity" label={t('Incidents by severity')} />}</QueryState>
         </Panel>
-        <Panel title="Top detection rules" className="col-6 col-2xl-4 col-3xl-3 ov-rules">
+        <Panel title={t('Top detection rules')} className="col-6 col-2xl-4 col-3xl-3 ov-rules">
           <QueryState query={overview}>{(o) => <TopRules rules={o.top_rules ?? []} />}</QueryState>
         </Panel>
-        <Panel title="Top hosts" className="col-6 col-2xl-4 col-3xl-3 ov-hosts">
+        <Panel title={t('Top hosts')} className="col-6 col-2xl-4 col-3xl-3 ov-hosts">
           <QueryState query={overview}>{(o) => <TopHosts hosts={o.top_hosts ?? []} />}</QueryState>
         </Panel>
 
-        <Panel title="Recent incidents" flush className="col-12 col-2xl-8 col-3xl-6 ov-recent">
+        <Panel title={t('Recent incidents')} flush className="col-12 col-2xl-8 col-3xl-6 ov-recent">
           <QueryState query={overview}>
             {(o) => (
               <DataTable<IncidentSummary>
@@ -212,16 +225,16 @@ export default function OverviewPage() {
                 rowKey={(i) => i.id}
                 onRowClick={(i) => navigate(`/incidents/${i.id}`)}
                 rowClassName={(i) => `sev-stripe-${SEVERITIES[severityRank(i.severity)]}`}
-                empty="No incidents in this time range."
+                empty={t('No incidents in this time range.')}
                 columns={[
-                  { id: 'ref', header: 'Ref', width: 110, nowrap: true, cell: (i) => <IncidentRef id={i.id} ref={i.ref} number={i.number} /> },
-                  { id: 'sev', header: 'Severity', width: 100, cell: (i) => <SeverityBadge value={i.severity} compact /> },
-                  { id: 'title', header: 'Title', className: 'cell-grow', cell: (i) => <span className="truncate">{i.title}</span> },
-                  { id: 'status', header: 'Status', width: 120, cell: (i) => <IncidentStatusBadge status={i.status} /> },
-                  { id: 'system', header: 'System', hideBelow: 'xl', cell: (i) => <SystemRef id={i.system_id} name={i.system_name} /> },
-                  { id: 'agent', header: 'Host', hideBelow: 'lg', cell: (i) => (i.agent_id ? <AgentRef id={i.agent_id} name={i.agent_name ?? i.host} os={i.os_family} /> : <span className="mono">{i.host || '—'}</span>) },
-                  { id: 'events', header: 'Events', width: 80, hideBelow: '3xl', cell: (i) => <span className="mono">{formatNumber(i.event_count)}</span> },
-                  { id: 'when', header: 'Last activity', width: 110, cell: (i) => <Time value={i.last_event_at ?? i.created_at} /> },
+                  { id: 'ref', header: t('Ref'), width: 110, nowrap: true, cell: (i) => <IncidentRef id={i.id} ref={i.ref} number={i.number} /> },
+                  { id: 'sev', header: t('Severity'), width: 100, cell: (i) => <SeverityBadge value={i.severity} compact /> },
+                  { id: 'title', header: t('Title'), className: 'cell-grow', cell: (i) => <span className="truncate">{i.title}</span> },
+                  { id: 'status', header: t('Status'), width: 120, cell: (i) => <IncidentStatusBadge status={i.status} /> },
+                  { id: 'system', header: t('System'), hideBelow: 'xl', cell: (i) => <SystemRef id={i.system_id} name={i.system_name} /> },
+                  { id: 'agent', header: t('Host'), hideBelow: 'lg', cell: (i) => (i.agent_id ? <AgentRef id={i.agent_id} name={i.agent_name ?? i.host} os={i.os_family} kind={i.agent_kind} /> : <span className="mono">{i.host || '—'}</span>) },
+                  { id: 'events', header: t('Events'), width: 80, hideBelow: '3xl', cell: (i) => <span className="mono">{formatNumber(i.event_count)}</span> },
+                  { id: 'when', header: t('Last activity'), width: 110, cell: (i) => <Time value={i.last_event_at ?? i.created_at} /> },
                 ]}
               />
             )}

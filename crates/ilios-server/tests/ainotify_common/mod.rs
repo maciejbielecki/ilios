@@ -246,6 +246,13 @@ pub fn auth_event(message: &str) -> Event {
     e
 }
 
+/// Store the intent of a notification about a seeded incident.
+pub async fn announce(srv: &TestServer, incident: Uuid) {
+    let mut c = srv.state.db.acquire().await.unwrap();
+    ilios_server::notify_service::outbox::enqueue(&mut c, ilios_notify::Trigger::IncidentCreated, incident, json!({})).await.unwrap();
+    ilios_server::notify_service::wake(&srv.state);
+}
+
 /// Insert an incident with one detection and event snapshots (no bus event).
 pub async fn seed_incident(srv: &TestServer, system: Uuid, severity: i16, title: &str, category: &str, messages: &[&str]) -> Uuid {
     let db = &srv.state.db;

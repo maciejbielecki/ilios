@@ -255,14 +255,24 @@ CRL/OCSP; revocation is the server-side serial lookup.
   events are dropped first and a `buffer_overflow` agent event is recorded.
   An agent that is not enrolled yet, or whose identity is revoked, keeps
   buffering.
+* Collectors that read a log save their position (journal cursor, event log
+  bookmark, file offset, kernel log sequence) only when the events up to it are
+  in the buffer (`ilios_core::delivery`: `DeliveryTracker`, `CursorKeeper`); for
+  collectors in the helper the acknowledgement of the main process decides.
+  After a crash of either process, or a power loss, they read the rest again.
+  Such events can therefore appear twice. Records of the journal, the Windows
+  event log, `/dev/kmsg`, the audit log and the container engine get the same
+  event id each time, which buffer and server ignore; lines of plain text files
+  do not, so there a crash can leave doubles.
 * **Privilege separation.** In `separated` mode the agent runs as two
   cooperating processes: the *main* process (unprivileged account; owns
   identity, buffer and the network connection) and a *privileged collector
   helper* (root / LocalSystem; no identity material) that runs only the
   collectors that need elevation and streams events to the main process over
   a local IPC channel (length-delimited JSON frames, 16 MiB cap; Unix domain
-  socket 0600 + `SO_PEERCRED` uid check / Windows named pipe with a DACL and a
-  client SID check). Helper placement is derived from the manifests' free-text
+  socket 0600 + `SO_PEERCRED` uid check / Windows named pipe with a DACL, a
+  client SID check and an owner check). The helper keeps event batches until the
+  main process confirms that they are in the buffer. Helper placement is derived from the manifests' free-text
   permissions; `helper_modules` in `agent.toml` adds modules. `single` mode
   runs everything in one process. `AgentHello.privilege_separated` reports the
   active mode.
@@ -271,9 +281,15 @@ CRL/OCSP; revocation is the server-side serial lookup.
   `ilios-agent` (`NT SERVICE\ilios-agent`) + `ilios-agent-helper` (LocalSystem).
   The Windows service setup has not been verified (needs Administrator).
 * Binary updates are applied by atomic replacement and exit code 75, which
-  the service manager turns into a restart. Package updates (deb/rpm/msi) run
+  the service manager turns into a restart; the previous executable comes back
+  when the new version does not work (`rollback.rs`). Package updates (deb/rpm/msi) run
   through the helper only with `update.allow_package_updates = true`. The helper
   verifies its own copy against its own pinned key, both in `<state_dir>-helper`.
+* One process per state directory: `run` locks `state_dir` and `helper` its own
+  `<state_dir>-helper` for as long as they live (`state_lock.rs`; the operating
+  system releases the lock when the process ends in any way). A second process waits
+  up to 10 s for the first one to end, then exits with code 1 and says that the service
+  is probably running; this does not count as a failed start of an update.
 
 Default paths:
 
@@ -331,6 +347,12 @@ auth_rate_limit_per_minute = 20       # login, setup, MFA, password change, enro
 events_days = 30                      # defaults for the runtime settings retention.*
 metrics_days = 14
 
+[syslog]                              # devices without an agent; off while the addresses are empty
+udp_bind = ""
+tcp_bind = ""
+tls_bind = ""
+max_per_second = 2000
+
 [telemetry]
 otlp_endpoint = ""                    # OpenTelemetry export is NOT implemented: a non-empty value is rejected at start
 
@@ -347,7 +369,7 @@ the database (`GET/PUT /api/v1/settings/{key}`), e.g. `agents.certificate_days`,
 
 Secrets at rest (MFA secrets, CA and update-signing private keys, the server
 TLS key file, LLM provider API keys and headers, notification channel
-configurations) are encrypted with XChaCha20-Poly1305 (AAD
+configurations, access keys of threat lists) are encrypted with XChaCha20-Poly1305 (AAD
 `table.column:row_id`, versioned) under a 32-byte **master key** taken from
 `ILIOS_MASTER_KEY` (base64) or `<data_dir>/master.key` (generated on first
 start, owner-only permissions). Without the master key the server refuses to
@@ -355,7 +377,11 @@ start against a database that holds secrets.
 
 Database migrations are embedded and run at start (`migrate` applies them
 and exits): `0001_init.sql`, `0002_metric_event_ids.sql`, `0010_pipeline.sql`,
-`0011_llm_provider_trust.sql` (`llm_providers.trusted_endpoint`).
+`0011_llm_provider_trust.sql` (`llm_providers.trusted_endpoint`),
+`0012_events_process_cmdline.sql`, and `0020` to `0025` (durable detection queue,
+notification outbox, offline state of agents, default notification policy,
+advisory lookup, event search), `0060_passkeys.sql` and `0061_oidc.sql` (login
+provider).
 Events are stored in daily partitions; a daily retention job drops old event
 partitions and prunes metrics.
 
@@ -408,7 +434,9 @@ partitions and prunes metrics.
 ```
 src/
   main.rs  lib.rs  config.rs  state.rs  error.rs  crypto.rs  audit.rs  settings.rs  service.rs
-  db/            pool, migrations, partitions, retention
+  db/            pools (API / work), migrations, partitions, retention, search indexes, query limits
+  supervisor.rs  restarts background tasks; ends the server when one keeps failing
+  system_status.rs  state of the components, system_health notifications, heartbeat
   auth/          passwords, sessions, tokens, mfa, client IP, rate limit, permission extractors
   pki/           CA, server certs, CSR signing, update signing
   grpc/          Enrollment + AgentLink services, mTLS identity
@@ -417,6 +445,7 @@ src/
   bus.rs         DomainEvent + broadcast bus
   realtime.rs    WebSocket hub
   http/          router, security headers, body limits, UI hosting
+  intake/        scheduled downloads (threat lists, OSV advisories), syslog messages of devices
   pipeline/      detection runner, rule store, incidents, timeline, vulnerabilities, remediation, hooks
   ai_service/    LLM routing, policy, automatic and on-demand analysis worker
   notify_service/ channels, policies, dispatcher, delivery log
@@ -457,10 +486,17 @@ REST.
 1. An agent collector produces an event → privacy stage → buffer → `SendEvents`.
 2. Ingest validates (size, batch size, timestamp sanity), stamps identity,
    stores (`events` / `metric_samples` / `software_inventory`) and hands
-   newly inserted non-metric events to the pipeline channel.
-3. The pipeline queue (bounded by `pipeline.max_queue_events`; when full,
-   whole batches are stored but not evaluated — "shed" — and counted in
-   `GET /pipeline/stats`) feeds the detection engine: match rules, stateful
+   newly inserted non-metric events to the pipeline channel. The same
+   transaction adds a row for the batch to `detection_queue`; it is deleted
+   when the detections of the batch are stored. An acknowledged event is
+   therefore evaluated also after a crash, a restart or a database outage.
+   Open windows of threshold and sequence rules are in memory only and start
+   empty after a restart.
+3. The pipeline queue in memory (bounded by `pipeline.max_queue_events` and
+   `pipeline.max_queue_mb`; when full, batches wait in `detection_queue` and
+   are evaluated later, in order, within `pipeline.backlog_max_hours` and
+   `pipeline.backlog_max_events`; what exceeds those is given up and counted
+   in `GET /pipeline/stats` and `GET /system/status`) feeds the detection engine: match rules, stateful
    threshold, sequence and absence rules, behavioural baselines,
    threat-intelligence indicators and detection plugins. The engine also
    ticks every `pipeline.tick_secs` for absence rules.
@@ -471,7 +507,8 @@ REST.
    escalates automatically; counts, time range, MITRE/tags and linked events
    (capped by `pipeline.incident_max_linked_events`) are updated; the
    timeline records everything. A resolved or closed incident is never
-   reopened by a new hit; a new incident is opened.
+   reopened by a new hit; a new incident is opened. A hit on a live incident
+   after `pipeline.recurrence_notify_hours` without one is notified again.
 6. `IncidentCreated` / `IncidentUpdated(Escalated)` trigger **AI analysis**
    when the AI policy allows it (AI is off until configured; minimum severity,
    a route for the task, data policy, local-only mode, daily token budget):
@@ -483,7 +520,11 @@ REST.
    incidents, never approves or executes anything.
 7. Notification policies are evaluated (trigger, severity, system, category),
    then throttling (with digests) and deduplication, then delivery with
-   status tracking.
+   status tracking. The need for a notification is stored in the transaction
+   of its cause (`notification_outbox`) and sent from the database
+   (`notification_deliveries`, status `queued`), with retries for
+   `notifications.retry_hours`. Delivery is at least once: a crash between
+   the answer of the provider and storing it repeats the message.
 8. Everything is written to `incident_timeline` and `audit_log`.
 
 ### AI safety rules
@@ -500,18 +541,21 @@ REST.
   file paths); pseudonymization is applied before sending, secrets are always
   redacted, and "local-only" mode refuses every non-local provider. "Local"
   is checked, not declared: `is_local` is accepted only for loopback, private,
-  link-local, CGNAT or ULA addresses (re-checked before every request; the
+  CGNAT or ULA addresses (re-checked before every request; the
   local-provider HTTP client connects only to such addresses), unless an
   administrator marks the endpoint `trusted_endpoint`
   (`ai_service/locality.rs`). Changing local-only mode or the data policies
   needs `ai:egress`.
-* Remediation is a fixed catalog of 13 typed actions. Proposals (from AI,
+* Remediation is a fixed catalog of 16 typed actions. Proposals (from AI,
   rules or users) go through `remediation_policies`; approval by a user with
   `remediation:approve` is **always** required — automatic remediation is not
   supported (`require_approval: false` is rejected). With
   `remediation.require_distinct_approver` (default `true`) a user cannot
   approve their own proposal (409 `self_approval_forbidden`). Actions marked manual are
-  operator tasks: ILIOS has no remote command channel to agents.
+  operator tasks. Three host actions (isolate, release, stop a process) can be
+  ordered from the agent helper by a signed document; they are off by default on
+  the server and on every computer (SECURITY.md section 13). There is no general
+  command channel to agents.
 
 ## 7. Plugins
 

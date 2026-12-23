@@ -99,7 +99,7 @@ pub fn read_bundle_file(path: &std::path::Path) -> Result<String> {
 /// be used.
 pub fn read_installer_answers(path: &std::path::Path) -> Result<String> {
     const NO_BUNDLE: &str = "no enrollment bundle was entered and this computer is not connected to an ILIOS server yet. \
-                             Run Setup again and paste the bundle from the ILIOS console (Agents, Enroll an agent)";
+                             Run Setup again and paste the bundle from the ILIOS console (Agents, Add computer)";
     let raw = std::fs::read(path);
     let _ = std::fs::remove_file(path);
     // No file at all: the installer had nothing to write.
@@ -335,7 +335,7 @@ pub async fn enroll(params: &EnrollParams) -> Result<Identity> {
         agent_name: Some(name),
     };
     if let Some(d) = &params.helper_dir {
-        crate::trust::pin_key(d, &ident.update_public_key)?;
+        crate::trust::pin(d, &ident)?;
     }
     Identity::store(state, &ident, &Material { key_pem, cert_pem: resp.certificate_pem, ca_pem })?;
     tracing::info!(agent_id = %agent_id, system_id = %system_id, not_after = %not_after, "enrolled");

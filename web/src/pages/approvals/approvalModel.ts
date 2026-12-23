@@ -4,11 +4,23 @@
 
 import type { RemediationAction } from '../../api/types';
 import { humanize } from '../../lib/format';
+import { lowerWord } from '../incidents/labels';
 import { waitingFor } from '../incidents/listModel';
+import { t, tc, tid, tn } from '../../i18n';
 
 type Params = Record<string, unknown>;
 const text = (p: Params, k: string): string | null => (typeof p[k] === 'string' && p[k] ? (p[k] as string) : null);
 const num = (p: Params, k: string): number | null => (typeof p[k] === 'number' ? (p[k] as number) : null);
+
+/** Which way the traffic is blocked. */
+const DIRECTION: Record<string, string> = { inbound: t('inbound'), outbound: t('outbound'), both: t('inbound and outbound') };
+
+function indicatorPhrase(kind: string | null, value: string | null): string {
+  const word = kind ? tid(`indicator.${kind}`, kind) : '';
+  if (kind && value) return t('Add the {kind} indicator {value} to the threat list', { kind: word, value });
+  if (kind) return t('Add the {kind} indicator to the threat list', { kind: word });
+  return value ? t('Add an indicator {value} to the threat list', { value }) : t('Add an indicator to the threat list');
+}
 
 /** What the action does, as a verb phrase: "Terminate process powershell.exe (pid 4242)". */
 export function actionPhrase(a: Pick<RemediationAction, 'action_type' | 'label' | 'params'>): string {
@@ -17,52 +29,78 @@ export function actionPhrase(a: Pick<RemediationAction, 'action_type' | 'label' 
     case 'kill_process': {
       const name = text(p, 'process_name');
       const pid = num(p, 'pid');
-      return `Terminate process${name ? ` ${name}` : ''}${pid !== null ? ` (pid ${pid})` : ''}`;
+      const what = name ? t('Terminate process {name}', { name }) : t('Terminate process');
+      return pid !== null ? `${what} (${t('pid {pid}', { pid })})` : what;
     }
     case 'block_ip': {
       const ip = text(p, 'ip');
       const dir = text(p, 'direction');
-      return `Block ${ip ?? 'an IP address'}${dir ? ` (${dir === 'both' ? 'inbound and outbound' : dir})` : ''}`;
+      const what = ip ? t('Block {ip}', { ip }) : t('Block an IP address');
+      return dir ? `${what} (${DIRECTION[dir] ?? dir})` : what;
     }
-    case 'disable_user_account':
-      return `Disable user account${text(p, 'username') ? ` ${text(p, 'username')}` : ''}`;
-    case 'stop_service':
-      return `Stop service${text(p, 'service_name') ? ` ${text(p, 'service_name')}` : ''}`;
-    case 'quarantine_file':
-      return `Quarantine file${text(p, 'path') ? ` ${text(p, 'path')}` : ''}`;
+    case 'disable_user_account': {
+      const name = text(p, 'username');
+      return name ? t('Disable user account {name}', { name }) : t('Disable user account');
+    }
+    case 'stop_service': {
+      const name = text(p, 'service_name');
+      return name ? t('Stop service {name}', { name }) : t('Stop service');
+    }
+    case 'quarantine_file': {
+      const path = text(p, 'path');
+      return path ? t('Quarantine file {path}', { path }) : t('Quarantine file');
+    }
     case 'isolate_host':
-      return 'Isolate the host from the network';
-    case 'rotate_credentials':
-      return `Rotate the credentials of${text(p, 'account') ? ` ${text(p, 'account')}` : ' an account'}`;
+      return t('Isolate the host from the network');
+    case 'agent_isolate_host': {
+      const hours = num(p, 'hours');
+      return hours !== null ? tn(hours, 'Isolate the computer from the network for {n} hour', 'Isolate the computer from the network for {n} hours') : t('Isolate the computer from the network');
+    }
+    case 'agent_release_host':
+      return t('End the isolation of the computer');
+    case 'agent_stop_process': {
+      const exe = text(p, 'exe');
+      const pid = num(p, 'pid');
+      const what = exe ? t('Stop process {name}', { name: exe }) : t('Stop a process');
+      return pid !== null ? `${what} (${t('pid {pid}', { pid })})` : what;
+    }
+    case 'rotate_credentials': {
+      const account = text(p, 'account');
+      return account ? t('Rotate the credentials of {account}', { account }) : t('Rotate the credentials of an account');
+    }
     case 'add_threat_indicator':
-      return `Add ${text(p, 'kind') ? `the ${text(p, 'kind')} ` : 'an '}indicator${text(p, 'value') ? ` ${text(p, 'value')}` : ''} to the threat list`;
+      return indicatorPhrase(text(p, 'kind'), text(p, 'value'));
     case 'disable_agent':
-      return 'Disable the agent';
+      return t('Disable the agent');
     case 'revoke_agent':
-      return 'Revoke the agent’s enrolment';
+      return t('Revoke the agent’s enrolment');
     case 'mark_false_positive':
-      return 'Mark the incident as a false positive';
+      return t('Mark the incident as a false positive');
     case 'create_suppression':
-      return 'Suppress further detections of this kind';
+      return t('Suppress further detections of this kind');
     case 'collect_forensics':
-      return 'Collect forensic data';
+      return t('Collect forensic data');
     default:
       return a.label ?? humanize(a.action_type);
   }
 }
 
+/** Who proposed it, as it stands after "proposed by". */
 export function proposerPhrase(a: Pick<RemediationAction, 'proposed_by_type' | 'proposed_by_name'>): string {
-  if (a.proposed_by_type === 'user') return a.proposed_by_name ?? 'a user';
-  if (a.proposed_by_type === 'ai') return 'the AI';
-  if (a.proposed_by_type === 'rule') return 'a rule';
-  return humanize(a.proposed_by_type).toLowerCase();
+  if (a.proposed_by_type === 'user') return a.proposed_by_name ? tc('proposed by', '{name}', { name: a.proposed_by_name }) : t('a user');
+  if (a.proposed_by_type === 'ai') return t('the AI');
+  if (a.proposed_by_type === 'rule') return t('a rule');
+  return lowerWord(humanize(a.proposed_by_type));
 }
 
-/** "Terminate process powershell.exe (pid 4242) on DESKTOP-1, proposed by a rule for INC-000012." */
+/** "Terminate process powershell.exe (pid 4242) on DESKTOP-1, proposed by a rule for INC-000012" (no full stop). */
 export function actionSentence(a: RemediationAction): string {
-  const where = a.agent_name ? ` on ${a.agent_name}` : '';
-  const forInc = a.incident_ref ? ` for ${a.incident_ref}` : '';
-  return `${actionPhrase(a)}${where}, proposed by ${proposerPhrase(a)}${forInc}`;
+  const v = { action: actionPhrase(a), who: proposerPhrase(a) };
+  const [computer, incident] = [a.agent_name, a.incident_ref];
+  if (computer && incident) return t('{action} on {computer}, proposed by {who} for {incident}', { ...v, computer, incident });
+  if (computer) return t('{action} on {computer}, proposed by {who}', { ...v, computer });
+  if (incident) return t('{action}, proposed by {who} for {incident}', { ...v, incident });
+  return t('{action}, proposed by {who}', v);
 }
 
 export interface ApprovalsSummary {
@@ -85,8 +123,6 @@ export interface ApprovalsSummaryInput {
   now?: number;
 }
 
-const plural = (n: number, one: string, many: string) => (n === 1 ? one : many);
-
 /**
  * What waits for THIS user and what waits for someone else, in one or two sentences. Under the four-eyes rule
  * a proposal the user made themselves cannot be approved by them, so it is not "waiting for you".
@@ -99,17 +135,19 @@ export function approvalsSummary({ waiting, tasks, userId, canApprove, canRecord
   const parts: string[] = [];
   if (mine.length) {
     const oldest = mine.reduce((a, b) => (Date.parse(b.created_at) < Date.parse(a.created_at) ? b : a));
-    parts.push(`${mine.length} ${plural(mine.length, 'action waits', 'actions wait')} for your decision; the oldest for ${waitingFor(oldest.created_at, now)}.`);
+    parts.push(
+      tn(mine.length, '{n} action waits for your decision; the oldest for {time}.', '{n} actions wait for your decision; the oldest for {time}.', { time: waitingFor(oldest.created_at, now) }),
+    );
   }
   if (blockedOwn.length) {
-    parts.push(`${blockedOwn.length} ${plural(blockedOwn.length, 'action you proposed waits', 'actions you proposed wait')} for another administrator.`);
+    parts.push(tn(blockedOwn.length, '{n} action you proposed waits for another administrator.', '{n} actions you proposed wait for another administrator.'));
   }
   if (noRight.length) {
-    parts.push(`${noRight.length} ${plural(noRight.length, 'action waits', 'actions wait')} for an approver; your role cannot approve them.`);
+    parts.push(tn(noRight.length, '{n} action waits for an approver; your role cannot approve them.', '{n} actions wait for an approver; your role cannot approve them.'));
   }
   if (tasks.length && canRecord) {
-    parts.push(`${tasks.length} approved manual ${plural(tasks.length, 'task needs its outcome', 'tasks need their outcome')} recorded once ${plural(tasks.length, 'it is', 'they are')} done.`);
+    parts.push(tn(tasks.length, '{n} approved manual task needs its outcome recorded once it is done.', '{n} approved manual tasks need their outcome recorded once they are done.'));
   }
-  if (!parts.length) return { tone: 'ok', decide: false, text: waiting.length || tasks.length ? 'Nothing is waiting for you.' : 'Nothing needs your attention right now.' };
+  if (!parts.length) return { tone: 'ok', decide: false, text: waiting.length || tasks.length ? t('Nothing is waiting for you.') : t('Nothing needs your attention right now.') };
   return { decide: mine.length > 0, tone: mine.length || (tasks.length && canRecord) ? 'warn' : 'neutral', text: parts.join(' ') };
 }

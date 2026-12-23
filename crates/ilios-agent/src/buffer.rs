@@ -11,13 +11,20 @@
 //! eviction is counted in `dropped_events` (persisted) and the caller is told
 //! so it can record a `buffer_overflow` agent event.
 //!
-//! All SQLite access is synchronous; the async wrappers run it on Tokio's
-//! blocking pool so the async worker threads never block on disk I/O.
+//! All SQLite access is synchronous; the async wrappers run it on a thread of
+//! their own. Not on Tokio's blocking pool: collectors use that one, and a few
+//! slow ones must not keep events from being stored.
+//!
+//! A database file that SQLite calls damaged is set aside as
+//! `buffer.db.corrupt-<time>` and replaced by an empty one: an agent that
+//! cannot store events is blind, and it would stay so until somebody noticed.
+//! Every other error (locked, no permission, disk full) leaves the file alone.
 
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, anyhow};
 use chrono::{DateTime, Utc};
 use ilios_core::Event;
 use rusqlite::{Connection, OptionalExtension, params};
@@ -61,18 +68,47 @@ pub struct InsertOutcome {
     pub refused: usize,
 }
 
-struct Inner {
-    conn: Connection,
+/// The counters an operation changes; kept only when it succeeds.
+struct State {
     bytes: u64,
     count: u64,
-    limit: u64,
     dropped: u64,
+}
+
+/// A damaged buffer file that was set aside.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Quarantined {
+    pub path: PathBuf,
+    pub error: String,
+}
+
+/// Damaged buffer files kept for examination.
+const KEEP_CORRUPT: usize = 2;
+
+struct Inner {
+    /// `None` between setting a damaged file aside and opening the new one.
+    conn: Option<Connection>,
+    bytes: u64,
+    count: u64,
+    dropped: u64,
+}
+
+/// Copies of the counters in [`Inner`], readable while a transaction runs.
+#[derive(Default)]
+struct Counters {
+    bytes: AtomicU64,
+    count: AtomicU64,
+    dropped: AtomicU64,
+    limit: AtomicU64,
 }
 
 /// Handle to the buffer. Cheap to clone.
 #[derive(Clone)]
 pub struct Buffer {
     inner: Arc<Mutex<Inner>>,
+    counters: Arc<Counters>,
+    quarantined: Arc<Mutex<Option<Quarantined>>>,
+    worker: crate::worker::Worker,
     path: PathBuf,
 }
 
@@ -98,31 +134,260 @@ CREATE TABLE IF NOT EXISTS meta (
 );
 ";
 
+/// Whether SQLite reports the file itself as damaged.
+pub fn is_corrupt(e: &anyhow::Error) -> bool {
+    use rusqlite::ErrorCode::{DatabaseCorrupt, NotADatabase};
+    e.chain()
+        .filter_map(|c| c.downcast_ref::<rusqlite::Error>())
+        .any(|e| matches!(e.sqlite_error_code(), Some(DatabaseCorrupt | NotADatabase)))
+}
+
+fn with_suffix(path: &Path, suffix: &str) -> PathBuf {
+    let mut p = path.as_os_str().to_owned();
+    p.push(suffix);
+    PathBuf::from(p)
+}
+
+/// Move the damaged database (with its journal files) aside, keeping only the
+/// newest [`KEEP_CORRUPT`]. No connection to it may be open.
+fn set_aside(path: &Path, error: String) -> Result<Quarantined> {
+    let stamp = Utc::now().format("%Y%m%dT%H%M%S%3fZ");
+    let aside = with_suffix(path, &format!(".corrupt-{stamp}"));
+    std::fs::rename(path, &aside).with_context(|| format!("cannot move the damaged {} aside", path.display()))?;
+    for j in ["-wal", "-shm"] {
+        let from = with_suffix(path, j);
+        // A journal of the old database must never be applied to the new one.
+        if from.exists() && std::fs::rename(&from, with_suffix(&aside, j)).is_err() {
+            std::fs::remove_file(&from).with_context(|| format!("cannot remove {}", from.display()))?;
+        }
+    }
+    let prefix = format!("{}.corrupt-", path.file_name().unwrap_or_default().to_string_lossy());
+    let mut old: Vec<PathBuf> = std::fs::read_dir(path.parent().unwrap_or(Path::new(".")))
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter(|e| {
+            let n = e.file_name().to_string_lossy().into_owned();
+            n.starts_with(&prefix) && !n.ends_with("-wal") && !n.ends_with("-shm")
+        })
+        .map(|e| e.path())
+        .collect();
+    old.sort();
+    for p in old.iter().rev().skip(KEEP_CORRUPT) {
+        for f in [p.clone(), with_suffix(p, "-wal"), with_suffix(p, "-shm")] {
+            let _ = std::fs::remove_file(f);
+        }
+    }
+    tracing::error!(%error, moved_to = %aside.display(), "the event buffer is damaged; continuing with an empty one");
+    Ok(Quarantined { path: aside, error })
+}
+
+impl Inner {
+    fn open_or_replace(path: &Path) -> Result<(Inner, Option<Quarantined>)> {
+        match Inner::open(path) {
+            Ok(i) => Ok((i, None)),
+            Err(e) if is_corrupt(&e) => {
+                let q = set_aside(path, format!("{e:#}"))?;
+                Ok((Inner::open(path)?, Some(q)))
+            }
+            Err(e) => Err(e),
+        }
+    }
+
+    fn open(path: &Path) -> Result<Inner> {
+        let conn = Connection::open(path).with_context(|| format!("cannot open event buffer {}", path.display()))?;
+        conn.busy_timeout(std::time::Duration::from_secs(5))?;
+        // FULL: a commit survives a power loss. The collectors move their saved
+        // positions past an event as soon as its commit has returned.
+        conn.pragma_update(None, "journal_mode", "WAL")?;
+        conn.pragma_update(None, "synchronous", "FULL")?;
+        conn.execute_batch(SCHEMA).context("cannot initialise event buffer schema")?;
+        let (count, bytes): (i64, i64) =
+            conn.query_row("SELECT COUNT(*), COALESCE(SUM(size), 0) FROM events", [], |r| Ok((r.get(0)?, r.get(1)?)))?;
+        let dropped: i64 = conn.query_row("SELECT value FROM meta WHERE key = 'dropped_events'", [], |r| r.get(0)).optional()?.unwrap_or(0);
+        Ok(Inner { conn: Some(conn), bytes: bytes.max(0) as u64, count: count.max(0) as u64, dropped: dropped.max(0) as u64 })
+    }
+}
+
+fn insert_rows(
+    conn: &mut Connection,
+    st: &mut State,
+    limit: u64,
+    rows: &[(&Event, Vec<u8>)],
+    mut out: InsertOutcome,
+) -> Result<InsertOutcome> {
+    let tx = conn.transaction()?;
+    let now = Utc::now().timestamp_millis();
+    let mut added_bytes = 0u64;
+    {
+        let mut stmt =
+            tx.prepare_cached("INSERT OR IGNORE INTO events (id, severity, size, created_ms, json) VALUES (?1, ?2, ?3, ?4, ?5)")?;
+        for (ev, json) in rows {
+            let n = stmt.execute(params![ev.id.to_string(), ev.severity.as_i16() as i64, json.len() as i64, now, json])?;
+            if n == 1 {
+                out.inserted += 1;
+                added_bytes += json.len() as u64;
+            }
+        }
+    }
+    let mut bytes = st.bytes + added_bytes;
+    let mut count = st.count + out.inserted as u64;
+    if bytes > limit {
+        // Evict lowest severity first, oldest first, until under the limit.
+        let mut victims: Vec<(i64, i64)> = Vec::new();
+        {
+            let mut stmt = tx.prepare_cached("SELECT seq, size FROM events ORDER BY severity ASC, seq ASC")?;
+            let mut q = stmt.query([])?;
+            let mut freed = 0u64;
+            while let Some(r) = q.next()? {
+                let (seq, size): (i64, i64) = (r.get(0)?, r.get(1)?);
+                victims.push((seq, size));
+                freed += size.max(0) as u64;
+                if bytes - freed <= limit {
+                    break;
+                }
+            }
+        }
+        {
+            let mut del = tx.prepare_cached("DELETE FROM events WHERE seq = ?1")?;
+            for (seq, size) in &victims {
+                del.execute(params![seq])?;
+                bytes -= (*size).max(0) as u64;
+                count -= 1;
+            }
+        }
+        out.evicted = victims.len() as u64;
+        let dropped = st.dropped + out.evicted;
+        tx.execute(
+            "INSERT INTO meta (key, value) VALUES ('dropped_events', ?1)
+             ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+            params![dropped as i64],
+        )?;
+        tx.commit()?;
+        st.dropped = dropped;
+    } else {
+        tx.commit()?;
+    }
+    st.bytes = bytes;
+    st.count = count;
+    Ok(out)
+}
+
+fn peek_rows(conn: &Connection, max_events: usize, max_bytes: usize) -> Result<Vec<BufferedEvent>> {
+    let mut stmt = conn.prepare_cached("SELECT seq, id, created_ms, json FROM events ORDER BY seq ASC LIMIT ?1")?;
+    let mut q = stmt.query(params![max_events.max(1) as i64])?;
+    let mut out = Vec::new();
+    let mut total = 0usize;
+    while let Some(r) = q.next()? {
+        let seq: i64 = r.get(0)?;
+        let id: String = r.get(1)?;
+        let created: i64 = r.get(2)?;
+        let json: Vec<u8> = r.get(3)?;
+        if !out.is_empty() && total + json.len() > max_bytes {
+            break;
+        }
+        total += json.len();
+        let Ok(id) = Uuid::parse_str(&id) else {
+            // Cannot happen for rows we wrote; skip defensively.
+            continue;
+        };
+        out.push(BufferedEvent { seq, id, json, created_at: DateTime::<Utc>::from_timestamp_millis(created).unwrap_or_else(Utc::now) });
+    }
+    Ok(out)
+}
+
+fn remove_rows(conn: &mut Connection, st: &mut State, ids: &[Uuid]) -> Result<u64> {
+    let tx = conn.transaction()?;
+    let mut removed = 0u64;
+    let mut freed = 0u64;
+    {
+        let mut sel = tx.prepare_cached("SELECT size FROM events WHERE id = ?1")?;
+        let mut del = tx.prepare_cached("DELETE FROM events WHERE id = ?1")?;
+        for id in ids {
+            let key = id.to_string();
+            if let Some(size) = sel.query_row(params![key], |r| r.get::<_, i64>(0)).optional()? {
+                del.execute(params![key])?;
+                removed += 1;
+                freed += size.max(0) as u64;
+            }
+        }
+    }
+    tx.commit()?;
+    st.bytes = st.bytes.saturating_sub(freed);
+    st.count = st.count.saturating_sub(removed);
+    Ok(removed)
+}
+
 impl Buffer {
     /// Open (or create) the buffer database at `path` with a byte limit.
     pub fn open(path: &Path, limit_bytes: u64) -> Result<Buffer> {
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent).with_context(|| format!("cannot create {}", parent.display()))?;
         }
-        let conn = Connection::open(path).with_context(|| format!("cannot open event buffer {}", path.display()))?;
-        conn.busy_timeout(std::time::Duration::from_secs(5))?;
-        // WAL + NORMAL: durable across process crashes, one fsync per checkpoint.
-        conn.pragma_update(None, "journal_mode", "WAL")?;
-        conn.pragma_update(None, "synchronous", "NORMAL")?;
-        conn.execute_batch(SCHEMA).context("cannot initialise event buffer schema")?;
-        let (count, bytes): (i64, i64) =
-            conn.query_row("SELECT COUNT(*), COALESCE(SUM(size), 0) FROM events", [], |r| Ok((r.get(0)?, r.get(1)?)))?;
-        let dropped: i64 = conn.query_row("SELECT value FROM meta WHERE key = 'dropped_events'", [], |r| r.get(0)).optional()?.unwrap_or(0);
-        Ok(Buffer {
-            inner: Arc::new(Mutex::new(Inner {
-                conn,
-                bytes: bytes.max(0) as u64,
-                count: count.max(0) as u64,
-                limit: limit_bytes.max(1),
-                dropped: dropped.max(0) as u64,
-            })),
+        let (inner, quarantined) = Inner::open_or_replace(path)?;
+        let worker = crate::worker::Worker::start("ilios-buffer")?;
+        let b = Buffer {
+            inner: Arc::new(Mutex::new(inner)),
+            counters: Arc::default(),
+            quarantined: Arc::new(Mutex::new(quarantined)),
+            worker,
             path: path.to_path_buf(),
-        })
+        };
+        b.set_limit(limit_bytes);
+        b.publish(&b.lock());
+        Ok(b)
+    }
+
+    /// The damaged file that was replaced since the last call, for the report.
+    pub fn take_quarantined(&self) -> Option<Quarantined> {
+        self.quarantined.lock().unwrap_or_else(|e| e.into_inner()).take()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_busy_timeout(&self, t: std::time::Duration) {
+        self.lock().conn.as_ref().unwrap().busy_timeout(t).unwrap();
+    }
+
+    fn note_quarantined(&self, q: Option<Quarantined>) {
+        if q.is_some() {
+            *self.quarantined.lock().unwrap_or_else(|e| e.into_inner()) = q;
+        }
+    }
+
+    fn publish(&self, g: &Inner) {
+        self.counters.bytes.store(g.bytes, Ordering::Relaxed);
+        self.counters.count.store(g.count, Ordering::Relaxed);
+        self.counters.dropped.store(g.dropped, Ordering::Relaxed);
+    }
+
+    /// Run `f` on the open database. Damage found on the way sets the file
+    /// aside; the call still fails, a repetition works on the new file.
+    fn with<R>(&self, f: impl FnOnce(&mut Connection, &mut State) -> Result<R>) -> Result<R> {
+        let mut g = self.lock();
+        if g.conn.is_none() {
+            let (inner, q) = Inner::open_or_replace(&self.path)?;
+            *g = inner;
+            self.note_quarantined(q);
+        }
+        let inner = &mut *g;
+        let conn = inner.conn.as_mut().ok_or_else(|| anyhow!("the event buffer is not open"))?;
+        let mut st = State { bytes: inner.bytes, count: inner.count, dropped: inner.dropped };
+        let r = f(conn, &mut st);
+        match &r {
+            Ok(_) => (inner.bytes, inner.count, inner.dropped) = (st.bytes, st.count, st.dropped),
+            Err(e) if is_corrupt(e) => {
+                let error = format!("{e:#}");
+                inner.conn = None;
+                (inner.bytes, inner.count) = (0, 0);
+                match set_aside(&self.path, error) {
+                    Ok(q) => self.note_quarantined(Some(q)),
+                    Err(e) => tracing::error!(error = %format!("{e:#}"), "the event buffer is damaged"),
+                }
+            }
+            Err(_) => {}
+        }
+        self.publish(&g);
+        r
     }
 
     /// Open an existing buffer read-only (used by `status` while the agent runs).
@@ -155,7 +420,7 @@ impl Buffer {
 
     /// Change the byte limit (applied on the next insert).
     pub fn set_limit(&self, limit_bytes: u64) {
-        self.lock().limit = limit_bytes.max(1);
+        self.counters.limit.store(limit_bytes.max(1), Ordering::Relaxed);
     }
 
     /// Insert events (one transaction). Evicts according to the policy when
@@ -179,89 +444,14 @@ impl Buffer {
         if rows.is_empty() {
             return Ok(out);
         }
-        let mut g = self.lock();
-        let inner = &mut *g;
-        let tx = inner.conn.transaction()?;
-        let now = Utc::now().timestamp_millis();
-        let mut added_bytes = 0u64;
-        {
-            let mut stmt =
-                tx.prepare_cached("INSERT OR IGNORE INTO events (id, severity, size, created_ms, json) VALUES (?1, ?2, ?3, ?4, ?5)")?;
-            for (ev, json) in &rows {
-                let n = stmt.execute(params![ev.id.to_string(), ev.severity.as_i16() as i64, json.len() as i64, now, json])?;
-                if n == 1 {
-                    out.inserted += 1;
-                    added_bytes += json.len() as u64;
-                }
-            }
-        }
-        let mut bytes = inner.bytes + added_bytes;
-        let mut count = inner.count + out.inserted as u64;
-        if bytes > inner.limit {
-            // Evict lowest severity first, oldest first, until under the limit.
-            let mut victims: Vec<(i64, i64)> = Vec::new();
-            {
-                let mut stmt = tx.prepare_cached("SELECT seq, size FROM events ORDER BY severity ASC, seq ASC")?;
-                let mut q = stmt.query([])?;
-                let mut freed = 0u64;
-                while let Some(r) = q.next()? {
-                    let (seq, size): (i64, i64) = (r.get(0)?, r.get(1)?);
-                    victims.push((seq, size));
-                    freed += size.max(0) as u64;
-                    if bytes - freed <= inner.limit {
-                        break;
-                    }
-                }
-            }
-            {
-                let mut del = tx.prepare_cached("DELETE FROM events WHERE seq = ?1")?;
-                for (seq, size) in &victims {
-                    del.execute(params![seq])?;
-                    bytes -= (*size).max(0) as u64;
-                    count -= 1;
-                }
-            }
-            out.evicted = victims.len() as u64;
-            let dropped = inner.dropped + out.evicted;
-            tx.execute(
-                "INSERT INTO meta (key, value) VALUES ('dropped_events', ?1)
-                 ON CONFLICT(key) DO UPDATE SET value = excluded.value",
-                params![dropped as i64],
-            )?;
-            tx.commit()?;
-            inner.dropped = dropped;
-        } else {
-            tx.commit()?;
-        }
-        inner.bytes = bytes;
-        inner.count = count;
-        Ok(out)
+        let limit = self.counters.limit.load(Ordering::Relaxed);
+        self.with(|conn, st| insert_rows(conn, st, limit, &rows, out))
     }
 
     /// Oldest events, at most `max_events` and at most `max_bytes` of JSON
     /// (always at least one event when the buffer is not empty).
     pub fn peek_blocking(&self, max_events: usize, max_bytes: usize) -> Result<Vec<BufferedEvent>> {
-        let g = self.lock();
-        let mut stmt = g.conn.prepare_cached("SELECT seq, id, created_ms, json FROM events ORDER BY seq ASC LIMIT ?1")?;
-        let mut q = stmt.query(params![max_events.max(1) as i64])?;
-        let mut out = Vec::new();
-        let mut total = 0usize;
-        while let Some(r) = q.next()? {
-            let seq: i64 = r.get(0)?;
-            let id: String = r.get(1)?;
-            let created: i64 = r.get(2)?;
-            let json: Vec<u8> = r.get(3)?;
-            if !out.is_empty() && total + json.len() > max_bytes {
-                break;
-            }
-            total += json.len();
-            let Ok(id) = Uuid::parse_str(&id) else {
-                // Cannot happen for rows we wrote; skip defensively.
-                continue;
-            };
-            out.push(BufferedEvent { seq, id, json, created_at: DateTime::<Utc>::from_timestamp_millis(created).unwrap_or_else(Utc::now) });
-        }
-        Ok(out)
+        self.with(|conn, _| peek_rows(conn, max_events, max_bytes))
     }
 
     /// Delete the given event ids (the part of a batch the server acked).
@@ -269,68 +459,63 @@ impl Buffer {
         if ids.is_empty() {
             return Ok(0);
         }
-        let mut g = self.lock();
-        let inner = &mut *g;
-        let tx = inner.conn.transaction()?;
-        let mut removed = 0u64;
-        let mut freed = 0u64;
-        {
-            let mut sel = tx.prepare_cached("SELECT size FROM events WHERE id = ?1")?;
-            let mut del = tx.prepare_cached("DELETE FROM events WHERE id = ?1")?;
-            for id in ids {
-                let key = id.to_string();
-                if let Some(size) = sel.query_row(params![key], |r| r.get::<_, i64>(0)).optional()? {
-                    del.execute(params![key])?;
-                    removed += 1;
-                    freed += size.max(0) as u64;
-                }
-            }
-        }
-        tx.commit()?;
-        inner.bytes = inner.bytes.saturating_sub(freed);
-        inner.count = inner.count.saturating_sub(removed);
-        Ok(removed)
+        self.with(|conn, st| remove_rows(conn, st, ids))
     }
 
     /// Current statistics.
     pub fn stats_blocking(&self) -> Result<BufferStats> {
-        let g = self.lock();
-        let oldest: Option<i64> = g.conn.query_row("SELECT MIN(created_ms) FROM events", [], |r| r.get(0))?;
-        Ok(BufferStats {
-            events: g.count,
-            bytes: g.bytes,
-            limit_bytes: g.limit,
-            dropped_events: g.dropped,
-            oldest: oldest.and_then(DateTime::<Utc>::from_timestamp_millis),
+        let limit_bytes = self.counters.limit.load(Ordering::Relaxed);
+        self.with(|conn, st| {
+            let oldest: Option<i64> = conn.query_row("SELECT MIN(created_ms) FROM events", [], |r| r.get(0))?;
+            Ok(BufferStats {
+                events: st.count,
+                bytes: st.bytes,
+                limit_bytes,
+                dropped_events: st.dropped,
+                oldest: oldest.and_then(DateTime::<Utc>::from_timestamp_millis),
+            })
         })
     }
 
-    /// Cheap counters (no query).
+    /// Cheap counters: events, bytes, dropped events. Never waits for the disk.
     pub fn counters(&self) -> (u64, u64, u64) {
-        let g = self.lock();
-        (g.count, g.bytes, g.dropped)
+        let c = &self.counters;
+        (c.count.load(Ordering::Relaxed), c.bytes.load(Ordering::Relaxed), c.dropped.load(Ordering::Relaxed))
     }
 
-    // -- async wrappers (run on the blocking pool) -------------------------
+    // -- async wrappers (run on the buffer thread) ---------------------------
+
+    async fn run<R: Send + 'static>(&self, f: impl FnOnce(&Buffer) -> Result<R> + Send + 'static) -> Result<R> {
+        let b = self.clone();
+        self.worker
+            .run(move || {
+                let r = f(&b);
+                // Before the answer: whoever gets it may drop the last handle and open the file again.
+                drop(b);
+                r
+            })
+            .await?
+    }
 
     pub async fn insert(&self, events: Vec<Event>) -> Result<InsertOutcome> {
-        let b = self.clone();
-        tokio::task::spawn_blocking(move || b.insert_blocking(&events)).await.context("buffer task failed")?
+        self.insert_shared(Arc::new(events)).await
+    }
+
+    /// Like [`Buffer::insert`]; the caller keeps the events for a repetition.
+    pub async fn insert_shared(&self, events: Arc<Vec<Event>>) -> Result<InsertOutcome> {
+        self.run(move |b| b.insert_blocking(&events)).await
     }
 
     pub async fn peek(&self, max_events: usize, max_bytes: usize) -> Result<Vec<BufferedEvent>> {
-        let b = self.clone();
-        tokio::task::spawn_blocking(move || b.peek_blocking(max_events, max_bytes)).await.context("buffer task failed")?
+        self.run(move |b| b.peek_blocking(max_events, max_bytes)).await
     }
 
     pub async fn remove(&self, ids: Vec<Uuid>) -> Result<u64> {
-        let b = self.clone();
-        tokio::task::spawn_blocking(move || b.remove_blocking(&ids)).await.context("buffer task failed")?
+        self.run(move |b| b.remove_blocking(&ids)).await
     }
 
     pub async fn stats(&self) -> Result<BufferStats> {
-        let b = self.clone();
-        tokio::task::spawn_blocking(move || b.stats_blocking()).await.context("buffer task failed")?
+        self.run(|b| b.stats_blocking()).await
     }
 }
 
@@ -454,5 +639,93 @@ mod tests {
         let p = b.peek(10, usize::MAX).await.unwrap();
         b.remove(p.iter().map(|e| e.id).collect()).await.unwrap();
         assert_eq!(b.stats().await.unwrap().events, 0);
+    }
+
+    fn damage(path: &Path) {
+        let evs: Vec<Event> = (0..500).map(|i| ev(Severity::Info, &format!("m{i}"))).collect();
+        Buffer::open(path, 1 << 30).unwrap().insert_blocking(&evs).unwrap();
+        for j in ["-wal", "-shm"] {
+            let _ = std::fs::remove_file(with_suffix(path, j));
+        }
+        let mut raw = std::fs::read(path).unwrap();
+        let n = raw.len();
+        raw[..n / 2].fill(0x5a);
+        std::fs::write(path, raw).unwrap();
+    }
+
+    fn corrupt_files(dir: &Path) -> usize {
+        std::fs::read_dir(dir).unwrap().flatten().filter(|e| e.file_name().to_string_lossy().contains(".corrupt-")).count()
+    }
+
+    #[test]
+    fn damaged_file_is_set_aside_and_replaced() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("buffer.db");
+        for round in 1..=4 {
+            damage(&path);
+            let b = Buffer::open(&path, 1 << 30).unwrap();
+            let q = b.take_quarantined().expect("reported once");
+            assert!(q.path.exists() && !q.error.is_empty());
+            assert!(b.take_quarantined().is_none());
+            assert_eq!(b.insert_blocking(&[ev(Severity::Info, "new")]).unwrap().inserted, 1);
+            assert_eq!(corrupt_files(dir.path()), round.min(KEEP_CORRUPT));
+            drop(b);
+            std::fs::remove_file(&path).unwrap();
+        }
+    }
+
+    #[test]
+    fn damage_while_running_is_survived() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("buffer.db");
+        let b = Buffer::open(&path, 1 << 30).unwrap();
+        b.insert_blocking(&[ev(Severity::Info, "a")]).unwrap();
+        let r: Result<()> = b.with(|_, _| {
+            let e = rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_CORRUPT);
+            Err(rusqlite::Error::SqliteFailure(e, None).into())
+        });
+        assert!(r.is_err());
+        assert_eq!(b.counters().0, 0);
+        assert!(b.take_quarantined().is_some());
+        assert_eq!(b.insert_blocking(&[ev(Severity::Info, "b")]).unwrap().inserted, 1);
+        assert_eq!(b.stats_blocking().unwrap().events, 1);
+    }
+
+    #[test]
+    fn other_errors_leave_the_file_alone() {
+        let dir = tempfile::tempdir().unwrap();
+        // Not a file at all: "unable to open", not "damaged".
+        let path = dir.path().join("buffer.db");
+        std::fs::create_dir(&path).unwrap();
+        assert!(Buffer::open(&path, 1 << 30).is_err());
+        assert!(path.is_dir() && corrupt_files(dir.path()) == 0);
+        // Locked by another process.
+        let path = dir.path().join("b2.db");
+        let b = Buffer::open(&path, 1 << 30).unwrap();
+        b.insert_blocking(&[ev(Severity::Info, "a")]).unwrap();
+        b.set_busy_timeout(std::time::Duration::from_millis(10));
+        let other = Connection::open(&path).unwrap();
+        other.execute_batch("BEGIN IMMEDIATE").unwrap();
+        assert!(b.insert_blocking(&[ev(Severity::Info, "b")]).is_err());
+        other.execute_batch("ROLLBACK").unwrap();
+        assert_eq!(b.insert_blocking(&[ev(Severity::Info, "c")]).unwrap().inserted, 1);
+        assert!(corrupt_files(dir.path()) == 0 && b.take_quarantined().is_none());
+        assert_eq!(b.counters().0, 2);
+    }
+
+    /// Collectors may occupy the whole blocking pool.
+    #[test]
+    fn works_while_the_blocking_pool_is_full() {
+        let rt = tokio::runtime::Builder::new_current_thread().max_blocking_threads(1).enable_all().build().unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let b = Buffer::open(&dir.path().join("b.db"), 1 << 30).unwrap();
+        let (release, wait) = std::sync::mpsc::channel::<()>();
+        rt.block_on(async {
+            let _busy = tokio::task::spawn_blocking(move || wait.recv());
+            let insert = b.insert(vec![ev(Severity::Info, "a")]);
+            let r = tokio::time::timeout(std::time::Duration::from_secs(5), insert).await;
+            release.send(()).unwrap();
+            assert_eq!(r.expect("not blocked by the pool").unwrap().inserted, 1);
+        });
     }
 }

@@ -9,7 +9,10 @@
 //!   clients rejected, and a protected DACL granting access only to
 //!   LocalSystem, the agent account (`NT SERVICE\<agent_user>` or the given
 //!   account) and the helper's own account. The connecting client's token
-//!   user SID is checked against the same set.
+//!   user SID is checked against the same set. The main process checks who
+//!   owns the pipe: whoever created its first instance. An ordinary user who
+//!   takes the name while the helper is down can only be the owner under
+//!   their own SID.
 
 use std::pin::Pin;
 use std::task::{Context, Poll};
@@ -170,7 +173,7 @@ mod imp {
 #[cfg(windows)]
 mod imp {
     use super::*;
-    use crate::winsec::{self, SYSTEM_SID, SecurityAttributes};
+    use crate::winsec::{self, ADMINISTRATORS_SID, SYSTEM_SID, SecurityAttributes};
     use std::os::windows::io::AsRawHandle;
     use std::time::Duration;
     use tokio::net::windows::named_pipe::{ClientOptions, NamedPipeServer, ServerOptions};
@@ -247,8 +250,17 @@ mod imp {
         }
     }
 
-    /// Connecting side (main). Verifies the server's account when it can be
-    /// queried (SYSTEM or our own account).
+    /// Whether the owner of the pipe shows that the helper serves it: LocalSystem
+    /// (its objects belong to Administrators by default), an elevated
+    /// administrator, or our own account (both processes started by hand).
+    pub(super) fn owner_trusted(owner: &str, me: Option<&str>) -> bool {
+        owner == SYSTEM_SID || owner == ADMINISTRATORS_SID || me == Some(owner)
+    }
+
+    /// Connecting side (main). Refuses a pipe that somebody else created.
+    ///
+    /// The token of the serving process would be the obvious thing to ask, but
+    /// the agent's service account may not open a LocalSystem process.
     pub async fn connect(endpoint: &str) -> Result<IpcStream> {
         let client = loop {
             match ClientOptions::new().open(endpoint) {
@@ -262,15 +274,12 @@ mod imp {
         let mut pid = 0u32;
         // SAFETY: valid pipe handle owned by `client`; `pid` is a valid out pointer.
         let ok = unsafe { GetNamedPipeServerProcessId(client.as_raw_handle() as _, &mut pid) };
-        let me = winsec::current_user_sid().unwrap_or_default();
-        let peer = match if ok != 0 { winsec::process_user_sid(pid) } else { None } {
-            Some(sid) if sid == SYSTEM_SID || sid == me => format!("sid={sid} pid={pid}"),
-            Some(sid) => bail!("IPC endpoint {endpoint} is served by {sid} (expected SYSTEM or {me}); refusing"),
-            // An unprivileged process cannot open a LocalSystem token; the
-            // pipe name is protected by FILE_FLAG_FIRST_PIPE_INSTANCE in the
-            // helper service that starts first.
-            None => format!("sid=unverifiable pid={pid}"),
-        };
+        let me = winsec::current_user_sid();
+        let owner = winsec::object_owner_sid(&client).with_context(|| format!("cannot verify who serves {endpoint}; refusing"))?;
+        if !owner_trusted(&owner, me.as_deref()) {
+            bail!("IPC endpoint {endpoint} belongs to {owner} (expected SYSTEM, Administrators or this account); refusing");
+        }
+        let peer = if ok != 0 { format!("owner={owner} pid={pid}") } else { format!("owner={owner}") };
         Ok(IpcStream::new(client, peer))
     }
 }
@@ -325,6 +334,30 @@ mod tests {
             let mode = std::fs::metadata(&ep).unwrap().permissions().mode() & 0o777;
             assert_eq!(mode, 0o600);
         }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn only_a_pipe_of_the_helper_is_trusted() {
+        use super::imp::owner_trusted;
+        let (service, user) = ("S-1-5-80-1-2-3-4-5", "S-1-5-21-1-2-3-1001");
+        for owner in ["S-1-5-18", "S-1-5-32-544"] {
+            assert!(owner_trusted(owner, Some(service)), "{owner}");
+        }
+        assert!(owner_trusted(user, Some(user)), "both processes started by the same user");
+        assert!(!owner_trusted(user, Some(service)), "a user took the pipe name");
+        assert!(!owner_trusted("S-1-5-19", Some(service)), "so did another service account");
+        assert!(!owner_trusted(user, None));
+    }
+
+    /// What a LocalSystem service creates is recognized by an account that may
+    /// not open the service's process (this test does not run elevated).
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn owner_of_a_system_pipe_is_readable() {
+        let pipe = tokio::net::windows::named_pipe::ClientOptions::new().open(r"\\.\pipe\lsass").unwrap();
+        let owner = crate::winsec::object_owner_sid(&pipe).unwrap();
+        assert!(super::imp::owner_trusted(&owner, None), "{owner}");
     }
 
     #[cfg(windows)]

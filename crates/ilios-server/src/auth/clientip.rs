@@ -15,9 +15,20 @@ pub struct ClientAddr(pub SocketAddr);
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ClientIp(pub IpAddr);
 
-fn normalize(ip: IpAddr) -> IpAddr {
+/// IPv4-mapped IPv6 addresses as IPv4.
+pub fn normalize(ip: IpAddr) -> IpAddr {
     match ip {
         IpAddr::V6(v6) => v6.to_ipv4_mapped().map(IpAddr::V4).unwrap_or(IpAddr::V6(v6)),
+        v4 => v4,
+    }
+}
+
+/// The address limits are counted by: an IPv4 address, or the /64 of an IPv6
+/// address (a single host owns at least that much and can change the rest at
+/// will).
+pub fn limit_key(ip: IpAddr) -> IpAddr {
+    match normalize(ip) {
+        IpAddr::V6(v6) => IpAddr::V6((u128::from(v6) & !u128::from(u64::MAX)).into()),
         v4 => v4,
     }
 }

@@ -117,3 +117,19 @@
 .story-tree { min-width: 0; }
 /* prose in the story panels keeps a readable line length however wide the column is */
 .incident-summary p, .incident-summary li, .incident-summary .markdown > * { max-width: var(--measure); }
+
+/* ---- "Don't alert again" ------------------------------------------------- */
+.quiet-part { display: grid; grid-template-columns: 150px minmax(0, 1fr); gap: 4px 12px; align-items: center; }
+.quiet-part-value { min-width: 0; }
+@media (max-width: 560px) {
+  .quiet-part { grid-template-columns: minmax(0, 1fr); }
+  .quiet-part-value { padding-left: 24px; }
+}
+
+/* ---- what the outcomes mean, in the Resolve dialog ------------------------ */
+.outcome-help { margin: 0; display: grid; gap: 4px; font-size: var(--fs-sm); color: var(--text-2); }
+.outcome-help > div { padding: 2px 8px; border-left: 2px solid transparent; }
+.outcome-help > .is-chosen { border-left-color: var(--accent); color: var(--text); }
+.outcome-help dt { display: inline; font-weight: 600; }
+.outcome-help dd { display: inline; margin: 0; }
+.inc-causes { margin: 0; padding-left: 18px; font-size: var(--fs-sm); }

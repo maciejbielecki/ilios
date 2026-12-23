@@ -59,7 +59,7 @@ describe('Approvals: explanation, sentence, side pane', () => {
     expect(await screen.findByText(/1 action waits for your decision; the oldest for /)).toBeInTheDocument();
     const guide = screen.getByRole('heading', { name: 'How approvals work' }).closest('section')!;
     expect(within(guide).getByText('Policy check')).toBeInTheDocument();
-    expect(within(guide).getByText('the agent or the server executes it')).toBeInTheDocument();
+    expect(within(guide).getByText('by the server, by the agent on the computer or by you')).toBeInTheDocument();
     await userEvent.click(within(guide).getByRole('button', { name: 'Got it' }));
     expect(screen.getByRole('button', { name: 'How this works' })).toBeInTheDocument();
   });

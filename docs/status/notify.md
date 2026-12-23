@@ -19,7 +19,7 @@ because no credentials or accounts were available to this work package. Use
 | Slack incoming webhook (Block Kit) | verified (mock) | slack_incoming_webhook_blocks, slack_webhook_invalid_token_* | mrkdwn `& < >` escaped incl. fallback `text` |
 | Slack bot token + `chat.postMessage` | verified (mock) | slack_bot_* , slack_429_waits_for_retry_after_header | `ok:false` errors classified (auth / rate limit / rejected) |
 | Matrix (`PUT …/send/m.room.message/{txnId}`) | verified (mock) | matrix_* | Bearer token header; plain + `org.matrix.custom.html`; txnId reused across retries (idempotent) |
-| SMTP (own client: EHLO, STARTTLS, implicit TLS, AUTH PLAIN/LOGIN, MAIL/RCPT/DATA, dot-stuffing, QUIT) | verified (mock) | `tests/smtp.rs` (plain, STARTTLS with test CA, implicit TLS, wrong CA, STARTTLS missing, 535, 451 retry, unreachable, timeout) | multipart/alternative text+HTML, base64 parts, RFC 2047 subject/display names, Reply-To, Message-ID, `Auto-Submitted` |
+| SMTP (own client: EHLO, STARTTLS, implicit TLS, AUTH PLAIN/LOGIN, MAIL/RCPT/DATA, dot-stuffing, QUIT) | verified (mock) | `tests/smtp.rs` (plain, STARTTLS with test CA, implicit TLS, wrong CA, STARTTLS missing, 535, 451 retry, some or all recipients refused, QUIT not answered, unreachable, timeout) | multipart/alternative text+HTML, base64 parts, RFC 2047 subject/display names, Reply-To, Message-ID, `Auto-Submitted` |
 | Gotify (`POST /message`, `X-Gotify-Key`) | verified (mock) | gotify_* | priority map info 2 / low 4 / medium 5 / high 8 / critical 10; markdown + click URL extras |
 | ntfy (`POST /{topic}`, X-Title/Priority/Tags/Click, Bearer or Basic) | verified (mock) | ntfy_* | non-ASCII title as RFC 2047 encoded-word (documented by ntfy); body ≤ 3900 bytes |
 | Webhook (method, headers, JSON envelope, HMAC-SHA256 `X-Ilios-Signature: sha256=<hex>`, `X-Ilios-Timestamp`, body template) | verified (mock) | webhook_* , `hmac_known_vector` (RFC 4231) | `verify_signature()` (constant time, ring) exported for receivers |
@@ -84,14 +84,15 @@ error with code), 2 = usage/config error. The sample notification contains
   in one place. System trust store via rustls-platform-verifier; with
   `tls_ca_pem` (matrix/gotify/ntfy/webhook/telegram/smtp) **only** those CAs are trusted.
 * **SSRF**: private destinations are allowed by default (self-hosted LANs).
-  With `allow_private_addresses = false` loopback, RFC 1918, link-local (incl.
-  169.254.169.254), CGNAT, ULA etc. are refused after resolving the host.
+  Link-local and cloud metadata addresses (incl. 169.254.169.254) are always
+  refused after resolving the host. With `allow_private_addresses = false`
+  (setting `notifications.allow_private_addresses`) so are loopback, RFC 1918, CGNAT, ULA etc.
   Residual risk: DNS rebinding between our lookup and reqwest's own lookup.
   Redirects are never followed (3xx → `Rejected`).
 * Webhook signature covers the body only (as specified); replay protection
   relies on the receiver checking the timestamp header and the body's `id`/`ts`.
   The webhook `url` is not a secret field — secrets belong in headers or `secret`.
-* Throttle and dedup state is in memory and lost on restart. Throttling is per
+* The server stores throttle and dedup state in the database; it survives a restart. Throttling is per
   channel (limits taken from the policy that routed the alert); each channel
   gets a notification at most once per dispatch even if several policies match.
   Dedup subject is `incident_id`, else `system_id`; without both, no dedup.

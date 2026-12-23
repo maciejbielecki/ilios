@@ -3,27 +3,36 @@
 //! * [`rule_store`] seeds the built-in rule pack into `detection_rules` and
 //!   loads enabled rules, threat indicators and suppressions into the engine.
 //! * [`runner`] consumes [`IngestedBatch`]es: a forwarder moves them from the
-//!   ingestion channel into an internal queue bounded by **event count**
-//!   (`pipeline.max_queue_events`); a worker runs `ilios_detect::Engine` and
-//!   the [`hooks::ExternalDetector`]s on a blocking thread and hands the
-//!   detections to [`incidents`]. A ticker calls `Engine::tick` every
-//!   `pipeline.tick_secs`, persists behaviour baselines and expires
-//!   remediation proposals.
+//!   ingestion channel into an internal queue bounded by event count and size
+//!   (`pipeline.max_queue_events`, `pipeline.max_queue_mb`); a worker runs
+//!   `ilios_detect::Engine` and the [`hooks::ExternalDetector`]s on a blocking
+//!   thread and hands the detections to [`incidents`]. A ticker calls
+//!   `Engine::tick` every `pipeline.tick_secs`, persists behaviour baselines
+//!   and expires remediation proposals.
+//! * [`backlog`] is the durable side of that queue: every batch has a row in
+//!   `detection_queue` from the ingest transaction until its detections are
+//!   stored.
 //! * [`incidents`] fills identity, evaluates suppressions, persists every
 //!   detection and groups detections into incidents (race-safe against the
 //!   partial unique index on live `group_key`s), links event snapshots,
-//!   writes the timeline and publishes bus events.
+//!   writes the timeline and the notification intent, and publishes bus events.
 //! * [`remediation`] is the fixed, typed action catalog with policies.
 //! * [`vuln`] stores OSV advisories and matches them against inventory.
 //!
 //! **Overload behaviour.** Ingestion never waits on detection: the forwarder
-//! always drains the ingestion channel. When the internal queue already holds
-//! `pipeline.max_queue_events` events, further batches are *shed* — their
-//! events stay stored and searchable, but are not evaluated by the detection
-//! engine. Shedding is counted (`batches_shed`, `events_shed`), logged as a
-//! warning (at most once per minute) and visible in `GET /pipeline/stats`
-//! together with the current and maximum queue lag.
+//! always drains the ingestion channel. When the internal queue is full,
+//! further batches are *deferred*: they stay in `detection_queue` and are
+//! evaluated in order as soon as the queue in memory is empty. Only a backlog
+//! beyond `pipeline.backlog_max_hours` or `pipeline.backlog_max_events` is
+//! given up: those events stay stored and searchable, but are not evaluated.
+//! That is counted (`batches_shed`, `events_shed`), logged as an error and
+//! visible in `GET /pipeline/stats` and `GET /system/status`.
+//!
+//! **Restart.** Batches without a finished evaluation are evaluated after the
+//! start. The open windows of the engine (counters of thresholds, partial
+//! sequences) live in memory only and start empty.
 
+pub mod backlog;
 pub mod hooks;
 pub mod incidents;
 pub mod remediation;
@@ -50,9 +59,33 @@ pub fn setting_definitions() -> Vec<SettingDef> {
     vec![
         SettingDef {
             key: "pipeline.max_queue_events",
-            description: "Events waiting for detection before further batches are shed (stored, but not evaluated).",
+            description: "Events waiting for detection in memory. Further events wait in the database and are evaluated later.",
             kind: SettingKind::Int { min: 1_000, max: 50_000_000 },
             default: json!(500_000),
+        },
+        SettingDef {
+            key: "pipeline.max_queue_mb",
+            description: "Size (MB of JSON) of the events waiting for detection in memory. Further events wait in the database.",
+            kind: SettingKind::Int { min: 8, max: 65_536 },
+            default: json!(256),
+        },
+        SettingDef {
+            key: backlog::K_MAX_HOURS,
+            description: "Events that wait for detection in the database longer than this are given up (stored, but not evaluated).",
+            kind: SettingKind::Int { min: 1, max: 8_760 },
+            default: json!(168),
+        },
+        SettingDef {
+            key: backlog::K_MAX_EVENTS,
+            description: "Events that may wait for detection in the database; the oldest above this number are given up.",
+            kind: SettingKind::Int { min: 10_000, max: 1_000_000_000 },
+            default: json!(5_000_000),
+        },
+        SettingDef {
+            key: "pipeline.recurrence_notify_hours",
+            description: "An open incident that is detected again after this many hours without activity is notified again. 0 = never.",
+            kind: SettingKind::Int { min: 0, max: 8_760 },
+            default: json!(24),
         },
         SettingDef {
             key: "pipeline.tick_secs",
@@ -133,8 +166,9 @@ pub fn module_manifests() -> Vec<ModuleManifest> {
     rem.enabled_by_default = true;
     rem.capabilities = remediation::catalog().iter().map(|a| format!("remediation.{}", a.action_type)).collect();
     rem.docs = "Server actions (disable/revoke agent, suppression, threat indicator, false positive) are executed by the \
-        server after approval; host actions are tracked manual tasks with operator instructions — ILIOS has no remote \
-        command channel to agents."
+        server after approval; most actions on a computer are tracked manual tasks with operator instructions. Three of them \
+        (isolate, release, stop a process) can be ordered from the agent when the server setting `remediation.host_actions` \
+        and `[response]` in agent.toml on that computer allow it."
         .into();
     out.push(rem);
     out
@@ -147,13 +181,19 @@ pub struct Counters {
     pub events_received: AtomicU64,
     pub batches_processed: AtomicU64,
     pub events_processed: AtomicU64,
+    /// Batches left to `detection_queue` because of an overload.
+    pub batches_deferred: AtomicU64,
+    pub events_deferred: AtomicU64,
+    /// Batches given up: never evaluated.
     pub batches_shed: AtomicU64,
     pub events_shed: AtomicU64,
     pub queued_batches: AtomicI64,
     pub queued_events: AtomicI64,
+    pub queued_bytes: AtomicI64,
     pub lag_ms_last: AtomicU64,
     pub lag_ms_max: AtomicU64,
     pub engine_ms_last: AtomicU64,
+    pub engine_panics: AtomicU64,
     pub detections_total: AtomicU64,
     pub detections_suppressed: AtomicU64,
     pub detections_duplicate: AtomicU64,
@@ -225,7 +265,7 @@ pub async fn reload_modules(state: &AppState) -> anyhow::Result<()> {
     let Some(svc) = service(state) else { return Ok(()) };
     let rows: Vec<(String, bool)> = sqlx::query_as("SELECT id, enabled FROM modules WHERE id = ANY($1)")
         .bind(SWITCHABLE_MODULES.iter().map(|s| s.to_string()).collect::<Vec<_>>())
-        .fetch_all(&state.db)
+        .fetch_all(&state.db_work)
         .await?;
     let mut changed = Vec::new();
     for id in SWITCHABLE_MODULES {
@@ -263,6 +303,11 @@ pub struct Pipeline {
     pub engine: Arc<Mutex<Engine>>,
     pub suppressions: RwLock<Arc<SuppressionSet>>,
     pub counters: Counters,
+    /// Memory or table: where the next batch comes from.
+    pub gate: backlog::Gate,
+    /// Agents may not have been able to deliver since the last clock tick.
+    pub interrupted: AtomicBool,
+    pub vuln: vuln::MatchQueue,
     pub rule_errors: RwLock<Vec<RuleLoadError>>,
     pub indicator_errors: AtomicU64,
     pub suppression_errors: AtomicU64,
@@ -296,6 +341,8 @@ impl Pipeline {
             "queue": {
                 "queued_batches": c.queued_batches.load(Ordering::Relaxed).max(0),
                 "queued_events": c.queued_events.load(Ordering::Relaxed).max(0),
+                "queued_bytes": c.queued_bytes.load(Ordering::Relaxed).max(0),
+                "catching_up": self.gate.is_catching_up(),
                 "max_queue_events": state.settings.get_i64("pipeline.max_queue_events"),
                 "lag_ms_last": ld(&c.lag_ms_last),
                 "lag_ms_max": ld(&c.lag_ms_max),
@@ -304,6 +351,9 @@ impl Pipeline {
                 "events_received": ld(&c.events_received),
                 "batches_processed": ld(&c.batches_processed),
                 "events_processed": ld(&c.events_processed),
+                "batches_deferred": ld(&c.batches_deferred),
+                "events_deferred": ld(&c.events_deferred),
+                "engine_panics": ld(&c.engine_panics),
                 "batches_shed": ld(&c.batches_shed),
                 "events_shed": ld(&c.events_shed),
                 "last_batch_at": (last_batch > 0).then(|| chrono::DateTime::from_timestamp_millis(last_batch)).flatten(),
@@ -326,6 +376,13 @@ impl Pipeline {
             "external_detectors": external_detectors(state).names(),
             "modules": SWITCHABLE_MODULES.iter().map(|m| (m.to_string(), json!(self.switches.is_on(m)))).collect::<serde_json::Map<_, _>>(),
         })
+    }
+}
+
+/// A committed batch could not be handed over: take it from the table.
+pub fn catch_up_later(state: &AppState) {
+    if let Some(svc) = service(state) {
+        svc.gate.catch_up();
     }
 }
 
@@ -353,6 +410,9 @@ pub async fn start(state: AppState, rx: tokio::sync::mpsc::Receiver<Arc<Ingested
         switches: ModuleSwitches::default(),
         suppressions: RwLock::new(Arc::new(SuppressionSet::new(Vec::new()).0)),
         counters: Counters::default(),
+        gate: backlog::Gate::default(),
+        interrupted: AtomicBool::new(false),
+        vuln: vuln::MatchQueue::default(),
         rule_errors: RwLock::new(Vec::new()),
         indicator_errors: AtomicU64::new(0),
         suppression_errors: AtomicU64::new(0),

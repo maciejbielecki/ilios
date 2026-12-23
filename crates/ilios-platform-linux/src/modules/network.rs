@@ -16,6 +16,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, BufReader};
 
+use crate::netlink::network_namespace;
 use crate::procfs::{parse_cmdline, socket_inodes};
 use crate::util::{Backoff, manifest, parse_settings, read_trim, sleep_or_cancel, user_name, which};
 
@@ -565,24 +566,28 @@ impl Collector for Network {
 
     async fn probe(&self, env: &ProbeEnv) -> Vec<Capability> {
         let cfg: Config = parse_settings(&env.settings).unwrap_or_default();
-        let have_proc = std::path::Path::new("/proc/net/tcp").exists();
+        let sockets = if std::path::Path::new("/proc/net/tcp").exists() {
+            network_namespace()
+        } else {
+            Err("/proc/net/tcp not available".to_string())
+        };
         let root = crate::util::euid() == 0;
         let iv = cfg.interval_secs;
-        let conn = if have_proc {
-            Capability::limited(
+        let conn = match &sockets {
+            Ok(()) => Capability::limited(
                 "network.connections",
                 "procfs",
                 format!("snapshot diffing every {iv}s: connections shorter than the interval can be missed"),
-            )
-        } else {
-            Capability::unavailable("network.connections", "/proc/net/tcp not available")
+            ),
+            Err(e) => Capability::unavailable("network.connections", e.clone()),
         };
-        let listen = if have_proc {
-            Capability::supported("network.listeners", "procfs")
-        } else {
-            Capability::unavailable("network.listeners", "/proc/net not available")
+        let listen = match &sockets {
+            Ok(()) => Capability::supported("network.listeners", "procfs"),
+            Err(e) => Capability::unavailable("network.listeners", e.clone()),
         };
-        let attr = if root {
+        let attr = if let Err(e) = &sockets {
+            Capability::unavailable("network.process_attribution", e.clone())
+        } else if root {
             Capability::supported("network.process_attribution", "procfs")
         } else {
             Capability::limited("network.process_attribution", "procfs", "not root: sockets of other users cannot be mapped to processes")
@@ -619,7 +624,10 @@ impl Collector for Network {
             tokio::spawn(dns_loop(c))
         });
         let mut tr = Tracker::new(cfg);
-        ctx.health.healthy();
+        match network_namespace() {
+            Ok(()) => ctx.health.healthy(),
+            Err(e) => ctx.health.degraded(e),
+        }
         let privacy = ctx.privacy.clone();
         let result = loop {
             let socks = tokio::task::spawn_blocking(read_sockets).await.map_err(CollectorError::other)?;
@@ -705,7 +713,11 @@ When systemd-resolved runs and the agent is root, `resolvectl monitor
 `fields.dns_state`). Only lookups that go through resolved are visible: if
 `/etc/resolv.conf` does not point at the stub resolver (127.0.0.53) and
 nsswitch does not use `resolve`, `network.dns` is reported `limited`. DNS
-events carry no process attribution."#;
+events carry no process attribution.
+
+The socket tables belong to a network namespace. If the agent's service was
+given one of its own (`PrivateNetwork=yes`), the socket capabilities are
+reported `unavailable` and the module is `degraded`."#;
 
 #[cfg(test)]
 mod tests {

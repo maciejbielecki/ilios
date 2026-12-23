@@ -6,8 +6,8 @@
 
 import type { Agent, ModuleCatalogEntry, NotificationChannel, NotificationPolicy, OsFamily, Severity } from '../../api/types';
 import { SEVERITIES } from '../../api/types';
-import { categoryCoverage, liveAgents, reachWords, type CategoryCoverage } from '../modules/dataSources';
-import { silentFor } from '../agents/agentGroups';
+import { categoryCoverage, liveAgents, reachWords, type CategoryCoverage, type ModuleReach } from '../modules/dataSources';
+import { listAnd, listOr, t, tn } from '../../i18n';
 
 export type RuleKind = 'match' | 'threshold' | 'sequence' | 'absence';
 
@@ -34,16 +34,16 @@ function scalar(v: string): string {
 
 /** `a`, `[a, b]` or `{...}`-free text → list of scalars. */
 function list(v: string): string[] {
-  const t = v.replace(/\s+#.*$/, '').trim();
-  if (t.startsWith('[')) {
-    return t
+  const txt = v.replace(/\s+#.*$/, '').trim();
+  if (txt.startsWith('[')) {
+    return txt
       .replace(/^\[/, '')
       .replace(/\].*$/, '')
       .split(',')
       .map(scalar)
       .filter(Boolean);
   }
-  const s = scalar(t);
+  const s = scalar(txt);
   return s ? [s] : [];
 }
 
@@ -82,10 +82,10 @@ function positiveLines(lines: Line[]): Line[] {
       if (l.indent > skipAbove) continue;
       skipAbove = null;
     }
-    const t = l.text.replace(/^-\s*/, '');
-    if (/^not\s*:/.test(t)) {
+    const txt = l.text.replace(/^-\s*/, '');
+    if (/^not\s*:/.test(txt)) {
       // `not: {category: x}` on one line is dropped with it; a block `not:` hides what is indented under it
-      if (/^not\s*:\s*$/.test(t)) skipAbove = l.indent;
+      if (/^not\s*:\s*$/.test(txt)) skipAbove = l.indent;
       continue;
     }
     out.push(l);
@@ -99,19 +99,23 @@ const STRUCTURAL = new Set([
   'repeat', 'at', 'expect', 'events',
 ]);
 
-const OP_WORDS: Record<string, string> = {
-  contains: 'contains',
-  contains_any: 'contains any of',
-  contains_all: 'contains all of',
-  startswith: 'starts with',
-  endswith: 'ends with',
-  regex: 'matches the pattern',
-  in: 'is one of',
-  gt: 'is above',
-  gte: 'is at least',
-  lt: 'is below',
-  lte: 'is at most',
-  exists: 'is present',
+type FieldTest = { field: string; values: string };
+
+/** What an operator says about a field; `is` stands for a plain value. */
+const OPERATORS: Record<string, (v: FieldTest) => string> = {
+  is: (v) => t('{field} is {values}', v),
+  contains: (v) => t('{field} contains {values}', v),
+  contains_any: (v) => t('{field} contains any of {values}', v),
+  contains_all: (v) => t('{field} contains all of {values}', v),
+  startswith: (v) => t('{field} starts with {values}', v),
+  endswith: (v) => t('{field} ends with {values}', v),
+  regex: (v) => t('{field} matches the pattern {values}', v),
+  in: (v) => t('{field} is one of {values}', v),
+  gt: (v) => t('{field} is above {values}', v),
+  gte: (v) => t('{field} is at least {values}', v),
+  lt: (v) => t('{field} is below {values}', v),
+  lte: (v) => t('{field} is at most {values}', v),
+  exists: (v) => (v.values === 'false' ? t('{field} is absent', { field: v.field }) : t('{field} is present', { field: v.field })),
 };
 
 /** `process.name|basename: [a.exe]` → "process.name is a.exe"; null for anything that is not a plain field test. */
@@ -123,24 +127,36 @@ function fieldTest(text: string): string | null {
   const ops = (m[2] ?? '').split('|').filter(Boolean);
   const values = list(m[3] as string);
   if (values.length === 0) return null;
-  const op = ops.find((o) => OP_WORDS[o]);
-  const verb = op ? (OP_WORDS[op] as string) : values.length > 1 ? 'is one of' : 'is';
-  const shown = values.slice(0, 3).join(', ') + (values.length > 3 ? `, and ${values.length - 3} more` : '');
-  return `${field} ${verb} ${shown}`;
+  const say = OPERATORS[ops.find((o) => OPERATORS[o]) ?? (values.length > 1 ? 'in' : 'is')]!;
+  const first = values.slice(0, 3).join(', ');
+  return say({ field, values: values.length > 3 ? t('{values}, and {n} more', { values: first, n: values.length - 3 }) : first });
 }
 
-function duration(v: string): string {
+/** "within 5 minutes": the phrase as a whole, because Polish declines the number and the unit in it. */
+function withinTime(v: string): string {
   const m = /^(\d+)\s*(s|m|h|d)$/.exec(v.trim());
-  if (!m) return v.trim();
+  if (!m) return t('within {time}', { time: v.trim() });
   const n = Number(m[1]);
-  const unit = { s: 'second', m: 'minute', h: 'hour', d: 'day' }[m[2] as 's' | 'm' | 'h' | 'd'];
-  return `${n} ${unit}${n === 1 ? '' : 's'}`;
+  if (m[2] === 's') return tn(n, 'within {n} second', 'within {n} seconds');
+  if (m[2] === 'm') return tn(n, 'within {n} minute', 'within {n} minutes');
+  return m[2] === 'h' ? tn(n, 'within {n} hour', 'within {n} hours') : tn(n, 'within {n} day', 'within {n} days');
+}
+
+/** "18 hours ago" since the newest of the given moments; null when none is known. */
+function lastSeenAgo(moments: readonly (string | null | undefined)[], now: number = Date.now()): string | null {
+  const newest = moments.filter((x): x is string => !!x).sort().pop();
+  const ms = newest ? Date.parse(newest) : NaN;
+  if (Number.isNaN(ms)) return null;
+  const minutes = Math.max(0, Math.floor((now - ms) / 60_000));
+  if (minutes < 60) return tn(minutes, '{n} minute ago', '{n} minutes ago');
+  const hours = Math.floor(minutes / 60);
+  return hours < 48 ? tn(hours, '{n} hour ago', '{n} hours ago') : tn(Math.floor(hours / 24), '{n} day ago', '{n} days ago');
 }
 
 function actionWords(actions: string[]): string {
   if (actions.length === 0) return '';
-  const shown = actions.slice(0, 3).map((a) => a.replace(/_/g, ' '));
-  return shown.join(' or ') + (actions.length > 3 ? ` (and ${actions.length - 3} more)` : '');
+  const shown = listOr(actions.slice(0, 3).map((a) => a.replace(/_/g, ' ')));
+  return actions.length > 3 ? t('{names} (and {n} more)', { names: shown, n: actions.length - 3 }) : shown;
 }
 
 /** The first value of `key:` in the lines (any depth). */
@@ -167,29 +183,31 @@ function describeCondition(kind: RuleKind | null, lines: Line[], actions: string
   if (!kind) return null;
   const pos = positiveLines(lines);
   const tests = pos.map((l) => fieldTest(l.text)).filter((x): x is string => x !== null);
-  const where = tests.length ? ` where ${tests.slice(0, 2).join(' and ')}${tests.length > 2 ? ` (and ${tests.length - 2} more conditions)` : ''}` : '';
+  const first = listAnd(tests.slice(0, 2));
+  const conditions = tests.length > 2 ? tn(tests.length - 2, '{conditions} (and {n} more condition)', '{conditions} (and {n} more conditions)', { conditions: first }) : first;
   const what = actionWords(actions);
   if (kind === 'match') {
     if (!what) return null;
-    return `a “${what}” event happens${where}`;
+    return conditions ? t('a “{action}” event happens where {conditions}', { action: what, conditions }) : t('a “{action}” event happens', { action: what });
   }
   if (kind === 'threshold') {
     const count = valueOf(lines, 'count');
     const window = valueOf(lines, 'window');
     if (!count || !window) return null;
     const by = valueOf(lines, 'group_by');
-    const same = by ? ` for the same ${list(by).join(' and ')}` : '';
-    return `${count} or more ${what ? `“${what}” ` : ''}events happen${same} within ${duration(window)}`;
+    const v = { count, action: what, fields: by ? listAnd(list(by)) : '', within: withinTime(window) };
+    if (what) return by ? t('{count} or more “{action}” events happen for the same {fields} {within}', v) : t('{count} or more “{action}” events happen {within}', v);
+    return by ? t('{count} or more events happen for the same {fields} {within}', v) : t('{count} or more events happen {within}', v);
   }
   if (kind === 'sequence') {
     const window = valueOf(lines, 'window');
     const steps = pos.filter((l) => /^-\s*name\s*:/.test(l.text)).length;
     if (!window || steps < 2) return null;
-    return `${steps} steps happen in order within ${duration(window)}`;
+    return tn(steps, '{n} step happens {within}', '{n} steps happen in order {within}', { within: withinTime(window) });
   }
   const within = valueOf(lines, 'within');
   if (!within) return null;
-  return `a trigger event is not followed by the expected event within ${duration(within)}`;
+  return t('a trigger event is not followed by the expected event {within}', { within: withinTime(within) });
 }
 
 /** What the YAML says about the rule; every field is null / empty when the text does not say it clearly. */
@@ -250,10 +268,28 @@ export interface FitContext {
   title?: string;
 }
 
-/** "a medium detection": `info` reads "an info detection". */
+const DETECTION: Record<Severity, string> = {
+  info: t('an info detection'),
+  low: t('a low detection'),
+  medium: t('a medium detection'),
+  high: t('a high detection'),
+  critical: t('a critical detection'),
+};
+
+/** "a medium detection" */
 export function detectionWords(sev: Severity | null): string {
-  if (!sev) return 'a detection';
-  return `${sev === 'info' ? 'an' : 'a'} ${sev} detection`;
+  return sev ? DETECTION[sev] : t('a detection');
+}
+
+/** Why the silent hosts matter: a source on a host that is not reporting proves nothing about now. */
+function silentWords(silent: number, total: number, ago: string | null): string {
+  if (silent < total) {
+    return ago
+      ? tn(silent, '{n} of {total} hosts is not reporting ({ago}), so the rule cannot fire there now', '{n} of {total} hosts are not reporting ({ago}), so the rule cannot fire there now', { total, ago })
+      : tn(silent, '{n} of {total} hosts is not reporting, so the rule cannot fire there now', '{n} of {total} hosts are not reporting, so the rule cannot fire there now', { total });
+  }
+  if (total === 1) return ago ? t('the host is not reporting ({ago}), so the rule cannot fire now', { ago }) : t('the host is not reporting, so the rule cannot fire now');
+  return ago ? t('all hosts are not reporting ({ago}), so the rule cannot fire now', { ago }) : t('all hosts are not reporting, so the rule cannot fire now');
 }
 
 const OS_NAME: Record<OsFamily, string> = { windows: 'Windows', linux: 'Linux' };
@@ -262,42 +298,40 @@ function readsStage(fit: RuleFit, ctx: FitContext): { stage: FitStage; coverage:
   if (fit.reads.length === 0) {
     return {
       coverage: [],
-      stage: { id: 'reads', label: 'Reads', value: 'Not clear from the text yet', sublabel: 'Add a category line under detect: (for example category: process) to see which data source it needs.', tone: 'neutral' },
+      stage: { id: 'reads', label: t('Reads'), value: t('Not clear from the text yet'), sublabel: t('Add a category line under detect: (for example category: process) to see which data source it needs.'), tone: 'neutral' },
     };
   }
   const coverage = fit.reads.map((c) => categoryCoverage(c, fit.os, ctx.catalog ?? [], ctx.agents ?? []));
   const names = coverage.map((c) => c.label);
-  const value = names.length <= 2 ? names.join(' and ') : `${names.slice(0, 2).join(', ')} and ${names.length - 2} more kinds`;
+  const value = names.length <= 2 ? listAnd(names) : tn(names.length - 2, '{names} and {n} more kind', '{names} and {n} more kinds', { names: names.slice(0, 2).join(', ') });
   const missing = coverage.find((c) => c.verdict === 'no-host');
   if (missing) {
     const os = OS_NAME[missing.missingOs ?? (fit.os as OsFamily)];
-    return { coverage, stage: { id: 'reads', label: 'Reads', value, sublabel: `No ${os} host is enrolled, so this rule cannot fire yet.`, tone: 'bad', to: '/agents' } };
+    return { coverage, stage: { id: 'reads', label: t('Reads'), value, sublabel: t('No {os} host is enrolled, so this rule cannot fire yet.', { os }), tone: 'bad', to: '/agents' } };
   }
   const bad = coverage.find((c) => c.verdict === 'none');
   const part = coverage.find((c) => c.verdict === 'some');
   const known = coverage.filter((c) => c.verdict !== 'unknown');
-  const parts = known.map((c) => {
-    const shown = [...c.reach].sort((a, b) => b.working - a.working).slice(0, 3);
-    const mods = shown.map((r) => `${r.name} ${reachWords(r)}`).join('; ');
-    return `${c.label}: ${mods || 'no data source reports'}${c.reach.length > 3 ? ` (and ${c.reach.length - 3} more)` : ''}`;
-  });
-  let tone: StageTone = bad ? 'bad' : part ? 'warn' : known.length === coverage.length ? 'ok' : 'neutral';
-  let sublabel = parts.length ? parts.join(' · ') : 'The server reports no data source state for this yet.';
-  // a source on a host that is not reporting proves nothing about now: the rule cannot fire while the host is silent
   const mine = liveAgents(ctx.agents ?? []).filter((a) => !fit.os || a.os_family === fit.os);
   const silent = mine.filter((a) => !a.online);
+  const ago = lastSeenAgo(silent.map((a) => a.last_seen_at), ctx.now);
+  const allSilent = !bad && silent.length > 0 && silent.length === mine.length;
+  const stateOf = (r: ModuleReach): string => {
+    if (!allSilent || r.working === 0) return t('{module} {state}', { module: r.name, state: reachWords(r) });
+    return ago ? t('{module} was working when the host last reported ({ago})', { module: r.name, ago }) : t('{module} was working when the host last reported', { module: r.name });
+  };
+  const parts = known.map((c) => {
+    const shown = [...c.reach].sort((a, b) => b.working - a.working).slice(0, 3).map(stateOf).join('; ');
+    const sources = c.reach.length > 3 ? t('{names} (and {n} more)', { names: shown, n: c.reach.length - 3 }) : shown || t('no data source reports');
+    return `${c.label}: ${sources}`;
+  });
+  let tone: StageTone = bad ? 'bad' : part ? 'warn' : known.length === coverage.length ? 'ok' : 'neutral';
+  let sublabel = parts.length ? parts.join(' · ') : t('The server reports no data source state for this yet.');
   if (parts.length && silent.length > 0 && !bad) {
-    const ago = silentFor(silent.map((a) => a.last_seen_at).filter((x): x is string => !!x).sort().pop(), ctx.now);
-    const when = ago ? ` (${ago} ago)` : '';
-    if (silent.length === mine.length) {
-      sublabel = `${sublabel.replace(/ working on /g, ' was working when the host last reported on ')} · ${mine.length === 1 ? 'the host is' : 'all hosts are'} not reporting${when}, so the rule cannot fire now`;
-      sublabel = sublabel.replace(/ was working when the host last reported on \d+ of \d+ hosts?/g, ` was working when the host last reported${when}`);
-    } else {
-      sublabel += ` · ${silent.length} of ${mine.length} hosts ${silent.length === 1 ? 'is' : 'are'} not reporting${when}, so the rule cannot fire there now`;
-    }
+    sublabel += ` · ${silentWords(silent.length, mine.length, ago)}`;
     if (tone === 'ok') tone = 'warn';
   }
-  return { coverage, stage: { id: 'reads', label: 'Reads', value, sublabel, tone, to: '/modules' } };
+  return { coverage, stage: { id: 'reads', label: t('Reads'), value, sublabel, tone, to: '/modules' } };
 }
 
 /**
@@ -305,21 +339,21 @@ function readsStage(fit: RuleFit, ctx: FitContext): { stage: FitStage; coverage:
  * server remains the judge of validity): empty text, unbalanced brackets or quotes, no `detect:` condition.
  */
 export function yamlProblem(yaml: string): string | null {
-  if (!yaml.trim()) return 'The editor is empty. Start from a template or write the rule’s YAML.';
+  if (!yaml.trim()) return t('The editor is empty. Start from a template or write the rule’s YAML.');
   const lines = yaml.split(/\r?\n/);
   for (let i = 0; i < lines.length; i++) {
     const raw = (lines[i] as string).trim();
     if (raw.startsWith('#')) continue;
     const bare = raw.replace(/"[^"]*"|'[^']*'/g, '').replace(/\s+#.*$/, '');
-    if (/["']/.test(bare)) return `Line ${i + 1} has an unclosed quote, so the rule cannot be read yet.`;
+    if (/["']/.test(bare)) return t('Line {line} has an unclosed quote, so the rule cannot be read yet.', { line: i + 1 });
     const open = (bare.match(/[[{]/g) ?? []).length;
     const close = (bare.match(/[\]}]/g) ?? []).length;
-    if (open !== close) return `Line ${i + 1} has an unclosed [ or {, so the rule cannot be read yet.`;
+    if (open !== close) return t('Line {line} has an unclosed [ or {, so the rule cannot be read yet.', { line: i + 1 });
   }
   const sec = sections(yaml);
   const detect = sec.get('detect');
-  if (!detect) return 'The rule has no detect: section yet, so there is no condition to draw.';
-  if (!detect.some((l) => /^(match|threshold|sequence|absence)\s*:/.test(l.text))) return 'detect: has no condition yet (match, threshold, sequence or absence).';
+  if (!detect) return t('The rule has no detect: section yet, so there is no condition to draw.');
+  if (!detect.some((l) => /^(match|threshold|sequence|absence)\s*:/.test(l.text))) return t('detect: has no condition yet (match, threshold, sequence or absence).');
   return null;
 }
 
@@ -348,49 +382,55 @@ export function fitStages(yaml: string, ctx: FitContext = {}): { fit: RuleFit; s
   const { stage: reads, coverage } = readsStage(fit, ctx);
   const matches: FitStage = {
     id: 'matches',
-    label: 'Matches when',
-    value: fit.condition ? fit.condition.charAt(0).toUpperCase() + fit.condition.slice(1) : ctx.title || fit.name || 'The condition under detect:',
-    sublabel: fit.condition ? undefined : 'The condition could not be put into words safely; this is the rule’s own title.',
+    label: t('Matches when'),
+    value: fit.condition ? fit.condition.charAt(0).toUpperCase() + fit.condition.slice(1) : ctx.title || fit.name || t('The condition under detect:'),
+    sublabel: fit.condition ? undefined : t('The condition could not be put into words safely; this is the rule’s own title.'),
     tone: 'neutral',
   };
-  const per = fit.groupBy.length ? `host, plus ${fit.groupBy.join(' and ')}` : 'host';
   const creates: FitStage = {
     id: 'creates',
-    label: 'Creates',
+    label: t('Creates'),
     value: detectionWords(fit.severity),
-    sublabel: `Grouped into one live incident per rule and ${per}; repeated hits are added to it.`,
+    sublabel: fit.groupBy.length
+      ? t('Grouped into one live incident per rule and host, plus {fields}; repeated hits are added to it.', { fields: listAnd(fit.groupBy) })
+      : t('Grouped into one live incident per rule and host; repeated hits are added to it.'),
     tone: 'neutral',
     to: '/incidents',
   };
   let then: FitStage;
   if (!fit.severity) {
-    then = { id: 'then', label: 'Then', value: 'Notifications follow the incident’s severity', sublabel: 'Add a severity to see which policies apply.', tone: 'neutral', to: '/notifications' };
+    then = { id: 'then', label: t('Then'), value: t('Notifications follow the incident’s severity'), sublabel: t('Add a severity to see which policies apply.'), tone: 'neutral', to: '/notifications' };
   } else if (ctx.policies === undefined) {
-    then = { id: 'then', label: 'Then', value: 'Notification policies decide who is told', sublabel: 'Set up under Notifications → Policies.', tone: 'neutral', to: '/notifications' };
+    then = { id: 'then', label: t('Then'), value: t('Notification policies decide who is told'), sublabel: t('Set up under Notifications → Policies.'), tone: 'neutral', to: '/notifications' };
   } else {
     const hit = policiesFor(fit.severity, ctx.policies);
     const broken = ctx.channels ? failingChannels(hit, ctx.channels) : null;
     if (hit.length && broken && broken.allFail) {
+      const channels = broken.names.map((name) => t('“{name}”', { name })).join(', ');
       then = {
         id: 'then',
-        label: 'Then',
-        value: `${hit.length === 1 ? '1 policy would tell someone' : `${hit.length} policies would tell someone`}, but ${broken.names.length === 1 ? 'its channel' : 'their channels'} ${broken.names.map((n) => `“${n}”`).join(', ')} ${broken.names.length === 1 ? 'is' : 'are'} failing`,
-        sublabel: 'Fix the channel under Notifications, or the notification will not arrive.',
+        label: t('Then'),
+        value:
+          broken.names.length === 1
+            ? tn(hit.length, '{n} policy would tell someone, but its channel {channels} is failing', '{n} policies would tell someone, but their channel {channels} is failing', { channels })
+            : tn(hit.length, '{n} policy would tell someone, but its channels {channels} are failing', '{n} policies would tell someone, but their channels {channels} are failing', { channels }),
+        sublabel: t('Fix the channel under Notifications, or the notification will not arrive.'),
         tone: 'warn',
         to: '/notifications',
       };
       return { fit, stages: [reads, matches, creates, then], coverage, problem: null };
     }
+    const hitNames = hit.slice(0, 3).map((p) => p.name).join(', ');
     then = hit.length
       ? {
           id: 'then',
-          label: 'Then',
-          value: `${hit.length} notification ${hit.length === 1 ? 'policy' : 'policies'} would tell someone`,
-          sublabel: hit.slice(0, 3).map((p) => p.name).join(', ') + (hit.length > 3 ? ` and ${hit.length - 3} more` : ''),
+          label: t('Then'),
+          value: tn(hit.length, '{n} notification policy would tell someone', '{n} notification policies would tell someone'),
+          sublabel: hit.length > 3 ? t('{names} and {n} more', { names: hitNames, n: hit.length - 3 }) : hitNames,
           tone: 'ok',
           to: '/notifications',
         }
-      : { id: 'then', label: 'Then', value: 'No notification policy covers this severity', sublabel: 'The incident appears in ILIOS but nobody is told. Add a policy under Notifications.', tone: 'warn', to: '/notifications' };
+      : { id: 'then', label: t('Then'), value: t('No notification policy covers this severity'), sublabel: t('The incident appears in ILIOS but nobody is told. Add a policy under Notifications.'), tone: 'warn', to: '/notifications' };
   }
   return { fit, stages: [reads, matches, creates, then], coverage, problem: null };
 }
@@ -406,28 +446,31 @@ export interface TestOutcome {
   detections: { host: string; agent_id: string | null }[];
 }
 
-/** "the last 24 hours" from the range choice of the test form (`1h`, `6h`, `24h`, `7d`). */
-export function windowPhrase(range: string): string {
-  const m = /^(\d+)([hd])$/.exec(range);
-  if (!m) return 'the selected window';
-  const n = Number(m[1]);
-  const unit = m[2] === 'h' ? 'hour' : 'day';
-  return n === 1 ? `the last ${unit}` : `the last ${n} ${unit}s`;
-}
-
-const times = (n: number) => (n === 1 ? 'once' : `${n.toLocaleString('en-US')} times`);
+/** The choices of the test form (`TEST_RANGES` of the editor) as a part of the sentence below. */
+const WINDOW: Record<string, string> = {
+  '1h': t('in the last hour'),
+  '6h': t('in the last 6 hours'),
+  '24h': t('in the last 24 hours'),
+  '7d': t('in the last 7 days'),
+};
 
 /**
  * "Would have fired 14 times in the last 24 hours, on 1 host." The hosts are counted from the detections
  * returned (at most 1000); with more detections than that the host count is a lower bound and says so.
  */
 export function testSentence(res: TestOutcome, range: string): string {
-  const win = windowPhrase(range);
-  const scanned = `${res.events_scanned.toLocaleString('en-US')} ${res.events_scanned === 1 ? 'event was' : 'events were'} checked`;
-  const cut = res.truncated ? ' The scan stopped at the event limit, so older events in the window were not checked.' : '';
-  if (res.detection_count === 0) return `Would not have fired in ${win}. ${scanned}.${cut}`;
+  const window = WINDOW[range] ?? t('in the selected window');
+  const facts = [tn(res.events_scanned, '{n} event was checked.', '{n} events were checked.')];
+  if (res.truncated) facts.push(t('The scan stopped at the event limit, so older events in the window were not checked.'));
+  if (res.detection_count === 0) return [t('Would not have fired {window}.', { window }), ...facts].join(' ');
   const hosts = new Set(res.detections.map((d) => d.agent_id || d.host).filter(Boolean)).size;
   const more = res.detection_count > res.detections.length;
-  const on = hosts === 0 ? '' : `, on ${more ? 'at least ' : ''}${hosts} ${hosts === 1 ? 'host' : 'hosts'}`;
-  return `Would have fired ${times(res.detection_count)} in ${win}${on}. ${scanned}.${cut}`;
+  const v = { times: res.detection_count === 1 ? t('once') : tn(res.detection_count, '{n} time', '{n} times'), window };
+  const fired =
+    hosts === 0
+      ? t('Would have fired {times} {window}.', v)
+      : more
+        ? tn(hosts, 'Would have fired {times} {window}, on at least {n} host.', 'Would have fired {times} {window}, on at least {n} hosts.', v)
+        : tn(hosts, 'Would have fired {times} {window}, on {n} host.', 'Would have fired {times} {window}, on {n} hosts.', v);
+  return [fired, ...facts].join(' ');
 }

@@ -3,7 +3,9 @@
 //!
 //! Publishing never blocks and never fails: when nobody listens the event is
 //! dropped; slow subscribers observe `RecvError::Lagged` and must re-sync
-//! through the database.
+//! through the database. What must not get lost does not depend on it: whoever
+//! stores something that deserves a notification stores its intent in the same
+//! transaction ([`crate::notify_service::outbox::enqueue`]).
 
 use chrono::{DateTime, Utc};
 use ilios_core::{Permission, Severity};

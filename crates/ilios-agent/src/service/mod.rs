@@ -28,6 +28,16 @@ pub const HELPER_UNIT: &str = include_str!("../../dist/ilios-agent-helper.servic
 /// after an update was applied).
 pub const EXIT_RESTART: i32 = 75;
 
+/// Restart the main process from the helper (best effort, blocking).
+pub fn restart_main() -> anyhow::Result<()> {
+    #[cfg(target_os = "linux")]
+    return linux::restart_main();
+    #[cfg(windows)]
+    return windows::restart_main();
+    #[cfg(not(any(windows, target_os = "linux")))]
+    Ok(())
+}
+
 /// Tell the service manager we are ready.
 pub fn notify_ready() {
     #[cfg(target_os = "linux")]
@@ -89,5 +99,19 @@ pub async fn shutdown_signal() {
             _ = tokio::signal::ctrl_c() => tracing::info!("Ctrl-C received"),
             _ = async { match brk.as_mut() { Some(b) => { b.recv().await; } None => std::future::pending::<()>().await } } => tracing::info!("Ctrl-Break received"),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_orderly_stop_is_not_cut_off() {
+        let value = MAIN_UNIT.lines().find_map(|l| l.strip_prefix("TimeoutStopSec=")).unwrap();
+        let limit = std::time::Duration::from_secs(value.parse().unwrap());
+        assert!(limit > crate::agent::longest_stop(&Default::default()) + std::time::Duration::from_secs(5));
+        #[cfg(windows)]
+        assert_eq!(limit, windows::STOP_WAIT);
     }
 }

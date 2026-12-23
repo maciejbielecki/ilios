@@ -53,9 +53,9 @@ been verified against the live backend** (column "Live backend" = none for all).
 | Agents list/detail (capabilities, health, metrics, config, software, cert, actions), enrollment | implemented, not verified | typecheck/lint | none | |
 | Incidents list + investigation view (AI, timeline, events, detections, comments, decisions, merge, remediation) | implemented, not verified | typecheck/lint | none | |
 | Network / Processes / Files / Databases / Applications / Logs explorers (histogram, top-N, keyset, live tail, drawer) | implemented, not verified | typecheck/lint, `eventFields.test.ts` | none | |
-| AI Center (status, policy, routes, analyses) | implemented, not verified | typecheck/lint | none | |
+| AI page (status, policy, routes, analyses) | implemented, not verified | typecheck/lint | none | |
 | LLM Providers (CRUD, test, model discovery, manual models) | implemented, not verified | typecheck/lint | none | |
-| Integrations (schema-driven channels, test, policies, delivery log) | implemented, not verified | typecheck/lint | none | |
+| Notifications page (schema-driven channels, test, policies, delivery log) | implemented, not verified | typecheck/lint | none | |
 | Modules (catalog, layered config global→system→agent, agent policies, server modules/plugins, upload, signers) | implemented, not verified | typecheck/lint | none | |
 | Detection Rules (list, YAML editor, validate, dry-run, suppressions, indicators + bulk import, vulnerabilities + OSV import) | implemented, not verified | typecheck/lint | none | new-rule template follows `crates/ilios-detect` YAML |
 | Audit Logs (filters, detail, chain verify) | implemented, not verified | typecheck/lint | none | |
@@ -89,7 +89,7 @@ been verified against the live backend** (column "Live backend" = none for all).
 ## Known limitations
 
 * Nothing verified against the live server (backend not running).
-* Analyses list on AI Center shows the newest 100 without pagination.
+* Analyses list on the AI page shows the newest 100 without pagination.
 * The global query default keeps previous data while a new key loads (no layout shift); on detail pages this can briefly show the previous resource during navigation.
 * No end-to-end (browser) tests; component tests cover the shared infrastructure only.
 * TOTP enrolment shows the secret / `otpauth://` URI as text (no QR rendering, to avoid an extra dependency/external service).

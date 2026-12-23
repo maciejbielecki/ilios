@@ -113,6 +113,19 @@ describe('remediation and notification entries', () => {
     expect(kindLabel(expired)).toBe('Remediation expired');
   });
 
+  it('says what a computer made of an order, and when an isolation ended', () => {
+    const result = (order_state: string, detail: string, status = 'failed') => entry('remediation_result', 'x', T, { action_type: 'agent_isolate_host', status, order_state, detail });
+    expect(humanSummary(entry('remediation_approved', 'x', T, { action_type: 'agent_isolate_host', executor: 'agent' }))).toBe('Remediation approved: Agent isolate host (the order waits for the computer)');
+    expect(humanSummary(result('executed', 'isolated until 2026-12-23 14:00 UTC', 'succeeded'))).toBe('Carried out by the computer: Agent isolate host (isolated until 2026-12-23 14:00 UTC)');
+    expect(humanSummary(result('refused', 'host actions are not enabled in agent.toml'))).toBe('Refused by the computer: Agent isolate host (host actions are not enabled in agent.toml)');
+    expect(humanSummary(result('failed', ''))).toBe('The computer could not carry it out: Agent isolate host');
+    // not "expired without a decision": it was approved
+    expect(humanSummary(result('expired', '', 'expired'))).toBe('No answer from the computer in time: Agent isolate host');
+    const released = entry('remediation_result', 'db-01 is not isolated any more: the time is over', T, { released: true, detail: 'the time is over' });
+    expect(kindLabel(released)).toBe('Isolation ended');
+    expect(humanSummary(released)).toBe('The isolation of the computer ended: the time is over');
+  });
+
   it('writes notifications with the trigger name and the delivery as words', () => {
     const e = entry('notification', 'Notification remediation_pending: e2e webhook (failed)', T, {
       trigger: 'remediation_pending',

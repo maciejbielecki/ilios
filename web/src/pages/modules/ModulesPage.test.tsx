@@ -4,7 +4,13 @@ import userEvent from '@testing-library/user-event';
 import type { Agent, ModuleCatalogEntry, ModuleConfig, ServerModule, SystemRecord } from '../../api/types';
 import { apiError, mockServer, renderPage, type MockRoute } from '../../test/harness';
 import modulesJson from '../../test/fixtures/modules/modules.json';
-import ModulesPage, { capabilityName, explainReason, firstSentence, groupFindings, reportFindings, capabilityImpact, wantsElevation, ELEVATION_HINT, catalogHealth, countedHealth, entryForAgents, switchLabel, effectiveEnabled, inheritedPolicyValue, levelState, levelText, toggleBlockReason } from './ModulesPage';
+import ModulesPage from './ModulesPage';
+import { groupFindings, switchLabel } from './ModuleConfigEditor';
+import { inheritedPolicyValue } from './PolicyTab';
+import { toggleBlockReason } from './ServerModulesTab';
+import { reportFindings, catalogHealth, countedHealth, entryForAgents } from './health';
+import { effectiveEnabled, levelState, levelText } from './levels';
+import { capabilityName, explainReason, firstSentence, capabilityImpact, wantsElevation, ELEVATION_HINT } from './reasons';
 
 const modules = modulesJson as unknown as ServerModule[];
 const byId = (id: string) => modules.find((m) => m.id === id)!;

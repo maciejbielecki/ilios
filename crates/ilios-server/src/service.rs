@@ -12,6 +12,26 @@ pub const SERVICE_NAME: &str = "ilios-server";
 /// Display name of the Windows service.
 pub const DISPLAY_NAME: &str = "ILIOS Management Server";
 
+/// How long a starting server waits for a database that does not answer yet:
+/// after a reboot PostgreSQL may well start later.
+pub const DATABASE_WAIT: std::time::Duration = std::time::Duration::from_secs(300);
+
+/// Longest start-up that the service managers wait for (migrating a large database).
+const MAX_START: std::time::Duration = std::time::Duration::from_secs(2 * 3600);
+
+/// Keep systemd from giving up on a start that takes long but goes on, until
+/// the returned guard is dropped.
+pub fn extend_start_timeout() -> tokio_util::task::AbortOnDropHandle<()> {
+    tokio_util::task::AbortOnDropHandle::new(tokio::spawn(async {
+        let started = std::time::Instant::now();
+        while started.elapsed() < MAX_START {
+            // the start may take another 90 s from now
+            sd_notify("EXTEND_TIMEOUT_USEC=90000000");
+            tokio::time::sleep(std::time::Duration::from_secs(20)).await;
+        }
+    }))
+}
+
 /// Tell the service manager that start-up is complete.
 pub fn notify_ready() {
     sd_notify("READY=1\nSTATUS=running");
@@ -83,12 +103,12 @@ pub mod windows {
     use std::ffi::OsString;
     use std::path::{Path, PathBuf};
     use std::sync::OnceLock;
-    use std::time::Duration;
+    use std::time::{Duration, Instant};
 
     use anyhow::Context;
     use windows_service::service::{
-        ServiceAccess, ServiceControl, ServiceControlAccept, ServiceErrorControl, ServiceExitCode, ServiceInfo, ServiceStartType,
-        ServiceState, ServiceStatus, ServiceType,
+        ServiceAccess, ServiceAction, ServiceActionType, ServiceControl, ServiceControlAccept, ServiceErrorControl, ServiceExitCode,
+        ServiceFailureActions, ServiceFailureResetPeriod, ServiceInfo, ServiceStartType, ServiceState, ServiceStatus, ServiceType,
     };
     use windows_service::service_control_handler::{self, ServiceControlHandlerResult};
     use windows_service::service_manager::{ServiceManager, ServiceManagerAccess};
@@ -140,13 +160,30 @@ pub mod windows {
         })?;
         handle.set_service_status(status(ServiceState::StartPending, ServiceControlAccept::empty(), 0, Duration::from_secs(60)))?;
         let config_path = CONFIG_PATH.get().cloned().flatten();
+        let started = Instant::now();
+        let running = std::cell::Cell::new(false);
         let result = (|| -> anyhow::Result<()> {
             let cfg = crate::Config::load(config_path.as_deref()).map_err(|e| anyhow::anyhow!("{e}"))?;
             crate::init_logging(&cfg.logging)?;
             ilios_pki::tls::install_default_provider();
             let rt = tokio::runtime::Builder::new_multi_thread().enable_all().build()?;
             rt.block_on(async {
-                let app = crate::App::build(cfg).await?;
+                let build = crate::App::build_waiting(cfg, super::DATABASE_WAIT);
+                tokio::pin!(build);
+                let mut checkpoint = 1;
+                let app = loop {
+                    tokio::select! {
+                        app = &mut build => break app?,
+                        _ = tokio::time::sleep(Duration::from_secs(10)) => {
+                            // still starting: the SCM wants to see progress
+                            checkpoint += 1;
+                            let mut st = status(ServiceState::StartPending, ServiceControlAccept::empty(), 0, Duration::from_secs(60));
+                            st.checkpoint = checkpoint;
+                            handle.set_service_status(st)?;
+                        }
+                    }
+                };
+                running.set(true);
                 handle.set_service_status(status(
                     ServiceState::Running,
                     ServiceControlAccept::STOP | ServiceControlAccept::SHUTDOWN,
@@ -157,6 +194,18 @@ pub mod windows {
                 app.run(async move { c3.cancelled().await }).await
             })
         })();
+        if let Err(e) = &result
+            && (running.get() || started.elapsed() > Duration::from_secs(60))
+        {
+            // The recovery actions of the SCM (restart) apply to a process that
+            // ends without saying "stopped", not to one that reports an error.
+            // An error right at the start, like a wrong configuration, is
+            // reported instead: restarting would not help, and the installer
+            // wants to know.
+            tracing::error!("service failed, leaving it to Windows to restart it: {e:#}");
+            std::thread::sleep(Duration::from_millis(500));
+            std::process::exit(1);
+        }
         let code = if result.is_ok() { 0 } else { 1 };
         handle.set_service_status(status(ServiceState::Stopped, ServiceControlAccept::empty(), code, Duration::ZERO))?;
         result
@@ -188,7 +237,15 @@ pub mod windows {
             account_name: None,
             account_password: None,
         };
-        let svc = mgr.create_service(&info, ServiceAccess::CHANGE_CONFIG).context("creating the service")?;
+        let svc = mgr.create_service(&info, ServiceAccess::CHANGE_CONFIG | ServiceAccess::START).context("creating the service")?;
+        let restart = ServiceAction { action_type: ServiceActionType::Restart, delay: Duration::from_secs(10) };
+        svc.update_failure_actions(ServiceFailureActions {
+            reset_period: ServiceFailureResetPeriod::After(Duration::from_secs(24 * 3600)),
+            reboot_msg: None,
+            command: None,
+            actions: Some(vec![restart.clone(), restart.clone(), restart]),
+        })
+        .context("setting the recovery actions")?;
         svc.set_description("ILIOS infrastructure security monitoring - management server").context("setting the description")?;
         Ok(())
     }
@@ -215,17 +272,50 @@ pub mod windows {
         Ok(())
     }
 
+    /// How long a start may take: `idle` after the last sign of progress, and
+    /// [`super::MAX_START`] in total.
+    struct StartWatch {
+        begun: Instant,
+        progress: Instant,
+        checkpoint: u32,
+        idle: Duration,
+    }
+
+    impl StartWatch {
+        fn new(now: Instant, idle: Duration) -> Self {
+            StartWatch { begun: now, progress: now, checkpoint: 0, idle }
+        }
+
+        /// Note the checkpoint the service reports; an error when it is time to give up.
+        fn observe(&mut self, now: Instant, checkpoint: u32) -> anyhow::Result<()> {
+            if checkpoint != self.checkpoint {
+                self.checkpoint = checkpoint;
+                self.progress = now;
+            }
+            if now.duration_since(self.progress) >= self.idle {
+                anyhow::bail!("the service is still starting and has reported no progress for {} seconds", self.idle.as_secs());
+            }
+            if now.duration_since(self.begun) >= super::MAX_START {
+                anyhow::bail!("the service did not start within {} minutes", super::MAX_START.as_secs() / 60);
+            }
+            Ok(())
+        }
+    }
+
     /// Start the installed service and wait until it reports Running and
     /// still does a moment later. A service that stops again is an error
     /// that names its exit code: an installer must not report success for a
     /// server that is not running.
-    pub fn start_and_wait(timeout: std::time::Duration) -> anyhow::Result<()> {
-        use std::time::{Duration, Instant};
+    ///
+    /// While the service reports progress it is waited for, longer than `idle`:
+    /// it may be waiting for the database or migrating it, and an installer that
+    /// gave up then would put the previous version back onto a migrated database.
+    pub fn start_and_wait(idle: Duration) -> anyhow::Result<()> {
         let svc = open(ServiceAccess::START | ServiceAccess::QUERY_STATUS)?;
         if svc.query_status()?.current_state == ServiceState::Stopped {
             svc.start(&[] as &[&str]).context("starting the service")?;
         }
-        let deadline = Instant::now() + timeout;
+        let mut watch = StartWatch::new(Instant::now(), idle);
         let mut running_since: Option<Instant> = None;
         loop {
             let st = svc.query_status()?;
@@ -237,8 +327,7 @@ pub mod windows {
                     }
                 }
                 ServiceState::Stopped => anyhow::bail!("the service stopped while starting (exit code {:?})", st.exit_code),
-                _ if Instant::now() >= deadline => anyhow::bail!("the service did not start within {} seconds", timeout.as_secs()),
-                _ => {}
+                _ => watch.observe(Instant::now(), st.checkpoint)?,
             }
             std::thread::sleep(Duration::from_millis(250));
         }
@@ -248,5 +337,33 @@ pub mod windows {
     pub fn stop() -> anyhow::Result<()> {
         open(ServiceAccess::STOP)?.stop().context("stopping the service")?;
         Ok(())
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        #[test]
+        fn a_start_is_waited_for_while_it_reports_progress() {
+            let t0 = Instant::now();
+            let s = Duration::from_secs;
+            let mut w = StartWatch::new(t0, s(60));
+            // a checkpoint every 10 s, as the service reports them: far beyond 60 s
+            for i in 0..100u32 {
+                w.observe(t0 + s(u64::from(i) * 10), i + 1).unwrap();
+            }
+            // the last one was at 990 s
+            w.observe(t0 + s(1049), 100).unwrap();
+            assert!(w.observe(t0 + s(1050), 100).unwrap_err().to_string().contains("no progress for 60 seconds"));
+
+            let mut silent = StartWatch::new(t0, s(60));
+            silent.observe(t0 + s(59), 0).unwrap();
+            assert!(silent.observe(t0 + s(60), 0).is_err());
+
+            let mut endless = StartWatch::new(t0, s(60));
+            let end = super::super::MAX_START.as_secs() / 10;
+            let gave_up = (0..=end).find(|i| endless.observe(t0 + s(i * 10), *i as u32 + 1).is_err());
+            assert_eq!(gave_up, Some(end));
+        }
     }
 }

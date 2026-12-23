@@ -496,6 +496,8 @@ async fn root_health_probes_are_not_the_spa() {
         .execute(&srv.state.db)
         .await
         .unwrap();
+    // readiness is cached for a moment: probes must not load the database
+    tokio::time::sleep(ilios_server::system_status::READY_TTL).await;
     for path in ["/health/ready", "/api/v1/health/ready"] {
         let r = reqwest::get(format!("{root}{path}")).await.unwrap();
         assert_eq!(r.status(), StatusCode::SERVICE_UNAVAILABLE, "{path}");
@@ -503,11 +505,13 @@ async fn root_health_probes_are_not_the_spa() {
         assert_eq!((b["status"].clone(), b["database"].clone(), b["migrated"].clone()), (json!("unavailable"), json!(true), json!(false)));
     }
     sqlx::query("UPDATE _sqlx_migrations SET success = true").execute(&srv.state.db).await.unwrap();
+    tokio::time::sleep(ilios_server::system_status::READY_TTL).await;
     assert_eq!(reqwest::get(format!("{root}/health/ready")).await.unwrap().status(), StatusCode::OK);
     assert_eq!(audit_count().await, before, "probes write no audit entries");
 
     // database unreachable → 503; liveness stays 200
     srv.state.db.close().await;
+    tokio::time::sleep(ilios_server::system_status::READY_TTL).await;
     let r = reqwest::get(format!("{root}/health/ready")).await.unwrap();
     assert_eq!(r.status(), StatusCode::SERVICE_UNAVAILABLE);
     let b: Value = r.json().await.unwrap();
@@ -566,6 +570,8 @@ async fn healthcheck_subcommand() {
 
     // database unavailable → 503 → exit 1 with the reason
     srv.state.db.close().await;
+    // readiness is cached for a moment: probes must not load the database
+    tokio::time::sleep(ilios_server::system_status::READY_TTL).await;
     let (code, out, err) = healthcheck_cli(&cfg, scratch.path()).await;
     assert_eq!(code, 1, "stdout: {out}");
     assert_eq!(err.trim().lines().count(), 1, "one line: {err}");

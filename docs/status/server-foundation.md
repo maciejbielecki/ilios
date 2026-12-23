@@ -38,7 +38,7 @@ update: 2026-12-17.
 | D. TOTP MFA + recovery codes, pending sessions, `require_mfa_for_admins` | verified | `mfa_enrollment_login_and_recovery`, `require_mfa_for_admins_restricts_session` | A TOTP step cannot be reused (replay protection, per process) |
 | D. Permission guard on every protected route (RBAC matrix) | verified | `permission_matrix_per_role` (4 roles × 20 routes) | |
 | D. Per-IP rate limiting (general + strict auth class) | verified | `rate_limits` | Strict class: login, setup, mfa verify, password change, mfa disable, gRPC Enroll |
-| D. Hash-chained audit log, serialized appends, `/audit/verify` | verified | `audit_chain_verifies_and_detects_tampering` (edit and delete detected) | Limitation: truncating the tail of the chain cannot be detected |
+| D. Hash-chained audit log, serialized appends, `/audit/verify` | verified | `audit_chain_verifies_and_detects_tampering` (edit and delete detected) | Truncating the tail is detected by a sealed mark in the data directory (`deleted_newest_audit_entries_are_noticed`) |
 | D. Security headers, body limit, timeouts, no CORS, trusted proxies | verified | `https_internal_tls_and_security_headers` (HSTS, CSP, nosniff, frame denial, no ACAO, 413) | `X-Forwarded-For` is honoured only from `http.trusted_proxies` (unit tests in `clientip`) |
 | E. Agent CA + Ed25519 update key (load or create, encrypted) | verified | tests; manual run | Stored in `pki_authorities` |
 | E. Server certificate for `server.hostnames`, re-issue on change/expiry | verified | unit tests `pki::tests::*`; manual run | Fixed a bug found by the unit tests: the stored certificate was re-issued on every start |
@@ -215,7 +215,7 @@ The unit uses `Type=notify` and `ExecStart=/usr/bin/ilios-server --config /etc/i
 ## Limitations / known gaps
 
 * OTLP export is not implemented; it is rejected at start.
-* Audit chain: deleting the newest entries (tail truncation) cannot be detected without an external anchor.
+* Audit chain: deleting the newest entries together with the mark `audit-chain.tail` in the data directory is visible only as an `audit.tail_created` entry.
 * TOTP replay protection is per process (in memory).
 * `X-Forwarded-For` is only honoured from `http.trusted_proxies`.
 * The retention job, `tls = files`, the inventory upsert, JSON logging, the CLI `migrate` and `admin` commands, systemd notify and the Windows service are implemented but not verified (see the feature table).

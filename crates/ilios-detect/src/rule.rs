@@ -240,7 +240,7 @@ fn is_slug(s: &str, max: usize) -> bool {
         && s.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, '-' | '_' | '.'))
 }
 
-fn is_mitre(s: &str) -> bool {
+pub(crate) fn is_mitre(s: &str) -> bool {
     let b = s.as_bytes();
     let digits = |x: &[u8]| !x.is_empty() && x.iter().all(u8::is_ascii_digit);
     if let Some(rest) = s.strip_prefix("TA") {
@@ -564,7 +564,7 @@ impl RuleParser {
                 self.check_keys(t, &["where", "group_by", "count", "window", "distinct", "cooldown", "across_hosts"], "threshold");
                 let condition = self.required(t, v, "where").and_then(|c| self.condition(c));
                 let group_by = get(t, "group_by").map(|g| self.field_list(g, "group_by")).unwrap_or_default();
-                let count = self.required(t, v, "count").and_then(|c| self.count(c, "count", 1_000_000));
+                let count = self.required(t, v, "count").and_then(|c| self.count(c, "count", 100_000));
                 let window = self.required(t, v, "window").and_then(|w| self.duration(w, "window"));
                 let distinct = get(t, "distinct").and_then(|d| {
                     let s = self.string(d, "distinct")?;

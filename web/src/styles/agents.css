@@ -1,6 +1,6 @@
-/* Agents, enrollment ("Add host"), modules and schema forms. Tokens come from app.css. */
+/* Agents, enrollment ("Add computer"), modules and schema forms. Tokens come from app.css. */
 
-/* ---- Add host: guided steps ------------------------------------------- */
+/* ---- Add computer: guided steps ------------------------------------------- */
 .enroll-steps {
   display: flex;
   flex-direction: column;
@@ -305,3 +305,49 @@ tr.is-active .cov-row { color: var(--accent-text); }
 .agent-page .dash-grid p { max-width: none; }
 .agent-page .dash-grid .panel-body > p { max-width: var(--measure, 68ch); }
 .flow.collects-flow { --flow-col-max: 480px; }
+
+/* ---- Add computer: operating system first, progress of a rollout ----------- */
+.enroll-progress { width: 100%; max-width: 480px; height: 10px; accent-color: var(--good); }
+.enroll-steps ol.enroll-how { display: grid; gap: 10px; }
+.enroll-steps .secret-box { max-height: 120px; overflow: auto; }
+.often-off-offer {
+  flex-wrap: wrap;
+  gap: 8px 12px;
+  color: var(--text-2);
+}
+.profile-changes, .profile-changes ul { margin: 0; padding-left: 18px; }
+.profile-changes > li + li { margin-top: 6px; }
+
+/* ---- host actions --------------------------------------------------------- */
+.host-facts {
+  margin: 0;
+  padding-left: 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.host-locks {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+.host-lock {
+  display: grid;
+  grid-template-columns: 16px minmax(0, 1fr);
+  gap: 10px;
+}
+.host-lock > svg { margin-top: 2px; color: var(--text-2); }
+.host-lock > .host-lock-ok { color: var(--good); }
+.host-lock p { margin: 0; max-width: 90ch; }
+.host-steps {
+  margin: 0;
+  padding-left: 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  max-width: 90ch;
+}
+.host-steps .json-view { margin-top: 6px; }

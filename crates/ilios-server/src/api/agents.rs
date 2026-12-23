@@ -37,7 +37,8 @@ pub fn router() -> Router<AppState> {
 
 const COLUMNS: &str = "a.id, a.system_id, s.name AS system_name, a.name, a.hostname, a.os_family, a.os_name, a.os_version, a.kernel,
     a.arch, a.machine_id, a.ip_addresses, a.agent_version, a.status, a.privilege_level, a.privilege_separated, a.config_version,
-    a.applied_config_version, a.remote_addr, a.enrolled_at, a.last_seen_at, a.last_hello_at, a.last_event_at, a.created_at, a.updated_at";
+    a.applied_config_version, a.remote_addr, a.enrolled_at, a.last_seen_at, a.last_hello_at, a.last_event_at, a.created_at, a.updated_at,
+    a.often_off, a.update_package, a.update_enabled AND (a.update_package = 'binary' OR a.update_packages_allowed) AS updates_itself";
 
 /// Summary JSON of an agent row selected with [`COLUMNS`].
 pub fn summary_json(st: &AppState, r: &PgRow) -> Result<Value, sqlx::Error> {
@@ -71,6 +72,9 @@ pub fn summary_json(st: &AppState, r: &PgRow) -> Result<Value, sqlx::Error> {
         "last_event_at": r.try_get::<Option<DateTime<Utc>>, _>("last_event_at")?,
         "created_at": r.try_get::<DateTime<Utc>, _>("created_at")?,
         "updated_at": r.try_get::<DateTime<Utc>, _>("updated_at")?,
+        "often_off": r.try_get::<bool, _>("often_off")?,
+        "update_package": r.try_get::<Option<String>, _>("update_package")?,
+        "updates_itself": crate::agents::updates_itself(r)?,
     }))
 }
 
@@ -92,7 +96,7 @@ async fn list(
     let pattern = q.q.as_deref().filter(|s| !s.is_empty()).map(|s| format!("%{}%", like_escape(s)));
     let rows = sqlx::query(sqlf!(
         "SELECT {COLUMNS} FROM agents a JOIN systems s ON s.id = a.system_id
-         WHERE ($1::uuid IS NULL OR a.system_id = $1) AND ($2::text IS NULL OR a.os_family = $2)
+         WHERE a.kind = 'agent' AND ($1::uuid IS NULL OR a.system_id = $1) AND ($2::text IS NULL OR a.os_family = $2)
            AND ($3::text IS NULL OR a.status = $3)
            AND ($4::text IS NULL OR a.name ILIKE $4 OR a.hostname ILIKE $4 OR array_to_string(a.ip_addresses, ' ') ILIKE $4)
          ORDER BY lower(a.name), a.id"
@@ -115,7 +119,7 @@ async fn list(
 
 async fn get_one(_a: Authorized<perm::AgentsRead>, State(st): State<AppState>, Path(id): Path<Uuid>) -> ApiResult<impl IntoResponse> {
     let r = sqlx::query(sqlf!(
-        "SELECT {COLUMNS}, a.host_info, a.modules, a.health FROM agents a JOIN systems s ON s.id = a.system_id WHERE a.id = $1"
+        "SELECT {COLUMNS}, a.host_info, a.modules, a.health FROM agents a JOIN systems s ON s.id = a.system_id WHERE a.id = $1 AND a.kind = 'agent'"
     ))
     .bind(id)
     .fetch_optional(&st.db)
@@ -149,7 +153,7 @@ async fn get_one(_a: Authorized<perm::AgentsRead>, State(st): State<AppState>, P
 }
 
 async fn fetch_summary(st: &AppState, id: Uuid) -> ApiResult<Value> {
-    let r = sqlx::query(sqlf!("SELECT {COLUMNS} FROM agents a JOIN systems s ON s.id = a.system_id WHERE a.id = $1"))
+    let r = sqlx::query(sqlf!("SELECT {COLUMNS} FROM agents a JOIN systems s ON s.id = a.system_id WHERE a.id = $1 AND a.kind = 'agent'"))
         .bind(id)
         .fetch_optional(&st.db)
         .await?
@@ -162,6 +166,8 @@ async fn fetch_summary(st: &AppState, id: Uuid) -> ApiResult<Value> {
 struct PatchBody {
     name: Option<String>,
     system_id: Option<Uuid>,
+    /// Often switched off (a laptop): no offline notifications.
+    often_off: Option<bool>,
 }
 
 async fn update(
@@ -175,8 +181,10 @@ async fn update(
         return Err(ApiError::validation("name", "name must not be empty"));
     }
     let mut tx = st.db.begin().await?;
-    let cur: Option<Uuid> =
-        sqlx::query_scalar("SELECT system_id FROM agents WHERE id = $1 FOR UPDATE").bind(id).fetch_optional(&mut *tx).await?;
+    let cur: Option<Uuid> = sqlx::query_scalar("SELECT system_id FROM agents WHERE id = $1 AND kind = 'agent' FOR UPDATE")
+        .bind(id)
+        .fetch_optional(&mut *tx)
+        .await?;
     let cur = cur.ok_or_else(|| ApiError::not_found("agent"))?;
     if let Some(sid) = b.system_id {
         let ok: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM systems WHERE id = $1)").bind(sid).fetch_one(&mut *tx).await?;
@@ -184,19 +192,25 @@ async fn update(
             return Err(ApiError::validation("system_id", "system does not exist"));
         }
     }
-    sqlx::query("UPDATE agents SET name = COALESCE($2, name), system_id = COALESCE($3, system_id), updated_at = now() WHERE id = $1")
-        .bind(id)
-        .bind(&name)
-        .bind(b.system_id)
-        .execute(&mut *tx)
-        .await?;
+    sqlx::query(
+        "UPDATE agents SET name = COALESCE($2, name), system_id = COALESCE($3, system_id), often_off = COALESCE($4, often_off),
+            updated_at = now() WHERE id = $1",
+    )
+    .bind(id)
+    .bind(&name)
+    .bind(b.system_id)
+    .bind(b.often_off)
+    .execute(&mut *tx)
+    .await?;
     let moved = b.system_id.is_some_and(|s| s != cur);
     if moved {
         bump_for_scope(&mut tx, Scope::Agent, Some(id)).await?;
     }
     audit::append(
         &mut tx,
-        &auth.audit("agent.update").target("agent", id).details(json!({ "name": name, "system_id": b.system_id, "moved": moved })),
+        &auth.audit("agent.update").target("agent", id).details(json!({
+            "name": name, "system_id": b.system_id, "moved": moved, "often_off": b.often_off,
+        })),
     )
     .await?;
     tx.commit().await?;
@@ -208,8 +222,10 @@ async fn update(
 /// Change an agent's status (also used by approved remediation actions).
 pub(crate) async fn set_status(st: &AppState, auth: &AuthContext, id: Uuid, to: &str, action: &str) -> ApiResult<Value> {
     let mut tx = st.db.begin().await?;
-    let cur: Option<String> =
-        sqlx::query_scalar("SELECT status FROM agents WHERE id = $1 FOR UPDATE").bind(id).fetch_optional(&mut *tx).await?;
+    let cur: Option<String> = sqlx::query_scalar("SELECT status FROM agents WHERE id = $1 AND kind = 'agent' FOR UPDATE")
+        .bind(id)
+        .fetch_optional(&mut *tx)
+        .await?;
     let cur = cur.ok_or_else(|| ApiError::not_found("agent"))?;
     if cur == "revoked" {
         return Err(ApiError::conflict("agent_revoked", "the agent identity has been revoked; it must re-enroll"));
@@ -244,7 +260,10 @@ async fn revoke(auth: Authorized<perm::AgentsWrite>, State(st): State<AppState>,
 
 async fn remove(auth: Authorized<perm::AgentsWrite>, State(st): State<AppState>, Path(id): Path<Uuid>) -> ApiResult<impl IntoResponse> {
     let mut tx = st.db.begin().await?;
-    let row = sqlx::query("SELECT status, name FROM agents WHERE id = $1 FOR UPDATE").bind(id).fetch_optional(&mut *tx).await?;
+    let row = sqlx::query("SELECT status, name FROM agents WHERE id = $1 AND kind = 'agent' FOR UPDATE")
+        .bind(id)
+        .fetch_optional(&mut *tx)
+        .await?;
     let row = row.ok_or_else(|| ApiError::not_found("agent"))?;
     let status: String = row.try_get("status")?;
     if status != "revoked" {
@@ -261,14 +280,18 @@ async fn remove(auth: Authorized<perm::AgentsWrite>, State(st): State<AppState>,
 async fn config(auth: Authorized<perm::AgentsRead>, State(st): State<AppState>, Path(id): Path<Uuid>) -> ApiResult<impl IntoResponse> {
     let mut conn = st.db.acquire().await?;
     let mut eff = crate::agents::config::effective(&mut conn, id).await?.ok_or_else(|| ApiError::not_found("agent"))?;
+    crate::grpc::link::clamp_config(&st, &mut eff.config);
     if !auth.has(ilios_core::Permission::ModulesWrite) {
         eff.config.modules.values_mut().for_each(|m| m.settings = crate::agents::config::mask_secrets(&m.settings));
     }
-    let sources: BTreeMap<String, &str> = eff.module_sources.iter().map(|(k, v)| (k.clone(), v.as_str())).collect();
+    let source = |id: &String| eff.module_sources.get(id).map_or("profile", |s| s.as_str());
+    let sources: BTreeMap<String, &str> = eff.config.modules.keys().map(|id| (id.clone(), source(id))).collect();
+    let profile = eff.profile.as_ref().map_or_else(|| json!({ "id": crate::agents::profiles::CUSTOM }), |p| json!(p));
     let applied: i64 = sqlx::query_scalar("SELECT applied_config_version FROM agents WHERE id = $1").bind(id).fetch_one(&mut *conn).await?;
     Ok(axum::Json(json!({
         "config": eff.config,
         "source_scope": sources,
+        "profile": profile,
         "policy_scopes": eff.policy_sources.iter().map(|s| s.as_str()).collect::<Vec<_>>(),
         "applied_version": applied,
     })))
@@ -286,7 +309,8 @@ async fn software(
     Query(q): Query<SoftwareQuery>,
     Query(p): Query<PageParams>,
 ) -> ApiResult<impl IntoResponse> {
-    let exists: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM agents WHERE id = $1)").bind(id).fetch_one(&st.db).await?;
+    let exists: bool =
+        sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM agents WHERE id = $1 AND kind = 'agent')").bind(id).fetch_one(&st.db).await?;
     if !exists {
         return Err(ApiError::not_found("agent"));
     }

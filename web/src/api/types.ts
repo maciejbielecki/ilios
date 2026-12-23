@@ -4,6 +4,8 @@
 // documented in REST.md (string severities, secrets never returned, resolved
 // foreign-key names).
 
+import type { ResponseOrder } from './hostActions';
+
 export type Uuid = string;
 export type Timestamp = string; // RFC 3339 UTC
 
@@ -77,15 +79,26 @@ export interface User {
   created_at: Timestamp;
 }
 
+export type SecondFactor = 'totp' | 'passkey' | 'recovery_code';
+
 export interface MeResponse {
   user: User;
   permissions: Permission[];
   csrf_token: string;
   mfa_enabled: boolean;
+  second_factors?: SecondFactor[];
+  /** an administrator who has to set up a second factor before anything else */
+  mfa_enrollment_required?: boolean;
+  has_password?: boolean;
+  sso?: { linked: boolean; account: string | null };
+  /** until when sensitive changes need no new confirmation */
+  confirmed_until?: Timestamp | null;
 }
 
 export interface LoginResponse {
   mfa_required: boolean;
+  /** which second factors the account has */
+  methods?: SecondFactor[];
   user?: User;
   permissions?: Permission[];
   csrf_token?: string;
@@ -133,6 +146,7 @@ export interface IncidentSummary {
   system_id: Uuid;
   system_name: string;
   agent_id: Uuid | null;
+  agent_kind?: 'agent' | 'device' | null;
   agent_name: string | null;
   host: string;
   os_family: OsFamily | null;
@@ -172,6 +186,8 @@ export interface SystemRecord {
   created_at: Timestamp;
   updated_at: Timestamp;
   agent_count?: number;
+  /** devices without an agent (syslog) */
+  device_count?: number;
   online_count?: number;
   open_incidents?: number;
 }
@@ -279,6 +295,8 @@ export interface Agent {
   agent_version: string;
   status: AgentStatus;
   online: boolean;
+  /** A computer that is often switched off: nobody is notified when it goes offline or comes back. */
+  often_off?: boolean;
   privilege_level: PrivilegeLevel | string;
   privilege_separated: boolean;
   config_version: number;
@@ -319,7 +337,9 @@ export interface AgentRuntimeConfig {
 export interface EffectiveConfigResponse {
   config?: AgentRuntimeConfig;
   /** module id → scope that supplied the effective value */
-  source_scope?: Record<string, ScopeType | 'default'>;
+  source_scope?: Record<string, ScopeType | 'profile' | 'default'>;
+  /** the collection profile below the saved settings; the id is `custom` when there is none */
+  profile?: { id: string; version?: number; scope_type?: ScopeType };
   // the server may also return the config fields at top level
   [k: string]: unknown;
 }
@@ -373,6 +393,8 @@ export interface AgentUpdate {
   enabled: boolean;
   published_by: Uuid | null;
   published_at: Timestamp;
+  /** only in the answer to an upload: the version could not be read from the file */
+  warning?: string;
 }
 
 // ---------------------------------------------------------------------------
@@ -487,6 +509,7 @@ export interface EventRow {
   ts: Timestamp;
   received_at?: Timestamp;
   agent_id: Uuid;
+  agent_kind?: 'agent' | 'device' | null;
   agent_name?: string;
   system_id: Uuid;
   system_name?: string;
@@ -642,6 +665,7 @@ export interface Detection {
   system_id: Uuid;
   system_name: string | null;
   agent_id: Uuid | null;
+  agent_kind?: 'agent' | 'device' | null;
   agent_name: string | null;
   host: string;
   group_key: string;
@@ -714,7 +738,8 @@ export type DecisionKind = 'true_positive' | 'false_positive' | 'benign' | 'acce
 export type RemediationStatus =
   | 'proposed' | 'approved' | 'rejected' | 'executing' | 'succeeded' | 'failed' | 'expired' | 'blocked_by_policy';
 
-export type RemediationExecutor = 'server' | 'manual';
+/** `agent`: the agent on the computer, by a signed order (`api/hostActions.ts`). */
+export type RemediationExecutor = 'server' | 'manual' | 'agent';
 
 /** `policy_decision` stored with a proposal (pipeline/remediation.rs `decide`). Empty `{}` for fresh AI rows. */
 export interface RemediationPolicyDecision {
@@ -728,7 +753,7 @@ export interface RemediationPolicyDecision {
 
 /**
  * `result` of a remediation: server actions record `{executor:'server', executed_by_system:true, ok, output|error,
- * finished_at}`; approved manual tasks carry `{executor:'manual', executed_by_system:false, task_status,
+ * finished_at}`; an order of an agent records `{executor:'agent', ok, order_state, detail}`; approved manual tasks carry `{executor:'manual', executed_by_system:false, task_status,
  * instructions:{<os>:[steps]}, outcome?}`.
  */
 export interface RemediationResult {
@@ -770,6 +795,8 @@ export interface RemediationAction {
   decided_at: Timestamp | null;
   decision_note: string;
   result: RemediationResult;
+  /** Executor `agent` only, and only after the approval. */
+  order?: ResponseOrder | null;
   created_at: Timestamp;
   updated_at: Timestamp;
   /** Set only while `status = proposed`. */
@@ -796,6 +823,8 @@ export interface RemediationSettings {
   /** Four-eyes rule: a user cannot approve a remediation they proposed. Setting key `remediation.require_distinct_approver`. */
   require_distinct_approver: boolean;
   proposal_expiry_hours: number;
+  /** Agents may isolate their computer and stop processes. Setting key `remediation.host_actions`. */
+  host_actions?: boolean;
 }
 
 export const REMEDIATION_DISTINCT_APPROVER_KEY = 'remediation.require_distinct_approver';
@@ -960,6 +989,8 @@ export interface ThreatIndicator {
   last_hit_at: Timestamp | null;
   created_by: Uuid | null;
   created_at: Timestamp;
+  /** set for the entries of a threat list: they can only be switched off */
+  list_id?: Uuid | null;
 }
 
 /** `POST /threat-indicators/import`. */
@@ -1244,18 +1275,14 @@ export interface ChannelTestResult {
   delivery_id: Uuid;
 }
 
-/**
- * Triggers accepted in a policy (ilios-notify `Trigger::POLICY_TRIGGERS`
- * minus `system_health`, which the server rejects: no event source). There is
- * no endpoint listing them.
- */
+/** Triggers accepted in a policy (ilios-notify `Trigger::POLICY_TRIGGERS`). There is no endpoint listing them. */
 export const NOTIFICATION_TRIGGERS = [
   'incident_created', 'incident_escalated', 'incident_status_changed', 'incident_ai_analyzed',
-  'agent_offline', 'agent_online', 'remediation_pending',
+  'agent_offline', 'agent_online', 'remediation_pending', 'system_health',
 ] as const;
 
 /** Triggers that appear only in the delivery log. */
-export const DELIVERY_ONLY_TRIGGERS = ['test', 'throttle_digest'] as const;
+export const DELIVERY_ONLY_TRIGGERS = ['test', 'throttle_digest', 'summary', 'maintenance_summary'] as const;
 
 export interface NotificationPolicy {
   id: Uuid;
@@ -1273,7 +1300,8 @@ export interface NotificationPolicy {
   updated_at: Timestamp;
 }
 
-export const DELIVERY_STATUSES = ['sent', 'failed', 'throttled', 'deduplicated', 'test'] as const;
+/** `queued`: not sent yet; with `attempts` above 0 the channel refused it and it is tried again. */
+export const DELIVERY_STATUSES = ['queued', 'sent', 'failed', 'throttled', 'deduplicated', 'test'] as const;
 export type DeliveryStatus = (typeof DELIVERY_STATUSES)[number];
 
 export interface NotificationDelivery {
@@ -1418,6 +1446,8 @@ export interface AuditVerifyResult {
   ok: boolean;
   entries: number;
   first_broken_id?: number | null;
+  /** whether the newest entries are there, compared with a mark the server keeps outside the database */
+  tail: 'ok' | 'truncated' | 'invalid_mark' | 'no_mark';
 }
 
 export interface SettingEntry {
@@ -1427,6 +1457,32 @@ export interface SettingEntry {
 }
 
 export type SettingsResponse = Record<string, SettingEntry>;
+
+// ---------------------------------------------------------------------------
+// The state of ILIOS itself (`GET /system/status`)
+// ---------------------------------------------------------------------------
+
+export type SystemLevel = 'ok' | 'warning' | 'failed' | 'unknown';
+
+export interface SystemComponent {
+  /** `database`, `detection`, `notifications`, `retention`, `disk`, `certificate`, `tasks` */
+  id: string;
+  name: string;
+  state: SystemLevel;
+  /** a sentence for a person */
+  detail: string;
+  data: Record<string, unknown>;
+}
+
+export interface SystemStatus {
+  /** the worst of the components; `unknown` in the first seconds after the start */
+  state: SystemLevel;
+  collected_at: Timestamp | null;
+  version: string;
+  started_at: Timestamp;
+  components: SystemComponent[];
+  heartbeat: { enabled: boolean; last_at: Timestamp | null; last_error: string | null } | null;
+}
 
 // ---------------------------------------------------------------------------
 // JSON Schema subset rendered by SchemaForm

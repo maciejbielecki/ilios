@@ -51,14 +51,15 @@ import { actionLabel, eventText, moduleLabel } from './eventReadable';
 import { detectionCounts, detectionsByEvent } from './eventRelated';
 import { buildHeadline, histogramTotal } from './eventSummary';
 import { flattenGroups, groupRepeats, plainRows, type DisplayRow } from './groupRepeats';
+import { t } from '../../i18n';
 
 const VIEW_SUBTITLE: Record<ExplorerView, string> = {
-  logs: 'Authentication, accounts, services, scheduled tasks, registry, kernel, configuration, malware and agent events',
-  processes: 'Process starts and stops, privilege changes, script and shell execution',
-  network: 'Connections, listeners, DNS and firewall decisions',
-  files: 'File changes, permission changes and integrity violations',
-  databases: 'Database audit events: queries, permission and schema changes, admin operations',
-  applications: 'Availability, health checks, restarts and application errors',
+  logs: t('Authentication, accounts, services, scheduled tasks, registry, kernel, configuration, malware and agent events'),
+  processes: t('Process starts and stops, privilege changes, script and shell execution'),
+  network: t('Connections, listeners, DNS and firewall decisions'),
+  files: t('File changes, permission changes and integrity violations'),
+  databases: t('Database audit events: queries, permission and schema changes, admin operations'),
+  applications: t('Availability, health checks, restarts and application errors'),
 };
 
 const FILTER_DEFAULTS = {
@@ -102,14 +103,14 @@ const DETECTIONS_LIMIT = 200;
 const PERMANENT_PANE_WIDTH = 2200;
 
 const TOP_LABEL: Record<string, string> = {
-  process_name: 'Top processes',
-  dst_ip: 'Top destinations',
-  src_ip: 'Top sources',
-  file_path: 'Top paths',
-  actor_user: 'Top users',
-  action: 'Top actions',
-  module: 'Top modules',
-  host: 'Top hosts',
+  process_name: t('Top processes'),
+  dst_ip: t('Top destinations'),
+  src_ip: t('Top sources'),
+  file_path: t('Top paths'),
+  actor_user: t('Top users'),
+  action: t('Top actions'),
+  module: t('Top modules'),
+  host: t('Top hosts'),
 };
 
 function bucketForSpan(ms: number): string {
@@ -267,6 +268,27 @@ export default function EventExplorerPage({ view }: { view: string }) {
     live && !f.to,
   );
 
+  // without the live tail the list never changes by itself: it only says that there is something newer
+  const [newer, setNewer] = useState(false);
+  useEffect(() => setNewer(false), [paramsKey, live]);
+  useRealtimeFrames(
+    (frame: WsFrame) => {
+      if (frame.type !== 'events_ingested') return;
+      const d = frame.data ?? {};
+      if (f.system && d.system_id && d.system_id !== f.system) return;
+      if (f.agent && d.agent_id && d.agent_id !== f.agent) return;
+      setNewer(true);
+    },
+    !live && !f.to && !events.isPending,
+  );
+  const refreshAll = () => {
+    setLiveRows([]);
+    setNewIds(new Set());
+    setNewer(false);
+    if (f.from) void events.refetch();
+    refresh();
+  };
+
   // histogram & top-N: own query keys (not under '/events'), refreshed every 30 s while live
   const histRange = f.from ? undefined : f.range;
   const bucket = f.from ? bucketForSpan((toIso ? Date.parse(toIso) : anchor) - Date.parse(f.from)) : BUCKET_FOR_RANGE[f.range] ?? '1h';
@@ -347,7 +369,7 @@ export default function EventExplorerPage({ view }: { view: string }) {
   const detTotal = detQuery.data ? totalOf(detQuery.data) : undefined;
   const byEvent = useMemo(() => (detItems ? detectionsByEvent(detItems) : undefined), [detItems]);
   const counts = useMemo(() => (byEvent ? detectionCounts(byEvent) : new Map<string, number>()), [byEvent]);
-  const detNote = detItems && detTotal !== undefined && detTotal > detItems.length ? `Only the newest ${detItems.length} of ${formatNumber(detTotal)} detections of this period were checked.` : null;
+  const detNote = detItems && detTotal !== undefined && detTotal > detItems.length ? t('Only the newest {shown} of {total} detections of this period were checked.', { shown: detItems.length, total: formatNumber(detTotal) }) : null;
 
   // the sentence above the table
   const hostsList = facetFields.includes('host') ? topValueList(facetResults[facetFields.indexOf('host')]?.data as TopResponse | undefined) : [];
@@ -442,7 +464,7 @@ export default function EventExplorerPage({ view }: { view: string }) {
           onClear={clearFilters}
         />
       }
-      caption={`${viewLabel} events`}
+      caption={t('{view} events', { view: viewLabel })}
       maxHeight="64vh"
     />
   );
@@ -450,38 +472,33 @@ export default function EventExplorerPage({ view }: { view: string }) {
   return (
     <div className="stack">
       <PageHeader
-        title="Events"
+        title={t('Events')}
         subtitle={VIEW_SUBTITLE[v]}
         icon={<Activity size={20} />}
         actions={
           <>
             <PageGuideTrigger id="page-events" />
-            {live ? <span className="live-pill">Live</span> : null}
+            {live ? <span className="live-pill">{t('Live')}</span> : null}
             <Button
               icon={live ? <Pause size={14} /> : <Play size={14} />}
               variant={live ? 'primary' : 'secondary'}
               onClick={() => setLive((l) => !l)}
               disabled={!!f.to}
-              title={f.to ? 'Live tail is not available with a fixed end time' : 'Prepend new events as they arrive'}
+              title={f.to ? t('Live tail is not available with a fixed end time') : t('Prepend new events as they arrive')}
             >
-              {live ? 'Stop live tail' : 'Live tail'}
+              {live ? t('Stop live tail') : t('Live tail')}
             </Button>
             <Button
               icon={<RefreshCw size={14} />}
-              onClick={() => {
-                setLiveRows([]);
-                setNewIds(new Set());
-                if (f.from) void events.refetch();
-                refresh();
-              }}
+              onClick={refreshAll}
             >
-              Refresh
+              {t('Refresh')}
             </Button>
           </>
         }
       />
 
-      <LinkTabs tabs={viewTabs} ariaLabel="Event views" />
+      <LinkTabs tabs={viewTabs} ariaLabel={t('Event views')} />
 
       {headline ? (
         <Summary tone="neutral">
@@ -498,7 +515,8 @@ export default function EventExplorerPage({ view }: { view: string }) {
       <Toolbar>
         <SearchInput
           value={f.q}
-          onChange={(q) => setF({ q })} placeholder={v === 'processes' ? 'Search message, process name or command line…' : 'Search message, process name, command line, path…'}
+          onChange={(q) => setF({ q })}
+          placeholder={v === 'processes' ? t('Search message, process name or command line…') : t('Search message, process name, command line, path…')}
         />
         <TimeRangeSelect value={f.from ? '' : f.range} onChange={(range) => setF({ range: range || '24h', from: '', to: '' })} />
         <SystemSelect value={f.system} onChange={(system) => setF({ system, agent: '' })} />
@@ -507,23 +525,23 @@ export default function EventExplorerPage({ view }: { view: string }) {
           <AgentSelect value={f.agent} onChange={(agent) => setF({ agent })} systemId={f.system || undefined} />
           <OsSelect value={f.os} onChange={(os) => setF({ os })} />
           <ActionFilterInput value={f.action} onChange={(action) => setF({ action })} suggestions={actionSuggestions} />
-          <SearchInput value={f.user} onChange={(user) => setF({ user })} placeholder="User" ariaLabel="User" />
-          <SearchInput value={f.host} onChange={(host) => setF({ host })} placeholder="Host" ariaLabel="Host" />
+          <SearchInput value={f.user} onChange={(user) => setF({ user })} placeholder={t('User')} ariaLabel={t('User')} />
+          <SearchInput value={f.host} onChange={(host) => setF({ host })} placeholder={t('Host')} ariaLabel={t('Host')} />
           <label className="row small muted" style={{ gap: 4 }}>
-            From
+            {t('From')}
             <Input
               type="datetime-local"
-              aria-label="From"
+              aria-label={t('From')}
               value={isoToLocalInput(f.from)}
               onChange={(e) => setF({ from: localInputToIso(e.target.value) ?? '' })}
               style={{ width: 190 }}
             />
           </label>
           <label className="row small muted" style={{ gap: 4 }}>
-            To
+            {t('To')}
             <Input
               type="datetime-local"
-              aria-label="To"
+              aria-label={t('To')}
               value={isoToLocalInput(f.to)}
               onChange={(e) => {
                 const to = localInputToIso(e.target.value) ?? '';
@@ -535,13 +553,13 @@ export default function EventExplorerPage({ view }: { view: string }) {
           </label>
         </MoreFilters>
         {f.from ? (
-          <button type="button" className="chip" aria-pressed="true" onClick={() => setF({ from: '', to: '' })} title="Back to a relative time range">
-            <span>Custom time range</span>
+          <button type="button" className="chip" aria-pressed="true" onClick={() => setF({ from: '', to: '' })} title={t('Back to a relative time range')}>
+            <span>{t('Custom time range')}</span>
             <X size={12} aria-hidden />
           </button>
         ) : null}
         {activeChips.map((k) => (
-          <button key={k} type="button" className="chip" aria-pressed="true" onClick={() => setF({ [k]: '' })} title="Remove filter">
+          <button key={k} type="button" className="chip" aria-pressed="true" onClick={() => setF({ [k]: '' })} title={t('Remove filter')}>
             <span>{filterChipText(k, f[k])}</span>
             <X size={12} aria-hidden />
           </button>
@@ -550,7 +568,7 @@ export default function EventExplorerPage({ view }: { view: string }) {
       </div>
 
       {noEventsAtAll ? null : (
-        <EventOverview histogram={histogram} bucket={bucket} groupBy={v === 'logs' ? 'category' : 'severity'} label={`${viewLabel} event volume`} cards={cards} limit={wideCards ? 5 : 3} />
+        <EventOverview histogram={histogram} bucket={bucket} groupBy={v === 'logs' ? 'category' : 'severity'} label={t('{view} event volume', { view: viewLabel })} cards={cards} limit={wideCards ? 5 : 3} />
       )}
 
       <div ref={splitRef}>
@@ -559,13 +577,13 @@ export default function EventExplorerPage({ view }: { view: string }) {
           keepPaneFrom={PERMANENT_PANE_WIDTH}
           placeholder={
             <div className="events-pane-empty">
-              <p className="events-empty-title">Select an event to see it here.</p>
-              <p className="events-empty-text">Click a row, or use the arrow keys on a focused row. You get the sentence, the facts that matter, where a process came from and any detection that matched, with the raw fields underneath.</p>
+              <p className="events-empty-title">{t('Select an event to see it here.')}</p>
+              <p className="events-empty-text">{t('Click a row, or use the arrow keys on a focused row. You get the sentence, the facts that matter, where a process came from and any detection that matched, with the raw fields underneath.')}</p>
             </div>
           }
           onClose={closeDetail}
           minWidth={DOCK_MIN_WIDTH}
-          title={selectedRow ? eventText(selectedRow) : 'Event'}
+          title={selectedRow ? eventText(selectedRow) : t('Event')}
           detail={
             open ? (
               <EventDetailBody eventId={selectedId} ts={selectedRow?.ts} row={selectedRow} rows={allRows} detections={byEvent ?? (detQuery.isError || !can('incidents:read') ? undefined : new Map())} detectionsNote={detNote} />
@@ -573,27 +591,35 @@ export default function EventExplorerPage({ view }: { view: string }) {
           }
         >
           <Panel
-            title={`Events${shownCount ? ` · ${formatNumber(allRows.length)} shown` : ''}`}
+            title={shownCount ? t('Events · {count} shown', { count: formatNumber(allRows.length) }) : t('Events')}
             flush
             actions={
               <>
-                {liveError ? <span className="small" style={{ color: 'var(--bad)' }}>Live update failed: {liveError}</span> : null}
+                {liveError ? <span className="small" style={{ color: 'var(--bad)' }}>{t('Live update failed: {reason}', { reason: liveError })}</span> : null}
                 {v === 'processes' ? (
-                  <div className="events-seg" role="group" aria-label="Show processes as">
+                  <div className="events-seg" role="group" aria-label={t('Show processes as')}>
                     <button type="button" aria-pressed={!treeOn} onClick={() => setF({ layout: 'table' })}>
-                      Table
+                      {t('Table')}
                     </button>
                     <button type="button" aria-pressed={treeOn} onClick={() => setF({ layout: 'tree' })}>
-                      Tree
+                      {t('Tree')}
                     </button>
                   </div>
                 ) : null}
                 {treeOn ? null : (
-                  <Switch checked={groupOn} onChange={(on) => setF({ repeats: on ? '1' : '0' })} label="Group repeats" />
+                  <Switch checked={groupOn} onChange={(on) => setF({ repeats: on ? '1' : '0' })} label={t('Group repeats')} />
                 )}
               </>
             }
           >
+            {newer ? (
+              <div className="events-newer" role="status">
+                <span>{t('New events have arrived since this list was loaded. They may not all match this view.')}</span>
+                <Button size="sm" icon={<RefreshCw size={13} />} onClick={refreshAll}>
+                  {t('Show new events')}
+                </Button>
+              </div>
+            ) : null}
             <div className="events-tbl" ref={tblRef} style={budgetStyle(budget, tier ? DOCK_KEY_MIN : KEY_MIN)} data-tier={tier} onKeyDown={onTableKeyDown}>
               {tableBody}
             </div>
@@ -601,10 +627,10 @@ export default function EventExplorerPage({ view }: { view: string }) {
               <div className="load-more">
                 {events.hasNextPage ? (
                   <Button size="sm" loading={events.isFetchingNextPage} onClick={() => void events.fetchNextPage()}>
-                    Load more
+                    {t('Load more')}
                   </Button>
                 ) : pageRows.length ? (
-                  <span className="muted small">End of results.</span>
+                  <span className="muted small">{t('End of results.')}</span>
                 ) : null}
                 {events.isError && pageRows.length ? <span className="small" style={{ color: 'var(--bad)' }}>{events.error.message}</span> : null}
               </div>

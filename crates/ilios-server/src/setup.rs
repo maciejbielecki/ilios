@@ -398,7 +398,9 @@ pub fn record_outcome<T>(error_file: &Path, headline: &str, advice: &str, result
             let _ = std::fs::remove_file(error_file);
         }
         Err(e) => {
-            let text = format!("{headline}\r\n\r\nReason: {e:#}\r\n\r\nNothing was installed. {advice}\r\n");
+            let text = format!(
+                "{headline}\r\n\r\nReason: {e:#}\r\n\r\nThis version was not installed; one that was here before stays. {advice}\r\n"
+            );
             let _ = error_file.parent().map(std::fs::create_dir_all);
             // Replace, never write through, whatever is there: other users may create files in this folder.
             let _ = std::fs::remove_file(error_file);

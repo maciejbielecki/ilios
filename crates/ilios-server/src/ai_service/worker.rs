@@ -14,11 +14,13 @@
 
 use std::sync::Arc;
 
+use futures::FutureExt as _;
 use ilios_ai::{
     AiTask, AllowedAction, AnalysisInput, AnalysisOutput, AnalysisRun, AnalysisStatus, DetectionSummary, IncidentContext, LlmError,
     ModelRef, Route, Router, RouterConfig, RunMeta, SystemContext, TokenBudget, Verdict, VerificationOutput, combine,
 };
 use ilios_core::{Event, OsFamily, Severity};
+use ilios_notify::Trigger;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use serde_json::{Map, Value, json};
@@ -29,6 +31,8 @@ use uuid::Uuid;
 use super::{AiPolicy, AiService, Job};
 use crate::audit::{self, ActorType, AuditEntry};
 use crate::bus::DomainEvent;
+use crate::notify_service::outbox;
+use crate::pipeline::incidents::until_stored;
 use crate::state::AppState;
 
 /// Largest change AI output may make to an incident's confidence.
@@ -41,15 +45,78 @@ pub fn is_verdict_task(t: AiTask) -> bool {
     matches!(t, AiTask::Classification | AiTask::Investigation)
 }
 
-/// Consume the job queue with bounded concurrency.
-pub async fn run_queue(state: AppState, svc: Arc<AiService>, mut rx: mpsc::Receiver<Job>) {
+/// Analyses older than this are not caught up after a restart.
+const REQUEUE_MAX_AGE_DAYS: i32 = 7;
+
+/// Incidents left at `pending` by the previous process: their jobs were only
+/// in memory. Must be called before new jobs can arrive.
+pub async fn unfinished(state: &AppState) -> Result<Vec<(Uuid, bool)>, sqlx::Error> {
+    let rows = sqlx::query(
+        "SELECT id, last_event_at > now() - make_interval(days => $1) AS recent FROM incidents WHERE ai_status = 'pending'
+         ORDER BY severity DESC, last_event_at DESC",
+    )
+    .bind(REQUEUE_MAX_AGE_DAYS)
+    .fetch_all(&state.db_work)
+    .await?;
+    rows.iter().map(|r| Ok((r.try_get("id")?, r.try_get("recent")?))).collect()
+}
+
+/// Queue the analyses of [`unfinished`] again. An incident for which that is
+/// not possible any more (old, or AI analysis is off) gets a final status.
+pub async fn requeue(state: &AppState, svc: &Arc<AiService>, incidents: Vec<(Uuid, bool)>) -> anyhow::Result<()> {
+    if incidents.is_empty() {
+        return Ok(());
+    }
+    let on = AiPolicy::load(&state.settings).enabled && super::analysis_module_enabled(state).await;
+    let task = super::auto_task(svc).filter(|_| on);
+    let (mut queued, mut given_up) = (0, 0);
+    for (id, recent) in incidents {
+        match task {
+            Some(task) if recent => {
+                if !svc.claim(id) {
+                    continue; // the incident changed meanwhile and is queued already
+                }
+                let job = Job { analysis_id: Uuid::now_v7(), incident_id: id, task, model_id: None, requested_by: None, automatic: true };
+                // waits for a free place: there may be more than the queue holds
+                svc.jobs.send(job).await?;
+                queued += 1;
+            }
+            _ => {
+                failed_status(state, id, "none").await?;
+                given_up += 1;
+            }
+        }
+    }
+    tracing::info!(queued, given_up, "AI analyses that the previous run of the server did not finish");
+    Ok(())
+}
+
+/// Consume the job queue with bounded concurrency until the server stops.
+pub async fn run_queue(state: AppState, svc: Arc<AiService>, rx: Arc<tokio::sync::Mutex<mpsc::Receiver<Job>>>) {
+    let stop = state.tasks.stop_token();
     let sem = Arc::new(Semaphore::new(super::MAX_CONCURRENT_JOBS));
-    while let Some(job) = rx.recv().await {
-        let Ok(permit) = sem.clone().acquire_owned().await else { break };
+    let mut rx = rx.lock().await;
+    loop {
+        let job = tokio::select! {
+            _ = stop.cancelled() => return,
+            job = rx.recv() => job,
+        };
+        let Some(job) = job else { return };
+        let Ok(permit) = sem.clone().acquire_owned().await else { return };
         let (state, svc) = (state.clone(), svc.clone());
         tokio::spawn(async move {
-            if let Err(e) = run_job(&state, &svc, &job).await {
-                tracing::error!(incident = %job.incident_id, task = %job.task, "AI analysis job failed: {e:#}");
+            let error = match std::panic::AssertUnwindSafe(run_job(&state, &svc, &job)).catch_unwind().await {
+                Ok(Ok(())) => None,
+                Ok(Err(e)) => Some(format!("{e:#}")),
+                Err(p) => Some(format!("panic: {}", crate::supervisor::panic_text(p.as_ref()))),
+            };
+            if let Some(e) = error {
+                tracing::error!(incident = %job.incident_id, task = %job.task, "AI analysis job failed: {e}");
+                if is_verdict_task(job.task)
+                    && let Err(e) = failed_status(&state, job.incident_id, "failed").await
+                {
+                    tracing::warn!(incident = %job.incident_id, "status of the failed AI analysis not stored: {e}");
+                }
             }
             drop(permit);
             if job.automatic && svc.release(job.incident_id) {
@@ -60,6 +127,21 @@ pub async fn run_queue(state: AppState, svc: Arc<AiService>, mut rx: mpsc::Recei
             }
         });
     }
+}
+
+/// Final status of an incident without a new result. A failed re-run does not
+/// hide an earlier successful analysis.
+async fn failed_status(state: &AppState, incident: Uuid, status: &str) -> Result<(), sqlx::Error> {
+    sqlx::query(
+        "UPDATE incidents SET ai_status = CASE WHEN EXISTS (SELECT 1 FROM ai_analyses WHERE incident_id = $1 AND status = 'ok'
+                AND task IN ('classification', 'investigation')) THEN 'analyzed' ELSE $2 END
+         WHERE id = $1 AND ai_status IN ('none', 'pending', 'failed', 'skipped')",
+    )
+    .bind(incident)
+    .bind(status)
+    .execute(&state.db)
+    .await?;
+    Ok(())
 }
 
 /// Incident facts used by a job.
@@ -159,7 +241,7 @@ pub async fn load_incident(state: &AppState, id: Uuid) -> anyhow::Result<Option<
 }
 
 /// Remediation action types AI may propose: enabled policies with
-/// `allow_ai_proposal`. Empty table = no proposals.
+/// `allow_ai_proposal`, but never host actions. Empty table = no proposals.
 pub async fn allowed_actions(db: &sqlx::PgPool) -> anyhow::Result<Vec<AllowedAction>> {
     let types: Vec<String> =
         sqlx::query_scalar("SELECT action_type FROM remediation_policies WHERE enabled AND allow_ai_proposal ORDER BY action_type")
@@ -167,6 +249,7 @@ pub async fn allowed_actions(db: &sqlx::PgPool) -> anyhow::Result<Vec<AllowedAct
             .await?;
     Ok(types
         .into_iter()
+        .filter(|t| crate::host_actions::kind_of(t).is_none())
         .map(|t| {
             let description = crate::pipeline::remediation::action(&t)
                 .map(|d| format!("{} — params (JSON Schema): {}", d.description, d.params_schema))
@@ -295,8 +378,7 @@ pub async fn run_job(state: &AppState, svc: &AiService, job: &Job) -> anyhow::Re
             ctx.timeline_for(&run, "ai_analysis", &summary, job.analysis_id).await;
         }
     }
-    state.bus.publish(DomainEvent::AiAnalysisCompleted { incident_id: job.incident_id, analysis_id: final_id });
-    Ok(())
+    ctx.completed(final_id).await
 }
 
 /// Verdict signal → bounded confidence adjustment around `base`.
@@ -389,18 +471,21 @@ impl JobCtx<'_> {
         Ok(())
     }
 
-    async fn set_failed_status(&self, status: &str) -> anyhow::Result<()> {
-        // a failed re-run does not hide an earlier successful analysis
-        sqlx::query(
-            "UPDATE incidents SET ai_status = CASE WHEN EXISTS (SELECT 1 FROM ai_analyses WHERE incident_id = $1 AND status = 'ok'
-                    AND task IN ('classification', 'investigation')) THEN 'analyzed' ELSE $2 END
-             WHERE id = $1 AND ai_status IN ('none', 'pending', 'failed', 'skipped')",
-        )
-        .bind(self.inc.id)
-        .bind(status)
-        .execute(&self.state.db)
+    /// Everything about the analysis is stored: tell people and the UI. An
+    /// analysis is stored in several steps over minutes, so the intent of the
+    /// notification follows the last of them instead of sharing a transaction.
+    async fn completed(&self, analysis_id: Uuid) -> anyhow::Result<()> {
+        until_stored(self.state, || async {
+            let mut conn = self.state.db_work.acquire().await?;
+            outbox::enqueue(&mut conn, Trigger::IncidentAiAnalyzed, self.inc.id, json!({})).await
+        })
         .await?;
+        self.state.bus.publish(DomainEvent::AiAnalysisCompleted { incident_id: self.inc.id, analysis_id });
         Ok(())
+    }
+
+    async fn set_failed_status(&self, status: &str) -> anyhow::Result<()> {
+        Ok(failed_status(self.state, self.inc.id, status).await?)
     }
 
     async fn timeline_for<T>(&self, run: &AnalysisRun<T>, kind: &str, summary: &str, analysis_id: Uuid) {
@@ -433,7 +518,7 @@ impl JobCtx<'_> {
             .bind(&p.action_type)
             .fetch_one(&mut *tx)
             .await?;
-            if !allowed {
+            if !allowed || crate::host_actions::kind_of(&p.action_type).is_some() {
                 tracing::info!(action = %p.action_type, "AI remediation proposal dropped: not allowed by remediation_policies");
                 continue;
             }
@@ -463,6 +548,7 @@ impl JobCtx<'_> {
                     .details(json!({ "incident_id": self.inc.id, "action_type": p.action_type, "analysis_id": analysis_id })),
             )
             .await?;
+            outbox::enqueue(&mut tx, Trigger::RemediationPending, id, json!({})).await?;
             tx.commit().await?;
             timeline(
                 &self.state.db,
@@ -595,8 +681,7 @@ async fn verify_latest(ctx: &JobCtx<'_>, svc: &AiService, policy: &AiPolicy) -> 
         ctx.insert_analysis(ctx.job.analysis_id, &run, &Map::new(), &Map::new(), None, None, None).await?;
         ctx.timeline_for(&run, "ai_verification", "AI verification not possible: no successful analysis to verify", ctx.job.analysis_id)
             .await;
-        ctx.state.bus.publish(DomainEvent::AiAnalysisCompleted { incident_id: ctx.inc.id, analysis_id: ctx.job.analysis_id });
-        return Ok(());
+        return ctx.completed(ctx.job.analysis_id).await;
     };
     let Some(pout) = prun.output.clone() else { return Ok(()) };
     let router = match ctx.job.model_id {
@@ -605,16 +690,14 @@ async fn verify_latest(ctx: &JobCtx<'_>, svc: &AiService, policy: &AiPolicy) -> 
             Err(msg) => {
                 let run: AnalysisRun<VerificationOutput> = failed(AiTask::Verification, LlmError::Config(msg));
                 ctx.insert_analysis(ctx.job.analysis_id, &run, &Map::new(), &Map::new(), None, None, None).await?;
-                ctx.state.bus.publish(DomainEvent::AiAnalysisCompleted { incident_id: ctx.inc.id, analysis_id: ctx.job.analysis_id });
-                return Ok(());
+                return ctx.completed(ctx.job.analysis_id).await;
             }
         },
         None => svc.router().clone(),
     };
     let analyzer = svc.analyzer(policy, router);
     let id = ctx.verify(&analyzer, policy, &prun, &pout, pid, ctx.job.analysis_id).await?;
-    ctx.state.bus.publish(DomainEvent::AiAnalysisCompleted { incident_id: ctx.inc.id, analysis_id: id });
-    Ok(())
+    ctx.completed(id).await
 }
 
 /// Facts stored next to a run.

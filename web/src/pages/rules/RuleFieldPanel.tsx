@@ -5,6 +5,8 @@ import { useToast } from '../../components/Toasts';
 import { Disclosure } from '../../components/ui';
 import { RULE_FIELD_GROUPS, RULE_OPERATOR_GROUPS } from './ruleFieldReference';
 import './ruleEditor.css';
+import { t } from '../../i18n';
+import { T } from '../../i18n/T';
 
 function CopyRow({ text, help }: { text: string; help: string }) {
   const toast = useToast();
@@ -12,13 +14,13 @@ function CopyRow({ text, help }: { text: string; help: string }) {
     <button
       type="button"
       className="rule-ref-row"
-      aria-label={`Copy ${text}`}
+      aria-label={t('Copy {text}', { text })}
       title={help}
       onClick={() => {
-        const done = () => toast.success('Copied', text);
+        const done = () => toast.success(t('Copied'), text);
         const write = navigator.clipboard?.writeText(text);
-        if (write) void write.then(done, () => toast.error('Could not copy', 'Select the text and copy it manually.'));
-        else toast.error('Could not copy', 'The clipboard is not available in this browser context.');
+        if (write) void write.then(done, () => toast.error(t('Could not copy'), t('Select the text and copy it manually.')));
+        else toast.error(t('Could not copy'), t('The clipboard is not available in this browser context.'));
       }}
     >
       <code className="rule-ref-token">{text}</code>
@@ -29,9 +31,9 @@ function CopyRow({ text, help }: { text: string; help: string }) {
 
 export function RuleFieldPanel() {
   return (
-    <Disclosure title="Fields and operators" id="rule-field-reference">
+    <Disclosure title={t('Fields and operators')} id="rule-field-reference">
       <p className="small muted" style={{ marginTop: 0 }}>
-        Click a field or operator to copy it, then paste it into the rule. A condition is written <code>field|operator: value</code>.
+        <T text="Click a field or operator to copy it, then paste it into the rule. A condition is written <code>field|operator: value</code>." tags={{ code: (c) => <code>{c}</code> }} />
       </p>
       <div className="stack-sm">
         {RULE_FIELD_GROUPS.map((g) => (
@@ -42,7 +44,7 @@ export function RuleFieldPanel() {
             ))}
           </section>
         ))}
-        <h3 className="rule-ref-heading">Operators and modifiers</h3>
+        <h3 className="rule-ref-heading">{t('Operators and modifiers')}</h3>
         {RULE_OPERATOR_GROUPS.map((g) => (
           <section key={g.title} aria-label={g.title}>
             <h4 className="rule-ref-title">{g.title}</h4>

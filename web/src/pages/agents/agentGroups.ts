@@ -2,8 +2,7 @@
 // (older agents are revoked or disabled, the newest one is current). Pure functions over `Agent` rows.
 
 import type { Agent } from '../../api/types';
-
-import { nOfM } from './words';
+import { t, tn } from '../../i18n';
 
 export interface Computer {
   key: string;
@@ -34,10 +33,13 @@ export function computersOf(agents: readonly Agent[]): Computer[] {
 }
 export const groupComputers = computersOf;
 
-/** Computers that have an active identity (the hosts that count), and how many of them are reporting. */
-export function computerCounts(agents: readonly Agent[]): { total: number; reporting: number } {
+/** Not reporting, and that is fine: somebody marked the computer as often switched off. */
+const isAway = (a: Agent) => !a.online && a.often_off === true;
+
+/** Computers that have an active identity (the hosts that count), how many report, and how many are off as usual. */
+export function computerCounts(agents: readonly Agent[]): { total: number; reporting: number; away: number } {
   const hosts = computersOf(agents).filter((c) => c.current.status === 'active');
-  return { total: hosts.length, reporting: hosts.filter((c) => c.current.online).length };
+  return { total: hosts.length, reporting: hosts.filter((c) => c.current.online).length, away: hosts.filter((c) => isAway(c.current)).length };
 }
 
 /** One agent per host that counts (the current identity of each computer with an active identity). */
@@ -53,21 +55,43 @@ export function identitiesText(c: Computer): string {
   const older = c.retired.length - gone;
   if (c.retired.length === 0) return '';
   const parts: string[] = [];
-  if (older) parts.push(`${older} older ${older === 1 ? 'identity' : 'identities'} of the same computer`);
-  if (gone) parts.push(`${gone} ${gone === 1 ? 'revoked or disabled identity' : 'revoked or disabled identities'}`);
-  return `${c.current.status === 'active' ? 'current agent' : 'no active agent'} + ${parts.join(' + ')}`;
+  if (older) parts.push(tn(older, '{n} older identity of the same computer', '{n} older identities of the same computer'));
+  if (gone) parts.push(tn(gone, '{n} revoked or disabled identity', '{n} revoked or disabled identities'));
+  return `${c.current.status === 'active' ? t('current agent') : t('no active agent')} + ${parts.join(' + ')}`;
 }
 
-/** "3 hours", "12 minutes", "2 days". */
-export function silentFor(iso: string | null | undefined, now: number = Date.now()): string | null {
-  const t = iso ? Date.parse(iso) : NaN;
-  if (Number.isNaN(t)) return null;
-  const m = Math.max(0, Math.floor((now - t) / 60_000));
-  if (m < 60) return `${m} ${m === 1 ? 'minute' : 'minutes'}`;
+/** Whole minutes, hours or days since `iso`; null when it is not known. */
+function silence(iso: string | null | undefined, now: number): { n: number; unit: 'minute' | 'hour' | 'day' } | null {
+  const ms = iso ? Date.parse(iso) : NaN;
+  if (Number.isNaN(ms)) return null;
+  const m = Math.max(0, Math.floor((now - ms) / 60_000));
+  if (m < 60) return { n: m, unit: 'minute' };
   const h = Math.floor(m / 60);
-  if (h < 48) return `${h} ${h === 1 ? 'hour' : 'hours'}`;
-  const d = Math.floor(h / 24);
-  return `${d} days`;
+  return h < 48 ? { n: h, unit: 'hour' } : { n: Math.floor(h / 24), unit: 'day' };
+}
+
+/** "3 hours", "12 minutes", "2 days"; in Polish as it stands after "milczy" and before "temu" ("3 godziny"). */
+export function silentFor(iso: string | null | undefined, now: number = Date.now()): string | null {
+  const s = silence(iso, now);
+  if (!s) return null;
+  if (s.unit === 'minute') return tn(s.n, '{n} minute', '{n} minutes');
+  if (s.unit === 'hour') return tn(s.n, '{n} hour', '{n} hours');
+  return tn(s.n, '{n} day', '{n} days');
+}
+
+/** "DESKTOP-1 has been silent for 3 hours." / "DESKTOP-1 has never reported." */
+export function silentSentence(name: string, iso: string | null | undefined, now: number = Date.now()): string {
+  const s = silence(iso, now);
+  if (!s) return t('{name} has never reported.', { name });
+  if (s.unit === 'minute') return tn(s.n, '{name} has been silent for {n} minute.', '{name} has been silent for {n} minutes.', { name });
+  if (s.unit === 'hour') return tn(s.n, '{name} has been silent for {n} hour.', '{name} has been silent for {n} hours.', { name });
+  return tn(s.n, '{name} has been silent for {n} day.', '{name} has been silent for {n} days.', { name });
+}
+
+/** "1 of 2 agents is reporting.": in English the noun follows the total and the verb the first number. */
+function reportingSentence(reporting: number, total: number): string {
+  if (reporting <= 1) return t('{reporting} of {total} agents is reporting.', { reporting, total });
+  return t('{reporting} of {total} agents are reporting.', { reporting, total });
 }
 
 export interface AgentsOverview {
@@ -75,21 +99,21 @@ export interface AgentsOverview {
   tone: 'ok' | 'warn' | 'bad' | 'neutral';
   reporting: number;
   total: number;
+  away: number;
 }
 
-/** "1 of 2 agents is reporting. DESKTOP-1 has been silent for 3 hours." Retired identities are not counted. */
+/** "1 of 2 agents is reporting. DESKTOP-1 has been silent for 3 hours."; with a single agent only what it does. Retired identities are not counted. */
 export function agentsOverview(agents: readonly Agent[], now: number = Date.now()): AgentsOverview {
   const computers = computersOf(agents).filter((c) => c.current.status === 'active');
   const total = computers.length;
-  if (total === 0) return { sentence: 'No active agent yet.', tone: 'neutral', reporting: 0, total: 0 };
-  const silent = computers.filter((c) => !c.current.online);
-  const reporting = total - silent.length;
-  const parts = [`${nOfM(reporting, total, 'agent', 'reporting')}.`];
-  for (const c of silent.slice(0, 2)) {
-    const name = c.current.name || c.current.hostname;
-    const d = silentFor(c.current.last_seen_at, now);
-    parts.push(d ? `${name} has been silent for ${d}.` : `${name} has never reported.`);
-  }
-  if (silent.length > 2) parts.push(`${silent.length - 2} more are silent.`);
-  return { sentence: parts.join(' '), tone: reporting === total ? 'ok' : reporting === 0 ? 'bad' : 'warn', reporting, total };
+  if (total === 0) return { sentence: t('No active agent yet.'), tone: 'neutral', reporting: 0, total: 0, away: 0 };
+  const reporting = computers.filter((c) => c.current.online).length;
+  const away = computers.filter((c) => isAway(c.current)).length;
+  const silent = computers.filter((c) => !c.current.online && !isAway(c.current));
+  const only = computers[0]!.current;
+  const parts = total > 1 ? [reportingSentence(reporting, total)] : reporting === 1 ? [t('{name} is reporting.', { name: only.name || only.hostname })] : [];
+  for (const c of silent.slice(0, 2)) parts.push(silentSentence(c.current.name || c.current.hostname, c.current.last_seen_at, now));
+  if (silent.length > 2) parts.push(tn(silent.length - 2, '{n} more is silent.', '{n} more are silent.'));
+  if (away > 0) parts.push(tn(away, '{n} computer that is often switched off is not connected now.', '{n} computers that are often switched off are not connected now.'));
+  return { sentence: parts.join(' '), tone: silent.length === 0 ? 'ok' : reporting === 0 ? 'bad' : 'warn', reporting, total, away };
 }
