@@ -415,10 +415,26 @@ async fn admin(cfg: Config, cmd: AdminCmd) -> anyhow::Result<()> {
                 .await?
                 .rows_affected();
             let tokens = if keep_api_tokens { 0 } else { ilios_server::auth::tokens::revoke_all(&mut tx, id, &[]).await? };
-            let details = json!({ "sessions_revoked": n, "api_tokens_revoked": tokens });
+            let sso = ilios_server::auth::sso_link::remove_for_reset(&mut tx, id).await?;
+            let passkeys = ilios_server::auth::passkeys::count(&mut tx, id).await?;
+            let details = json!({ "sessions_revoked": n, "api_tokens_revoked": tokens, "passkeys": passkeys, "sso": sso });
             audit::append(&mut tx, &cli_actor("user.reset_password").target("user", id).details(details)).await?;
             tx.commit().await?;
             println!("password of {username} reset; {n} session(s) and {tokens} API token(s) revoked; account unlocked");
+            if passkeys > 0 {
+                println!("{passkeys} passkey(s) still open the account; `admin reset-mfa` removes them");
+            }
+            if let Some(l) = sso {
+                let account = l["account"].as_str().unwrap_or_default();
+                if l["removed"] == json!(true) {
+                    println!("the link with {account:?} at the login provider is removed; the user can link the account again");
+                } else {
+                    println!(
+                        "warning: {account:?} at the login provider still opens the account: the provider made it, so the link stays. \
+                         If that account was stolen, disable it at the provider"
+                    );
+                }
+            }
         }
         AdminCmd::ResetMfa { username } => {
             let mut tx = pool.begin().await?;
@@ -431,13 +447,23 @@ async fn admin(cfg: Config, cmd: AdminCmd) -> anyhow::Result<()> {
             let passkeys = ilios_server::auth::passkeys::reset_mfa(&mut tx, id).await?;
             sqlx::query("UPDATE users SET failed_logins = 0, locked_until = NULL WHERE id = $1").bind(id).execute(&mut *tx).await?;
             let n = ilios_server::auth::session::revoke_all(&mut tx, id, None).await?;
-            let details = json!({ "was_enabled": was_enabled, "passkeys_removed": passkeys, "sessions_revoked": n });
+            let sso = ilios_server::auth::sso_link::get(&mut tx, id).await?;
+            let details = json!({
+                "was_enabled": was_enabled, "passkeys_removed": passkeys, "sessions_revoked": n,
+                "sso": sso.as_ref().map(|l| l.to_json(false)),
+            });
             audit::append(&mut tx, &cli_actor("user.reset_mfa").target("user", id).details(details)).await?;
             tx.commit().await?;
             let state = if was_enabled { "switched off" } else { "was not enabled" };
             println!(
                 "two-factor authentication of {username} {state}; {passkeys} passkey(s) removed; {n} session(s) revoked; account unlocked"
             );
+            if let Some(l) = sso {
+                println!(
+                    "warning: {:?} at the login provider still opens the account; `admin reset-password` removes a link that was added to it",
+                    l.account
+                );
+            }
         }
         AdminCmd::AcceptAuditTail => match audit::tail::accept(&pool, cli_actor("audit.tail_accepted")).await? {
             audit::tail::TailState::Ok => println!("the audit log already ends where its sealed mark says; nothing to do"),

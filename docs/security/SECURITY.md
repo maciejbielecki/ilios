@@ -365,7 +365,9 @@ MFA verify and `/auth/me`. Bearer-token requests do not need it. Verified:
   interactive session: bearer callers get **`403 session_required`** on
   `/auth/password`, `/auth/confirm`, `/auth/mfa/*`, `/auth/passkeys`,
   `/auth/sessions`, `/auth/tokens` (except revoking itself), every change of `/users`, approving a
-  remediation, remediation policies, AI egress, and `PUT /settings/{key}` for
+  remediation, remediation policies, AI egress (its policy, and where a provider
+  is: adding one or changing its address, `is_local` or `trusted_endpoint`), and
+  `PUT /settings/{key}` for
   `security.*`, `remediation.*`, `monitoring.*`, `notifications.*` and
   `retention.*`. A leaked token of an administrator can still do everything else
   its scopes allow, including publishing agent updates (`updates:manage`): give
@@ -402,7 +404,8 @@ MFA verify and `/auth/me`. Bearer-token requests do not need it. Verified:
   belong to one purpose and session, live 5 minutes and work once. A login
   without a password needs user verification. A counter that does not grow is
   refused and opens an incident. Adding and removing needs a confirmed session.
-  A password reset does not remove passkeys; `reset-mfa` does.
+  A password reset does not remove passkeys; `reset-mfa` does. An authenticator app
+  next to a passkey needs a confirmed session too, and existing recovery codes stay.
   Verified: unit tests with answers recorded from Microsoft Edge (virtual
   authenticator) and mutated ones, `passkey_as_second_factor_login_and_confirmation`,
   `copied_passkey_is_refused_and_reported`,
@@ -418,7 +421,10 @@ MFA verify and `/auth/me`. Bearer-token requests do not need it. Verified:
   Requests to the provider need https (except on this computer), follow no
   redirects and never go to link-local or metadata addresses; private addresses
   are allowed. Failures record a reason, never a code or token. A login counts as
-  confirmation only with a recent `auth_time`. Verified: unit tests of
+  confirmation only with a recent `auth_time`, also after a second factor of ILIOS.
+  A password reset by an administrator or on the command line removes a link that
+  somebody added to the account, but not that of an account the provider made; the
+  answers of resets and password changes name the link that is left. Verified: unit tests of
   `auth/oidc` and `tests/integration/sso.rs` with a provider in the test process.
 * The UI shows the TOTP secret and the `otpauth://` URI as text; no QR service
   is contacted (frontend.md).
@@ -957,7 +963,9 @@ policy:
 * **`trusted_endpoint`**: an administrator (`ai:egress`) can assert that an
   endpoint outside those ranges is local (not possible for a hosted default
   endpoint). The flag is reset when a user without `ai:egress` changes the
-  provider's `base_url`; every change is audited.
+  provider's `base_url`; every change is audited. API tokens cannot add a provider
+  or change its address, `is_local` or this flag. A token with `ai:write` can still
+  choose among the providers that exist (models and routes).
 * **Egress-relevant policy** (`local_only`, `external.*`, `local.*`) can be
   changed only with `ai:egress`, through `PUT /ai/policy` or
   `PATCH /modules/ai.analysis`; other AI settings stay on `ai:write`.
@@ -997,7 +1005,8 @@ policy:
   file name or free text can be sent to a host. Without the host actions, no
   proposal, approval or AI output executes anything on a monitored host.
 * One policy per action (`remediation_policies`). Seeded with
-  `require_approval = true` and `allow_ai_proposal = true` for every action;
+  `require_approval = true` for every action and `allow_ai_proposal = true` for
+  all but the host actions;
   server actions start disabled, manual actions enabled. Changing a policy
   requires `settings:write`. `require_approval: false` is refused with 422:
   automatic remediation is not supported.
@@ -1148,6 +1157,7 @@ The outbound connections ILIOS makes are therefore:
 |---|---|---|
 | Server | LLM providers | only if configured and AI is enabled |
 | Server | notification services | only if a channel is configured |
+| Server | the login provider (OpenID Connect) | only if one is configured: when somebody logs in, confirms or links an account through it, and when its settings are saved or tested |
 | Server | PostgreSQL | always (`database.url`) |
 | Agent | its own server (`server_url`) | always, after enrollment |
 | Agent (`agent.healthcheck`) | the HTTP/TCP targets an administrator configured | only if that module is configured |
@@ -1244,8 +1254,9 @@ Each item uses settings that exist in the code.
 
 * [ ] Add trusted signers only for keys whose owners you know; revoke signers
   you no longer trust.
-* [ ] Review `allow_ai_proposal` per remediation action; it is `true` for
-  every action after seeding.
+* [ ] Review `allow_ai_proposal` per remediation action; after seeding it is
+  `true` for every action except the three host actions, where it is `false` and
+  cannot be changed.
 
 **Audit**
 

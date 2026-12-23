@@ -49,7 +49,7 @@ pub async fn create(
     let csrf = random_token(24);
     sqlx::query(
         "INSERT INTO sessions (id, user_id, token_hash, csrf_token, mfa_verified, ip, user_agent, expires_at, idle_expires_at, confirmed_until)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, CASE WHEN $5 THEN now() + make_interval(mins => $10) END)",
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, now() + make_interval(mins => $10))",
     )
     .bind(id)
     .bind(user_id)
@@ -165,6 +165,21 @@ pub async fn pending(state: &AppState, token: &str) -> Result<Option<(Uuid, Uuid
         Some(r) => Some((r.try_get("id")?, r.try_get("user_id")?)),
         None => None,
     })
+}
+
+/// The session that follows a pending one is confirmed only as long as the first
+/// step of the login allows: a second factor does not make an old login at the
+/// provider a fresh one.
+pub async fn limit_confirmation(conn: &mut PgConnection, session_id: Uuid, pending: Uuid) -> Result<(), sqlx::Error> {
+    sqlx::query(
+        "UPDATE sessions s SET confirmed_until = CASE WHEN p.confirmed_until > now() THEN LEAST(s.confirmed_until, p.confirmed_until) END
+         FROM sessions p WHERE s.id = $1 AND p.id = $2",
+    )
+    .bind(session_id)
+    .bind(pending)
+    .execute(conn)
+    .await?;
+    Ok(())
 }
 
 /// Mark a session as confirmed for [`CONFIRM_MINUTES`]; returns until when.

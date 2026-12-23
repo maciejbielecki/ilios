@@ -178,7 +178,8 @@ Migrations 0030 and 0031 run at start. What behaves differently afterwards:
 
 * **API tokens can do less.** Scripts can no longer manage users, sessions and
   other tokens, approve remediations, or change security, retention,
-  notification, monitoring and AI egress settings (403 `session_required`).
+  notification, monitoring and AI egress settings, or add an AI provider or
+  change its address (403 `session_required`).
   Existing tokens keep their lifetime; new ones end after 90 days unless
   created otherwise. Changing the password revokes them.
 * **Password again.** Managing users and creating tokens asks for the password
