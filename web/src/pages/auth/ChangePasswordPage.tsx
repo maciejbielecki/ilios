@@ -1,13 +1,15 @@
 import { lazy, Suspense, useState, type FormEvent } from 'react';
 import { api, errorMessage } from '../../api/client';
+import type { SsoLink } from '../../api/login';
 import { useAuth } from '../../auth/AuthContext';
 import { ReauthDialog } from '../../components/ReauthDialog';
 import { Button, Field, Input, Spinner } from '../../components/ui';
 import { PASSWORD_RULE, passwordProblem } from '../../lib/password';
+import { waysLeft, waysTitle, type WaysLeft } from '../profile/waysLeft';
 import { AuthLayout } from './AuthLayout';
 import { t } from '../../i18n';
 
-const PasskeyCheck = lazy(() => import('../profile/PasskeysPanel').then((m) => ({ default: m.PasskeyCheck })));
+const OtherWaysIn = lazy(() => import('../profile/OtherWaysIn').then((m) => ({ default: m.OtherWaysIn })));
 
 /** Shown instead of the app while `user.must_change_password` is set. */
 export default function ChangePasswordPage({ forced }: { forced?: boolean }) {
@@ -18,7 +20,7 @@ export default function ChangePasswordPage({ forced }: { forced?: boolean }) {
   const [left, setLeft] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [check, setCheck] = useState(false);
+  const [check, setCheck] = useState<WaysLeft | null>(null);
   const problem = pw ? passwordProblem(pw, auth.user?.username ?? '') : null;
   const mismatch = confirm.length > 0 && pw !== confirm;
 
@@ -28,8 +30,9 @@ export default function ChangePasswordPage({ forced }: { forced?: boolean }) {
     setBusy(true);
     setError(null);
     try {
-      const r = await api.post<{ passkeys?: number }>('/auth/password', { current_password: cur, new_password: pw });
-      if (r?.passkeys) setCheck(true);
+      const r = await api.post<{ passkeys?: number; sso?: SsoLink | null }>('/auth/password', { current_password: cur, new_password: pw });
+      const left = waysLeft(r);
+      if (left) setCheck(left);
       else await auth.refresh();
     } catch (err) {
       setError(errorMessage(err));
@@ -41,9 +44,9 @@ export default function ChangePasswordPage({ forced }: { forced?: boolean }) {
   if (check) {
     return (
       <>
-        <AuthLayout wide keepLanguage title={t('Check your passkeys')}>
+        <AuthLayout wide keepLanguage title={waysTitle(check)}>
           <Suspense fallback={<Spinner />}>
-            <PasskeyCheck onDone={() => void auth.refresh()} />
+            <OtherWaysIn ways={check} onDone={() => void auth.refresh()} />
           </Suspense>
         </AuthLayout>
         <ReauthDialog />

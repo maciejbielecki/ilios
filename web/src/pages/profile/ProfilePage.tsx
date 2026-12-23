@@ -3,6 +3,7 @@ import { KeyRound, Plus, Trash2, UserRound } from 'lucide-react';
 import { api, asItems, errorMessage } from '../../api/client';
 import { useApiMutation, useApiQuery } from '../../api/hooks';
 import type { ApiToken, ListResponse, SessionInfo } from '../../api/types';
+import type { SsoLink } from '../../api/login';
 import { useAuth } from '../../auth/AuthContext';
 import { Time } from '../../components/badges';
 import { DataTable, type Column } from '../../components/DataTable';
@@ -34,7 +35,9 @@ import { chooseLanguage, language, LANGUAGES, t, type Language } from '../../i18
 import { T } from '../../i18n/T';
 import { roleName } from '../../lib/roles';
 import { MfaPanel } from './MfaPanel';
-import { PasskeyCheck, PasskeysPanel } from './PasskeysPanel';
+import { OtherWaysIn } from './OtherWaysIn';
+import { PasskeysPanel } from './PasskeysPanel';
+import { waysLeft, waysTitle, type WaysLeft } from './waysLeft';
 import { ProviderPanel } from './ProviderPanel';
 
 /** Tokens that still give access. */
@@ -46,23 +49,29 @@ function PasswordPanel() {
   const toast = useToast();
   const auth = useAuth();
   const hasPassword = auth.me?.has_password !== false;
-  const [check, setCheck] = useState(false);
+  const [check, setCheck] = useState<WaysLeft | null>(null);
   const tokensQ = useApiQuery<ListResponse<ApiToken>>('/auth/tokens');
   const tokens = activeTokens(asItems(tokensQ.data));
   // the server revokes every token that is not named here: whoever knew the old password may have made one
   const [keep, setKeep] = useState<string[]>([]);
   const [f, setF] = useState({ cur: '', pw: '', confirm: '' });
   const mismatch = f.confirm.length > 0 && f.pw !== f.confirm;
-  const m = useApiMutation(() => api.post<{ passkeys?: number }>('/auth/password', { current_password: hasPassword ? f.cur : undefined, new_password: f.pw, keep_api_tokens: tokens.filter((token) => keep.includes(token.id)).map((token) => token.id) }), {
+  const m = useApiMutation(() => api.post<{ passkeys?: number; sso?: SsoLink | null }>('/auth/password', { current_password: hasPassword ? f.cur : undefined, new_password: f.pw, keep_api_tokens: tokens.filter((token) => keep.includes(token.id)).map((token) => token.id) }), {
     invalidate: ['/auth/tokens', '/auth/sessions'],
     onSuccess: async (r) => {
       toast.success(hasPassword ? t('Password changed') : t('Password set'));
-      if (r?.passkeys) setCheck(true);
+      // with a first password there is nothing to check at the provider: the person came in through it
+      setCheck(waysLeft(hasPassword ? r : { passkeys: r?.passkeys }));
       setKeep([]);
       setF({ cur: '', pw: '', confirm: '' });
       if (!hasPassword) await auth.refresh();
     },
   });
+  function checked() {
+    setCheck(null);
+    // the link with the login provider may be gone
+    if (check?.sso) void auth.refresh();
+  }
   function submit(e: FormEvent) {
     e.preventDefault();
     if (!mismatch) m.mutate();
@@ -106,8 +115,8 @@ function PasswordPanel() {
         </div>
       </form>
       {check ? (
-        <Modal open onOpenChange={setCheck} title={t('Check your passkeys')}>
-          <PasskeyCheck onDone={() => setCheck(false)} />
+        <Modal open onOpenChange={(o) => !o && checked()} title={waysTitle(check)}>
+          <OtherWaysIn ways={check} onDone={checked} />
         </Modal>
       ) : null}
     </Panel>

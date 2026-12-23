@@ -4,6 +4,7 @@ import { KeyRound, Plus, ShieldOff, Trash2, UserPlus } from 'lucide-react';
 import { api, ApiError, asItems, errorMessage } from '../../api/client';
 import { useApiMutation, useApiQuery } from '../../api/hooks';
 import { ROLES, type ListResponse, type User } from '../../api/types';
+import type { SsoLink } from '../../api/login';
 import { useAuth } from '../../auth/AuthContext';
 import { BoolBadge, Time } from '../../components/badges';
 import { PASSWORD_RULE } from '../../lib/password';
@@ -97,6 +98,25 @@ interface UserFields {
   disabled: boolean;
 }
 
+/** What a reset did to the link with the login provider, which opens the account without a password. */
+function LinkNote({ link, username }: { link: SsoLink & { by: 'password' | 'mfa' }; username: string }) {
+  const { account } = link;
+  if (link.removed) {
+    return (
+      <div className="banner" role="status">
+        {t('The link with the account {account} at the login provider was removed. {username} can make it again on the profile page.', { account, username })}
+      </div>
+    );
+  }
+  return (
+    <div className="banner banner-warn" role="alert">
+      {link.by === 'password'
+        ? t('The account {account} at the login provider still opens this account, because the provider made it. If somebody else may have got in, disable the account at the provider as well.', { account })
+        : t('The account {account} at the login provider still opens this account. Resetting the password removes the link, unless the provider made the account: then disable it there.', { account })}
+    </div>
+  );
+}
+
 function EditUserDialog({ user, onClose, isSelf }: { user: User; onClose: () => void; isSelf: boolean }) {
   const toast = useToast();
   // only what was changed here is sent: somebody else may have changed the rest since this window was opened
@@ -119,20 +139,25 @@ function EditUserDialog({ user, onClose, isSelf }: { user: User; onClose: () => 
   );
   // passkeys that still open the account after its password was reset
   const [passkeysLeft, setPasskeysLeft] = useState(0);
-  const resetPw = useApiMutation(() => api.post<{ passkeys?: number }>(`/users/${user.id}/reset-password`, { new_password: newPw }), {
+  // what became of the link with the login provider, and by which reset
+  const [link, setLink] = useState<(SsoLink & { by: 'password' | 'mfa' }) | null>(null);
+  const resetPw = useApiMutation(() => api.post<{ passkeys?: number; sso?: SsoLink | null }>(`/users/${user.id}/reset-password`, { new_password: newPw }), {
     invalidate: ['/users'],
     onSuccess: (r) => {
       toast.success(t('Password reset; the user’s sessions were revoked'));
       setPasskeysLeft(r?.passkeys ?? 0);
+      setLink(r?.sso ? { ...r.sso, by: 'password' } : null);
       setNewPw('');
     },
     onError: (e) => toast.error(t('Password reset failed'), errorMessage(e)),
   });
-  const resetMfa = useApiMutation(() => api.post(`/users/${user.id}/reset-mfa`), {
+  const resetMfa = useApiMutation(() => api.post<{ sso?: SsoLink | null }>(`/users/${user.id}/reset-mfa`), {
     invalidate: ['/users'],
-    onSuccess: () => {
+    onSuccess: (r) => {
       toast.success(t('All second factors of this user are removed'));
       setPasskeysLeft(0);
+      // after a password reset more is known about the link than this answer says
+      if (r?.sso) setLink((old) => old ?? { ...r.sso!, by: 'mfa' });
     },
     onError: (e) => toast.error(t('MFA reset failed'), errorMessage(e)),
   });
@@ -219,6 +244,7 @@ function EditUserDialog({ user, onClose, isSelf }: { user: User; onClose: () => 
             </div>
           </div>
         ) : null}
+        {link ? <LinkNote link={link} username={user.username} /> : null}
         <div className="row">
           <ConfirmButton
             icon={<ShieldOff size={14} />}

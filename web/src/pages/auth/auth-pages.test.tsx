@@ -121,6 +121,17 @@ describe('forced password change', () => {
     renderPage(<ChangePasswordPage forced />, { url: '/' });
     expect(await screen.findByText(/If you have API tokens, this revokes all of them/)).toBeInTheDocument();
   });
+
+  it('names the link to the login provider before it lets the person go on', async () => {
+    mockServer([{ method: 'POST', path: '/auth/password', body: { ok: true, passkeys: 0, sso: { account: 'eve@example.org', linked_at: '2026-06-01T10:00:00Z', removed: false } } }], { role: 'viewer' });
+    renderPage(<ChangePasswordPage forced />, { url: '/' });
+    await userEvent.type(await screen.findByLabelText(/^Current password/), 'old password');
+    await userEvent.type(screen.getByLabelText(/^New password/), 'three random words');
+    await userEvent.type(screen.getByLabelText(/^Confirm new password/), 'three random words');
+    await userEvent.click(screen.getByRole('button', { name: 'Set new password' }));
+    expect(await screen.findByText('eve@example.org')).toBeInTheDocument();
+    expect(screen.getByRole('heading', { name: 'Check the other ways into your account' })).toBeInTheDocument();
+  });
 });
 
 describe('helpers', () => {

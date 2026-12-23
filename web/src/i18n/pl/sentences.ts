@@ -54,6 +54,8 @@ export const sentences: Record<string, string> = {
   'invalid verification code': 'niepoprawny kod weryfikacyjny',
   'set a password first, or you could not log in any more': 'najpierw ustaw hasło, inaczej nie dałoby się już zalogować',
   'no authenticator app is set up; passkeys are removed one by one': 'nie ustawiono aplikacji uwierzytelniającej, a klucze dostępu usuwa się pojedynczo',
+  'this account has no password to change; its user logs in through the login provider or with a passkey':
+    'to konto nie ma hasła, które można by zmienić; loguje się przez dostawcę logowania albo kluczem dostępu',
   'passkey not found': 'nie znaleziono takiego klucza dostępu',
   'enter the client secret again after changing the issuer': 'po zmianie adresu dostawcy wpisz klucz tajny ponownie',
   'the issuer is an address without a query': 'adres dostawcy nie może zawierać znaku zapytania i parametrów',
@@ -381,6 +383,8 @@ export const sentences: Record<string, string> = {
   '{count} notifications wait for {time} to be prepared.': 'Powiadomienia czekają na przygotowanie od {time} (liczba: {count}).',
   '{count} notifications could not be delivered in the last hour (channels: {channels}).': 'Powiadomienia, których nie udało się dostarczyć w ostatniej godzinie: {count} (kanały: {channels}).',
   '{count} notifications are not delivered yet and are tried again (channels: {channels}).': 'Powiadomienia jeszcze niedostarczone, serwer próbuje ponownie: {count} (kanały: {channels}).',
+  'The latest message to these channels did not arrive: {channels}. This ends when a message arrives; a test message counts.':
+    'Ostatnia wiadomość do tych kanałów nie dotarła: {channels}. Ten stan mija, gdy jakaś wiadomość dotrze; wystarczy wiadomość próbna.',
   'Notifications are delivered.': 'Powiadomienia są dostarczane.',
   'The storage for the events of a day could not be prepared: {error}': 'Nie udało się przygotować miejsca na zdarzenia z danego dnia: {error}',
   'Old data could not be deleted ({what}); the next attempt is within an hour.': 'Nie udało się usunąć starych danych ({what}). Następna próba nastąpi w ciągu godziny.',

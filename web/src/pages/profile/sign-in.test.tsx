@@ -8,6 +8,7 @@ import { browser } from '../../auth/sso';
 import { apiError, meWith, mockServer, renderPage, type MockRoute } from '../../test/harness';
 import { browserWithoutPasskeys, browserWithPasskeys } from '../../test/passkeys';
 import { App } from '../../App';
+import { ReauthDialog } from '../../components/ReauthDialog';
 import { RealtimeProvider } from '../../realtime/RealtimeProvider';
 import { deviceName } from './PasskeysPanel';
 import ProfilePage from './ProfilePage';
@@ -119,6 +120,52 @@ describe('Passkeys', () => {
     expect(await within(dialog).findByText('Key 1')).toBeInTheDocument();
     await userEvent.click(within(dialog).getByRole('button', { name: 'I know all of them' }));
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+  });
+});
+
+describe('an authenticator app next to a passkey', () => {
+  it('asks to confirm first, and does not show an empty list of recovery codes', async () => {
+    let confirmed = false;
+    const refused = apiError('reauth_required', 'confirm that it is you');
+    const { calls } = server({ mfa_enabled: true, second_factors: ['passkey', 'recovery_code'] }, [
+      { method: 'POST', path: '/auth/confirm', body: () => ((confirmed = true), { ok: true }) },
+      { method: 'POST', path: '/auth/mfa/setup', status: () => (confirmed ? 200 : 403), body: () => (confirmed ? { secret: 'JBSWY3DPEHPK3PXP', otpauth_url: 'otpauth://totp/ILIOS:x?secret=JBSWY3DPEHPK3PXP' } : refused) },
+      { method: 'POST', path: '/auth/mfa/enable', body: { recovery_codes: [] } },
+    ]);
+    renderPage(<><ProfilePage /><ReauthDialog /></>, { url: '/profile' });
+    await userEvent.click(await screen.findByRole('button', { name: 'Add an authenticator app' }));
+    const dialog = within(await screen.findByRole('dialog'));
+    await userEvent.type(dialog.getByLabelText(/^Password/), 'pw');
+    const code = dialog.queryByLabelText(/code/i);
+    if (code) await userEvent.type(code, 'aaaa-bbbb');
+    await userEvent.click(dialog.getByRole('button', { name: 'Confirm' }));
+    await userEvent.type(await screen.findByLabelText(/^Code from your app/), '123456');
+    await userEvent.click(screen.getByRole('button', { name: 'Enable MFA' }));
+    expect(await screen.findByText(/Your recovery codes stay valid/)).toBeInTheDocument();
+    expect(screen.queryByText(/Save these recovery codes now/)).not.toBeInTheDocument();
+    expect(calls.filter((c) => c.path === '/auth/mfa/setup')).toHaveLength(2);
+  });
+});
+
+describe('a password change with a link to the login provider', () => {
+  it('names the account and since when, and removes the link', async () => {
+    const { calls } = server({ sso: { linked: true, account: 'eve@example.org' } }, [
+      { method: 'POST', path: '/auth/password', body: { ok: true, passkeys: 0, sso: { account: 'eve@example.org', linked_at: '2026-06-01T10:00:00Z', removed: false } } },
+      { method: 'DELETE', path: '/auth/oidc/link', body: { ok: true } },
+    ], { name: 'Company login' });
+    renderPage(<ProfilePage />, { url: '/profile' });
+    await userEvent.type(await screen.findByLabelText(/^Current password/), 'old password');
+    await userEvent.type(screen.getByLabelText(/^New password/), 'three random words');
+    await userEvent.type(screen.getByLabelText(/^Confirm new password/), 'three random words');
+    await userEvent.click(screen.getByRole('button', { name: 'Change password' }));
+    const dialog = await screen.findByRole('dialog', { name: 'Check the other ways into your account' });
+    expect(dialog).toHaveTextContent(/linked with the account eve@example\.org at the login provider since .*2026/);
+    expect(dialog).not.toHaveTextContent('These passkeys');
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Remove the link' }));
+    const sure = (await screen.findAllByRole('button', { name: 'Remove the link' })).at(-1)!;
+    await userEvent.click(sure);
+    expect(await screen.findByText('The login provider no longer opens your account.')).toBeInTheDocument();
+    expect(calls.some((c) => c.method === 'DELETE' && c.path === '/auth/oidc/link')).toBe(true);
   });
 });
 

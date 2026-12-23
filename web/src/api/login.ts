@@ -31,6 +31,14 @@ export interface PasskeyList {
   unavailable: string | null;
 }
 
+/** What became of the link with the login provider after a password or the second factors changed; null or missing: there is none. */
+export interface SsoLink {
+  account: string;
+  linked_at: Timestamp;
+  /** false: it still opens the account */
+  removed: boolean;
+}
+
 /** The setting with the web address of the console: passkeys and the login provider need it. */
 export const WEB_ADDRESS_SETTING = '/settings?tab=general&setting=notifications.public_base_url';
 
