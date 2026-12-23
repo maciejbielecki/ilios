@@ -24,7 +24,9 @@ use crate::auth::ratelimit::Class;
 use crate::auth::unknown::UnknownNames;
 use crate::auth::webauthn::AssertionCredential;
 use crate::auth::webauthn::challenge::Purpose;
-use crate::auth::{Audited, AuthContext, AuthVia, CSRF_HEADER, SESSION_COOKIE, cookie_value, mfa, passkeys, password, session, tokens};
+use crate::auth::{
+    Audited, AuthContext, AuthVia, CSRF_HEADER, SESSION_COOKIE, cookie_value, mfa, passkeys, password, session, sso_link, tokens,
+};
 use crate::crypto::sha256;
 use crate::error::{ApiError, ApiResult, Json, Path};
 use crate::state::AppState;
@@ -323,6 +325,9 @@ pub(super) async fn complete_login(
         sqlx::query("UPDATE sessions SET revoked_at = now() WHERE id = $1").bind(id).execute(&mut *tx).await?;
     }
     let s = session::create(&mut tx, st, user.id, true, ip.as_deref(), ua.as_deref()).await?;
+    if let Some(id) = pending {
+        session::limit_confirmation(&mut tx, s.id, id).await?;
+    }
     sqlx::query("UPDATE users SET failed_logins = 0, last_login_at = now() WHERE id = $1").bind(user.id).execute(&mut *tx).await?;
     audit::append(
         &mut tx,
@@ -640,31 +645,41 @@ async fn change_password(
     let revoked = session::revoke_all(&mut tx, ctx.user_id, ctx.session_id()).await?;
     // One changes a password when somebody may know it: a token that person made must not outlive the change.
     let tokens_revoked = tokens::revoke_all(&mut tx, ctx.user_id, &known).await?;
+    let left = passkeys::count(&mut tx, ctx.user_id).await?;
+    let link = sso_link::get(&mut tx, ctx.user_id).await?;
     audit::append(
         &mut tx,
         &ctx.audit("auth.password_change").target("user", ctx.user_id).details(json!({
             "other_sessions_revoked": revoked, "api_tokens_revoked": tokens_revoked, "api_tokens_kept": known,
+            "passkeys": left, "sso": link.as_ref().map(|l| l.to_json(false)),
         })),
     )
     .await?;
-    let left = passkeys::count(&mut tx, ctx.user_id).await?;
     tx.commit().await?;
     Ok(axum::Json(json!({
         "ok": true, "other_sessions_revoked": revoked, "api_tokens_revoked": tokens_revoked, "api_tokens_kept": known.len(), "passkeys": left,
+        "sso": link.map(|l| l.to_json(false)),
     })))
+}
+
+/// The first second factor may be added right after the password; it must stay
+/// possible for somebody who is sent to do it. Another one, or a code that will
+/// be what confirms a session, gives a way in to whoever finds a screen unlocked.
+async fn confirmed_for_another_factor(st: &AppState, ctx: &AuthContext) -> ApiResult<()> {
+    if ctx.mfa_enabled || !has_password(st, ctx.user_id).await? {
+        ctx.require_confirmed()?;
+    }
+    Ok(())
 }
 
 async fn mfa_setup(ctx: AuthContext, State(st): State<AppState>) -> ApiResult<impl IntoResponse> {
     ctx.require_session()?;
-    if !has_password(&st, ctx.user_id).await? {
-        // there the code will be what confirms a session
-        ctx.require_confirmed()?;
-    }
     let enabled: bool =
         sqlx::query_scalar("SELECT mfa_secret_enc IS NOT NULL FROM users WHERE id = $1").bind(ctx.user_id).fetch_one(&st.db).await?;
     if enabled {
         return Err(ApiError::conflict("mfa_already_enabled", "an authenticator app is already set up; disable it first"));
     }
+    confirmed_for_another_factor(&st, &ctx).await?;
     let secret = mfa::generate_secret();
     let enc = st.secrets.seal_str("users", "mfa_pending_secret_enc", &ctx.user_id.to_string(), &secret)?;
     let mut tx = st.db.begin().await?;
@@ -688,6 +703,7 @@ async fn mfa_enable(ctx: AuthContext, State(st): State<AppState>, Json(b): Json<
     if row.try_get::<bool, _>("has_app")? {
         return Err(ApiError::conflict("mfa_already_enabled", "an authenticator app is already set up"));
     }
+    confirmed_for_another_factor(&st, &ctx).await?;
     let enc: Option<Vec<u8>> = row.try_get("mfa_pending_secret_enc")?;
     let enc = enc.ok_or_else(|| ApiError::conflict("mfa_setup_required", "call /auth/mfa/setup first"))?;
     let secret = st.secrets.open_string("users", "mfa_pending_secret_enc", &ctx.user_id.to_string(), &enc)?;
@@ -695,10 +711,18 @@ async fn mfa_enable(ctx: AuthContext, State(st): State<AppState>, Json(b): Json<
         audit::record(&st.db, &ctx.audit("auth.mfa_enable").outcome(Outcome::Failure)).await?;
         return Err(ApiError::new(StatusCode::UNAUTHORIZED, "invalid_code", "invalid verification code"));
     }
-    let codes = mfa::generate_recovery_codes();
-    let hashes: Vec<String> = codes.iter().map(|c| mfa::recovery_hash(c)).collect();
     let sealed = st.secrets.seal_str("users", "mfa_secret_enc", &ctx.user_id.to_string(), &secret)?;
     let mut tx = st.db.begin().await?;
+    // the codes somebody has on paper stay valid; new ones only where none is left
+    let (had_mfa, mut hashes): (bool, Vec<String>) =
+        sqlx::query_as("SELECT mfa_enabled, mfa_recovery_hashes FROM users WHERE id = $1 FOR UPDATE")
+            .bind(ctx.user_id)
+            .fetch_one(&mut *tx)
+            .await?;
+    let codes = if had_mfa && !hashes.is_empty() { Vec::new() } else { mfa::generate_recovery_codes() };
+    if !codes.is_empty() {
+        hashes = codes.iter().map(|c| mfa::recovery_hash(c)).collect();
+    }
     sqlx::query(
         "UPDATE users SET mfa_enabled = true, mfa_secret_enc = $2, mfa_pending_secret_enc = NULL, mfa_recovery_hashes = $3, updated_at = now()
          WHERE id = $1",

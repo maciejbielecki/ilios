@@ -21,7 +21,7 @@ use uuid::Uuid;
 use super::common::{PageParams, Paginated, bounded, like_escape};
 use crate::audit;
 use crate::auth::alerts::{self, SelfAlert};
-use crate::auth::{AuthContext, Authorized, passkeys, password, perm, session, tokens};
+use crate::auth::{AuthContext, Authorized, passkeys, password, perm, session, sso_link, tokens};
 use crate::error::{ApiError, ApiResult, Json, Path, Query};
 use crate::state::AppState;
 
@@ -269,6 +269,17 @@ async fn update(
         changes.insert("disabled".into(), json!(d));
     }
     if let Some(m) = b.must_change_password {
+        let no_password: bool = sqlx::query_scalar("SELECT password_hash = $2 FROM users WHERE id = $1")
+            .bind(id)
+            .bind(password::NO_PASSWORD)
+            .fetch_one(&mut *tx)
+            .await?;
+        if m && no_password {
+            return Err(ApiError::validation(
+                "must_change_password",
+                "this account has no password to change; its user logs in through the login provider or with a passkey",
+            ));
+        }
         changes.insert("must_change_password".into(), json!(m));
     }
     let user: UserRow = sqlx::query_as(sqlf!(
@@ -353,10 +364,11 @@ async fn reset_password(
     // A reset is what one does with a stolen account: tokens made by the thief must go too.
     let tokens = tokens::revoke_all(&mut tx, id, &[]).await?;
     let left = passkeys::count(&mut tx, id).await?;
-    let revoked_json = json!({ "sessions_revoked": revoked, "api_tokens_revoked": tokens, "passkeys": left });
+    let sso = sso_link::remove_for_reset(&mut tx, id).await?;
+    let revoked_json = json!({ "sessions_revoked": revoked, "api_tokens_revoked": tokens, "passkeys": left, "sso": sso });
     audit::append(&mut tx, &auth.audit("user.reset_password").target("user", id).details(revoked_json)).await?;
     tx.commit().await?;
-    Ok(axum::Json(json!({ "ok": true, "sessions_revoked": revoked, "api_tokens_revoked": tokens, "passkeys": left })))
+    Ok(axum::Json(json!({ "ok": true, "sessions_revoked": revoked, "api_tokens_revoked": tokens, "passkeys": left, "sso": sso })))
 }
 
 async fn reset_mfa(auth: Authorized<perm::UsersManage>, State(st): State<AppState>, Path(id): Path<Uuid>) -> ApiResult<impl IntoResponse> {
@@ -365,12 +377,13 @@ async fn reset_mfa(auth: Authorized<perm::UsersManage>, State(st): State<AppStat
     let mut tx = st.db.begin().await?;
     let cur = load(&mut tx, id).await?;
     let n = passkeys::reset_mfa(&mut tx, id).await?;
-    audit::append(&mut tx, &auth.audit("user.reset_mfa").target("user", id).details(json!({ "passkeys_removed": n }))).await?;
+    let sso = sso_link::get(&mut tx, id).await?.map(|l| l.to_json(false));
+    audit::append(&mut tx, &auth.audit("user.reset_mfa").target("user", id).details(json!({ "passkeys_removed": n, "sso": sso }))).await?;
     tx.commit().await?;
     if cur.mfa_enabled {
         alerts::raise(&st, SelfAlert::MfaReset { username: cur.username, by: auth.username.clone() });
     }
-    Ok(axum::Json(json!({ "ok": true })))
+    Ok(axum::Json(json!({ "ok": true, "sso": sso })))
 }
 
 #[cfg(test)]
