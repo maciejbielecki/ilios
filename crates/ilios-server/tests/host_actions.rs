@@ -1,5 +1,6 @@
 //! Host actions: who can order what, the signed order, and what comes back.
 
+mod ainotify_common;
 mod pipeline_common;
 
 use chrono::Utc;
@@ -11,7 +12,7 @@ use reqwest::StatusCode;
 use serde_json::{Value, json};
 use uuid::Uuid;
 
-use pipeline_common::common;
+use ainotify_common::MockReceiver;
 
 const ALL: [&str; 3] = ["isolate_host", "release_host", "stop_process"];
 
@@ -131,7 +132,7 @@ async fn all_three_locks_are_needed() {
 
     // 3: a person's approval: no token, not one's own proposal, only with the password
     let token = async |c: &Client, perms: Value| {
-        let (s, t) = c.post("/auth/tokens", json!({ "name": "t", "permissions": perms })).await;
+        let (s, t) = c.post("/auth/tokens", json!({ "name": "t", "scopes": perms })).await;
         assert_eq!(s, StatusCode::CREATED, "{t}");
         let c = srv.client();
         c.set_bearer(Some(t["token"].as_str().unwrap().to_string()));
@@ -181,7 +182,17 @@ async fn all_three_locks_are_needed() {
     // neither AI nor a policy gets around the person
     let (s, b) = admin.put("/remediation/policies/agent_isolate_host", json!({ "allow_ai_proposal": true })).await;
     assert_eq!(s, StatusCode::UNPROCESSABLE_ENTITY, "{b}");
-    sql(&srv, "UPDATE remediation_policies SET allow_ai_proposal = true, enabled = true").await;
+    for weaker in [json!({ "require_approval": false }), json!({ "max_auto_severity": "critical" })] {
+        let (s, b) = admin.put("/remediation/policies/agent_isolate_host", weaker).await;
+        assert_eq!(s, StatusCode::UNPROCESSABLE_ENTITY, "{b}");
+    }
+    // not even with a policy written into the database
+    sql(&srv, "UPDATE remediation_policies SET allow_ai_proposal = true, enabled = true, require_approval = false, max_auto_severity = 5")
+        .await;
+    let (_, p) = propose(&ana, &a, "agent_release_host", json!({})).await;
+    ilios_server::pipeline::remediation::housekeeping(&srv.state).await.unwrap();
+    let (_, p) = ana.get(&format!("/remediations/{}", p["id"].as_str().unwrap())).await;
+    assert_eq!((p["status"].clone(), p["order"].clone()), (json!("proposed"), Value::Null), "it still waits for a person: {p}");
     let offered = ilios_server::ai_service::worker::allowed_actions(&srv.state.db).await.unwrap();
     assert!(!offered.is_empty() && offered.iter().all(|x| !x.action_type.starts_with("agent_")));
     let ai = Uuid::now_v7();
@@ -214,6 +225,12 @@ async fn an_order_is_signed_delivered_and_followed_to_its_end() {
     let ana = srv.user(&admin, "ana", "analyst").await;
     let mut a = enroll(&srv, &admin, None, "a").await;
     let mut b = enroll(&srv, &admin, None, "b").await;
+    let rx = MockReceiver::start().await;
+    let (_, ch) = admin
+        .post("/notifications/channels", json!({ "name": "w", "kind": "webhook", "config": { "url": format!("{}/w", rx.url) } }))
+        .await;
+    let policy = json!({ "name": "p", "min_severity": "info", "triggers": ["system_health"], "channel_ids": [ch["id"]] });
+    assert_eq!(admin.post("/notifications/policies", policy).await.0, StatusCode::CREATED);
     switch(&admin, true).await;
     allow(&mut a, true, &ALL, json!({})).await;
     let inc = manual_incident(&admin, &a).await;
@@ -266,8 +283,14 @@ async fn an_order_is_signed_delivered_and_followed_to_its_end() {
     }
     let n = "SELECT count(*) FROM incident_timeline WHERE kind LIKE 'remediation%'";
     assert_eq!(count(&srv, n).await, 4, "proposed, approved, carried out, ended");
-    let n = "SELECT count(*) FROM notification_outbox WHERE data->>'component' = 'Host actions'";
-    assert_eq!(count(&srv, n).await, 3, "ordered, carried out, ended");
+    wait_for(20, "three messages: ordered, carried out, ended", || async {
+        let sent: Vec<String> = rx.requests().iter().map(|r| r.body.to_string()).collect();
+        ["isolate_host was ordered", "isolate_host was carried out", "the isolation has ended"]
+            .iter()
+            .all(|t| sent.iter().any(|s| s.contains(t)))
+            .then_some(())
+    })
+    .await;
     srv.stop().await;
 }
 

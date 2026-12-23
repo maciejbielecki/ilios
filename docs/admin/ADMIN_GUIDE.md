@@ -1473,7 +1473,7 @@ remediation they proposed themselves:
 - Rejecting one's own proposal is allowed.
 - Proposals made by AI analysis or by rules are not affected.
 - Changing the setting needs `settings:write` (admin only): `PUT /settings/remediation.require_distinct_approver`
-  with `{"value": false}`. The change is audited. `GET /remediation/settings`
+  with `{"value": false}`. Switching it off needs a confirmed session. The change is audited. `GET /remediation/settings`
   (`remediation:read`) returns `require_distinct_approver`, `proposal_expiry_hours` and `host_actions`.
 - In the UI, **Approve** is disabled for one's own proposal, with an explanation (implemented; not
   yet verified in a browser).
@@ -1483,8 +1483,8 @@ remediation they proposed themselves:
 An agent can isolate its computer, end the isolation and stop one process. Nothing else can be
 ordered, and nothing happens without a person's approval. All of this has to be done first:
 
-1. On the server: `PUT /settings/remediation.host_actions` with `{"value": true}` (admin, asks for
-   the password).
+1. On the server: `PUT /settings/remediation.host_actions` with `{"value": true}` (admin, in a
+   confirmed session: password and code, passkey or login provider).
 2. On each computer where it is wanted, as administrator, in `agent.toml`:
 
    ```toml
@@ -1500,7 +1500,7 @@ ordered, and nothing happens without a person's approval. All of this has to be 
    out the address of the server, name it in `server_addresses`. After enrolling with another
    server run `ilios-agent pin-update-key`.
 3. A user proposes the action (`POST /agents/{id}/response`, or for an incident), and **another
-   user** approves it within a session confirmed with the password (section 7.4).
+   user** approves it in a confirmed session (section 7.4).
 
 The agent gets the order with its next heartbeat. An order that is not carried out within 15 minutes
 expires.
@@ -2053,7 +2053,7 @@ Runtime settings are stored in the database and changed without a restart (unles
 | `pipeline.behavior_persist_secs` | 300 | 30–86400 | baseline save interval |
 | `rules.test_max_events` | 50000 | 100–1000000 | dry-run event cap |
 | `rules.test_max_range_days` | 7 | 1–30 | dry-run window cap |
-| `remediation.host_actions` | `false` | boolean | allow orders to agents (section 7.5); changing it asks for the password |
+| `remediation.host_actions` | `false` | boolean | allow orders to agents (section 7.5); changing it needs a confirmed session |
 | `remediation.proposal_expiry_hours` | 72 | 1–8760 | undecided proposals expire |
 | `notifications.allow_private_addresses` | true | bool | channels, threat lists and the advisory synchronisation may use loopback and private addresses |
 | `notifications.public_base_url` | empty | ≤ 256 chars | address people open ILIOS under: links in notifications, passkeys (section 2.4), login provider (section 2.5). Changing the host name makes existing passkeys unusable |

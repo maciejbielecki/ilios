@@ -57,7 +57,8 @@ A token is refused while its owner must change the password
 **Confirmation (`reauth_required`).** Routes that could hand the account or the
 server to somebody else also need the caller's own password again, not older
 than **10 minutes**: the five user routes above, `POST /auth/tokens`, adding and
-removing passkeys, linking with a login provider and configuring one. A login (with its second factor) counts as such a confirmation. Later the route answers
+removing passkeys, linking with a login provider and configuring one, approving a host action, changing `remediation.host_actions` and
+switching `remediation.require_distinct_approver` off. A login (with its second factor) counts as such a confirmation. Later the route answers
 
 ```json
 HTTP 403
@@ -1106,6 +1107,7 @@ identifier they recorded, e.g. the AI model, or null) and `proposed_by_name`: th
 **Four-eyes approval.** While the setting
 `remediation.require_distinct_approver` is true (the default; boolean, changed
 with `PUT /settings/remediation.require_distinct_approver`, `settings:write`,
+403 `reauth_required` for switching it off without a confirmed session,
 audited as `settings.update`), a user cannot approve a remediation they
 proposed themselves (`proposed_by_type: "user"` and `proposed_by` = the
 caller's id): `POST /remediations/{id}/approve` answers 409

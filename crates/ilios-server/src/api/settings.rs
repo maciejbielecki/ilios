@@ -46,13 +46,17 @@ fn is_ai_egress(key: &str) -> bool {
 
 /// Requirements beyond `settings:write`. A new setting that opens the server
 /// towards the network belongs under one of these prefixes.
-fn guard(auth: &AuthContext, key: &str) -> ApiResult<()> {
+fn guard(auth: &AuthContext, key: &str, value: &Value) -> ApiResult<()> {
     if is_ai_egress(key) {
         auth.require(Permission::AiEgress)?;
         return auth.require_session();
     }
     // the first lock of the only feature that changes something on monitored computers
     if key == crate::host_actions::K_HOST_ACTIONS {
+        return auth.require_confirmed();
+    }
+    // without it the holder of one session can approve what they proposed
+    if key == crate::pipeline::remediation::K_REQUIRE_DISTINCT_APPROVER && *value != Value::Bool(true) {
         return auth.require_confirmed();
     }
     if SESSION_ONLY.iter().any(|p| key.starts_with(p)) {
@@ -67,7 +71,7 @@ async fn set(
     Path(key): Path<String>,
     Json(b): Json<SetBody>,
 ) -> ApiResult<impl IntoResponse> {
-    guard(&auth, &key)?;
+    guard(&auth, &key, &b.value)?;
     let mut tx = st.db.begin().await?;
     let (old, new) = st.settings.set(&mut tx, &key, &b.value, Some(auth.user_id)).await.map_err(|e| match e {
         SettingsError::Unknown(_) => ApiError::not_found("setting"),

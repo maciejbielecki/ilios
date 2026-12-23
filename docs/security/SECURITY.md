@@ -333,7 +333,8 @@ State directory contents: `agent.key`, `agent.crt`, `ca.crt`, `identity.json`, `
   change or admin reset revokes the user's other sessions and API tokens (the
   user can exempt tokens when changing the own password). Disabled users' sessions stop working
   immediately and their tokens are revoked.
-* **Confirmation.** Changing users and creating API tokens needs the caller's own
+* **Confirmation.** Changing users, creating API tokens, approving host actions
+  and switching off the four-eyes rule (section 13) needs the caller's own
   password, with MFA also a second factor, from the last 10 minutes
   (`sessions.confirmed_until`, set by the login and by `POST /auth/confirm`);
   otherwise `403 reauth_required`. A session taken over from an unlocked screen
@@ -1012,7 +1013,7 @@ policy:
   `approved`/`executing`; policies cannot disable it.
 * **Four-eyes rule:** while `remediation.require_distinct_approver` is `true`
   (default; changed with `PUT /settings/{key}`, `settings:write`, admin only,
-  audited) a user cannot approve a remediation they proposed: 409
+  audited; switching it off needs a confirmed session) a user cannot approve a remediation they proposed: 409
   `self_approval_forbidden`, recorded in the audit log with outcome denied.
   Rejecting one's own proposal is allowed; AI and rule proposals are not
   affected. `GET /remediation/settings` (`remediation:read`) shows the value.
@@ -1032,13 +1033,13 @@ default 4), `release_host` and `stop_process`. There is no fourth one, and
 none takes free text. Three locks have to be open at the same time:
 
 1. the server setting `remediation.host_actions` (default `false`; changing it
-   needs `settings:write` and a session confirmed with the password);
+   needs `settings:write` and a confirmed session);
 2. on the computer itself, `[response] enabled = true` and the action in
    `actions` of `agent.toml` (default: absent, off). The server cannot change
    it, and there is no environment variable for it. The agent reports only
    whether and what is allowed;
 3. for every single action, the approval of a user with `remediation:approve`
-   in a session confirmed with the password. The four-eyes rule applies. API
+   in a confirmed session. The four-eyes rule applies. API
    tokens can neither propose nor approve host actions; proposals of the AI and
    of rules are refused for them whatever the policy says.
 
