@@ -26,6 +26,11 @@ describe('auditSentence', () => {
     [{ action: 'vulnerability.import' }, 'admin imported vulnerability data'],
     [{ action: 'remediation.approve', details: { title: 'Disable account' } }, "admin approved the remediation 'Disable account'"],
     [{ action: 'signer.revoke' }, 'admin revoked an update signer'],
+    [{ action: 'response.order', details: { action: 'isolate_host' } }, 'admin approved an order for a computer: isolate the computer'],
+    [{ action: 'response.result', actor_type: 'agent' as const, actor_name: 'db-01', details: { action: 'stop_process', state: 'executed' } }, 'db-01 carried out an order: stop a process'],
+    [{ action: 'response.result', actor_type: 'agent' as const, actor_name: 'db-01', outcome: 'failure' as const, details: { action: 'stop_process', state: 'refused' } }, 'db-01 refused an order: stop a process'],
+    [{ action: 'response.result', actor_type: 'system' as const, actor_name: 'host-actions', outcome: 'failure' as const, details: { action: 'isolate_host', state: 'expired' } }, 'An order expired because the computer did not answer: isolate the computer'],
+    [{ action: 'response.released', actor_type: 'agent' as const, actor_name: 'db-01', details: { reason: 'the time is over' } }, 'db-01 reported that its isolation has ended'],
   ])('%j', (o, text) => {
     expect(auditSentence(entry(o))).toBe(text);
   });

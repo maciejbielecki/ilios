@@ -242,8 +242,9 @@ export function remediationFlow(entry: RemediationCatalogEntry, policy: Remediat
   const risk = riskWord(entry.risk);
   const enabled = !!policy?.enabled;
   const manual = entry.executor === 'manual';
+  const agent = entry.executor === 'agent';
   const fourEyes = settings?.require_distinct_approver;
-  const aiMay = !!policy?.allow_ai_proposal && enabled;
+  const aiMay = !!policy?.allow_ai_proposal && enabled && !agent;
   const off: Tone | undefined = enabled ? undefined : 'off';
 
   const nodes: FlowNode[] = [
@@ -251,8 +252,8 @@ export function remediationFlow(entry: RemediationCatalogEntry, policy: Remediat
       id: 'propose',
       label: t('Proposed'),
       value: label,
-      sublabel: aiMay ? t('by a rule, a user or the AI') : t('by a rule, a user'),
-      title: aiMay ? t('Proposed by a rule, a user or the AI.') : enabled ? t('Proposed by a rule, a user (the AI may not propose this one).') : t('Proposed by a rule, a user.'),
+      sublabel: agent ? t('by a signed-in user') : aiMay ? t('by a rule, a user or the AI') : t('by a rule, a user'),
+      title: agent ? t('Proposed by a signed-in user, never by a rule or the AI.') : aiMay ? t('Proposed by a rule, a user or the AI.') : enabled ? t('Proposed by a rule, a user (the AI may not propose this one).') : t('Proposed by a rule, a user.'),
     },
     {
       id: 'risk',
@@ -290,10 +291,12 @@ export function remediationFlow(entry: RemediationCatalogEntry, policy: Remediat
     {
       id: 'execute',
       label: t('Carried out by'),
-      value: manual ? t('An operator') : t('The ILIOS server'),
+      value: manual ? t('An operator') : agent ? t('The agent') : t('The ILIOS server'),
       tone: off,
-      sublabel: manual ? t('follows instructions') : t('right after approval'),
-      title: manual ? t('ILIOS creates a task with instructions for each operating system. Nothing is sent to the agent.') : t('It runs right after approval.'),
+      sublabel: manual ? t('follows instructions') : agent ? t('if the computer allows it') : t('right after approval'),
+      title: manual ? t('ILIOS creates a task with instructions for each operating system. Nothing is sent to the agent.') : agent
+          ? t('The agent on the computer gets a signed order after the approval. The server and the computer both have to allow such orders.')
+          : t('It runs right after approval.'),
     },
     {
       id: 'result',
@@ -317,6 +320,10 @@ export function remediationFlow(entry: RemediationCatalogEntry, policy: Remediat
       ? fourEyes
         ? t('A proposal to {action} ({risk} risk) waits for an administrator other than the proposer; then an operator carries it out following the instructions and the result is recorded.', values)
         : t('A proposal to {action} ({risk} risk) waits for an administrator; then an operator carries it out following the instructions and the result is recorded.', values)
+      : agent
+        ? fourEyes
+          ? t('A proposal to {action} ({risk} risk) waits for an administrator other than the proposer; then the agent on the computer carries it out, if the computer allows it, and reports the result.', values)
+          : t('A proposal to {action} ({risk} risk) waits for an administrator; then the agent on the computer carries it out, if the computer allows it, and reports the result.', values)
       : fourEyes
         ? t('A proposal to {action} ({risk} risk) waits for an administrator other than the proposer; then the ILIOS server runs it and the result is recorded.', values)
         : t('A proposal to {action} ({risk} risk) waits for an administrator; then the ILIOS server runs it and the result is recorded.', values);

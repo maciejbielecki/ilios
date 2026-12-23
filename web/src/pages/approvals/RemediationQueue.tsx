@@ -14,6 +14,7 @@ import { Modal } from '../../components/ui';
 import { actionSentence } from './approvalModel';
 import type { RemediationAction } from '../../api/types';
 import { proposerLabel } from '../../lib/format';
+import { orderSentences } from '../../lib/hostOrders';
 import { actionLabel, riskLabel } from '../incidents/labels';
 import {
   DecideModal,
@@ -71,6 +72,7 @@ export function RemediationQueue({
           <div style={{ minWidth: 0 }}>
             <div className="truncate">{actionLabel(a)}</div>
             <span className="mono small faint">{a.action_type}</span>
+            {a.order ? <div className="small muted" style={{ whiteSpace: 'normal', overflowWrap: 'anywhere' }}>{orderSentences(a.order).join(' ')}</div> : null}
           </div>
         ) : (
           // the sentence first; the raw parameters stay one click away

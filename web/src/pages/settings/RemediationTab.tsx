@@ -1,4 +1,4 @@
-// Settings → Remediation: the approval rule and the per-action policies. The
+// Settings → Remediation: the approval rule, the switch of the host actions and the per-action policies. The
 // queues of proposals and manual tasks live on the Approvals page.
 //
 // Server rules (api/remediation.rs): reading needs remediation:read, PUT of a
@@ -11,6 +11,7 @@ import { useState } from 'react';
 import { Link } from 'react-router';
 import { ClipboardCheck, Lock } from 'lucide-react';
 import { api, asItems, errorMessage } from '../../api/client';
+import { HOST_ACTIONS_KEY, HOST_RESPONSE } from '../../api/hostActions';
 import { useApiMutation, useApiQuery } from '../../api/hooks';
 import {
   REMEDIATION_DISTINCT_APPROVER_KEY,
@@ -27,7 +28,8 @@ import { FlowDiagram } from '../../components/FlowDiagram';
 import { Summary } from '../../components/Summary';
 import { Badge, Button, InlineError, Modal, Panel, Select, Switch, cx } from '../../components/ui';
 import { actionName, catalogHint, remediationFlow, riskWord } from './settingsText';
-import { useRemediationSettings, riskTone } from '../incidents/RemediationPanel';
+import { riskTone } from '../incidents/RemediationPanel';
+import { useRemediationSettings } from '../incidents/remediationSettings';
 import { useApprovalQueues } from '../approvals/useApprovalQueues';
 import '../../styles/settings.css';
 import { t, tc } from '../../i18n';
@@ -69,7 +71,7 @@ function Policies() {
       header: t('Executed by'),
       width: 130,
       hideBelow: 'md',
-      cell: (c) => <Badge tone="muted">{c.executor === 'manual' ? t('operator (manual task)') : t('ILIOS server')}</Badge>,
+      cell: (c) => <Badge tone="muted">{c.executor === 'manual' ? t('operator (manual task)') : c.executor === 'agent' ? t('agent on the computer') : t('ILIOS server')}</Badge>,
     },
     { id: 'os', header: t('OS'), width: 150, cell: (c) => <span className="row">{c.os.map((o) => <OsBadge key={o} os={o} />)}</span> },
     { id: 'risk', header: t('Risk'), width: 80, cell: (c) => <Badge tone={riskTone(c.risk)}>{riskWord(c.risk)}</Badge> },
@@ -97,6 +99,7 @@ function Policies() {
       cell: (c) => {
         const p = byType.get(c.action_type);
         if (!p) return <span className="faint small">—</span>;
+        if (c.executor === 'agent') return <span className="muted small" title={t('Only a signed-in person can propose an action of an agent.')}>{t('never')}</span>;
         // While the action is disabled the AI cannot propose it, whatever is stored:
         // the switch reads as inactive. The stored value is neither shown as active nor changed.
         const inactive = !p.enabled;
@@ -128,7 +131,7 @@ function Policies() {
   return (
     <Panel flush title={t('Remediation policies')}>
       <div style={{ padding: '10px 14px' }} className="muted small settings-prose">
-        {t('Rules, the AI and users can only propose an action; an administrator has to approve it. A proposal for a disabled action is recorded as blocked. Actions marked “operator” are manual tasks: ILIOS gives an operator the instructions for each operating system, and nothing is sent to the agent.')}{' '}
+        {t('Rules, the AI and users can only propose an action; an administrator has to approve it. A proposal for a disabled action is recorded as blocked. Actions marked “operator” are manual tasks: ILIOS gives an operator the instructions for each operating system. Only actions marked “agent on the computer” are ordered from an agent.')}{' '}
         {canWrite ? null : <strong>{t('Only administrators can change these policies.')}</strong>}
       </div>
       <QueryState query={catalog}>
@@ -260,6 +263,86 @@ function FourEyesRule() {
   );
 }
 
+/**
+ * `remediation.host_actions`: whether agents isolate their computers and stop processes at all. The first of three
+ * locks; the others are agent.toml on the computer and the approval. The server asks for a confirmed session.
+ */
+function HostActionsSwitch() {
+  const { can } = useAuth();
+  const toast = useToast();
+  const canWrite = can('settings:write');
+  const q = useRemediationSettings();
+  const [confirm, setConfirm] = useState<boolean | null>(null);
+  const put = useApiMutation((value: boolean) => api.put(`/settings/${encodeURIComponent(HOST_ACTIONS_KEY)}`, { value }), {
+    invalidate: ['/remediation/settings', '/settings', HOST_RESPONSE],
+    onSuccess: (_r, v) => {
+      toast.success(v ? t('Agents may act on computers that allow it') : t('Agents no longer act on their computers'));
+      setConfirm(null);
+    },
+  });
+  // a server without host actions says nothing about them
+  if (q.data && q.data.host_actions === undefined) return null;
+  const on = q.data?.host_actions === true;
+  return (
+    <Panel title={t('Isolate a computer, stop a process')}>
+      <QueryState query={q}>
+        {() => (
+          <div className={cx('stack-sm', !canWrite && 'settings-readonly')} aria-disabled={!canWrite ? true : undefined}>
+            <div className="row" style={{ gap: 8 }}>
+              <Switch
+                checked={on}
+                disabled={!canWrite || put.isPending}
+                onChange={(v) => {
+                  put.reset();
+                  setConfirm(v);
+                }}
+                label={t('Let agents act on their computers')}
+                hint={
+                  on
+                    ? t('On: an approved action can isolate a computer from the network or stop a process on it, where the computer allows it.')
+                    : t('Off: agents only watch. Nobody can isolate a computer or stop a process from here.')
+                }
+              />
+              <Badge tone={on ? 'good' : 'muted'}>{on ? t('On') : t('Off')}</Badge>
+            </div>
+            <p className="small muted settings-prose" style={{ margin: 0 }}>
+              {t('Three locks protect the computers, and all of them have to be open: this switch, the permission in the file agent.toml on each computer, which ILIOS cannot change from here, and the approval of every single action. The page of a computer says what is still missing there.')}{' '}
+              {canWrite ? null : <strong>{t('Only administrators can change this.')}</strong>}
+            </p>
+          </div>
+        )}
+      </QueryState>
+      <Modal
+        open={confirm !== null}
+        onOpenChange={(o) => !o && setConfirm(null)}
+        title={confirm ? t('Let agents act on their computers?') : t('Stop agents from acting on their computers?')}
+        footer={
+          <>
+            <Button variant="ghost" onClick={() => setConfirm(null)}>
+              {t('Cancel')}
+            </Button>
+            <Button variant="primary" loading={put.isPending} onClick={() => confirm !== null && put.mutate(confirm)}>
+              {confirm ? t('Turn on') : t('Turn off')}
+            </Button>
+          </>
+        }
+      >
+        <div className="stack-sm">
+          <p style={{ margin: 0 }}>
+            {confirm
+              ? t('Nothing happens on any computer yet. From now on people can propose to isolate a computer or to stop a process, and an administrator approves each time. Only computers whose agent.toml allows it take part.')
+              : t('No new order is sent. An isolation that is in force stays until its time is over or until somebody ends it on the computer with “ilios-agent response release”.')}
+          </p>
+          <p className="small muted" style={{ margin: 0 }}>
+            <T text="The change is recorded in the audit log (setting {key})." values={{ key: <span className="mono">{HOST_ACTIONS_KEY}</span> }} />
+          </p>
+          {put.error ? <InlineError error={put.error} /> : null}
+        </div>
+      </Modal>
+    </Panel>
+  );
+}
+
 /** What will happen to a proposal of the chosen action, from the policies stored now. */
 function WhatHappens() {
   const catalog = useApiQuery<RemediationCatalogEntry[]>('/remediation/catalog', undefined, { staleTime: 300_000 });
@@ -298,6 +381,7 @@ export function RemediationTab() {
     <div className="stack">
       <WhatHappens />
       <FourEyesRule />
+      <HostActionsSwitch />
       <WaitingLine />
       <Policies />
     </div>

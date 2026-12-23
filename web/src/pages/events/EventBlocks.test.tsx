@@ -3,6 +3,7 @@ import { screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import type { Detection, EventRow } from '../../api/types';
 import { fx } from '../../test/fixtures/events';
+import { hostRemediation, hostResponse, STOP_PARAMS, switchedOff } from '../../test/fixtures/hostActions';
 import { installLayout } from '../../test/layout';
 import { mockServer, renderPage, type MockRoute } from '../../test/harness';
 import { EventDetailBody } from './EventDetailBody';
@@ -233,5 +234,47 @@ describe('EventDetailBody', () => {
     mockServer([{ path: '/events/ev-1', body: ev }]);
     renderPage(<EventDetailBody eventId="ev-1" row={me} rows={[me]} detections={undefined} />, { url: '/processes' });
     expect(await screen.findByText(/Detections are not available/)).toBeInTheDocument();
+  });
+
+  it('proposes to stop exactly the process of the event', async () => {
+    const stored = { ...ev, process: { ...ev.process, start_time: '2026-12-17T10:15:00Z' } };
+    const path = `/agents/${ev.agent_id}/response`;
+    const { calls } = mockServer([
+      { path: '/events/ev-1', body: stored },
+      { path, body: hostResponse() },
+      { method: 'POST', path, status: 201, body: hostRemediation({ action_type: 'agent_stop_process', params: STOP_PARAMS }) },
+    ]);
+    renderPage(<EventDetailBody eventId="ev-1" row={null} rows={[]} detections={new Map()} />, { url: '/processes' });
+    await userEvent.click(await screen.findByRole('button', { name: 'Stop this process' }));
+    const d = await screen.findByRole('dialog');
+    expect(within(d).getByText(stored.process.exe!)).toBeInTheDocument();
+    expect(within(d).getByText(String(stored.process.pid))).toBeInTheDocument();
+    expect(within(d).getByText(stored.host)).toBeInTheDocument();
+    await userEvent.type(within(d).getByLabelText(/^Reason/), 'malware');
+    await waitFor(() => expect(within(d).getByRole('button', { name: 'Propose' })).toBeEnabled());
+    await userEvent.click(within(d).getByRole('button', { name: 'Propose' }));
+    await waitFor(() => expect(calls.find((c) => c.method === 'POST')).toMatchObject({ path, body: { action_type: 'agent_stop_process', params: { event_id: 'ev-1' }, rationale: 'malware' } }));
+  });
+
+  it('says why a process cannot be stopped, and offers nothing without a start time or the right', async () => {
+    const stored = { ...ev, process: { ...ev.process, start_time: '2026-12-17T10:15:00Z' } };
+    const show = () => renderPage(<EventDetailBody eventId="ev-1" row={null} rows={[]} detections={new Map()} />, { url: '/processes' });
+    mockServer([{ path: '/events/ev-1', body: stored }, { path: `/agents/${ev.agent_id}/response`, body: switchedOff() }]);
+    const a = show();
+    await userEvent.click(await screen.findByRole('button', { name: 'Stop this process' }));
+    const d = await screen.findByRole('dialog');
+    expect(await within(d).findByText(/This is not possible now: Actions of agents/)).toBeInTheDocument();
+    await userEvent.type(within(d).getByLabelText(/^Reason/), 'x');
+    expect(within(d).getByRole('button', { name: 'Propose' })).toBeDisabled();
+    a.unmount();
+    mockServer([{ path: '/events/ev-1', body: stored }], { role: 'viewer' });
+    const b = show();
+    await screen.findByRole('link', { name: 'Open agent' });
+    expect(screen.queryByRole('button', { name: 'Stop this process' })).not.toBeInTheDocument();
+    b.unmount();
+    mockServer([{ path: '/events/ev-1', body: { ...stored, process: { ...stored.process, start_time: undefined } } }]);
+    show();
+    await screen.findByRole('link', { name: 'Open agent' });
+    expect(screen.queryByRole('button', { name: 'Stop this process' })).not.toBeInTheDocument();
   });
 });

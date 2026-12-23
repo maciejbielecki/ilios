@@ -317,3 +317,28 @@ tr.is-active .cov-row { color: var(--accent-text); }
 }
 .profile-changes, .profile-changes ul { margin: 0; padding-left: 18px; }
 .profile-changes > li + li { margin-top: 6px; }
+
+/* ---- host actions --------------------------------------------------------- */
+.host-facts {
+  margin: 0;
+  padding-left: 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.host-locks {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+.host-lock {
+  display: grid;
+  grid-template-columns: 16px minmax(0, 1fr);
+  gap: 10px;
+}
+.host-lock > svg { margin-top: 2px; color: var(--text-2); }
+.host-lock > .host-lock-ok { color: var(--good); }
+.host-lock p { margin: 0; max-width: 90ch; }

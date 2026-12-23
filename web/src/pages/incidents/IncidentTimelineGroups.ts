@@ -161,6 +161,7 @@ export function kindLabel(e: Pick<TimelineEntry, 'kind' | 'data'> & Partial<Time
     case 'remediation_rejected':
       return remediationHead('rejected', isWithdrawnEntry(full, ctx));
     case 'remediation_result': {
+      if (e.data?.released === true) return t('Isolation ended');
       const st = str(e.data?.status);
       return st ? remediationHead(st) : t('Remediation result');
     }
@@ -175,6 +176,25 @@ export function kindLabel(e: Pick<TimelineEntry, 'kind' | 'data'> & Partial<Time
   }
 }
 
+/** The answer of a computer to an order (host actions), and the end of an isolation. */
+function orderSummary(e: TimelineEntry, name: string): string {
+  const d = e.data ?? {};
+  const raw = str(d.detail);
+  const detail = raw ? tServer(raw) : '';
+  if (d.released === true) return detail ? t('The isolation of the computer ended: {reason}', { reason: detail }) : t('The isolation of the computer ended');
+  const v = { name, detail };
+  switch (d.order_state) {
+    case 'executed':
+      return detail ? t('Carried out by the computer: {name} ({detail})', v) : t('Carried out by the computer: {name}', v);
+    case 'refused':
+      return detail ? t('Refused by the computer: {name} ({detail})', v) : t('Refused by the computer: {name}', v);
+    case 'expired':
+      return detail ? t('No answer from the computer in time: {name} ({detail})', v) : t('No answer from the computer in time: {name}', v);
+    default:
+      return detail ? t('The computer could not carry it out: {name} ({detail})', v) : t('The computer could not carry it out: {name}', v);
+  }
+}
+
 function remediationSummary(e: TimelineEntry, ctx?: TimelineContext): string {
   const d = e.data ?? {};
   const name = actionName(e, ctx);
@@ -184,13 +204,14 @@ function remediationSummary(e: TimelineEntry, ctx?: TimelineContext): string {
       return `${e.actor_type === 'ai' ? t('AI proposed remediation') : remediationHead('proposed')}: ${name} (${t('awaiting approval')})`;
     }
     case 'remediation_approved': {
-      const how = d.executor === 'server' ? t('executing on the server') : d.executor === 'manual' ? t('manual task for an operator') : null;
+      const how = d.executor === 'server' ? t('executing on the server') : d.executor === 'manual' ? t('manual task for an operator') : d.executor === 'agent' ? t('the order waits for the computer') : null;
       return `${remediationHead('approved')}: ${name}${how ? ` (${how})` : ''}`;
     }
     case 'remediation_rejected':
       return `${remediationHead('rejected', isWithdrawnEntry(e, ctx))}: ${name}`;
     case 'remediation_result': {
       const st = str(d.status);
+      if (d.released === true || str(d.order_state)) return orderSummary(e, name);
       if (st === 'expired') return t('Remediation expired without a decision: {name}', { name });
       const res = d.result && typeof d.result === 'object' ? (d.result as Record<string, unknown>) : {};
       const bySystem = d.executed_by_system === true || res.executed_by_system === true;

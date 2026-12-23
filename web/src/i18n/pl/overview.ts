@@ -268,7 +268,7 @@ export const overview: Dictionary = {
   'A person’s decision that lets a proposed response action run. Only administrators approve, and by default nobody approves an action they proposed themselves.': 'Decyzja człowieka, która pozwala wykonać zaproponowane działanie naprawcze. Zatwierdzają tylko administratorzy i domyślnie nikt nie zatwierdza własnej propozycji.',
   'Open Approvals': 'Przejdź do zatwierdzania',
   'Remediation': 'Działania naprawcze',
-  'A response action for an incident. It is proposed, approved, then carried out by the server or by you as a manual task; there is no automatic remediation.': 'Reakcja na incydent. Najpierw jest propozycja, potem zatwierdzenie, a na końcu wykonanie: przez serwer albo przez Ciebie jako zadanie ręczne. ILIOS niczego nie naprawia automatycznie.',
+  'A response action for an incident. It is proposed, approved, then carried out by the server, by the agent on the computer or by you as a manual task; there is no automatic remediation.': 'Reakcja na incydent. Najpierw jest propozycja, potem zatwierdzenie, a na końcu wykonanie: przez serwer, przez agenta na komputerze albo przez Ciebie jako zadanie ręczne. ILIOS niczego nie naprawia automatycznie.',
   'Policy': 'Zasada',
   'A notification policy: which incidents (by severity, system and category) go to which channels, with throttling and de-duplication.': 'Zasada powiadomień: które incydenty (według ważności, systemu i kategorii) trafiają do których kanałów, z ograniczeniem liczby wiadomości i pomijaniem powtórzeń.',
   'Open Notifications': 'Otwórz powiadomienia',

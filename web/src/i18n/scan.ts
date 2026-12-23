@@ -23,6 +23,7 @@ const ALLOWED: { why: string; file?: RegExp; text: RegExp }[] = [
   { why: 'the default of a protocol field', text: /^openid profile email$/ },
   { why: 'commands to copy', text: /^(sudo|msiexec|tar|curl|Import-Certificate|Restart-Service|Select-String|& "\$env)\b/ },
   { why: 'commands to copy', text: /^& "\$env/ },
+  { why: 'commands and paths to copy', text: /^(ilios-agent response (check|release)$|%ProgramData%)/ },
   { why: 'CSS and media queries', text: /^(\((prefers|min|max)-|repeat\(|calc\(|minmax\(|\w+ solid |var\(|linear-gradient)/ },
   { why: 'units that are the same everywhere', text: /^… ?(px|ms|MB|KB|MiB|KiB)$/ },
   { why: 'CSS selectors', text: /\[[\w-]+(="?[^\]]*"?)?\]|^(input|a|button), / },

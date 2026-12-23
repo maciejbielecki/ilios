@@ -181,8 +181,19 @@ const PLAIN_MESSAGE: Record<string, string> = {
   sso_required: t('This account signs in through the login provider, not with a password.'),
   sso_unavailable: t('The login provider does not answer. Try again later or use your password.'),
   sso_off: t('Sign-in through a login provider is not set up on this server.'),
+  // host actions; `host_action_unavailable` says itself what is missing
+  host_actions_disabled: t('Actions of agents on their computers are switched off on this server. An administrator can turn them on in Settings, Remediation.'),
+  host_action_not_allowed: t('This computer does not allow this action. Its page in the console says what is missing.'),
+  agent_not_active: t('The agent of this computer is disabled or revoked, so it gets no orders.'),
+  order_pending: t('The computer has not finished an earlier order of this kind yet. Wait until it has answered; after 15 minutes the order expires.'),
+  update_running: t('The agent on this computer is being updated. Try again in a few minutes.'),
   sso_not_linked: t('Your account is not linked with the login provider.'),
 };
+
+/** The words for an error code that needs no details of the server; null for others. */
+export function plainMessage(code: string | null | undefined): string | null {
+  return (code && PLAIN_MESSAGE[code]) || null;
+}
 
 async function parseError(res: Response, path: string): Promise<ApiError> {
   let code = `http_${res.status}`;
@@ -206,7 +217,7 @@ async function parseError(res: Response, path: string): Promise<ApiError> {
   }
   // signing in is limited per address against guessing: that is not a busy server
   const guessing = code === 'rate_limited' && /^\/(auth|setup)\b/.test(path);
-  message = guessing ? t('Too many attempts. Wait a moment and try again.') : (PLAIN_MESSAGE[code] ?? tServer(message));
+  message = guessing ? t('Too many attempts. Wait a moment and try again.') : (plainMessage(code) ?? tServer(message));
   const after = Number.parseInt(res.headers.get('retry-after') ?? '', 10);
   return new ApiError(res.status, code, message, details, envelope, Number.isNaN(after) ? null : after);
 }

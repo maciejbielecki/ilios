@@ -124,4 +124,11 @@ describe('Event drawer', () => {
     await screen.findByText(/WindowsPowerShell/);
     expect(screen.queryByRole('button', { name: 'Show all' })).not.toBeInTheDocument();
   });
+
+  it('offers to stop the process of a stored event', async () => {
+    const ev = { ...fx.eventProcess, process: { ...fx.eventProcess.process, start_time: '2026-12-17T10:15:00Z' } };
+    mockServer([{ path: `/events/${ev.id}`, body: ev }]);
+    renderPage(<EventDrawer open onOpenChange={() => {}} eventId={ev.id} />, { url: '/x' });
+    expect(await screen.findByRole('button', { name: 'Stop this process' })).toBeInTheDocument();
+  });
 });

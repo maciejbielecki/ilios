@@ -1548,6 +1548,15 @@ The agent refuses processes of the operating system, of logon sessions and of IL
 Isolating and stopping a process are refused while the agent is being updated. Every step is in the
 audit log, on the timeline of the incident and sent to policies with the trigger `system_health`.
 
+UI: the switch is under **Settings → Remediation**, *Let agents act on their computers*. The page of a
+computer has the section *Isolate this computer, stop a process*: it says what is still missing, with the
+lines for `agent.toml` to copy, and lists the latest orders with their result. **Isolate this computer** asks
+for the hours and a reason; while the computer is isolated a banner shows the end and offers **End the
+isolation**. **Stop this process** is on an event that names a process with its pid, start time and program.
+Each of these only proposes; the approval is under **Incidents → Approvals**, where the dialog names the
+computer, the action and the time or the process. What became of an order is on the page of the computer,
+in the incident and under *Recently decided* on the Approvals page.
+
 Try it on a computer you can reach at its console before you rely on it. On Windows the isolation has
 been written against the documentation of the Windows Filtering Platform and has not been run yet.
 

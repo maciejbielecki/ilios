@@ -22,6 +22,7 @@ import { SystemSelect } from '../../components/filters';
 import { JsonView } from '../../components/JsonView';
 import { QueryState } from '../../components/QueryState';
 import { DeviceInstead } from './DeviceInstead';
+import { HostActionsPanel, IsolationBanner, useHostActions } from './HostActions';
 import { SystemLink } from './SystemLink';
 import { useToast } from '../../components/Toasts';
 import {
@@ -692,6 +693,16 @@ function AgentActions({ a }: { a: Agent }) {
 // Page
 // ---------------------------------------------------------------------------
 
+function HostActions({ a }: { a: Agent }) {
+  const q = useHostActions(a);
+  return (
+    <>
+      <IsolationBanner agent={a} q={q} />
+      <HostActionsPanel agent={a} q={q} />
+    </>
+  );
+}
+
 export default function AgentDetailPage() {
   const { id = '' } = useParams();
   const { can } = useAuth();
@@ -759,6 +770,7 @@ export default function AgentDetailPage() {
             ) : a.status === 'disabled' ? (
               <div className="banner banner-warn">{t('This agent is administratively disabled and blocked from connecting.')}</div>
             ) : null}
+            <HostActions a={a} />
             <PageGuide id="page-agent" title={t('How to read an agent page')}>
               <p>
                 {t('An agent is the service on one computer. This page says whether it is connected, what it collects (its modules) and what it has sent lately. If something is off, open the Modules tab: each module says why, and links to where it is changed.')}
