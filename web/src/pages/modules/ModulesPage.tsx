@@ -8,6 +8,7 @@ import { PageHeader, Tabs } from '../../components/ui';
 import { useUrlState } from '../../lib/urlState';
 import { AgentModulesTab } from './AgentModulesTab';
 import { PolicyTab } from './PolicyTab';
+import { ProfilesTab } from './ProfilesTab';
 import { ServerModulesTab } from './ServerModulesTab';
 import { SignersTab } from './SignersTab';
 import '../../styles/agents.css';
@@ -17,7 +18,7 @@ export default function ModulesPage() {
   const { can } = useAuth();
   const canWrite = can('modules:write');
   const [u, setU] = useUrlState({ tab: 'agent' });
-  const tab = useKnownTab(u.tab, ['agent', 'policy', 'server', 'signers'], (v) => setU({ tab: v }));
+  const tab = useKnownTab(u.tab, ['agent', 'profiles', 'policy', 'server', 'signers'], (v) => setU({ tab: v }));
   // `?tab=server` and `?tab=signers` stay the addresses of the two tabs inside Advanced
   const advanced = tab === 'server' || tab === 'signers';
   return (
@@ -52,6 +53,7 @@ export default function ModulesPage() {
         onValueChange={(v) => setU({ tab: v === 'advanced' ? 'server' : v })}
         tabs={[
           { value: 'agent', label: t('Agent modules'), content: <AgentModulesTab canWrite={canWrite} /> },
+          { value: 'profiles', label: t('Collection profiles'), content: <ProfilesTab canWrite={canWrite} /> },
           { value: 'policy', label: t('Privacy & agent policy'), content: <PolicyTab canWrite={canWrite} /> },
           {
             value: 'advanced',

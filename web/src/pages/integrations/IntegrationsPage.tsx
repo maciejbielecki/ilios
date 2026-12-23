@@ -47,6 +47,8 @@ import {
 } from '../../components/ui';
 import { humanize } from '../../lib/format';
 import { useKnownTab } from '../agents/useKnownTab';
+import { MaintenanceNotice, MaintenanceTab } from './MaintenanceTab';
+import { SummaryTab } from './SummaryTab';
 import { cleanForSubmit, isSecret, schemaKind, SECRET_MASK, validateSchema, withDefaults } from '../../lib/schema';
 import { normalizeSeverity, SEVERITY_LABEL } from '../../lib/severity';
 import { useUrlState } from '../../lib/urlState';
@@ -1089,7 +1091,7 @@ export default function IntegrationsPage() {
   const { can } = useAuth();
   const canWrite = can('integrations:write');
   const [f, setF] = useUrlState({ tab: 'channels', sel: '' });
-  const tab = useKnownTab(f.tab, ['channels', 'policies', 'deliveries'], (v) => setF({ tab: v }));
+  const tab = useKnownTab(f.tab, ['channels', 'policies', 'summary', 'maintenance', 'deliveries'], (v) => setF({ tab: v }));
   const { kinds } = useChannelKinds();
   const { channels } = useChannels();
   const [dialog, setDialog] = useState<PageDialog>(null);
@@ -1099,27 +1101,35 @@ export default function IntegrationsPage() {
       <PageHeader
         title={t('Notifications')}
         icon={<Bell size={20} />}
-        subtitle={t('Where alerts are sent (channels), which events go where (policies), and what was delivered (delivery log).')}
+        subtitle={t('Where alerts are sent (channels), which events go where (policies), when messages wait (maintenance), and what was delivered (delivery log).')}
         actions={<PageGuideTrigger id={GUIDE} />}
       />
       <BaseUrlNotice />
-      <RoutingOverview
-        guide={<NotificationsGuide />}
-        canWrite={canWrite}
-        sel={f.sel}
-        onSelect={(sel) => setF({ sel })}
-        onNewChannel={() => setDialog({ type: 'channel', channel: null })}
-        onNewPolicy={() => setDialog({ type: 'policy', policy: null })}
-        onAddHealth={(policy, channelIds) => setDialog({ type: 'policy', policy, channelIds, trigger: 'system_health' })}
-        onEditPolicy={(policy) => setDialog({ type: 'policy', policy })}
-        onEditChannel={(channel) => setDialog({ type: 'channel', channel })}
-      />
+      {tab === 'maintenance' ? null : <MaintenanceNotice />}
+      {/* the picture is about channels and policies; it would push the summary and maintenance below the fold */}
+      {tab === 'summary' || tab === 'maintenance' ? (
+        <NotificationsGuide />
+      ) : (
+        <RoutingOverview
+          guide={<NotificationsGuide />}
+          canWrite={canWrite}
+          sel={f.sel}
+          onSelect={(sel) => setF({ sel })}
+          onNewChannel={() => setDialog({ type: 'channel', channel: null })}
+          onNewPolicy={() => setDialog({ type: 'policy', policy: null })}
+          onAddHealth={(policy, channelIds) => setDialog({ type: 'policy', policy, channelIds, trigger: 'system_health' })}
+          onEditPolicy={(policy) => setDialog({ type: 'policy', policy })}
+          onEditChannel={(channel) => setDialog({ type: 'channel', channel })}
+        />
+      )}
       <Tabs
         value={tab}
         onValueChange={(v) => setF({ tab: v })}
         tabs={[
           { value: 'channels', label: t('Channels'), content: <ChannelsTab canWrite={canWrite} /> },
           { value: 'policies', label: t('Policies'), content: <PoliciesTab canWrite={canWrite} /> },
+          { value: 'summary', label: t('Summary'), content: <SummaryTab canWrite={canWrite} channels={channels} /> },
+          { value: 'maintenance', label: t('Maintenance'), content: <MaintenanceTab />, hidden: !can('rules:read') },
           { value: 'deliveries', label: t('Delivery log'), content: <DeliveriesTab /> },
         ]}
       />

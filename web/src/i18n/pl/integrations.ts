@@ -111,7 +111,6 @@ export const integrations: Dictionary = {
   'which events, from which severity, for which systems; it also limits floods': 'które zdarzenia, od jakiej ważności, w których systemach; ogranicza też nadmiar wiadomości',
   '{n} on': 'włączone: {n}',
   'e-mail, a chat, a push message or a webhook': 'e-mail, czat, powiadomienie w telefonie lub webhook',
-  'Where alerts are sent (channels), which events go where (policies), and what was delivered (delivery log).': 'Dokąd trafiają powiadomienia (kanały), co jest dokąd wysyłane (zasady) i co zostało dostarczone (dziennik wysyłki).',
   'Incident escalated': 'Wzrosła ważność incydentu',
   'Incident status changed': 'Zmienił się stan incydentu',
   'Incident analysed by AI': 'AI przeanalizowała incydent',

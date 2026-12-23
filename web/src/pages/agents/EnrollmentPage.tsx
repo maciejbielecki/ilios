@@ -6,6 +6,7 @@ import { useApiMutation, useApiQuery } from '../../api/hooks';
 import type { Agent, EnrollmentCreateResponse, EnrollmentToken, ListResponse, SystemRecord } from '../../api/types';
 import { Time } from '../../components/badges';
 import { Lifecycle, type LifecycleStep } from '../../components/Lifecycle';
+import { ChoiceCards } from '../../components/ChoiceCards';
 import { useToast } from '../../components/Toasts';
 import { Button, Disclosure, Field, InlineError, Input, Page, PageHeader, Panel, Select, Term } from '../../components/ui';
 import { PageGuide } from '../../components/PageGuide';
@@ -255,27 +256,10 @@ function StepHead({ n, done, children }: { n: number; done?: boolean; children: 
   );
 }
 
-const OS_CHOICES: { value: InstallOs; label: string; help: string }[] = [
-  { value: 'windows', label: 'Windows', help: t('Setup wizard, one code to paste.') },
-  { value: 'linux', label: 'Linux', help: t('Package or script, with systemd.') },
+const OS_CHOICES: { value: InstallOs; label: string; hint: string }[] = [
+  { value: 'windows', label: 'Windows', hint: t('Setup wizard, one code to paste.') },
+  { value: 'linux', label: 'Linux', hint: t('Package or script, with systemd.') },
 ];
-
-function OsChoice({ value, onChange }: { value: InstallOs | null; onChange: (v: InstallOs) => void }) {
-  return (
-    <fieldset className="os-choice">
-      <legend>{t('What kind of computer is it?')}</legend>
-      {OS_CHOICES.map((o) => (
-        <label key={o.value} className={value === o.value ? 'is-chosen' : undefined}>
-          <input type="radio" name="enr-os" value={o.value} checked={value === o.value} onChange={() => onChange(o.value)} />
-          <span>
-            <strong>{o.label}</strong>
-            <span className="small muted">{o.help}</span>
-          </span>
-        </label>
-      ))}
-    </fieldset>
-  );
-}
 
 const MAX_COMPUTERS = 10_000;
 
@@ -429,7 +413,7 @@ export default function EnrollmentPage() {
           <Panel>
             <form className="stack" onSubmit={submit}>
               <StepHead n={1}>{t('What do you want to add?')}</StepHead>
-              <OsChoice value={os} onChange={setOs} />
+              <ChoiceCards legend={t('What kind of computer is it?')} name="enr-os" value={os} onChange={setOs} options={OS_CHOICES} />
               <div className="form-grid">
                 <Field
                   label={t('Number of computers')}

@@ -635,8 +635,8 @@ The server hashes the file (SHA-256), signs it with its Ed25519 update key and s
 matching os, arch and package type and an older version is offered the newest newer version at its
 next heartbeat. Remove an update with `DELETE /agent-updates/{id}`.
 
-**Staged rollout.** Set `agents.update_rollout` to `staged`, or choose it for one upload, and a build
-goes to a few computers first:
+**Staged rollout.** Set `agents.update_rollout` to `staged` (**Settings → General**, "Who gets a new
+agent version"), or choose **In stages** for one upload, and a build goes to a few computers first:
 
 - Stages: an optional test group (chosen agents or a system), then 10 %, then 50 %, then all
   computers that can install the build. Computers that are online come first.
@@ -646,7 +646,10 @@ goes to a few computers first:
   reached undo or refuse the update, fail to install it, run more failed modules than before, or are
   not heard of for 45 minutes. With few computers one failure is enough. You get a `system_health`
   notification with their names.
-- Pause, continue or abort it by hand. Continue after a stop offers the build to the failed
+- **Settings → Agent updates** shows each open rollout: its stage, how many computers updated, and the
+  computers with a problem and why. Administrators can press **Pause**, **Continue** or **Give up**
+  there. **Offer in stages** starts a rollout for a build that is already in the list.
+- Continue after a stop offers the build to the failed
   computers again; an agent that has undone a build does not install the same file again, so upload
   a corrected build instead. It is offered whatever became of the earlier one.
 - An agent that cannot start an update at all, for example because its folder is not writable, does not
@@ -869,7 +872,12 @@ Status: running the Windows service in either mode needs Administrator and has n
 ### 4.5 Collection profiles
 
 A profile is a ready-made choice of what computers report, for all computers, a system or one agent
-(`/collection-profiles`; contents in `crates/ilios-server/src/agents/profiles.rs`):
+(contents in `crates/ilios-server/src/agents/profiles.rs`).
+
+UI: **Modules → Collection profiles**. Choose whom the profile is for, then the profile; the page lists
+what would change and which settings of your own stay. Nothing happens before **Apply the profile**.
+API: `/collection-profiles`.
+
 
 | Profile | Compared with the defaults |
 |---|---|
@@ -878,13 +886,13 @@ A profile is a ready-made choice of what computers report, for all computers, a 
 | `minimal` | no processes, connections, file, registry, container and configuration changes; journal from priority warning; metrics every 5 minutes. Rules that need the missing data cannot fire |
 | `custom` | no profile, the default |
 
-- Look at `POST /collection-profiles/diff` before applying: it shows every value that changes, for how
+- With the API, look at `POST /collection-profiles/diff` before applying: it shows every value that changes, for how
   many computers, and which individual settings stay.
 - Individual module settings and policies always win over a profile, also global ones over the
   profile of a single agent.
 - Of several profiles only the most specific one counts, as a whole.
 - An applied profile stays as it was after a server upgrade. When the new version has a changed
-  one, `newer_version` says so; apply it again to get it.
+  one, the page and `newer_version` say so; apply it again to get it.
 
 ---
 
@@ -1320,8 +1328,10 @@ inventory anywhere: it downloads complete lists and compares them itself.
 ### 5.10 Maintenance windows
 
 A maintenance window holds back notifications during planned work, once or every week, for all
-computers, a system or one agent (`/maintenance-windows`). Weekly windows keep their local time when
-the clocks change.
+computers, a system or one agent. Weekly windows keep their local time when the clocks change.
+
+UI: **Notifications → Maintenance**, button **Plan maintenance**; the pages of a system and of an agent
+have the same button. It needs `rules:write`. API: `/maintenance-windows`.
 
 - Detections and incidents are stored as always. Only the notifications about incidents and about
   computers going offline wait.
@@ -1677,7 +1687,7 @@ Known limits (from [../status/ai.md](../status/ai.md)):
 
 ## 9. Notifications
 
-UI: **Notifications** page (`/notifications`), with the panels Channels, Policies and Delivery log. API:
+UI: **Notifications** page (`/notifications`), with the tabs Channels, Policies, Summary, Maintenance and Delivery log. API:
 `/notifications/*` (`crates/ilios-server/src/api/notifications.rs`, `crates/ilios-notify`).
 
 Status: delivery for all eight kinds is verified against mock services only. No real chat or
@@ -1764,12 +1774,13 @@ Upgraded installations keep the policies they have.
 
 The state of both is stored in the database and survives a restart.
 
-**Summary.** `PUT /summary` turns on a daily or weekly message to the channels you choose, at an hour
-of your time zone: new and open incidents with the most important ones by name, silent computers,
+**Summary.** **Notifications → Summary** (`PUT /summary`) turns on a daily or weekly message to the
+channels you choose, at an hour of your time zone: new and open incidents with the most important ones by name, silent computers,
 components of ILIOS that need attention, pending agent updates, and the number of new incidents in the
 previous period. When there is nothing to report it says "all quiet", so a missing summary is a
 warning sign. If the server was off at that hour, the summary is sent once after the start.
-`POST /summary/send` sends one now.
+**Send now** (`POST /summary/send`) sends one
+at once.
 
 ### 9.3 Deep links
 

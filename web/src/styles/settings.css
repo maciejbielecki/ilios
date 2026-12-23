@@ -261,3 +261,4 @@ p.muted.small,
 .status-text p { margin: 0; max-width: var(--measure, 68ch); overflow-wrap: anywhere; }
 .status-text .status-advice { margin-top: 4px; }
 @media (max-width: 640px) { .status-row { grid-template-columns: 18px minmax(0, 1fr); } .status-text { grid-column: 2; } }
+.rollout-pick { max-height: 220px; overflow: auto; padding: 8px 10px; border: 1px solid var(--border); border-radius: var(--radius); }

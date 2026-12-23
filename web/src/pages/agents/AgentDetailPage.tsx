@@ -1,6 +1,6 @@
 import { useState, type ReactNode } from 'react';
 import { Link, useNavigate, useParams } from 'react-router';
-import { ArrowLeft, Ban, CheckCircle2, MoveRight, Pencil, Puzzle, ShieldX, Siren, Trash2, ScrollText } from 'lucide-react';
+import { ArrowLeft, Ban, CalendarClock, CheckCircle2, MoveRight, Pencil, Puzzle, ShieldX, Siren, Trash2, ScrollText } from 'lucide-react';
 import { api, asItems, errorMessage } from '../../api/client';
 import { useApiMutation, useApiQuery } from '../../api/hooks';
 import type {
@@ -737,6 +737,12 @@ export default function AgentDetailPage() {
                     <Siren size={14} aria-hidden />
                     <span>{t('Incidents')}</span>
                   </Link>
+                  {can('rules:write') && can('integrations:read') ? (
+                    <Link className="btn" to={`/notifications?tab=maintenance&plan=agent:${a.id}`}>
+                      <CalendarClock size={14} aria-hidden />
+                      <span>{t('Plan maintenance')}</span>
+                    </Link>
+                  ) : null}
                   {can('agents:write') ? <AgentActions a={a} /> : null}
                 </>
               }
