@@ -1255,7 +1255,7 @@ export const NOTIFICATION_TRIGGERS = [
 ] as const;
 
 /** Triggers that appear only in the delivery log. */
-export const DELIVERY_ONLY_TRIGGERS = ['test', 'throttle_digest'] as const;
+export const DELIVERY_ONLY_TRIGGERS = ['test', 'throttle_digest', 'summary', 'maintenance_summary'] as const;
 
 export interface NotificationPolicy {
   id: Uuid;
