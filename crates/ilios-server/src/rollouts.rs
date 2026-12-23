@@ -26,7 +26,7 @@ use sqlx::postgres::PgRow;
 use sqlx::{PgConnection, Row};
 use uuid::Uuid;
 
-use crate::agents::{Computer, compare_versions, computers};
+use crate::agents::{Computer, can_install, compare_versions, computers};
 use crate::audit::{self, AuditEntry};
 use crate::maintenance_windows::counted;
 use crate::notify_service::{self, clip, outbox};
@@ -286,6 +286,9 @@ fn judge(m: &Member, r: &Rollout, c: &Computer, online: bool, report: Option<&st
     } else if m.updated_at.is_some() {
         n.detail = format!("went back to version {}", c.version);
         "failed"
+    } else if !can_install(&c.version, &r.package) {
+        n.detail = "version 0.1.3 and older cannot install a package itself, install it there by hand".into();
+        "manual"
     } else if c.updates_itself == Some(false) {
         n.detail = "does not install updates itself (configuration on the computer), install it there by hand".into();
         "manual"
@@ -634,6 +637,12 @@ mod tests {
         assert_eq!(state(&m(Some(60), None), &Computer { last_seen: ago(600), ..by_hand.clone() }, false, None), "manual");
         assert_eq!(state(&m(None, None), &by_hand, true, Some("undone")), "failed");
         assert_eq!(state(&m(None, None), &Computer { version: "2.0.0".into(), ..by_hand }, true, None), "updated", "somebody installed it");
+        let deb = Rollout { package: "deb".into(), ..rollout(&[], &[100]) };
+        for (version, want) in [("0.1.3", "manual"), ("0.1.4", "waiting"), ("2.0.0", "updated")] {
+            let n = judge(&m(None, None), &deb, &computer(version, 0), true, None, now);
+            assert_eq!((n.state.as_str(), n.detail.contains("0.1.3")), (want, want == "manual"), "{version}");
+        }
+        assert_eq!(state(&m(None, None), &computer("0.1.3", 0), true, None), "waiting", "a program can be replaced");
         let update = Some(ilios_core::UpdateState {
             version: "2.0.0".into(),
             phase: ilios_core::UpdatePhase::Delayed,

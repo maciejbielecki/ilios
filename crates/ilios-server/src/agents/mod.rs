@@ -67,6 +67,13 @@ impl Computer {
     }
 }
 
+/// Whether an agent of `version` can install a build that comes as `package`.
+/// Up to 0.1.3 the installer of a deb, rpm or msi runs inside the helper
+/// service, and is killed or blocked when the package restarts that service.
+pub fn can_install(version: &str, package: &str) -> bool {
+    package == "binary" || compare_versions(version, "0.1.3").is_gt()
+}
+
 /// All computers. The one place that selects them for the summary and for
 /// the rollout of agent updates.
 pub async fn computers(db: impl sqlx::PgExecutor<'_>) -> Result<Vec<Computer>, sqlx::Error> {
@@ -90,7 +97,7 @@ pub async fn computers(db: impl sqlx::PgExecutor<'_>) -> Result<Vec<Computer>, s
             arch: r.try_get("arch")?,
             version: r.try_get("agent_version")?,
             package: r.try_get("update_package")?,
-            updates_itself: r.try_get("updates_itself")?,
+            updates_itself: updates_itself(r)?,
             update: r.try_get::<Option<serde_json::Value>, _>("update")?.and_then(|v| serde_json::from_value(v).ok()),
             last_seen: r.try_get("last_seen_at")?,
             often_off: r.try_get("often_off")?,
@@ -98,6 +105,13 @@ pub async fn computers(db: impl sqlx::PgExecutor<'_>) -> Result<Vec<Computer>, s
         })
     })
     .collect()
+}
+
+/// From a row with the columns `updates_itself`, `agent_version` and `update_package`.
+pub fn updates_itself(r: &sqlx::postgres::PgRow) -> Result<Option<bool>, sqlx::Error> {
+    let version: String = r.try_get("agent_version")?;
+    let by_hand = r.try_get::<Option<String>, _>("update_package")?.is_some_and(|p| !can_install(&version, &p));
+    Ok(if by_hand { Some(false) } else { r.try_get("updates_itself")? })
 }
 
 /// Those of `computers` for which a newer build has been published, other than

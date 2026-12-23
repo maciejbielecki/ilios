@@ -74,7 +74,7 @@ pub fn summary_json(st: &AppState, r: &PgRow) -> Result<Value, sqlx::Error> {
         "updated_at": r.try_get::<DateTime<Utc>, _>("updated_at")?,
         "often_off": r.try_get::<bool, _>("often_off")?,
         "update_package": r.try_get::<Option<String>, _>("update_package")?,
-        "updates_itself": r.try_get::<Option<bool>, _>("updates_itself")?,
+        "updates_itself": crate::agents::updates_itself(r)?,
     }))
 }
 

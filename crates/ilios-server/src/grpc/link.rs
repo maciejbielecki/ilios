@@ -109,7 +109,8 @@ fn clip(s: &str, max: usize) -> String {
 }
 
 /// Newest update that is offered to the agent (see [`crate::rollouts`]) and
-/// strictly newer than `current`.
+/// strictly newer than `current`. A package is not offered to an agent that
+/// cannot install it ([`crate::agents::can_install`]).
 async fn find_update(
     state: &AppState,
     agent: Uuid,
@@ -133,6 +134,9 @@ async fn find_update(
     let mut best: Option<(String, sqlx::postgres::PgRow)> = None;
     for r in rows {
         let v: String = r.try_get("version")?;
+        if !crate::agents::can_install(current, r.try_get("package")?) {
+            continue;
+        }
         if crate::agents::compare_versions(&v, current) != std::cmp::Ordering::Greater {
             continue;
         }

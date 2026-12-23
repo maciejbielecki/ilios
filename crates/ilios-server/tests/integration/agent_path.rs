@@ -280,6 +280,21 @@ async fn full_agent_path() {
         .unwrap()
         .into_inner();
     assert!(!none.available);
+    // packages only for agents that survive their installation
+    let pkg = if cfg!(windows) { "msi" } else { "deb" };
+    let form = reqwest::multipart::Form::new()
+        .text("version", "9.9.9")
+        .text("os", OS)
+        .text("arch", "x86_64")
+        .text("package", pkg)
+        .part("file", reqwest::multipart::Part::bytes(b"package".to_vec()).file_name("agent.pkg"));
+    let (s, up, _) = admin.send(admin.request(reqwest::Method::POST, "/agent-updates").multipart(form)).await;
+    assert_eq!(s, StatusCode::CREATED, "{up}");
+    for (current, package, offered) in [("0.1.3", pkg, false), ("0.1.4", pkg, true), ("0.1.3", "binary", true)] {
+        let request =
+            UpdateCheckRequest { current_version: current.into(), os: String::new(), arch: "x86_64".into(), package: package.into() };
+        assert_eq!(l2.check_update(request).await.unwrap().into_inner().available, offered, "{current} {package}");
+    }
     let mut stream =
         l2.download_update(UpdateDownloadRequest { artifact_id: chk.artifact_id.clone(), offset: 0 }).await.unwrap().into_inner();
     let mut got = Vec::new();
