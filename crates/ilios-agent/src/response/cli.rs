@@ -23,10 +23,6 @@ pub fn check(cfg: &AgentConfig) -> Result<i32> {
     let r = Responder::new(cfg, &cfg.helper_dir(), Tools::system());
     let mut ok = true;
     println!("host actions: on");
-    if cfg.privilege_mode != crate::config::PrivilegeMode::Separated {
-        println!("  but they need the privileged helper: set privilege_mode = \"separated\" and install the services");
-        ok = false;
-    }
     println!("{}", lookup(&r));
     crate::trust::prepare(&r.helper_dir)?;
     crate::trust::prepare(&r.dir)?;
@@ -35,6 +31,10 @@ pub fn check(cfg: &AgentConfig) -> Result<i32> {
         None => {
             ok = false;
             println!("the helper does not answer: start or restart the service ilios-agent-helper, then run this command again");
+            // The installed services set it on their command line, whatever agent.toml says.
+            if cfg.privilege_mode != crate::config::PrivilegeMode::Separated {
+                println!("without the installed services, host actions also need privilege_mode = \"separated\" in agent.toml");
+            }
             match read_json::<Status>(&r.dir.join("status.json"))? {
                 Some(s) => {
                     println!("what it found last, on {}:", s.at.format("%Y-%m-%d %H:%M UTC"));
