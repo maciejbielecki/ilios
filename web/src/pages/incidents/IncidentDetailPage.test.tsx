@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { act, screen, waitFor, within } from '@testing-library/react';
+import type { QueryClient } from '@tanstack/react-query';
 import userEvent from '@testing-library/user-event';
 import { apiError, mockServer, renderPage, type MockRoute } from '../../test/harness';
 import {
@@ -33,6 +34,13 @@ function routes(extra: MockRoute[] = []): MockRoute[] {
     { path: '/users/assignable', body: [] },
   ];
 }
+
+/** A background refresh of everything, until the page has been drawn with its outcome. */
+const refreshed = (qc: QueryClient) =>
+  act(async () => {
+    await qc.invalidateQueries();
+    await new Promise((r) => setTimeout(r, 20));
+  });
 
 function renderDetail() {
   return renderPage(<IncidentDetailPage />, { url: '/incidents/INC-000001', routePath: '/incidents/:id' });
@@ -69,7 +77,7 @@ describe('IncidentDetailPage (live payloads)', () => {
     await userEvent.click(screen.getByRole('button', { name: 'Don’t alert again…' }));
     await userEvent.type(await screen.findByLabelText(/^Why/), 'our backup');
     status = 500;
-    await act(async () => qc.invalidateQueries());
+    await refreshed(qc);
     expect(qc.getQueryState(['/incidents/INC-000001', {}])?.status).toBe('error');
     expect(screen.getByLabelText(/^Why/)).toHaveValue('our backup');
     expect(document.getElementById('inc-comment')).toHaveValue('half a thought');
@@ -510,7 +518,7 @@ describe('IncidentPane', () => {
     const { qc } = renderPage(<IncidentPane id={UUID} />);
     expect(await screen.findByText(incidentDetail.ref)).toBeInTheDocument();
     status = 500;
-    await act(async () => qc.invalidateQueries());
+    await refreshed(qc);
     expect(qc.getQueryState([`/incidents/${UUID}`, {}])?.status).toBe('error');
     expect(screen.getByText(incidentDetail.ref)).toBeInTheDocument();
   });
