@@ -21,6 +21,16 @@ export function apiKey(path: string, params?: QueryParams): ApiQueryKey {
 
 type ExtraQueryOptions<T> = Omit<UseQueryOptions<T, ApiError, T, ApiQueryKey>, 'queryKey' | 'queryFn'>;
 
+/** While the server or its database is away a query asks again by itself; otherwise at the interval it wants. */
+type Interval<T> = UseQueryOptions<T, ApiError, T, ApiQueryKey>['refetchInterval'];
+function retryInOutage<T>(wanted: Interval<T>): Interval<T> {
+  return (q) => {
+    const e = q.state.error;
+    if (q.state.status === 'error' && e instanceof ApiError && e.isOutage) return e.retryDelay;
+    return typeof wanted === 'function' ? wanted(q) : wanted;
+  };
+}
+
 /** GET `path` with `params`. Pass `null` as path to disable the query. */
 export function useApiQuery<T>(path: string | null, params?: QueryParams, options?: ExtraQueryOptions<T>) {
   return useQuery<T, ApiError, T, ApiQueryKey>({
@@ -28,6 +38,7 @@ export function useApiQuery<T>(path: string | null, params?: QueryParams, option
     queryFn: ({ signal }) => api.get<T>(path as string, params, { signal }),
     ...options,
     enabled: path !== null && (options?.enabled ?? true),
+    refetchInterval: retryInOutage(options?.refetchInterval),
   });
 }
 

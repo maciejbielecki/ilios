@@ -428,19 +428,16 @@ async fn admin(cfg: Config, cmd: AdminCmd) -> anyhow::Result<()> {
                     .fetch_optional(&mut *tx)
                     .await?;
             let (id, was_enabled) = user.ok_or_else(|| anyhow::anyhow!("no user {username:?}"))?;
-            sqlx::query(
-                "UPDATE users SET mfa_enabled = false, mfa_secret_enc = NULL, mfa_pending_secret_enc = NULL, mfa_recovery_hashes = '{}',
-                    failed_logins = 0, locked_until = NULL, updated_at = now() WHERE id = $1",
-            )
-            .bind(id)
-            .execute(&mut *tx)
-            .await?;
+            let passkeys = ilios_server::auth::passkeys::reset_mfa(&mut tx, id).await?;
+            sqlx::query("UPDATE users SET failed_logins = 0, locked_until = NULL WHERE id = $1").bind(id).execute(&mut *tx).await?;
             let n = ilios_server::auth::session::revoke_all(&mut tx, id, None).await?;
-            let details = json!({ "was_enabled": was_enabled, "sessions_revoked": n });
+            let details = json!({ "was_enabled": was_enabled, "passkeys_removed": passkeys, "sessions_revoked": n });
             audit::append(&mut tx, &cli_actor("user.reset_mfa").target("user", id).details(details)).await?;
             tx.commit().await?;
             let state = if was_enabled { "switched off" } else { "was not enabled" };
-            println!("two-factor authentication of {username} {state}; {n} session(s) revoked; account unlocked");
+            println!(
+                "two-factor authentication of {username} {state}; {passkeys} passkey(s) removed; {n} session(s) revoked; account unlocked"
+            );
         }
         AdminCmd::AcceptAuditTail => match audit::tail::accept(&pool, cli_actor("audit.tail_accepted")).await? {
             audit::tail::TailState::Ok => println!("the audit log already ends where its sealed mark says; nothing to do"),

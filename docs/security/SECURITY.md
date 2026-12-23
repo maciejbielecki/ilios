@@ -362,8 +362,8 @@ MFA verify and `/auth/me`. Bearer-token requests do not need it. Verified:
   working.
 * Operations that change who controls ILIOS or what leaves it require an
   interactive session: bearer callers get **`403 session_required`** on
-  `/auth/password`, `/auth/confirm`, `/auth/mfa/*`, `/auth/sessions`,
-  `/auth/tokens` (except revoking itself), every change of `/users`, approving a
+  `/auth/password`, `/auth/confirm`, `/auth/mfa/*`, `/auth/passkeys`,
+  `/auth/sessions`, `/auth/tokens` (except revoking itself), every change of `/users`, approving a
   remediation, remediation policies, AI egress, and `PUT /settings/{key}` for
   `security.*`, `remediation.*`, `monitoring.*`, `notifications.*` and
   `retention.*`. A leaked token of an administrator can still do everything else
@@ -391,7 +391,34 @@ MFA verify and `/auth/me`. Bearer-token requests do not need it. Verified:
   `security.require_mfa_for_admins` (its default comes from
   `[security] require_mfa_for_admins`). When on, an admin without MFA gets a
   restricted session (`403 mfa_enrollment_required` except `/auth/me`,
-  `/auth/logout`, `/auth/mfa/setup|enable`).
+  `/auth/logout`, `/auth/password`, `/auth/confirm` and the routes that set up an
+  authenticator app or a passkey).
+* **Passkeys** (`auth/webauthn/`, `auth/passkeys.rs`): WebAuthn with ES256, EdDSA
+  and RS256, verified with `ring`; CBOR is read by a small decoder that accepts
+  only the canonical form. Checked are purpose, challenge, exact origin, no
+  embedding, the hash of the host name, user presence, signature and counter;
+  attestation is not evaluated. Challenges carry a MAC with a key of the process,
+  belong to one purpose and session, live 5 minutes and work once. A login
+  without a password needs user verification. A counter that does not grow is
+  refused and opens an incident. Adding and removing needs a confirmed session.
+  A password reset does not remove passkeys; `reset-mfa` does.
+  Verified: unit tests with answers recorded from Microsoft Edge (virtual
+  authenticator) and mutated ones, `passkey_as_second_factor_login_and_confirmation`,
+  `copied_passkey_is_refused_and_reported`,
+  `passkey_next_to_an_authenticator_app_and_recovery`.
+* **Login provider** (`auth/oidc/`, `api/sso.rs`): OpenID Connect, authorization
+  code with PKCE (S256). State, nonce and verifier travel sealed with the master
+  key in an `HttpOnly; SameSite=Lax` cookie of the browser that started the login
+  (`__Host-` prefix with TLS), for 10 minutes. The ID token must be signed with
+  RS256 or ES256 by a published key and is checked for issuer, audience, `azp`,
+  expiry, nonce and `iss` of the answer; `none` and HMAC are refused. Keys are
+  cached for an hour and read again for an unknown key. Accounts are linked by
+  issuer and `sub` only. The client secret is sealed together with the issuer.
+  Requests to the provider need https (except on this computer), follow no
+  redirects and never go to link-local or metadata addresses; private addresses
+  are allowed. Failures record a reason, never a code or token. A login counts as
+  confirmation only with a recent `auth_time`. Verified: unit tests of
+  `auth/oidc` and `tests/integration/sso.rs` with a provider in the test process.
 * The UI shows the TOTP secret and the `otpauth://` URI as text; no QR service
   is contacted (frontend.md).
 * Verified: `mfa_enrollment_login_and_recovery`,
@@ -477,6 +504,7 @@ per /64), in memory.
 | Agent CA private key, update-signing private key | `pki_authorities.private_enc` | `pki_authorities.private_enc` |
 | Server TLS private key (`http.tls = internal`, gRPC) | `<data_dir>/tls/server.key.enc` | `file.tls/server.key`, row id = certificate fingerprint |
 | TOTP secrets | `users.mfa_secret_enc`, `users.mfa_pending_secret_enc` | same |
+| Client secret of the login provider | `oidc_provider.client_secret_enc` | same, row id = issuer |
 | LLM provider API keys and extra headers | `llm_providers.api_key_enc`, `llm_providers.extra_headers_enc` | same |
 | Notification channel configuration (full, including secrets) | `notification_channels.config_enc` | same |
 
@@ -521,8 +549,8 @@ files` key file is read from disk as provided.
 ### Losing the master key
 
 Without the master key the server cannot decrypt the agent CA key, the
-update-signing key, the server TLS key, TOTP secrets, LLM keys or channel
-configurations. Start-up fails with
+update-signing key, the server TLS key, TOTP secrets, LLM keys, the client
+secret of the login provider or channel configurations. Start-up fails with
 `agent CA private key (is the master key the one this database was created with?)`.
 In practice that means: every agent must be re-enrolled against a new CA,
 every agent must be re-enrolled to pin a new update key, MFA must be re-enrolled

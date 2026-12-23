@@ -6,6 +6,7 @@ use std::time::{Duration, Instant};
 
 use ilios_proto::EnrollmentClient;
 use ilios_proto::v1::*;
+use ilios_server::error::ApiError;
 use reqwest::{Method, StatusCode};
 use serde_json::{Value, json};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -14,7 +15,7 @@ use tonic::Code;
 use uuid::Uuid;
 
 use crate::agent_path::{self, OS};
-use crate::common::{ADMIN_PASS, ADMIN_USER, Client, TestServer, eventually, totp};
+use crate::common::{ADMIN_PASS, ADMIN_USER, Client, TestDb, TestServer, admin_url, eventually, totp};
 use crate::server;
 
 const PW: &str = "Unrelated-Pass-2024";
@@ -265,6 +266,22 @@ async fn http2_and_graceful_shutdown_work() {
     drop(halted);
 }
 
+/// A closed database is an outage, which the console waits out, not an error of the request.
+#[tokio::test]
+async fn a_refused_connection_is_an_outage() {
+    use sqlx::Connection as _;
+    let Some(db) = TestDb::create().await else { return };
+    let mut admin = sqlx::PgConnection::connect(&admin_url()).await.unwrap();
+    sqlx::query(sqlx::AssertSqlSafe(format!("ALTER DATABASE {} ALLOW_CONNECTIONS false", db.name))).execute(&mut admin).await.unwrap();
+    let missing = db.url.replace(&db.name, "ilios_test_no_such_database");
+    for url in [&db.url, &missing] {
+        let e = ApiError::from(sqlx::PgConnection::connect(url).await.unwrap_err());
+        assert_eq!((e.status, e.code), (StatusCode::SERVICE_UNAVAILABLE, "database_unavailable"), "{url}");
+    }
+    let e = ApiError::from(sqlx::query("SELECT 1/0").execute(&mut admin).await.unwrap_err());
+    assert_eq!(e.code, "internal_error", "a statement that fails is not an outage");
+}
+
 #[tokio::test]
 async fn enrollment_messages_are_small() {
     let Some(srv) = server!() else { return };
@@ -464,7 +481,7 @@ async fn reports_are_deleted_by_their_author() {
     srv.stop().await;
 }
 
-async fn cli(srv: &TestServer, args: &[&str]) -> (i32, String) {
+pub async fn cli(srv: &TestServer, args: &[&str]) -> (i32, String) {
     let cfg = crate::common::test_config(&srv.db.url, srv.dir.path());
     let path = srv.dir.path().join("cli.toml");
     std::fs::write(&path, toml::to_string(&cfg).unwrap()).unwrap();

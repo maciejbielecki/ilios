@@ -5,6 +5,7 @@
 import { Check, Minus, TriangleAlert, type LucideIcon } from 'lucide-react';
 import { cx } from '../../components/ui';
 import { CELL_WORD, type CellState, type CoverageColumn, type CoverageRow } from './coverage';
+import { t, tn } from '../../i18n';
 
 const GLYPH: Record<CellState, LucideIcon | null> = { working: Check, limited: Check, attention: TriangleAlert, off: Minus, na: null, unknown: null };
 const LEGEND: CellState[] = ['working', 'limited', 'attention', 'off', 'na'];
@@ -33,16 +34,16 @@ export function CoverageMap({
 }) {
   return (
     <div className="cov">
-      <div className="cov-scroll" tabIndex={0} role="region" aria-label="Coverage map, scrolls sideways when there are many hosts">
+      <div className="cov-scroll" tabIndex={0} role="region" aria-label={t('Coverage map, scrolls sideways when there are many hosts')}>
         <table className="cov-table">
-          <caption className="sr-only">Which data source works on which host</caption>
+          <caption className="sr-only">{t('Which data source works on which host')}</caption>
           <thead>
             <tr>
-              <th scope="col" className="cov-corner">Data source</th>
+              <th scope="col" className="cov-corner">{t('Data source')}</th>
               {columns.map((c) => (
                 <th key={c.key} scope="col" className="cov-col" title={c.label}>
                   <span className="cov-col-label">{c.label}</span>
-                  {c.kind === 'os' ? <span className="faint cov-col-sub">{c.hosts} {c.hosts === 1 ? 'host' : 'hosts'}</span> : null}
+                  {c.kind === 'os' ? <span className="faint cov-col-sub">{tn(c.hosts, '{n} host', '{n} hosts')}</span> : null}
                 </th>
               ))}
             </tr>
@@ -59,7 +60,7 @@ export function CoverageMap({
                       <button
                         type="button"
                         className="cov-btn"
-                        aria-label={`${r.name} on ${c.label}: ${CELL_WORD[cell.state]}${cell.text && cell.state !== 'unknown' ? `, ${cell.text}` : ''}. Open details`}
+                        aria-label={t('{module} on {host}: {state}. Open details', { module: r.name, host: c.label, state: cell.text && cell.state !== 'unknown' ? `${CELL_WORD[cell.state]}, ${cell.text}` : CELL_WORD[cell.state] })}
                         title={[CELL_WORD[cell.state], cell.text, cell.detail].filter(Boolean).join(' — ')}
                         onClick={() => onOpen(r, c)}
                       >
@@ -73,7 +74,7 @@ export function CoverageMap({
           </tbody>
         </table>
       </div>
-      <ul className="cov-legend small" aria-label="Legend">
+      <ul className="cov-legend small" aria-label={t('Legend')}>
         {LEGEND.map((s) => (
           <li key={s}>
             <Dot state={s} /> {CELL_WORD[s]}

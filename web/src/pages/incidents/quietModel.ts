@@ -3,6 +3,7 @@
 
 import type { Detection, Incident, IncidentEventRow } from '../../api/types';
 import { incidentRef } from '../../lib/format';
+import { t } from '../../i18n';
 
 export interface QuietProgram {
   /** `process.exe` when the events carry a full path (safer: another program with the same name still alerts). */
@@ -35,7 +36,7 @@ export interface QuietSelection {
 }
 
 /** Distinct values, the most frequent first (first seen wins a tie). */
-function ranked<T>(items: readonly T[], key: (t: T) => string): T[] {
+function ranked<T>(items: readonly T[], key: (entry: T) => string): T[] {
   const seen = new Map<string, { item: T; n: number }>();
   for (const i of items) {
     const k = key(i).toLowerCase();
@@ -80,46 +81,46 @@ export function quietPreview(s: QuietSelection): QuietPreview | null {
   const program = s.program?.value;
   const computer = s.computer?.name;
   if (rule && program && computer) {
-    return { text: `ILIOS will not alert you when the rule “${rule}” finds the program ${program} on the computer ${computer}. Everything else still alerts you.`, warning: null };
+    return { text: t('ILIOS will not alert you when the rule “{rule}” finds the program {program} on the computer {computer}. Everything else still alerts you.', { rule, program, computer }), warning: null };
   }
   if (rule && program) {
-    return { text: `ILIOS will not alert you when the rule “${rule}” finds the program ${program} on any computer. Other programs still alert you.`, warning: null };
+    return { text: t('ILIOS will not alert you when the rule “{rule}” finds the program {program} on any computer. Other programs still alert you.', { rule, program }), warning: null };
   }
   if (rule && computer) {
-    return { text: `ILIOS will not alert you when the rule “${rule}” finds anything on the computer ${computer}. Other rules and other computers still alert you.`, warning: null };
+    return { text: t('ILIOS will not alert you when the rule “{rule}” finds anything on the computer {computer}. Other rules and other computers still alert you.', { rule, computer }), warning: null };
   }
   if (program && computer) {
     return {
-      text: `ILIOS will not alert you about the program ${program} on the computer ${computer}, whatever rule finds it.`,
-      warning: 'An attacker who misuses this program on this computer would not be reported. Add the rule to hide less.',
+      text: t('ILIOS will not alert you about the program {program} on the computer {computer}, whatever rule finds it.', { program, computer }),
+      warning: t('An attacker who misuses this program on this computer would not be reported. Add the rule to hide less.'),
     };
   }
   if (rule) {
     return {
-      text: `ILIOS will not alert you about anything the rule “${rule}” finds, on any computer.`,
-      warning: 'This switches the rule off for every computer. Add the program or the computer to hide less.',
+      text: t('ILIOS will not alert you about anything the rule “{rule}” finds, on any computer.', { rule }),
+      warning: t('This switches the rule off for every computer. Add the program or the computer to hide less.'),
     };
   }
   if (program) {
     return {
-      text: `ILIOS will not alert you about the program ${program} on any computer, whatever rule finds it.`,
-      warning: 'An attacker who misuses this program would not be reported anywhere. Add the rule or the computer to hide less.',
+      text: t('ILIOS will not alert you about the program {program} on any computer, whatever rule finds it.', { program }),
+      warning: t('An attacker who misuses this program would not be reported anywhere. Add the rule or the computer to hide less.'),
     };
   }
   if (computer) {
     return {
-      text: `ILIOS will not alert you about anything that happens on the computer ${computer}.`,
-      warning: 'This hides every alert of this computer, real attacks included. Add the rule or the program to hide less.',
+      text: t('ILIOS will not alert you about anything that happens on the computer {computer}.', { computer }),
+      warning: t('This hides every alert of this computer, real attacks included. Add the rule or the program to hide less.'),
     };
   }
   return null;
 }
 
 export const QUIET_PERIODS = [
-  { value: '7', label: 'For 7 days' },
-  { value: '30', label: 'For 30 days' },
-  { value: '90', label: 'For 90 days' },
-  { value: '', label: 'Forever' },
+  { value: '7', label: t('For 7 days') },
+  { value: '30', label: t('For 30 days') },
+  { value: '90', label: t('For 90 days') },
+  { value: '', label: t('Forever') },
 ] as const;
 
 /** Expiry of a period in days; the empty value never expires. */
@@ -137,6 +138,7 @@ export function quietBody(inc: Incident, s: QuietSelection, days: string, note: 
   const name = [s.rule?.name, file, s.computer?.name].filter(Boolean).join(' · ');
   return {
     name: name.slice(0, 200),
+    // stored on the server and read by everybody, whatever language they use: not translated
     reason: [`Created from ${incidentRef(inc)}.`, note.trim()].filter(Boolean).join(' ').slice(0, 2000),
     rule_id: s.rule?.listed ? s.rule.id : null,
     agent_id: s.computer?.id ?? null,

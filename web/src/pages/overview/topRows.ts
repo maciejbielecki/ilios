@@ -4,6 +4,7 @@
 // functions say which row is which, using only what the API returns (`/agents` for the agent's state).
 
 import type { Agent, AgentStatus, DashboardOverview } from '../../api/types';
+import { t, tn } from '../../i18n';
 
 type TopHost = DashboardOverview['top_hosts'][number];
 type TopRule = DashboardOverview['top_rules'][number];
@@ -53,26 +54,30 @@ export function buildHostRows(top: readonly TopHost[], agents: readonly Agent[] 
 
 /** Short word for the agent's state, for the row; empty when there is nothing worth saying (an active agent). */
 export function stateWord(r: Pick<HostRow, 'state' | 'online'>): string {
-  if (r.state === 'revoked') return 'revoked';
-  if (r.state === 'disabled') return 'disabled';
-  if (r.state === 'active' && r.online === false) return 'offline';
+  if (r.state === 'revoked') return t('revoked');
+  if (r.state === 'disabled') return t('disabled');
+  if (r.state === 'active' && r.online === false) return t('offline');
   return '';
 }
 
-/** One sentence under the list when a host name repeats, e.g. "DESKTOP-1 appears 3 times: 3 agents are enrolled under that name (1 active, 2 revoked)." Null when no name repeats. */
+const STATE_COUNT: Record<AgentState, (n: number) => string> = {
+  active: (n) => tn(n, '{n} active', '{n} active'),
+  disabled: (n) => tn(n, '{n} disabled', '{n} disabled'),
+  revoked: (n) => tn(n, '{n} revoked', '{n} revoked'),
+  unknown: (n) => tn(n, '{n} state unknown', '{n} state unknown'),
+};
+
+/** One sentence under the list when a host name repeats, e.g. "DESKTOP-1 appears 3 times: 3 agents report under that name (1 active, 2 revoked)." Null when no name repeats. */
 export function duplicateNote(rows: readonly HostRow[]): string | null {
   const groups = new Map<string, HostRow[]>();
   for (const r of rows) if (r.ambiguous) groups.set(norm(r.host), [...(groups.get(norm(r.host)) ?? []), r]);
   if (groups.size === 0) return null;
   return [...groups.values()]
     .map((g) => {
-      const states = new Map<string, number>();
-      for (const r of g) {
-        const w = r.state === 'unknown' ? 'state unknown' : r.state === 'active' ? 'active' : r.state;
-        states.set(w, (states.get(w) ?? 0) + 1);
-      }
-      const detail = [...states.entries()].map(([w, n]) => `${n} ${w}`).join(', ');
-      return `${g[0]!.host} appears ${g.length} times: ${g.length} agents report under that name (${detail}).`;
+      const states = new Map<AgentState, number>();
+      for (const r of g) states.set(r.state, (states.get(r.state) ?? 0) + 1);
+      const words = [...states.entries()].map(([state, n]) => STATE_COUNT[state](n)).join(', ');
+      return tn(g.length, '{host} appears {n} time: {n} agent reports under that name ({states}).', '{host} appears {n} times: {n} agents report under that name ({states}).', { host: g[0]!.host, states: words });
     })
     .join(' ');
 }

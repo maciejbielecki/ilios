@@ -7,6 +7,7 @@ import { BarList, type BarListItem } from '../../components/charts';
 import { formatDateTime, formatRelative } from '../../lib/format';
 import { Badge } from '../../components/ui';
 import { buildHostRows, buildRuleRows, duplicateNote, stateWord } from './topRows';
+import { t, tid, tn } from '../../i18n';
 
 export function TopHosts({ hosts }: { hosts: DashboardOverview['top_hosts'] }) {
   const { can } = useAuth();
@@ -23,29 +24,36 @@ export function TopHosts({ hosts }: { hosts: DashboardOverview['top_hosts'] }) {
           {r.host}
           {r.ambiguous ? (
             <span className="faint ov-row-note">
-              {' '}
-              · agent{r.agentName ? ` ${r.agentName}` : ''}
-              {r.enrolledAt ? `, enrolled ${formatRelative(r.enrolledAt)}` : ''}
+              {' · '}
+              {[r.agentName ? t('agent {name}', { name: r.agentName }) : t('agent'), r.enrolledAt ? t('enrolled {time}', { time: formatRelative(r.enrolledAt) }) : ''].filter(Boolean).join(', ')}
             </span>
           ) : null}
         </>
       ),
-      title: [r.host, r.agentName ? `agent ${r.agentName}` : '', r.state !== 'unknown' ? `status ${r.state}` : '', r.enrolledAt ? `enrolled ${formatDateTime(r.enrolledAt)}` : '', `id ${r.agentId}`].filter(Boolean).join(' · '),
+      title: [
+        r.host,
+        r.agentName ? t('agent {name}', { name: r.agentName }) : '',
+        r.state !== 'unknown' ? t('status {state}', { state: tid(`agent.${r.state}`, r.state) }) : '',
+        r.enrolledAt ? t('enrolled {time}', { time: formatDateTime(r.enrolledAt) }) : '',
+        t('id {id}', { id: r.agentId }),
+      ]
+        .filter(Boolean)
+        .join(' · '),
       value: r.events,
       href: `/agents/${r.agentId}`,
       extra: (
         <>
           <OsBadge os={r.os} />
           {word ? <Badge tone={r.state === 'active' ? 'warn' : 'muted'}>{word}</Badge> : null}
-          {r.incidents ? <span className="badge badge-bad">{r.incidents} inc.</span> : null}
+          {r.incidents ? <span className="badge badge-bad">{tn(r.incidents, '{n} inc.', '{n} inc.')}</span> : null}
         </>
       ),
     };
   });
   return (
     <>
-      <BarList empty="No host activity in this time range." items={items} />
-      {note ? <p className="muted small ov-note">{note} Revoked and disabled agents keep the events they sent.</p> : null}
+      <BarList empty={t('No host activity in this time range.')} items={items} />
+      {note ? <p className="muted small ov-note">{note} {t('Revoked and disabled agents keep the events they sent.')}</p> : null}
     </>
   );
 }
@@ -54,7 +62,7 @@ export function TopRules({ rules }: { rules: DashboardOverview['top_rules'] }) {
   const rows = buildRuleRows(rules);
   return (
     <BarList
-      empty="No detections in this time range."
+      empty={t('No detections in this time range.')}
       items={rows.map((r) => ({
         key: r.ruleId,
         label: r.ambiguous ? (

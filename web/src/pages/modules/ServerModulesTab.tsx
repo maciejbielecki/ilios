@@ -21,6 +21,9 @@ import { humanize } from '../../lib/format';
 import { validateSchema, withDefaults } from '../../lib/schema';
 import { useUrlState } from '../../lib/urlState';
 import { EMPTY_SCHEMA } from './health';
+import { moduleName } from './dataSources';
+import { t, tc, tid, tServer } from '../../i18n';
+import { T } from '../../i18n/T';
 
 const SIG_TONE: Record<SignatureStatus, 'neutral' | 'good' | 'warn' | 'bad'> = {
   builtin: 'neutral',
@@ -32,22 +35,25 @@ const SIG_TONE: Record<SignatureStatus, 'neutral' | 'good' | 'warn' | 'bad'> = {
 
 function SignatureBadge({ status, signer }: { status: SignatureStatus | string; signer?: string | null }) {
   return (
-    <Badge tone={SIG_TONE[status as SignatureStatus] ?? 'neutral'} title={signer ? `Signed by ${signer}` : undefined}>
-      {status === 'builtin' ? 'Built-in' : humanize(status)}
+    <Badge tone={SIG_TONE[status as SignatureStatus] ?? 'neutral'} title={signer ? t('Signed by {signer}', { signer }) : undefined}>
+      {tid(`signature.${status}`, status === 'builtin' ? 'Built-in' : humanize(status))}
     </Badge>
   );
 }
+
+const moduleKind = (kind: string) => tid(`moduleKind.${kind}`, humanize(kind));
+const moduleSource = (source: string) => tid(`moduleSource.${source}`, humanize(source));
 
 /** Why the enable switch of a server module is not usable (null = usable). */
 export function toggleBlockReason(m: ServerModule): string | null {
   // `toggle_supported` is derived on the server from the same rule PATCH enforces.
   if (!m.toggle_supported) {
     return m.id === 'core.server'
-      ? 'The server core module cannot be disabled.'
-      : 'This built-in module is always on; detection is controlled through rules and settings.';
+      ? t('The server core module cannot be disabled.')
+      : t('This built-in module is always on; detection is controlled through rules and settings.');
   }
   if (m.source === 'plugin' && !m.enabled && m.signature_status !== 'verified') {
-    return 'Plugins can only be enabled when their signature is verified by a trusted signer.';
+    return t('Plugins can only be enabled when their signature is verified by a trusted signer.');
   }
   return null;
 }
@@ -62,12 +68,12 @@ function RefusalBanner({ title, error, onDismiss }: { title: string; error: ApiE
     <div className="banner banner-error" role="alert">
       <div style={{ flex: 1 }}>
         <strong>{title}</strong> <span className="mono small">{error.code}</span>
-        <div>{error.message}</div>
-        {missing ? <div className="small">Enable first: <span className="mono">{missing}</span></div> : null}
-        {requiredBy ? <div className="small">Required by: <span className="mono">{requiredBy}</span></div> : null}
+        <div>{tServer(error.message)}</div>
+        {missing ? <div className="small"><T text="Enable first: {modules}" values={{ modules: <span className="mono">{missing}</span> }} /></div> : null}
+        {requiredBy ? <div className="small"><T text="Required by: {modules}" values={{ modules: <span className="mono">{requiredBy}</span> }} /></div> : null}
       </div>
       <Button size="sm" variant="ghost" onClick={onDismiss}>
-        Dismiss
+        {t('Dismiss')}
       </Button>
     </div>
   );
@@ -77,7 +83,7 @@ function ModuleSettingsDialog({ id, canWrite, onClose }: { id: string; canWrite:
   // the list has no manifest: the settings schema comes from the detail
   const q = useApiQuery<ServerModule>(`/modules/${encodeURIComponent(id)}`, undefined, { placeholderData: undefined });
   return (
-    <Modal open wide onOpenChange={(o) => !o && onClose()} title={`Settings — ${q.data?.name ?? id}`}>
+    <Modal open wide onOpenChange={(o) => !o && onClose()} title={t('Settings — {name}', { name: moduleName(id, q.data?.name) })}>
       <QueryState query={q}>{(m) => <ModuleSettingsForm mod={m} canWrite={canWrite} onClose={onClose} />}</QueryState>
     </Modal>
   );
@@ -93,7 +99,7 @@ function ModuleSettingsForm({ mod, canWrite, onClose }: { mod: ServerModule; can
   const save = useApiMutation(() => api.patch<ServerModule>(`/modules/${encodeURIComponent(mod.id)}`, { settings }), {
     invalidate: ['/modules'],
     onSuccess: () => {
-      toast.success(`Settings of ${mod.name} saved`);
+      toast.success(t('Settings of {name} saved', { name: moduleName(mod.id, mod.name) }));
       onClose();
     },
   });
@@ -113,11 +119,11 @@ function ModuleSettingsForm({ mod, canWrite, onClose }: { mod: ServerModule; can
         if (Object.keys(errs).length === 0) save.mutate();
       }}
     >
-      {Object.keys(schema.properties ?? {}).length === 0 ? <p className="muted">This module declares no settings.</p> : null}
+      {Object.keys(schema.properties ?? {}).length === 0 ? <p className="muted">{t('This module declares no settings.')}</p> : null}
       <SchemaForm schema={schema} value={settings} onChange={setSettings} errors={{ ...serverErrors, ...clientErrors }} disabled={!canWrite} secretMode="edit" idPrefix={`sm-${mod.id}`} />
       {settingsError ? (
         <div className="banner banner-error" role="alert">
-          {settingsError}
+          {tServer(settingsError)}
         </div>
       ) : null}
       {refusal ? <EgressRefusalBanner refusal={refusal} /> : null}
@@ -125,10 +131,10 @@ function ModuleSettingsForm({ mod, canWrite, onClose }: { mod: ServerModule; can
       {canWrite ? (
         <div className="form-actions">
           <Button variant="ghost" onClick={onClose}>
-            Cancel
+            {t('Cancel')}
           </Button>
           <Button type="submit" variant="primary" loading={save.isPending}>
-            Save
+            {t('Save')}
           </Button>
         </div>
       ) : null}
@@ -143,35 +149,35 @@ function ModuleDetailDrawer({ id, onClose }: { id: string; onClose: () => void }
       <QueryState query={q}>
         {(m) => (
           <div className="stack">
-            {m.description ? <p className="muted" style={{ margin: 0 }}>{m.description}</p> : null}
+            {m.description ? <p className="muted" style={{ margin: 0 }}>{tServer(m.description)}</p> : null}
             <KeyValue
               items={[
-                ['Name', m.name],
-                ['Version', <span className="mono">{m.version}</span>],
-                ['Kind', humanize(m.kind)],
-                ['Source', humanize(m.source)],
-                ['Enabled', m.enabled ? 'Yes' : 'No'],
-                ['Running', m.source === 'plugin' ? (m.running ? 'Loaded in the sandbox' : 'Not loaded') : null],
-                ['Plugin kind', m.plugin?.plugin_kind ? <span className="mono">{String(m.plugin.plugin_kind)}</span> : null],
-                ['Signature', <SignatureBadge status={m.signature_status} signer={m.signer_name} />],
-                ['Signer', m.signer_name],
-                ['Package SHA-256', m.sha256 ? <span className="mono break small">{m.sha256}</span> : null],
-                ['Health', <HealthBadge state={m.health?.state} detail={m.health?.detail} />],
-                ['Health detail', m.health?.detail],
-                ['Enable switch', toggleBlockReason({ ...m, enabled: true }) === null ? 'Supported' : 'Not supported (always on)'],
-                ['Settings', m.id === 'ai.analysis' ? 'The AI policy (AI center)' : m.settings_supported ? 'Editable here' : 'None here (configured in their own pages)'],
-                ['Installed', <Time value={m.installed_at} absolute />],
-                ['Updated', <Time value={m.updated_at} absolute />],
+                [t('Name'), moduleName(m.id, m.name)],
+                [t('Version'), <span className="mono">{m.version}</span>],
+                [t('Kind'), moduleKind(m.kind)],
+                [t('Source'), moduleSource(m.source)],
+                [t('Enabled'), m.enabled ? t('Yes') : t('No')],
+                [t('Running'), m.source === 'plugin' ? (m.running ? t('Loaded in the sandbox') : t('Not loaded')) : null],
+                [t('Plugin kind'), m.plugin?.plugin_kind ? <span className="mono">{String(m.plugin.plugin_kind)}</span> : null],
+                [t('Signature'), <SignatureBadge status={m.signature_status} signer={m.signer_name} />],
+                [t('Signer'), m.signer_name],
+                [t('Package SHA-256'), m.sha256 ? <span className="mono break small">{m.sha256}</span> : null],
+                [t('Health'), <HealthBadge state={m.health?.state} detail={m.health?.detail} />],
+                [t('Health detail'), m.health?.detail ? tServer(m.health.detail) : null],
+                [t('Enable switch'), toggleBlockReason({ ...m, enabled: true }) === null ? tc('switch', 'Supported') : t('Not supported (always on)')],
+                [t('Settings'), m.id === 'ai.analysis' ? t('The AI policy (AI center)') : m.settings_supported ? t('Editable here') : t('None here (configured in their own pages)')],
+                [t('Installed'), <Time value={m.installed_at} absolute />],
+                [t('Updated'), <Time value={m.updated_at} absolute />],
               ]}
             />
             {m.manifest?.docs ? <Markdown source={m.manifest.docs} /> : null}
             {m.manifest?.config_schema && Object.keys(m.manifest.config_schema.properties ?? {}).length ? (
               <>
-                <div className="section-title">Settings schema</div>
+                <div className="section-title">{t('Settings schema')}</div>
                 <JsonView value={m.manifest.config_schema} />
               </>
             ) : null}
-            <div className="section-title">Manifest</div>
+            <div className="section-title">{t('Manifest')}</div>
             <JsonView value={m.manifest} />
           </div>
         )}
@@ -196,18 +202,19 @@ export function ServerModulesTab({ canWrite }: { canWrite: boolean }) {
       invalidate: ['/modules'],
       onSuccess: (m) => {
         setRefusal(null);
-        toast.success(`${m.name} ${m.enabled ? 'enabled' : 'disabled'}`);
+        const name = moduleName(m.id, m.name);
+        toast.success(m.enabled ? t('{name} enabled', { name }) : t('{name} disabled', { name }));
       },
-      onError: (e, v) => setRefusal({ title: `Could not ${v.enabled ? 'enable' : 'disable'} ${v.id}`, error: e }),
+      onError: (e, v) => setRefusal({ title: v.enabled ? t('Could not enable {id}', { id: v.id }) : t('Could not disable {id}', { id: v.id }), error: e }),
     },
   );
   const del = useApiMutation((id: string) => api.del(`/modules/${encodeURIComponent(id)}`), {
     invalidate: ['/modules', '/modules/signers'],
     onSuccess: () => {
       setRefusal(null);
-      toast.success('Plugin removed');
+      toast.success(t('Plugin removed'));
     },
-    onError: (e, id) => setRefusal({ title: `Could not remove ${id}`, error: e }),
+    onError: (e, id) => setRefusal({ title: t('Could not remove {id}', { id }), error: e }),
   });
   const upload = useApiMutation(
     (f: File) => {
@@ -219,7 +226,7 @@ export function ServerModulesTab({ canWrite }: { canWrite: boolean }) {
       invalidate: ['/modules', '/modules/signers'],
       onSuccess: (m) => {
         setInstalled(m);
-        toast.success(`Plugin ${m.id} installed (disabled)`);
+        toast.success(t('Plugin {id} installed (disabled)', { id: m.id }));
         setFile(null);
         if (fileRef.current) fileRef.current.value = '';
       },
@@ -231,34 +238,34 @@ export function ServerModulesTab({ canWrite }: { canWrite: boolean }) {
   const cols: Column<ServerModule>[] = [
     {
       id: 'name',
-      header: 'Module',
+      header: t('Module'),
       cell: (m) => (
         <div>
           <button type="button" className="th-sort" style={{ textTransform: 'none', letterSpacing: 0, color: 'var(--link)' }} onClick={() => setF({ smod: m.id })}>
-            {m.name}
+            {moduleName(m.id, m.name)}
           </button>
           <div className="mono faint small">{m.id}</div>
         </div>
       ),
       sortValue: (m) => m.id,
     },
-    { id: 'version', header: 'Version', cell: (m) => <span className="mono">{m.version}</span>, hideBelow: 'md' },
-    { id: 'kind', header: 'Kind', cell: (m) => humanize(m.kind), sortValue: (m) => m.kind },
+    { id: 'version', header: t('Version'), cell: (m) => <span className="mono">{m.version}</span>, hideBelow: 'md' },
+    { id: 'kind', header: t('Kind'), cell: (m) => moduleKind(m.kind), sortValue: (m) => m.kind },
     {
       id: 'source',
-      header: 'Source',
+      header: t('Source'),
       cell: (m) => (
         <span className="row" style={{ gap: 4 }}>
-          <Badge tone={m.source === 'plugin' ? 'info' : 'neutral'}>{humanize(m.source)}</Badge>
-          {m.source === 'plugin' && m.running ? <Badge tone="good">Running</Badge> : null}
+          <Badge tone={m.source === 'plugin' ? 'info' : 'neutral'}>{moduleSource(m.source)}</Badge>
+          {m.source === 'plugin' && m.running ? <Badge tone="good">{t('Running')}</Badge> : null}
         </span>
       ),
     },
-    { id: 'sig', header: 'Signature', cell: (m) => <SignatureBadge status={m.signature_status} signer={m.signer_name} />, hideBelow: 'md' },
-    { id: 'health', header: 'Health', cell: (m) => <HealthBadge state={m.health?.state} detail={m.health?.detail} /> },
+    { id: 'sig', header: t('Signature'), cell: (m) => <SignatureBadge status={m.signature_status} signer={m.signer_name} />, hideBelow: 'md' },
+    { id: 'health', header: t('Health'), cell: (m) => <HealthBadge state={m.health?.state} detail={m.health?.detail} /> },
     {
       id: 'enabled',
-      header: 'Enabled',
+      header: t('Enabled'),
       cell: (m) => {
         const reason = toggleBlockReason(m);
         return (
@@ -267,7 +274,7 @@ export function ServerModulesTab({ canWrite }: { canWrite: boolean }) {
               checked={m.enabled}
               disabled={!canWrite || reason !== null || (toggle.isPending && toggle.variables?.id === m.id)}
               onChange={(v) => toggle.mutate({ id: m.id, enabled: v })}
-              label={<span className="sr-only">Enable {m.name}</span>}
+              label={<span className="sr-only">{t('Enable {name}', { name: moduleName(m.id, m.name) })}</span>}
             />
           </span>
         );
@@ -280,17 +287,17 @@ export function ServerModulesTab({ canWrite }: { canWrite: boolean }) {
       cell: (m) => (
         <span className="row" style={{ flexWrap: 'nowrap', gap: 4, justifyContent: 'flex-end' }}>
           {m.id === 'ai.analysis' ? (
-            <Link className="btn btn-sm" to="/ai" title="The ai.analysis settings are the AI policy">
-              AI policy
+            <Link className="btn btn-sm" to="/ai" title={t('The ai.analysis settings are the AI policy')}>
+              {t('AI policy')}
             </Link>
           ) : m.settings_supported ? (
             <Button size="sm" icon={<Settings2 size={13} />} onClick={() => setSettingsFor(m.id)}>
-              Settings
+              {t('Settings')}
             </Button>
           ) : null}
           {canWrite && m.source === 'plugin' ? (
-            <ConfirmButton size="sm" variant="ghost" icon={<Trash2 size={14} />} title="Remove plugin" message={<>Remove plugin <span className="mono">{m.id}</span> and its package?</>} confirmLabel="Remove" onConfirm={() => del.mutateAsync(m.id)}>
-              Remove
+            <ConfirmButton size="sm" variant="ghost" icon={<Trash2 size={14} />} title={t('Remove plugin')} message={<T text="Remove plugin {id} and its package?" values={{ id: <span className="mono">{m.id}</span> }} />} confirmLabel={t('Remove')} onConfirm={() => del.mutateAsync(m.id)}>
+              {t('Remove')}
             </ConfirmButton>
           ) : null}
         </span>
@@ -302,11 +309,11 @@ export function ServerModulesTab({ canWrite }: { canWrite: boolean }) {
     <div className="stack">
       {q.data ? (
         <InSummarySlot>
-          <Summary tone="neutral">{`${q.data.filter((m) => m.enabled).length} of ${q.data.length} server modules are on. They run on the server (detection, notifications, AI); the data sources on hosts are under Agent modules.`}</Summary>
+          <Summary tone="neutral">{t('{on} of {total} server modules are on. They run on the server (detection, notifications, AI); the data sources on hosts are under Agent modules.', { on: q.data.filter((m) => m.enabled).length, total: q.data.length })}</Summary>
         </InSummarySlot>
       ) : null}
       {canWrite ? (
-        <Panel title="Install plugin">
+        <Panel title={t('Install plugin')}>
           <form
             className="stack"
             onSubmit={(e) => {
@@ -318,7 +325,7 @@ export function ServerModulesTab({ canWrite }: { canWrite: boolean }) {
               <input
                 ref={fileRef}
                 type="file"
-                aria-label="Plugin package"
+                aria-label={t('Plugin package')}
                 className="input"
                 style={{ maxWidth: 380, paddingTop: 4 }}
                 onChange={(e) => {
@@ -328,39 +335,39 @@ export function ServerModulesTab({ canWrite }: { canWrite: boolean }) {
                 }}
               />
               <Button type="submit" variant="primary" icon={<Upload size={14} />} disabled={!file} loading={upload.isPending}>
-                Upload
+                {t('Upload')}
               </Button>
             </div>
             <p className="small muted" style={{ margin: 0 }}>
-              Packages are verified against trusted signers and stored disabled. Only plugins with a verified signature can be enabled; they run in a WebAssembly sandbox.
+              {t('Packages are verified against trusted signers and stored disabled. Only plugins with a verified signature can be enabled; they run in a WebAssembly sandbox.')}
             </p>
             {upload.error ? (
               <div className="banner banner-error" role="alert">
                 <div>
-                  <strong>Upload rejected</strong> <span className="mono small">{upload.error.code}</span>
-                  <div>{uploadFieldError ?? upload.error.message}</div>
+                  <strong>{t('Upload rejected')}</strong> <span className="mono small">{upload.error.code}</span>
+                  <div>{tServer(uploadFieldError ?? upload.error.message)}</div>
                 </div>
               </div>
             ) : null}
             {installed ? (
               <div className={`banner ${installed.signature_status === 'verified' ? 'banner-info' : 'banner-warn'}`} role="status">
-                Installed <span className="mono">{installed.id}</span> {installed.version} (disabled) — signature: <SignatureBadge status={installed.signature_status} signer={installed.signer_name} />
-                {installed.signature_status !== 'verified' ? ' It cannot be enabled until a trusted signer verifies it.' : null}
+                <T text="Installed {id} {version} (disabled) — signature:" values={{ id: <span className="mono">{installed.id}</span>, version: installed.version }} />{' '}<SignatureBadge status={installed.signature_status} signer={installed.signer_name} />
+                {installed.signature_status !== 'verified' ? <>{' '}{t('It cannot be enabled until a trusted signer verifies it.')}</> : null}
               </div>
             ) : null}
           </form>
         </Panel>
       ) : null}
       {refusal ? <RefusalBanner title={refusal.title} error={refusal.error} onDismiss={() => setRefusal(null)} /> : null}
-      <Panel title="Server modules & plugins" flush>
+      <Panel title={t('Server modules & plugins')} flush>
         <div style={{ padding: '12px 14px 0' }}>
           <Toolbar>
-            <Select aria-label="Kind" value={f.kind} onChange={(e) => setF({ kind: e.target.value })} placeholder="Any kind" options={Array.from(new Set([...kinds, ...(f.kind ? [f.kind] : [])])).map((k) => ({ value: k, label: humanize(k) }))} />
-            <Select aria-label="Source" value={f.source} onChange={(e) => setF({ source: e.target.value })} placeholder="Built-in and plugins" options={[{ value: 'builtin', label: 'Built-in' }, { value: 'plugin', label: 'Plugins' }]} />
+            <Select aria-label={t('Kind')} value={f.kind} onChange={(e) => setF({ kind: e.target.value })} placeholder={t('Any kind')} options={Array.from(new Set([...kinds, ...(f.kind ? [f.kind] : [])])).map((k) => ({ value: k, label: moduleKind(k) }))} />
+            <Select aria-label={t('Source')} value={f.source} onChange={(e) => setF({ source: e.target.value })} placeholder={t('Built-in and plugins')} options={[{ value: 'builtin', label: t('Built-in') }, { value: 'plugin', label: t('Plugins') }]} />
           </Toolbar>
         </div>
         <QueryState query={q}>
-          {(d) => <DataTable columns={cols} rows={d} rowKey={(m) => m.id} activeKey={f.smod || null} empty="No server modules match." />}
+          {(d) => <DataTable columns={cols} rows={d} rowKey={(m) => m.id} activeKey={f.smod || null} empty={t('No server modules match.')} />}
         </QueryState>
       </Panel>
       {settingsFor ? <ModuleSettingsDialog id={settingsFor} canWrite={canWrite} onClose={() => setSettingsFor(null)} /> : null}

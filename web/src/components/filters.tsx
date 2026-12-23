@@ -8,6 +8,7 @@ import { SEVERITIES, type Agent, type ListResponse, type SystemRecord } from '..
 import { useAuth } from '../auth/AuthContext';
 import { SEVERITY_LABEL } from '../lib/severity';
 import { Button, Select } from './ui';
+import { t } from '../i18n';
 
 export const RANGES = ['15m', '1h', '6h', '24h', '7d', '30d'] as const;
 export type Range = (typeof RANGES)[number];
@@ -23,21 +24,21 @@ export const BUCKET_FOR_RANGE: Record<string, string> = {
 };
 
 const RANGE_LABEL: Record<string, string> = {
-  '15m': 'Last 15 minutes',
-  '1h': 'Last hour',
-  '6h': 'Last 6 hours',
-  '24h': 'Last 24 hours',
-  '7d': 'Last 7 days',
-  '30d': 'Last 30 days',
+  '15m': t('Last 15 minutes'),
+  '1h': t('Last hour'),
+  '6h': t('Last 6 hours'),
+  '24h': t('Last 24 hours'),
+  '7d': t('Last 7 days'),
+  '30d': t('Last 30 days'),
 };
 
 export function TimeRangeSelect({ value, onChange, allowAll }: { value: string; onChange: (v: string) => void; allowAll?: boolean }) {
   return (
     <Select
-      aria-label="Time range"
+      aria-label={t('Time range')}
       value={value}
       onChange={(e) => onChange(e.target.value)}
-      options={[...(allowAll ? [{ value: '', label: 'All time' }] : []), ...RANGES.map((r) => ({ value: r, label: RANGE_LABEL[r] ?? r }))]}
+      options={[...(allowAll ? [{ value: '', label: t('All time') }] : []), ...RANGES.map((r) => ({ value: r, label: RANGE_LABEL[r] ?? r }))]}
     />
   );
 }
@@ -51,7 +52,7 @@ export function useSystems() {
 export function SystemSelect({
   value,
   onChange,
-  allLabel = 'All systems',
+  allLabel = t('All systems'),
   required,
   id,
 }: {
@@ -65,10 +66,10 @@ export function SystemSelect({
   return (
     <Select
       id={id}
-      aria-label="System"
+      aria-label={t('System')}
       value={value}
       onChange={(e) => onChange(e.target.value)}
-      placeholder={required ? (isPending ? 'Loading…' : 'Select a system') : allLabel}
+      placeholder={required ? (isPending ? t('Loading…') : t('Select a system')) : allLabel}
       disabled={isError && systems.length === 0}
       options={systems.map((s) => ({ value: s.id, label: s.name }))}
     />
@@ -85,7 +86,7 @@ export function AgentSelect({
   value,
   onChange,
   systemId,
-  allLabel = 'All agents',
+  allLabel = t('All agents'),
   id,
 }: {
   value: string;
@@ -98,7 +99,7 @@ export function AgentSelect({
   return (
     <Select
       id={id}
-      aria-label="Agent"
+      aria-label={t('Agent')}
       value={value}
       onChange={(e) => onChange(e.target.value)}
       placeholder={allLabel}
@@ -110,8 +111,8 @@ export function AgentSelect({
 export function SeveritySelect({
   value,
   onChange,
-  label = 'Min. severity',
-  allLabel = 'Any severity',
+  label = t('Min. severity'),
+  allLabel = t('Any severity'),
   id,
 }: {
   value: string;
@@ -136,10 +137,10 @@ export function OsSelect({ value, onChange, id }: { value: string; onChange: (v:
   return (
     <Select
       id={id}
-      aria-label="Operating system"
+      aria-label={t('Operating system')}
       value={value}
       onChange={(e) => onChange(e.target.value)}
-      placeholder="Any OS"
+      placeholder={t('Any OS')}
       options={[
         { value: 'windows', label: 'Windows' },
         { value: 'linux', label: 'Linux' },
@@ -152,7 +153,7 @@ export function MoreFilters({
   activeCount,
   onClear,
   children,
-  label = 'More filters',
+  label = t('More filters'),
 }: {
   activeCount: number;
   onClear?: () => void;
@@ -175,7 +176,7 @@ export function MoreFilters({
       </Button>
       {onClear && activeCount > 0 ? (
         <Button variant="ghost" icon={<X size={14} aria-hidden />} onClick={onClear}>
-          Clear filters
+          {t('Clear filters')}
         </Button>
       ) : null}
       {open ? (

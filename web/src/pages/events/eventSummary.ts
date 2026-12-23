@@ -3,27 +3,28 @@
 // (the histogram, GET /events/top, the detections of the period); nothing is estimated.
 
 import type { TimeSeries } from '../../api/types';
-import { formatNumber } from '../../lib/format';
 import { actionPlural } from './eventReadable';
 import { presetForActions } from './eventPresets';
-import { rangePhrase, VIEW_NOUN, type ExplorerView } from './eventFields';
+import { rangePhrase, VIEW_WORDS, type ExplorerView } from './eventFields';
+import { language, listAnd, listOr, t, tn } from '../../i18n';
 
 /** Events in the histogram: the sum of every bucket of every series (the histogram takes the same filters as the table). */
 export function histogramTotal(h: TimeSeries | undefined): number | null {
   if (!h || !Array.isArray(h.series)) return null;
-  let t = 0;
-  for (const s of h.series) for (const v of Array.isArray(s.values) ? s.values : []) t += Number(v) || 0;
-  return t;
+  let sum = 0;
+  for (const s of h.series) for (const v of Array.isArray(s.values) ? s.values : []) sum += Number(v) || 0;
+  return sum;
 }
 
-// Dates inside English sentences are always English ("17 Dec, 19:00"), whatever the browser's language is.
-const enShort = new Intl.DateTimeFormat('en-GB', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit', hour12: false });
-const enDay = new Intl.DateTimeFormat('en-GB', { day: 'numeric', month: 'short' });
-const enFull = new Intl.DateTimeFormat('en-GB', { day: 'numeric', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit', hour12: false });
+// Dates inside sentences follow the language of the console, not the region of the browser: "17 Dec, 19:00" / "17 gru, 19:00".
+const dates = language() === 'pl' ? 'pl-PL' : 'en-GB';
+const shortDate = new Intl.DateTimeFormat(dates, { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit', hour12: false });
+const dayDate = new Intl.DateTimeFormat(dates, { day: 'numeric', month: 'short' });
+const fullDate = new Intl.DateTimeFormat(dates, { day: 'numeric', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit', hour12: false });
 const ok = (v: string) => !Number.isNaN(Date.parse(v));
-export const formatEnShort = (v: string) => (ok(v) ? enShort.format(new Date(v)) : v);
-export const formatEnDay = (v: string) => (ok(v) ? enDay.format(new Date(v)) : v);
-export const formatEnFull = (v: string) => (ok(v) ? enFull.format(new Date(v)) : v);
+const formatShort = (v: string) => (ok(v) ? shortDate.format(new Date(v)) : v);
+const formatDay = (v: string) => (ok(v) ? dayDate.format(new Date(v)) : v);
+const formatFull = (v: string) => (ok(v) ? fullDate.format(new Date(v)) : v);
 
 export interface Busiest {
   ts: string;
@@ -42,14 +43,24 @@ export function busiestBucket(h: TimeSeries | undefined): Busiest | null {
   return best;
 }
 
-const BUCKET_UNIT: Record<string, string> = { '1m': 'minute', '5m': '5 minutes', '1h': 'hour', '6h': '6 hours', '1d': 'day' };
-
 /** "Busiest hour: 20 Dec, 14:00 with 3,120 events." */
-export function busiestPhrase(b: Busiest | null, bucket: string, fmt: (v: string) => string = formatEnShort): string | null {
+export function busiestPhrase(b: Busiest | null, bucket: string, fmt: (v: string) => string = formatShort): string | null {
   if (!b) return null;
-  const unit = BUCKET_UNIT[bucket] ?? 'period';
-  const at = bucket === '1d' ? formatEnDay(b.ts) : fmt(b.ts);
-  return `Busiest ${unit}: ${at} with ${formatNumber(b.count)} ${b.count === 1 ? 'event' : 'events'}.`;
+  const at = { time: bucket === '1d' ? formatDay(b.ts) : fmt(b.ts) };
+  switch (bucket) {
+    case '1m':
+      return tn(b.count, 'Busiest minute: {time} with {n} event.', 'Busiest minute: {time} with {n} events.', at);
+    case '5m':
+      return tn(b.count, 'Busiest 5 minutes: {time} with {n} event.', 'Busiest 5 minutes: {time} with {n} events.', at);
+    case '1h':
+      return tn(b.count, 'Busiest hour: {time} with {n} event.', 'Busiest hour: {time} with {n} events.', at);
+    case '6h':
+      return tn(b.count, 'Busiest 6 hours: {time} with {n} event.', 'Busiest 6 hours: {time} with {n} events.', at);
+    case '1d':
+      return tn(b.count, 'Busiest day: {time} with {n} event.', 'Busiest day: {time} with {n} events.', at);
+    default:
+      return tn(b.count, 'Busiest period: {time} with {n} event.', 'Busiest period: {time} with {n} events.', at);
+  }
 }
 
 export interface FilterWords {
@@ -70,15 +81,21 @@ export interface FilterWords {
   to: string;
 }
 
-const SEVERITY_WORD: Record<string, string> = { info: 'informational', low: 'low', medium: 'medium', high: 'high', critical: 'critical' };
+const SEVERITY_PHRASE: Record<string, string> = {
+  info: t('of informational severity or higher'),
+  low: t('of low severity or higher'),
+  medium: t('of medium severity or higher'),
+  high: t('of high severity or higher'),
+  critical: t('of critical severity or higher'),
+};
 
 export interface FilterParts {
   /** Something besides the time range narrows the list. */
   narrowing: boolean;
   /** What the events are: "failed sign-ins", "process events". */
   what: string;
-  /** The same with "or" between a list (after "No"): "sudo commands or privilege escalation events". */
-  whatOr: string;
+  /** "12 failed sign-ins", "1 process event", "No sudo commands or new users". */
+  count: (total: number) => string;
   /** "on DESKTOP-1", "by user root", … */
   ctx: string[];
   /** "in the last 24 hours" / "since 09:00". */
@@ -86,45 +103,71 @@ export interface FilterParts {
   hasActions: boolean;
 }
 
-export function filterParts(f: FilterWords, view: ExplorerView, fmt: (v: string) => string = formatEnFull): FilterParts {
+/** In Polish the names of actions come first ("Nieudane logowania: 12"), so they may open the sentence. */
+const opening = (s: string) => (language() === 'pl' ? s.charAt(0).toLocaleUpperCase('pl') + s.slice(1) : s);
+
+function subject(f: FilterWords, view: ExplorerView, actions: readonly string[]): Pick<FilterParts, 'what' | 'count'> {
+  const counted = (what: string, whatOr: string = what) => ({
+    what,
+    count: (total: number) =>
+      total === 0 ? t('No {events}', { events: whatOr }) : opening(tn(total, '{n} event of the kind {events}', '{n} {events}', { events: what })),
+  });
+  const preset = presetForActions(actions);
+  if (preset) return counted(preset.subject);
+  if (actions.length > 3) {
+    const examples = actions.slice(0, 2).map(actionPlural).join(', ');
+    return counted(tn(actions.length, '{n} kind of events ({examples}…)', '{n} kinds of events ({examples}…)', { examples }));
+  }
+  if (actions.length) return counted(listAnd(actions.map(actionPlural)), listOr(actions.map(actionPlural)));
+  // "powershell.exe processes with “-enc” in the command line" reads better than "process events from the process …"
+  if (namesProcess(f, view, actions)) {
+    const process = f.process;
+    return {
+      what: t('{process} processes', { process }),
+      count: (total) => (total === 0 ? t('No {process} processes', { process }) : tn(total, '{n} {process} process', '{n} {process} processes', { process })),
+    };
+  }
+  const words = VIEW_WORDS[view];
+  return { what: words.events, count: (total) => (total === 0 ? words.none : words.count(total)) };
+}
+
+const namesProcess = (f: FilterWords, view: ExplorerView, actions: readonly string[]) => view === 'processes' && !!f.process && actions.length === 0;
+
+export function filterParts(f: FilterWords, view: ExplorerView, fmt: (v: string) => string = formatFull): FilterParts {
   const narrowing = [f.q, f.system, f.agent, f.os, f.severity_min, f.action, f.user, f.host, f.process, f.ip, f.path, f.module, f.from].some(Boolean);
   const actions = f.action ? f.action.split(',').map((a) => a.trim()).filter(Boolean) : [];
-  let what = `${VIEW_NOUN[view]} events`;
-  let whatOr = what;
-  const preset = presetForActions(actions);
-  if (preset) {
-    what = preset.subject;
-    whatOr = what;
-  } else if (actions.length) {
-    what = actions.length <= 3 ? joinList(actions.map(actionPlural)) : `${actions.length} kinds of events (${actions.slice(0, 2).map((a) => actionPlural(a)).join(', ')}…)`;
-    whatOr = actions.length <= 3 ? joinList(actions.map(actionPlural), 'or') : what;
-  }
-  // "powershell.exe processes with “-enc” in the command line" reads better than "process events from the process …"
-  const named = view === 'processes' && !!f.process && actions.length === 0;
-  if (named) {
-    what = `${f.process} processes`;
-    whatOr = what;
-  }
+  const named = namesProcess(f, view, actions);
   const ctx: string[] = [];
-  if (f.host) ctx.push(`on ${f.host}`);
-  if (f.os) ctx.push(`on ${f.os === 'windows' ? 'Windows' : f.os === 'linux' ? 'Linux' : f.os} systems`);
-  if (f.system) ctx.push('in the selected system');
-  if (f.agent) ctx.push('from the selected agent');
-  if (f.user) ctx.push(`by user ${f.user}`);
-  if (f.process && !named) ctx.push(`from the process ${f.process}`);
-  if (f.ip) ctx.push(`involving ${f.ip}`);
-  if (f.path) ctx.push(`on paths containing “${f.path}”`);
-  if (f.module) ctx.push(`reported by ${f.module}`);
-  if (f.severity_min) ctx.push(`of ${SEVERITY_WORD[f.severity_min] ?? f.severity_min} severity or higher`);
-  if (f.q) ctx.push(named ? `with “${f.q}” in the command line` : `matching “${f.q}”`);
-  const when = f.from ? (f.to ? `between ${fmt(f.from)} and ${fmt(f.to)}` : `since ${fmt(f.from)}`) : `in ${rangePhrase(f.range)}`;
-  return { narrowing, what, whatOr, ctx, when, hasActions: actions.length > 0 };
+  if (f.host) ctx.push(t('on {host}', { host: f.host }));
+  if (f.os) ctx.push(f.os === 'windows' ? t('on Windows systems') : f.os === 'linux' ? t('on Linux systems') : t('on {os} systems', { os: f.os }));
+  if (f.system) ctx.push(t('in the selected system'));
+  if (f.agent) ctx.push(t('from the selected agent'));
+  if (f.user) ctx.push(t('by user {user}', { user: f.user }));
+  if (f.process && !named) ctx.push(t('from the process {process}', { process: f.process }));
+  if (f.ip) ctx.push(t('involving {ip}', { ip: f.ip }));
+  if (f.path) ctx.push(t('on paths containing “{path}”', { path: f.path }));
+  if (f.module) ctx.push(t('reported by {module}', { module: f.module }));
+  if (f.severity_min) ctx.push(SEVERITY_PHRASE[f.severity_min] ?? t('of {severity} severity or higher', { severity: f.severity_min }));
+  if (f.q) ctx.push(named ? t('with “{q}” in the command line', { q: f.q }) : t('matching “{q}”', { q: f.q }));
+  const when = f.from ? (f.to ? t('between {from} and {to}', { from: fmt(f.from), to: fmt(f.to) }) : t('since {from}', { from: fmt(f.from) })) : rangePhrase(f.range);
+  return { narrowing, ...subject(f, view, actions), ctx, when, hasActions: actions.length > 0 };
+}
+
+/**
+ * The rest of a sentence that starts with what is shown. English puts the filters into the sentence ("… on DESKTOP-1
+ * by user root in the last 24 hours."). Polish would have to decline every name, so the filters follow as a list:
+ * "… w ostatnich 24 godzinach. Filtry: komputer DESKTOP-1, użytkownik root."
+ */
+function rest(p: FilterParts, { hosts = '', mostly = '' }: { hosts?: string; mostly?: string } = {}): string {
+  const figures = (hosts && ` ${hosts}`) + (mostly && `, ${mostly}`);
+  if (language() !== 'pl') return ` ${[...p.ctx, p.when].join(' ')}${figures}.`;
+  return ` ${p.when}${figures}.${p.ctx.length ? ` ${t('Filters: {filters}.', { filters: p.ctx.join(', ') })}` : ''}`;
 }
 
 /** "Showing failed sign-ins on DESKTOP-1 since 09:00." Null when nothing narrows the list beyond the time range. */
-export function describeFilters(f: FilterWords, view: ExplorerView, fmt: (v: string) => string = formatEnFull): string | null {
+export function describeFilters(f: FilterWords, view: ExplorerView, fmt: (v: string) => string = formatFull): string | null {
   const p = filterParts(f, view, fmt);
-  return p.narrowing ? `Showing ${[p.what, ...p.ctx, p.when].join(' ')}.` : null;
+  return p.narrowing ? t('Showing {events}', { events: p.what }) + rest(p) : null;
 }
 
 export interface SummaryInput {
@@ -155,32 +198,29 @@ export interface Headline {
 export function buildHeadline(i: SummaryInput, fmt?: (v: string) => string): Headline | null {
   if (i.total === null) return null;
   const p = filterParts(i.filters, i.view, fmt);
-  const tail = [...p.ctx, p.when].join(' ');
-  if (i.total === 0) return { lead: `No ${p.whatOr}`, rest: ` ${tail}.`, tone: 'neutral' };
-  const n = formatNumber(i.total);
-  const lead = p.hasActions ? (i.total === 1 ? '1 event' : `${n} ${p.what}`) : `${n} ${i.total === 1 ? p.what.replace(/ events$/, ' event') : p.what}`;
-  let sentence = ` ${p.hasActions && i.total === 1 ? `of the kind ${p.what} ` : ''}${tail}`.replace(/\s+/g, ' ').replace(/ $/, '');
-  if (i.hostCount !== null && i.hostCount > 0 && !i.filters.host) {
-    sentence += ` from ${i.hostsCapped ? `at least ${i.hostCount} hosts` : i.hostCount === 1 ? '1 host' : `${i.hostCount} hosts`}`;
-  }
+  const lead = p.count(i.total);
+  if (i.total === 0) return { lead, rest: rest(p), tone: 'neutral' };
+  const hosts =
+    i.hostCount === null || i.hostCount <= 0 || i.filters.host
+      ? ''
+      : i.hostsCapped
+        ? tn(i.hostCount, 'from at least {n} host', 'from at least {n} hosts')
+        : tn(i.hostCount, 'from {n} host', 'from {n} hosts');
+  let mostly = '';
   const top = i.topAction;
-  if (top && !p.hasActions && i.total > 1) {
+  // "mostly log records" on the Logs view only repeats the view's name
+  if (top && !p.hasActions && i.total > 1 && !VIEW_WORDS[i.view].saidBy.includes(top.value)) {
     const share = top.count / i.total;
-    // "mostly log records" on the Logs view only repeats the view's name
-    if (actionPlural(top.value).toLowerCase().includes(VIEW_NOUN[i.view])) {
-      /* nothing to add */
-    } else if (share >= 0.5) sentence += `, mostly ${actionPlural(top.value)}`;
-    else if (share >= 0.3 && i.total > 3) sentence += `, most often ${actionPlural(top.value)}`;
+    if (share >= 0.5) mostly = t('mostly {events}', { events: actionPlural(top.value) });
+    else if (share >= 0.3 && i.total > 3) mostly = t('most often {events}', { events: actionPlural(top.value) });
   }
-  sentence += '.';
+  let detections = '';
   if (i.detections && !p.narrowing) {
     const c = i.detections.count;
-    sentence += c === 0 ? ' Across all event types no detection rule fired in the same period.' : ` Across all event types the rules raised ${formatNumber(c)} ${c === 1 ? 'detection' : 'detections'} in the same period.`;
+    detections =
+      c === 0
+        ? t('Across all event types no detection rule fired in the same period.')
+        : tn(c, 'Across all event types the rules raised {n} detection in the same period.', 'Across all event types the rules raised {n} detections in the same period.');
   }
-  return { lead, rest: sentence, tone: 'neutral' };
-}
-
-function joinList(items: readonly string[], word: 'and' | 'or' = 'and'): string {
-  if (items.length <= 1) return items[0] ?? '';
-  return `${items.slice(0, -1).join(', ')} ${word} ${items[items.length - 1]}`;
+  return { lead, rest: rest(p, { hosts, mostly }) + (detections && ` ${detections}`), tone: 'neutral' };
 }

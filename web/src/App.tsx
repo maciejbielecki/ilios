@@ -7,8 +7,10 @@ import { AppShell } from './layout/AppShell';
 import { ReauthDialog } from './components/ReauthDialog';
 import { FullScreenLoader } from './pages/auth/AuthLayout';
 import LoginPage from './pages/auth/LoginPage';
+import { OutagePage } from './pages/auth/OutagePage';
 import SetupPage from './pages/auth/SetupPage';
 import ChangePasswordPage from './pages/auth/ChangePasswordPage';
+import { t } from './i18n';
 
 const Trust = lazy(() => import('./pages/auth/TrustPage'));
 const Overview = lazy(() => import('./pages/overview/OverviewPage'));
@@ -38,9 +40,10 @@ const DevKit = import.meta.env.DEV ? lazy(() => import('./pages/dev/KitPage')) :
 const DevKitReading = import.meta.env.DEV ? lazy(() => import('./pages/dev/KitPage').then((m) => ({ default: m.KitReadingPage }))) : null;
 
 function RequireAuth({ children }: { children: ReactNode }) {
-  const { me, needsSetup, signedOut } = useAuth();
+  const { me, needsSetup, signedOut, outage } = useAuth();
   const loc = useLocation();
   if (needsSetup) return <Navigate to="/setup" replace />;
+  if (outage) return <OutagePage />;
   if (me === undefined) return <FullScreenLoader />;
   if (me === null) {
     // after an explicit sign-out the next user must not be sent to this user's last page
@@ -72,10 +75,10 @@ function IntegrationsRedirect() {
 export function NotFound() {
   return (
     <div className="state-panel">
-      <h1>Page not found</h1>
-      <p className="state-text">There is nothing at this address.</p>
+      <h1>{t('Page not found')}</h1>
+      <p className="state-text">{t('There is nothing at this address.')}</p>
       <Link className="btn btn-primary" to="/">
-        Go to Overview
+        {t('Go to Overview')}
       </Link>
     </div>
   );

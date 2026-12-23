@@ -7,8 +7,9 @@
 import { useCallback, useEffect, useRef } from 'react';
 import { useBlocker } from 'react-router';
 import { registerUnsavedWork, unsavedWorkReleased } from '../../lib/unsavedWork';
+import { t } from '../../i18n';
 
-export const UNSAVED_PROMPT = 'You have unsaved changes to this rule. Leave this page and discard them?';
+export const UNSAVED_PROMPT = t('You have unsaved changes to this rule. Leave this page and discard them?');
 
 /**
  * Block navigation away from the current page while `active`. Returns `allowNext()`: call it

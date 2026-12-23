@@ -6,6 +6,7 @@ import { useApiMutation } from '../../api/hooks';
 import type { Agent } from '../../api/types';
 import { useToast } from '../../components/Toasts';
 import { Button, Switch } from '../../components/ui';
+import { t } from '../../i18n';
 
 function useOftenOff(agent: Agent) {
   const toast = useToast();
@@ -13,9 +14,9 @@ function useOftenOff(agent: Agent) {
     invalidate: ['/agents', '/dashboard'],
     onSuccess: (_r, on) =>
       on
-        ? toast.success('Marked as often switched off', 'No notification is sent when this computer goes offline.')
-        : toast.success('No longer marked as often switched off', 'A notification is sent again when this computer goes offline.'),
-    onError: (e) => toast.error('Could not save', errorMessage(e)),
+        ? toast.success(t('Marked as often switched off'), t('No notification is sent when this computer goes offline.'))
+        : toast.success(t('No longer marked as often switched off'), t('A notification is sent again when this computer goes offline.')),
+    onError: (e) => toast.error(t('Could not save'), errorMessage(e)),
   });
 }
 
@@ -26,8 +27,8 @@ export function OftenOffSwitch({ agent }: { agent: Agent }) {
       checked={agent.often_off === true}
       disabled={save.isPending}
       onChange={(v) => save.mutate(v)}
-      label="Often switched off (for example a laptop)"
-      hint="When on, no notification is sent when this computer goes offline or comes back. Events are still collected and checked whenever it is on."
+      label={t('Often switched off (for example a laptop)')}
+      hint={t('When on, no notification is sent when this computer goes offline or comes back. Events are still collected and checked whenever it is on.')}
     />
   );
 }
@@ -38,9 +39,9 @@ export function OftenOffOffer({ agent }: { agent: Agent }) {
   if (agent.status !== 'active' || agent.online || agent.often_off) return null;
   return (
     <div className="row small often-off-offer">
-      <span>Is this computer often switched off, for example a laptop? Then nobody needs a notification each time.</span>
+      <span>{t('Is this computer often switched off, for example a laptop? Then nobody needs a notification each time.')}</span>
       <Button size="sm" loading={save.isPending} onClick={() => save.mutate(true)}>
-        Mark as often switched off
+        {t('Mark as often switched off')}
       </Button>
     </div>
   );

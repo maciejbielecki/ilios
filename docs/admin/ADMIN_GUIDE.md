@@ -137,7 +137,8 @@ Rules enforced by the server:
   - unlocks the account;
   - revokes the user's sessions and API tokens;
   - sets `must_change_password`.
-- `reset-mfa` clears the user's TOTP secret and recovery codes.
+- `reset-mfa` removes the user's authenticator app, passkeys and recovery codes. After an account was
+  taken over do both: a password reset alone leaves passkeys, which open the account without a password.
 - Neither works on your own account (409 `own_account`): change your password and MFA on the
   profile page, which asks for the current ones.
 
@@ -162,7 +163,7 @@ ilios-server admin accept-audit-tail
 - `reset-password` unlocks the account and revokes its sessions and, without `--keep-api-tokens`,
   its API tokens. Unlike the API reset it does **not** set `must_change_password`. It does not touch
   MFA.
-- `reset-mfa` switches MFA off, unlocks the account and revokes its sessions. The password stays.
+- `reset-mfa` switches MFA off, removes all passkeys, unlocks the account and revokes its sessions. The password stays.
 - `accept-audit-tail` is for the time after a database restore; see
   [../install/BACKUP_RESTORE.md](../install/BACKUP_RESTORE.md).
 
@@ -190,7 +191,7 @@ ILIOS server can always get back in:
 | Lost | What to do |
 |---|---|
 | Password | `admin reset-password --username <U>` |
-| Phone and recovery codes | `admin reset-mfa --username <U>`, log in with the password, set MFA up again on the profile page |
+| Phone or passkey, and recovery codes | `admin reset-mfa --username <U>`, log in with the password, set MFA up again on the profile page |
 | Both | both commands |
 | User name | `admin list-users` |
 
@@ -247,7 +248,9 @@ Behaviour:
 
 ## 2. Account security
 
-### 2.1 Multi-factor authentication (TOTP)
+### 2.1 Multi-factor authentication
+
+A second factor is an authenticator app (TOTP) or a passkey (section 2.4); a user can have both.
 
 From `crates/ilios-server/src/auth/mfa.rs` and `crates/ilios-server/src/api/auth.rs`.
 
@@ -265,13 +268,14 @@ Errors:
 
 | Code | Meaning |
 |---|---|
-| 409 `mfa_already_enabled` | MFA is already on |
+| 409 `mfa_already_enabled` | an authenticator app is already set up |
 | 409 `mfa_setup_required` | `enable` was called before `setup` |
 | 401 `invalid_code` | wrong TOTP or recovery code |
 
 **Enforcing MFA for administrators.** Set `security.require_mfa_for_admins` to `true` (runtime
-setting, section 13). An admin without MFA then gets 403 `mfa_enrollment_required` on everything
-except `/auth/me`, `/auth/logout`, `/auth/password`, `/auth/mfa/setup` and `/auth/mfa/enable`.
+setting, section 13). An admin without an authenticator app or passkey then gets 403
+`mfa_enrollment_required` on everything except `/auth/me`, `/auth/logout`, `/auth/password`,
+`/auth/confirm` and the routes that set up one of them.
 
 **Login with MFA.** A login for a user with MFA returns `{mfa_required: true}`. Until the code is
 verified, other calls return 401 `mfa_required`.
@@ -315,7 +319,7 @@ Some operations need an interactive session. Calls with a token return 403 `sess
 ("this operation requires an interactive session, not an API token"). These are:
 
 - `POST /auth/password`;
-- `POST /auth/mfa/setup`, `POST /auth/mfa/enable`, `POST /auth/mfa/disable`;
+- `POST /auth/mfa/setup`, `POST /auth/mfa/enable`, `POST /auth/mfa/disable`, `/auth/passkeys`;
 - `/auth/sessions` and `/auth/tokens` (a token cannot mint, list or revoke tokens; it may revoke
   itself);
 - creating, changing, deleting and resetting users;
@@ -328,6 +332,102 @@ Example: a read-only token for a monitoring script.
 ```bash
 curl -s -H "Authorization: Bearer $ILIOS_API_TOKEN" https://ilios.example.org:8443/api/v1/incidents/stats
 ```
+
+### 2.4 Passkeys
+
+A passkey is a key kept by a device, a password manager or a security key. It replaces the code after
+the password, or, unlocked with a PIN, fingerprint or face, the whole login. It cannot be guessed and
+does not work on a forged login page.
+
+**What you have to set up once.** Enter the address people open ILIOS under in the setting
+`notifications.public_base_url`, for example `https://ilios.example.org:8443`:
+
+- It must be a name. Browsers do not allow passkeys for an IP address such as
+  `https://192.168.1.10:8443`; give the server a name in your DNS or in the `hosts` files.
+- It must start with `https://`, and the browser must trust the certificate. After clicking away a
+  certificate warning browsers refuse passkeys; import the ILIOS CA certificate or use a certificate
+  of your own ([../install/INSTALL.md](../install/INSTALL.md)).
+- Everybody must open ILIOS under exactly this address, including the port.
+- Choose the name for good: passkeys belong to it. After a change of the name they no longer work
+  (they are shown as unusable); users log in with an authenticator app or a recovery code and add new
+  ones. An administrator helps with `reset-mfa`.
+
+**Users** add, rename and remove passkeys on their own (up to 20 each), after a confirmation with the
+password. The first second factor of an account comes with 10 recovery codes, shown once. A passkey
+fulfils `security.require_mfa_for_admins`.
+
+**Lost device:** log in with another passkey, the authenticator app or a recovery code and remove the
+lost one. Without any of these an administrator resets MFA (section 1.2) or uses the command line
+(section 1.3).
+
+**"A passkey of ILIOS account … may have been copied"** is an incident ILIOS opens when the counter
+some security keys keep went backwards: two devices may hold the same key. The login was refused. Ask
+the user, then remove the passkey and add a new one.
+
+### 2.5 Login through your own login provider (OpenID Connect)
+
+Users can log in with the account they already have at Microsoft Entra ID, Keycloak, Authentik,
+Google Workspace or another OpenID Connect provider. One provider can be configured. It is off after
+an installation or upgrade, and passwords keep working next to it.
+
+**At the provider** create an application (also called client or app registration):
+
+| Asked for | Enter |
+|---|---|
+| Type | web application, confidential client, authorization code flow |
+| Redirect URI | the address ILIOS shows as `redirect_uri`: `<notifications.public_base_url>/api/v1/auth/oidc/callback`, character for character |
+| Signature of the ID token | RS256 (the usual default) or ES256 |
+| Claims of the ID token | `preferred_username`, `name`, `email`; for roles from groups also the groups. They must be in the ID token: ILIOS does not ask the userinfo endpoint |
+
+**In ILIOS** first set `notifications.public_base_url` to the address people open ILIOS under
+(`https://…`), then enter (`PUT /auth/oidc/provider`):
+
+| Field | Meaning |
+|---|---|
+| `name` | text of the button on the login page |
+| `issuer` | the address the provider calls itself, for example `https://id.example.org/realms/staff` or `https://login.microsoftonline.com/<tenant id>/v2.0`. ILIOS reads the rest from `<issuer>/.well-known/openid-configuration` and says so when the spelling differs, including a `/` at the end |
+| `client_id`, `client_secret` | from the application at the provider. The secret is stored encrypted and never shown again. When it expires there, enter the new one here |
+| `ca_pem` | only for a provider with a certificate of your own CA: that CA certificate |
+| `scopes` | what is requested, normally `openid profile email`. Some providers need `groups` in addition |
+| `groups_claim` | name of the claim with the groups, `groups` by default; Keycloak roles: `realm_access.roles` |
+| `role_mapping` | which group gets which role; the highest matching role counts. Entra ID sends the object id of a group, not its name |
+| `auto_create` | who gets an account at the first login: `off` nobody, `mapped` members of a group in the mapping, `all` everybody your provider lets in, as viewer unless a group says more. With a public provider such as Google never use `all` |
+| `trusted_mfa` | values in `amr` or `acr` that mean that the provider asked for a second factor, for example `mfa`. Empty: ILIOS asks for its own whenever the account has one. Such a login also satisfies `security.require_mfa_for_admins`; API tokens of an administrator still need a second factor in ILIOS |
+| `password_for_linked` | `false`: linked users other than administrators can no longer log in with their ILIOS password |
+
+**Existing users** link their account on the profile page. ILIOS never links by name or e-mail
+address, because these can change hands; it uses the permanent id (`sub`) of the provider. An account
+created automatically gets a name with a suffix when the plain one is taken.
+
+**Roles.** The role of an automatically created account follows the groups at every login. Once an
+administrator changes the role in ILIOS it stays as set. Linked accounts keep their ILIOS role. An
+administrator role comes only from an explicit line in the mapping and opens an incident for the
+other administrators. Somebody who left all mapped groups is refused with `mapped`. The last active
+administrator is never demoted.
+
+**Removing people.** Disabling somebody at the provider stops new logins, but not a session that is
+open in ILIOS (at most `session_absolute_hours`), API tokens, passkeys or the ILIOS password. Disable
+the user in ILIOS as well.
+
+**When the provider is down** nobody can log in through it. Open sessions go on. Everybody with an
+ILIOS password or passkey uses that; with `password_for_linked: false` linked users wait, unless an
+administrator turns the setting or the provider off. Administrators can always use their password:
+keep at least one administrator with a password and second factor that work without the provider. If
+none is left, `ilios-server admin reset-password` (section 1.3) gives one a new password.
+
+**Confirmation.** Where ILIOS asks for the password again, linked users can log in at the provider
+again. The provider must state the time of the login (`auth_time`) in the ID token; Entra ID offers it
+as an optional claim. Without it use the ILIOS password or a passkey. A user without either gets a
+password from an administrator.
+
+**After changing the issuer** links to the old one no longer count: users link again, and accounts
+created automatically would be created a second time.
+
+Failed attempts are in the audit log as `auth.sso_login`, `auth.sso_link` and `auth.confirm` with the
+reason. Codes, tokens and the client secret are never recorded. A reverse proxy in front of ILIOS may
+log the callback address with the code in it; the code is useless without the cookie of that browser and the client
+secret, and works only once. Verified against a provider in the integration tests, not against the
+products named here.
 
 ```powershell
 Invoke-RestMethod -Headers @{ Authorization = "Bearer $env:ILIOS_API_TOKEN" } -Uri https://ilios.example.org:8443/api/v1/incidents/stats
@@ -1956,7 +2056,7 @@ Runtime settings are stored in the database and changed without a restart (unles
 | `remediation.host_actions` | `false` | boolean | allow orders to agents (section 7.5); changing it asks for the password |
 | `remediation.proposal_expiry_hours` | 72 | 1–8760 | undecided proposals expire |
 | `notifications.allow_private_addresses` | true | bool | channels, threat lists and the advisory synchronisation may use loopback and private addresses |
-| `notifications.public_base_url` | empty | ≤ 256 chars | base URL for deep links |
+| `notifications.public_base_url` | empty | ≤ 256 chars | address people open ILIOS under: links in notifications, passkeys (section 2.4), login provider (section 2.5). Changing the host name makes existing passkeys unusable |
 | `notifications.retry_hours` | 24 | 0–168 | how long a delivery is tried again; 0 = only at once |
 | `monitoring.heartbeat_url` | empty | http(s) URL | external monitor, see section 14 |
 | `monitoring.min_free_disk_mb` | 2048 | 0–100000000 | free space of the data directory below which the server reports a problem; 0 = never |
@@ -2076,6 +2176,7 @@ Messages below are quoted from the code.
 | `UI not built. The REST API is available under /api/v1.` | browser, `https://<host>:8443/` | `[http] static_dir` does not contain the built web UI. Point it at the installed UI directory or build `web/`. |
 | 423 `account_locked` | login | Wait for `Retry-After`, or unlock with `POST /users/{id}/reset-password` or `ilios-server admin reset-password`. |
 | 403 `password_change_required` | any API call | The user must change the password first (`POST /auth/password`). |
+| 403 `sso_required` | login with a password | The account is linked and the login provider is mandatory for linked accounts (section 2.5). |
 | 403 `mfa_enrollment_required` | any API call by an admin | `security.require_mfa_for_admins` is on; enrol MFA via the Profile page. |
 | 403 `session_required` | token-based script | The endpoint needs an interactive session (section 2.3). |
 | 403 `csrf_failed` | browser or cookie-based client | Missing or stale `X-CSRF-Token` header. |

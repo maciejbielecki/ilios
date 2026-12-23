@@ -4,6 +4,7 @@ import { Link } from 'react-router';
 import type { ApiError } from '../../api/client';
 import { ToneGlyph } from '../../components/diagramShared';
 import { componentName, levelOf, STATUS_PATH, troubled, type useSystemStatus } from './systemStatus';
+import { t, tServer } from '../../i18n';
 
 type StatusQuery = Pick<ReturnType<typeof useSystemStatus>, 'data' | 'error' | 'isError'>;
 
@@ -29,16 +30,16 @@ export function SystemStatusBanner({ query }: { query: StatusQuery }) {
         {first ? (
           <>
             <strong>
-              ILIOS itself: {componentName(first)}, {levelOf(first.state).word.toLowerCase()}.
+              {t('ILIOS itself: {part}, {state}.', { part: componentName(first), state: levelOf(first.state).word.toLowerCase() })}
             </strong>{' '}
-            <span>{first.detail}</span>
-            {list.length > 1 ? <span> Other parts that need attention: {list.slice(1).map(componentName).join(', ')}.</span> : null}
+            <span>{tServer(first.detail)}</span>
+            {list.length > 1 ? <span>{' '}{t('Other parts that need attention: {parts}.', { parts: list.slice(1).map(componentName).join(', ') })}</span> : null}
           </>
         ) : (
-          <strong>The server does not say whether ILIOS works. The figures below may be old.</strong>
+          <strong>{t('The server does not say whether ILIOS works. The figures below may be old.')}</strong>
         )}
       </div>
-      <Link to={STATUS_PATH}>What to do</Link>
+      <Link to={STATUS_PATH}>{t('What to do')}</Link>
     </div>
   );
 }

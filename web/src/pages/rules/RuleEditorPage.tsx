@@ -25,6 +25,8 @@ import { RuleTemplatePicker } from './RuleTemplatePicker';
 import { RULE_TEMPLATE, RULE_TEMPLATES, type RuleTemplate } from './ruleTemplates';
 import { RuleStateBadges, SourceBadge } from './SourceBadge';
 import { useUnsavedGuard } from './ruleUnsavedGuard';
+import { t, tc, tid, tn, tServer } from '../../i18n';
+import { T } from '../../i18n/T';
 
 // The starting point of a new rule is the first template (see ruleTemplates.ts).
 export { RULE_TEMPLATE };
@@ -39,10 +41,10 @@ function eventFromResponse(r: IliosEvent | (EventRow & { data?: IliosEvent }) | 
 
 /** Dry-run windows; the server allows at most `rules.test_max_range_days` (7). */
 const TEST_RANGES = [
-  { value: '1h', label: 'Last hour' },
-  { value: '6h', label: 'Last 6 hours' },
-  { value: '24h', label: 'Last 24 hours' },
-  { value: '7d', label: 'Last 7 days' },
+  { value: '1h', label: t('Last hour') },
+  { value: '6h', label: t('Last 6 hours') },
+  { value: '24h', label: t('Last 24 hours') },
+  { value: '7d', label: t('Last 7 days') },
 ];
 
 /** `details.errors = [{line?, column?, message}]` of a 422 rule error. */
@@ -65,16 +67,15 @@ export function diagnosticsFromError(e: unknown): RuleDiagnostic[] {
 function DiagnosticList({ diags, onJump }: { diags: RuleDiagnostic[]; onJump: (line: number, col?: number | null) => void }) {
   if (diags.length === 0) return null;
   return (
-    <ul className="stack-sm" style={{ listStyle: 'none', padding: 0, margin: 0 }} aria-label="Rule diagnostics">
+    <ul className="stack-sm" style={{ listStyle: 'none', padding: 0, margin: 0 }} aria-label={t('Rule diagnostics')}>
       {diags.map((e, i) => (
         <li key={i} className="inline-error">
           {e.line ? (
-            <button type="button" className="btn btn-ghost btn-sm mono" onClick={() => onJump(e.line as number, e.column)} title="Go to line">
-              line {e.line}
-              {e.column ? `:${e.column}` : ''}
+            <button type="button" className="btn btn-ghost btn-sm mono" onClick={() => onJump(e.line as number, e.column)} title={t('Go to line')}>
+              {t('line {position}', { position: e.column ? `${e.line}:${e.column}` : e.line })}
             </button>
           ) : null}{' '}
-          {e.message}
+          {tServer(e.message)}
         </li>
       ))}
     </ul>
@@ -169,7 +170,7 @@ export default function RuleEditorPage() {
       onSuccess: (r) => {
         setDirty(false);
         setDiag(null);
-        toast.success(isNew ? 'Rule created' : r.overridden ? 'Rule saved (built-in rule now overridden)' : 'Rule saved');
+        toast.success(isNew ? t('Rule created') : r.overridden ? t('Rule saved (built-in rule now overridden)') : t('Rule saved'));
         if (isNew && r?.id) {
           allowNext();
           navigate(`/rules/${encodeURIComponent(r.id)}`, { replace: true, state: listSearch ? { rulesSearch: listSearch } : undefined });
@@ -183,8 +184,8 @@ export default function RuleEditorPage() {
   );
   const toggle = useApiMutation((enable: boolean) => api.post<DetectionRule>(`/rules/${encodeURIComponent(id as string)}/${enable ? 'enable' : 'disable'}`), {
     invalidate: ['/rules', '/pipeline'],
-    onSuccess: (r) => toast.success(r.enabled ? 'Rule enabled' : 'Rule disabled'),
-    onError: (e) => toast.error('Could not change rule state', errorMessage(e)),
+    onSuccess: (r) => toast.success(r.enabled ? t('Rule enabled') : t('Rule disabled')),
+    onError: (e) => toast.error(t('Could not change rule state'), errorMessage(e)),
   });
   const reset = useApiMutation(() => api.post<DetectionRule>(`/rules/${encodeURIComponent(id as string)}/reset`), {
     invalidate: ['/rules', '/pipeline'],
@@ -192,18 +193,18 @@ export default function RuleEditorPage() {
       setDirty(false);
       setDiag(null);
       setYaml(r.yaml);
-      toast.success('Rule reset to the shipped version');
+      toast.success(t('Rule reset to the shipped version'));
     },
-    onError: (e) => toast.error('Reset failed', errorMessage(e)),
+    onError: (e) => toast.error(t('Reset failed'), errorMessage(e)),
   });
   const del = useApiMutation(() => api.del(`/rules/${encodeURIComponent(id as string)}`), {
     invalidate: ['/rules', '/suppressions', '/pipeline'],
     onSuccess: () => {
-      toast.success('Rule deleted');
+      toast.success(t('Rule deleted'));
       allowNext();
       navigate(listHref);
     },
-    onError: (e) => toast.error('Delete failed', errorMessage(e)),
+    onError: (e) => toast.error(t('Delete failed'), errorMessage(e)),
   });
 
   /** Throw away the edits: back to the saved text (or, for a new rule, to its starting point). */
@@ -211,7 +212,7 @@ export default function RuleEditorPage() {
     const base = isNew
       ? templateId === null && seedEvent
         ? ruleYamlFromEvent(seedEvent)
-        : (RULE_TEMPLATES.find((t) => t.id === templateId)?.yaml ?? RULE_TEMPLATE)
+        : (RULE_TEMPLATES.find((template) => template.id === templateId)?.yaml ?? RULE_TEMPLATE)
       : (rule.data?.yaml ?? '');
     setYaml(base);
     setDirty(false);
@@ -274,11 +275,11 @@ export default function RuleEditorPage() {
   }, [diagItems, stale]);
 
   const detCols: Column<RuleTestDetection>[] = [
-    { id: 'ts', header: 'Time', width: 110, sortValue: (d) => d.ts, cell: (d) => <Time value={d.ts} /> },
-    { id: 'sev', header: 'Severity', width: 90, cell: (d) => <SeverityBadge value={d.severity} compact /> },
+    { id: 'ts', header: t('Time'), width: 110, sortValue: (d) => d.ts, cell: (d) => <Time value={d.ts} /> },
+    { id: 'sev', header: t('Severity'), width: 90, cell: (d) => <SeverityBadge value={d.severity} compact /> },
     {
       id: 'title',
-      header: 'Title',
+      header: t('Title'),
       cell: (d) => (
         <div style={{ minWidth: 0 }}>
           <div className="truncate">{d.title || d.rule_name}</div>
@@ -288,7 +289,7 @@ export default function RuleEditorPage() {
     },
     {
       id: 'host',
-      header: 'Host',
+      header: t('Host'),
       cell: (d) => {
         const a = d.agent_id ? agentOs.get(d.agent_id) : undefined;
         return (
@@ -299,13 +300,13 @@ export default function RuleEditorPage() {
         );
       },
     },
-    { id: 'events', header: 'Events', align: 'right', width: 70, cell: (d) => <span className="mono">{d.event_ids.length}</span> },
+    { id: 'events', header: t('Events'), align: 'right', width: 70, cell: (d) => <span className="mono">{d.event_ids.length}</span> },
   ];
 
   if (!isNew && !r) {
     return (
       <>
-        <PageHeader title="Detection rule" icon={<ShieldAlert size={20} />} />
+        <PageHeader title={t('Detection rule')} icon={<ShieldAlert size={20} />} />
         <QueryState query={rule}>{() => null}</QueryState>
       </>
     );
@@ -315,56 +316,55 @@ export default function RuleEditorPage() {
   return (
     <>
       <PageHeader
-        title={isNew ? 'New detection rule' : r?.name ?? id}
+        title={isNew ? t('New detection rule') : r?.name ?? id}
         icon={<ShieldAlert size={20} />}
         subtitle={
           <span className="row">
             <Link to={listHref}>
-              <ArrowLeft size={12} /> All rules
+              <ArrowLeft size={12} />{' '}{t('All rules')}
             </Link>
             {r ? <span className="mono faint">{r.id}</span> : null}
             {r ? <RuleStateBadges rule={r} /> : null}
-            {dirty ? <Badge tone="warn">Unsaved changes</Badge> : null}
+            {dirty ? <Badge tone="warn">{t('Unsaved changes')}</Badge> : null}
           </span>
         }
         actions={
           <>
             <PageGuideTrigger id="page-rule-editor" />
             <Button icon={<CheckCircle2 size={14} />} loading={validate.isPending} onClick={() => validate.mutate(yaml)} disabled={!yaml.trim()}>
-              Validate
+              {t('Validate')}
             </Button>
             {canWrite && r?.source === 'builtin' && !r.overridden ? (
               <span className="small muted rule-override-hint">
-                An override is your edited copy of a built-in rule: it replaces the built-in until you reset it to the shipped version.
+                {t('An override is your edited copy of a built-in rule: it replaces the built-in until you reset it to the shipped version.')}
               </span>
             ) : null}
             {canWrite ? (
               <Button variant="ghost" disabled={!dirty || save.isPending} onClick={discardChanges}>
-                Discard changes
+                {t('Discard changes')}
               </Button>
             ) : null}
             {canWrite ? (
               <Button variant="primary" icon={<Save size={14} />} loading={save.isPending} disabled={!yaml.trim() || (!isNew && !dirty)} onClick={() => save.mutate(yaml)}>
-                {isNew ? 'Create rule' : r?.source === 'builtin' && !r.overridden ? 'Save override' : 'Save'}
+                {isNew ? t('Create rule') : r?.source === 'builtin' && !r.overridden ? t('Save override') : t('Save')}
               </Button>
             ) : null}
           </>
         }
       />
-      <PageGuide id="page-rule-editor" title="How to write a rule">
+      <PageGuide id="page-rule-editor" title={t('How to write a rule')}>
         <p>
-          A rule is YAML with a condition under detect:. Start from a template, change the names and values, then press Validate. “How this rule fits” shows which
-          data source it needs and who is told; Run test tries it on your stored events without creating anything.
+          {t('A rule is YAML with a condition under detect:. Start from a template, change the names and values, then press Validate. “How this rule fits” shows which data source it needs and who is told; Run test tries it on your stored events without creating anything.')}
         </p>
       </PageGuide>
       {readOnly ? (
         <div className="banner banner-info">
-          Read-only: your role does not include <code>rules:write</code>. You can still validate and dry-run the rule.
+          <T text="Read-only: your role does not include <code>rules:write</code>. You can still validate and dry-run the rule." tags={{ code: (c) => <code>{c}</code> }} />
         </div>
       ) : null}
       {r?.load_errors?.length ? (
         <div className="banner banner-error" role="alert">
-          The detection engine rejected the stored version of this rule; it is not evaluated until fixed.
+          {t('The detection engine rejected the stored version of this rule; it is not evaluated until fixed.')}
           <DiagnosticList diags={r.load_errors} onJump={jumpTo} />
         </div>
       ) : null}
@@ -374,9 +374,9 @@ export default function RuleEditorPage() {
             <RuleTemplatePicker
               activeId={templateId}
               edited={edited || seedEvent !== null}
-              onPick={(t) => {
-                setYaml(t.yaml);
-                setTemplateId(t.id);
+              onPick={(template) => {
+                setYaml(template.yaml);
+                setTemplateId(template.id);
                 setEdited(false);
                 setDirty(false);
                 setDiag(null);
@@ -385,12 +385,12 @@ export default function RuleEditorPage() {
             />
           ) : null}
           <Panel
-            title="Rule definition (YAML)"
+            title={t('Rule definition (YAML)')}
             actions={
               <span className="row small">
-                {validate.isPending ? <span className="faint">checking…</span> : null}
+                {validate.isPending ? <span className="faint">{t('checking…')}</span> : null}
                 <span className="mono faint">
-                  Ln {cursor.line}, Col {cursor.col}
+                  {t('Ln {line}, Col {col}', { line: cursor.line, col: cursor.col })}
                 </span>
               </span>
             }
@@ -400,7 +400,7 @@ export default function RuleEditorPage() {
                 {Array.from({ length: lineCount }, (_, i) => {
                   const msgs = errLines.get(i + 1);
                   return (
-                    <div key={i} className={msgs ? 'gl-err' : undefined} title={msgs?.join('\n')} data-testid={msgs ? `gutter-error-${i + 1}` : undefined}>
+                    <div key={i} className={msgs ? 'gl-err' : undefined} title={msgs?.map(tServer).join('\n')} data-testid={msgs ? `gutter-error-${i + 1}` : undefined}>
                       {i + 1}
                     </div>
                   );
@@ -409,7 +409,7 @@ export default function RuleEditorPage() {
               <textarea
                 ref={ta}
                 className="input textarea code-editor"
-                aria-label="Rule YAML"
+                aria-label={t('Rule YAML')}
                 aria-invalid={errLines.size > 0 || undefined}
                 spellCheck={false}
                 autoCapitalize="off"
@@ -435,16 +435,19 @@ export default function RuleEditorPage() {
               {diag && !stale ? (
                 diag.valid ? (
                   <div className="banner banner-good" role="status">
-                    Valid rule (syntax, semantics and embedded tests).
+                    {t('Valid rule (syntax, semantics and embedded tests).')}
                   </div>
                 ) : (
                   <div className="banner banner-error" role="alert">
-                    {diag.source === 'save' ? 'Not saved: ' : diag.source === 'test' ? 'Dry-run refused: ' : ''}
-                    the rule is not valid ({diagItems.length} problem{diagItems.length === 1 ? '' : 's'}).
+                    {diag.source === 'save'
+                      ? tn(diagItems.length, 'Not saved: the rule is not valid ({n} problem).', 'Not saved: the rule is not valid ({n} problems).')
+                      : diag.source === 'test'
+                        ? tn(diagItems.length, 'Dry-run refused: the rule is not valid ({n} problem).', 'Dry-run refused: the rule is not valid ({n} problems).')
+                        : tn(diagItems.length, 'The rule is not valid ({n} problem).', 'The rule is not valid ({n} problems).')}
                   </div>
                 )
               ) : null}
-              {diag && stale && !diag.valid ? <div className="small muted">Diagnostics below refer to an earlier version of the text.</div> : null}
+              {diag && stale && !diag.valid ? <div className="small muted">{t('Diagnostics below refer to an earlier version of the text.')}</div> : null}
               {diag && !diag.valid ? <DiagnosticList diags={diagItems} onJump={jumpTo} /> : null}
               {validate.error ? <InlineError error={validate.error} /> : null}
               {save.error && diagnosticsFromError(save.error).length === 0 ? <InlineError error={save.error} /> : null}
@@ -459,28 +462,27 @@ export default function RuleEditorPage() {
 
         <div className="stack rg-test">
           <Panel
-            title="Dry-run test"
+            title={t('Dry-run test')}
             actions={
               <Button size="sm" icon={<FlaskConical size={13} />} loading={test.isPending} disabled={!yaml.trim()} onClick={() => test.mutate()}>
-                Run test
+                {t('Run test')}
               </Button>
             }
           >
             <p className="muted small rule-prose" style={{ marginTop: 0 }}>
-              Evaluates the current editor content against stored events (newest first) without creating detections or incidents. At most 7 days and the
-              server&apos;s event limit per run.
+              {t('Evaluates the current editor content against stored events (newest first) without creating detections or incidents. At most 7 days and the server\'s event limit per run.')}
             </p>
             <div className="row" style={{ marginBottom: 10, alignItems: 'flex-end' }}>
-              <Field label="Window" htmlFor="rt-range">
+              <Field label={t('Window')} htmlFor="rt-range">
                 <Select id="rt-range" value={range} onChange={(e) => setRange(e.target.value)} options={TEST_RANGES} />
               </Field>
-              <Field label="System" htmlFor="rt-sys">
+              <Field label={t('System')} htmlFor="rt-sys">
                 <SystemSelect id="rt-sys" value={systemId} onChange={(v) => { setSystemId(v); setAgentId(''); }} />
               </Field>
-              <Field label="Agent" htmlFor="rt-agent">
+              <Field label={t('Agent')} htmlFor="rt-agent">
                 <AgentSelect id="rt-agent" value={agentId} systemId={systemId || undefined} onChange={setAgentId} />
               </Field>
-              <Field label="Max events scanned" htmlFor="rt-limit" hint="Empty = server limit.">
+              <Field label={t('Max events scanned')} htmlFor="rt-limit" hint={t('Empty = server limit.')}>
                 <Input id="rt-limit" type="number" min={1} value={limit} onChange={(e) => setLimit(e.target.value)} style={{ width: 130 }} />
               </Field>
             </div>
@@ -496,21 +498,25 @@ export default function RuleEditorPage() {
                 </p>
                 <div className="grid-3">
                   <Stat
-                    label="Events scanned"
+                    label={t('Events scanned')}
                     value={formatNumber(res.events_scanned)}
-                    hint={res.events_unreadable ? `${formatNumber(res.events_unreadable)} unreadable` : `${formatNumber(res.duration_ms)} ms`}
+                    hint={res.events_unreadable ? tn(res.events_unreadable, '{n} unreadable', '{n} unreadable') : `${formatNumber(res.duration_ms)} ms`}
                   />
-                  <Stat label="Detections" value={formatNumber(res.detection_count)} tone={res.detection_count ? 'warn' : 'good'} />
-                  <Stat label="Window" value={<Time value={res.from} />} hint={<>to <Time value={res.to} /></>} />
+                  <Stat label={t('Detections')} value={formatNumber(res.detection_count)} tone={res.detection_count ? 'warn' : 'good'} />
+                  <Stat label={t('Window')} value={<Time value={res.from} />} hint={<T text="to {time}" values={{ time: <Time value={res.to} /> }} />} />
                 </div>
                 {res.truncated ? (
                   <div className="banner banner-warn" role="status">
-                    The scan stopped at {formatNumber(res.limit)} events; older events in this window were not evaluated. Narrow the window or filter by system/agent.
+                    {tn(
+                      res.limit,
+                      'The scan stopped at {n} event; older events in this window were not evaluated. Narrow the window or filter by system/agent.',
+                      'The scan stopped at {n} events; older events in this window were not evaluated. Narrow the window or filter by system/agent.',
+                    )}
                   </div>
                 ) : null}
                 {res.detection_count > res.detections.length ? (
                   <div className="small muted">
-                    Showing the first {formatNumber(res.detections.length)} of {formatNumber(res.detection_count)} detections.
+                    {tn(res.detection_count, 'Showing the first {shown} of {n} detection.', 'Showing the first {shown} of {n} detections.', { shown: formatNumber(res.detections.length) })}
                   </div>
                 ) : null}
                 <DataTable
@@ -518,7 +524,7 @@ export default function RuleEditorPage() {
                   rows={res.detections}
                   rowKey={(d) => d.id}
                   defaultSort={{ key: 'ts', dir: 'desc' }}
-                  empty="The rule produced no detections in this window."
+                  empty={t('The rule produced no detections in this window.')}
                   dense
                 />
               </div>
@@ -528,21 +534,21 @@ export default function RuleEditorPage() {
 
         <div className="stack rg-side">
           {r ? (
-            <Panel title="Rule">
+            <Panel title={t('Rule')}>
               <KeyValue
                 items={[
-                  ['Source', <SourceBadge source={r.source} key="s" />],
-                  ['Kind', r.kind ? humanize(r.kind) : null],
-                  ['Severity', <SeverityBadge value={r.severity} key="v" />],
-                  ['OS', r.os ? <OsBadge os={r.os} /> : 'Any'],
-                  ['Category', r.category || null],
+                  [t('Source'), <SourceBadge source={r.source} key="s" />],
+                  [t('Kind'), r.kind ? tid(`rulekind.${r.kind}`, humanize(r.kind)) : null],
+                  [t('Severity'), <SeverityBadge value={r.severity} key="v" />],
+                  ['OS', r.os ? <OsBadge os={r.os} /> : tc('system', 'Any')],
+                  [t('Category'), r.category ? tid(`word.${r.category}`, r.category) : null],
                   ['MITRE', <Tags tags={r.mitre} key="m" />],
-                  ['Tags', <Tags tags={r.tags} key="t" />],
-                  ['Version', <span className="mono" key="ver">{r.version}</span>],
-                  [<Term help="How many times this rule has raised a detection." key="ht">Hits</Term>, <span className="mono" key="h">{formatNumber(r.hit_count)}</span>],
-                  ['Last hit', <Time value={r.last_hit_at} key="lh" />],
-                  ['Created', <Time value={r.created_at} absolute key="c" />],
-                  ['Updated', <Time value={r.updated_at} absolute key="u" />],
+                  [t('Tags'), <Tags tags={r.tags} key="t" />],
+                  [t('Version'), <span className="mono" key="ver">{r.version}</span>],
+                  [<Term help={t('How many times this rule has raised a detection.')} key="ht">{t('Hits')}</Term>, <span className="mono" key="h">{formatNumber(r.hit_count)}</span>],
+                  [t('Last hit'), <Time value={r.last_hit_at} key="lh" />],
+                  [t('Created'), <Time value={r.created_at} absolute key="c" />],
+                  [t('Updated'), <Time value={r.updated_at} absolute key="u" />],
                 ]}
               />
               {r.description ? <p className="muted">{r.description}</p> : null}
@@ -551,8 +557,8 @@ export default function RuleEditorPage() {
                 checked={r.enabled}
                 disabled={!canWrite || toggle.isPending}
                 onChange={(v) => toggle.mutate(v)}
-                label="Enabled"
-                hint="A rule that is off is not evaluated. Saving the YAML does not change this switch."
+                label={tc('rule', 'Enabled')}
+                hint={t('A rule that is off is not evaluated. Saving the YAML does not change this switch.')}
               />
               {canWrite ? (
                 <div className="stack-sm" style={{ marginTop: 12 }}>
@@ -560,33 +566,33 @@ export default function RuleEditorPage() {
                     <ConfirmButton
                       variant="danger"
                       icon={<Trash2 size={14} />}
-                      title="Delete rule"
+                      title={t('Delete rule')}
                       message={
                         <>
-                          Delete rule <code>{r.id}</code> permanently? Suppressions that reference it are removed too; past detections and incidents are kept.
+                          <T text="Delete rule {id} permanently? Suppressions that reference it are removed too; past detections and incidents are kept." values={{ id: <code>{r.id}</code> }} />
                         </>
                       }
-                      confirmLabel="Delete rule"
+                      confirmLabel={t('Delete rule')}
                       onConfirm={() => del.mutateAsync()}
                     >
-                      Delete rule
+                      {t('Delete rule')}
                     </ConfirmButton>
                   ) : (
                     <>
                       <p className="field-hint" style={{ margin: 0 }}>
-                        Built-in rules cannot be deleted. Turn the rule off, or save an edited version to override it.
+                        {t('Built-in rules cannot be deleted. Turn the rule off, or save an edited version to override it.')}
                       </p>
                       {r.overridden && r.builtin_yaml ? (
                         <ConfirmButton
                           icon={<RotateCcw size={14} />}
-                          title="Reset to shipped version"
-                          message="Replace the local override with the version shipped in the rule pack? Your edits are discarded; the enabled state is kept."
-                          confirmLabel="Reset rule"
+                          title={t('Reset to shipped version')}
+                          message={t('Replace the local override with the version shipped in the rule pack? Your edits are discarded; the enabled state is kept.')}
+                          confirmLabel={t('Reset rule')}
                           confirmVariant="primary"
                           loading={reset.isPending}
                           onConfirm={() => reset.mutateAsync()}
                         >
-                          Reset to shipped version
+                          {t('Reset to shipped version')}
                         </ConfirmButton>
                       ) : null}
                     </>
@@ -595,17 +601,16 @@ export default function RuleEditorPage() {
               ) : null}
             </Panel>
           ) : (
-            <Panel title="Authoring">
+            <Panel title={t('Authoring')}>
               <p className="muted small" style={{ marginTop: 0 }}>
-                Start from a template or edit the YAML directly. Press <strong>Validate</strong> to have the server check the rule (syntax, conditions and the embedded <code>tests</code>); saving checks it too.{' '}
-                <strong>Run test</strong> tries it against your stored events without creating alerts. The rule is stored only when you create it.
+                <T text="Start from a template or edit the YAML directly. Press <b>Validate</b> to have the server check the rule (syntax, conditions and the embedded <code>tests</code>); saving checks it too. <b>Run test</b> tries it against your stored events without creating alerts. The rule is stored only when you create it." tags={{ b: (c) => <strong>{c}</strong>, code: (c) => <code>{c}</code> }} />
               </p>
-              <p className="muted small">Shortcuts: Tab inserts two spaces, Ctrl+S saves.</p>
+              <p className="muted small">{t('Shortcuts: Tab inserts two spaces, Ctrl+S saves.')}</p>
             </Panel>
           )}
           {wide ? <RuleFieldPanel /> : null}
           {r?.source === 'builtin' && r.overridden && r.builtin_yaml ? (
-            <Panel title="Shipped version">
+            <Panel title={t('Shipped version')}>
               <CodeBlock maxHeight={360}>{r.builtin_yaml}</CodeBlock>
             </Panel>
           ) : null}

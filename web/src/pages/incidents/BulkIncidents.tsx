@@ -6,6 +6,7 @@ import { BulkDialog, SelectionBar, type Selection } from '../../components/Bulk'
 import { Button, Field, Select, Textarea } from '../../components/ui';
 import type { AssignableUser } from './IncidentsPage';
 import { OUTCOMES, OUTCOME_STATUS, TERMINAL_STATUSES, type ResolveOutcome } from './labels';
+import { t } from '../../i18n';
 
 const INVALIDATE = ['/incidents', '/dashboard'];
 
@@ -30,18 +31,18 @@ export function BulkIncidents({ rows, sel, users }: { rows: readonly IncidentLis
   return (
     <>
       <SelectionBar count={chosen.length} onClear={sel.clear}>
-        <Button size="sm" disabled={open.length === 0} title={open.length === 0 ? 'The selected incidents are closed already.' : undefined} onClick={() => setDialog('close')}>
-          Close with a reason…
+        <Button size="sm" disabled={open.length === 0} title={open.length === 0 ? t('The selected incidents are closed already.') : undefined} onClick={() => setDialog('close')}>
+          {t('Close with a reason…')}
         </Button>
         <Button size="sm" onClick={() => setDialog('assign')}>
-          Assign…
+          {t('Assign…')}
         </Button>
       </SelectionBar>
       {dialog === 'close' ? (
         <BulkDialog
-          title={`Close incidents: ${open.length}`}
+          title={t('Close incidents: {count}', { count: open.length })}
           items={open.map(item)}
-          confirmLabel="Close incidents"
+          confirmLabel={t('Close incidents')}
           ready={outcome !== '' && note.trim() !== ''}
           invalidate={INVALIDATE}
           run={async (id) => {
@@ -51,31 +52,31 @@ export function BulkIncidents({ rows, sel, users }: { rows: readonly IncidentLis
           }}
           onClose={finish}
         >
-          {open.length < chosen.length ? <p className="small muted" style={{ margin: 0 }}>Incidents that are closed already are left out.</p> : null}
-          <Field label="Outcome" htmlFor="bulk-outcome" required hint={OUTCOMES.find((o) => o.value === outcome)?.help ?? 'The same outcome and reason are written to every incident below.'}>
-            <Select id="bulk-outcome" value={outcome} onChange={(e) => setOutcome(e.target.value as ResolveOutcome)} placeholder="Choose what they were" options={OUTCOMES.map((o) => ({ value: o.value, label: o.label }))} />
+          {open.length < chosen.length ? <p className="small muted" style={{ margin: 0 }}>{t('Incidents that are closed already are left out.')}</p> : null}
+          <Field label={t('Outcome')} htmlFor="bulk-outcome" required hint={OUTCOMES.find((o) => o.value === outcome)?.help ?? t('The same outcome and reason are written to every incident below.')}>
+            <Select id="bulk-outcome" value={outcome} onChange={(e) => setOutcome(e.target.value as ResolveOutcome)} placeholder={t('Choose what they were')} options={OUTCOMES.map((o) => ({ value: o.value, label: o.label }))} />
           </Field>
-          <Field label="Reason" htmlFor="bulk-note" required>
+          <Field label={t('Reason')} htmlFor="bulk-note" required>
             <Textarea id="bulk-note" value={note} maxLength={4000} onChange={(e) => setNote(e.target.value)} />
           </Field>
         </BulkDialog>
       ) : null}
       {dialog === 'assign' ? (
         <BulkDialog
-          title={`Assign incidents: ${chosen.length}`}
+          title={t('Assign incidents: {count}', { count: chosen.length })}
           items={chosen.map(item)}
-          confirmLabel="Assign"
+          confirmLabel={t('Assign')}
           invalidate={INVALIDATE}
           run={(id) => api.patch(`/incidents/${id}`, { assignee_id: assignee || null })}
           onClose={finish}
         >
-          <Field label="Assignee" htmlFor="bulk-assignee" hint="ILIOS does not send a message about this. Tell the person yourself.">
+          <Field label={t('Assignee')} htmlFor="bulk-assignee" hint={t('ILIOS does not send a message about this. Tell the person yourself.')}>
             <Select
               id="bulk-assignee"
               value={assignee}
               onChange={(e) => setAssignee(e.target.value)}
-              placeholder="Nobody (unassigned)"
-              options={users.map((u) => ({ value: u.id, label: u.id === user?.id ? `${u.display_name || u.username} (you)` : u.display_name || u.username }))}
+              placeholder={t('Nobody (unassigned)')}
+              options={users.map((u) => ({ value: u.id, label: u.id === user?.id ? t('{name} (you)', { name: u.display_name || u.username }) : u.display_name || u.username }))}
             />
           </Field>
         </BulkDialog>

@@ -97,13 +97,14 @@ export function mockServer(routes: MockRoute[], opts: { perms?: Permission[]; ro
       body = init.body;
     }
     const req: RecordedRequest = { method, path, query: url.searchParams, body };
-    if (path === '/setup/status') return json(200, { needs_setup: false });
-    if (path === '/auth/me') return json(200, meFor(perms, role, opts.mfa));
-    if (path === '/auth/ws-ticket') return json(404, undefined);
-    calls.push(req);
     const r = routes.find(
       (x) => (x.method ?? 'GET').toUpperCase() === method && (typeof x.path === 'string' ? x.path === path : x.path.test(path)),
     );
+    // a session exists unless the test says otherwise
+    if (!r && path === '/setup/status') return json(200, { needs_setup: false });
+    if (!r && path === '/auth/me') return json(200, meFor(perms, role, opts.mfa));
+    if (!r && path === '/auth/ws-ticket') return json(404, undefined);
+    calls.push(req);
     if (!r) return new Response('', { status: 404 });
     const status = typeof r.status === 'function' ? r.status() : (r.status ?? 200);
     const b = typeof r.body === 'function' ? (r.body as (q: RecordedRequest) => unknown)(req) : r.body;

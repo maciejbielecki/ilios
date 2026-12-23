@@ -6,6 +6,7 @@ import type { Agent, AgentUpdate, ListResponse } from '../../api/types';
 import { QueryState } from '../../components/QueryState';
 import { Disclosure, Panel } from '../../components/ui';
 import { updateProgress, updateTrouble } from './updateProgress';
+import { t } from '../../i18n';
 
 const AGENTS_MAX = 500;
 /** The reason sits only in the detail of each agent, so not more than this many are asked. */
@@ -37,14 +38,14 @@ export function UpdateProgressPanel({ builds }: { builds: AgentUpdate[] }) {
   const waiting = p.waiting.filter((a) => !manual.includes(a) && !failed.includes(a));
   if (builds.length === 0) return null;
   const groups = [
-    { key: 'updated', label: 'Updated', hint: 'They have the newest build published for their system.', agents: p.updated },
-    { key: 'waiting', label: 'Waiting', hint: 'They are connected and will pick up the build or report why they cannot.', agents: waiting },
-    { key: 'manual', label: 'Install by hand', hint: 'Automatic installation is not allowed on these computers. Install the package there, or allow it as described below.', agents: manual },
-    { key: 'failed', label: 'Failed', hint: 'The agent refused the build or could not install it. The reason is on the page of the computer.', agents: failed },
-    { key: 'offline', label: 'Not connected', hint: 'They update after they connect again.', agents: p.offline },
+    { key: 'updated', label: t('Updated'), hint: t('They have the newest build published for their system.'), agents: p.updated },
+    { key: 'waiting', label: t('Waiting'), hint: t('They are connected and will pick up the build or report why they cannot.'), agents: waiting },
+    { key: 'manual', label: t('Install by hand'), hint: t('Automatic installation is not allowed on these computers. Install the package there, or allow it as described below.'), agents: manual },
+    { key: 'failed', label: t('Failed'), hint: t('The agent refused the build or could not install it. The reason is on the page of the computer.'), agents: failed },
+    { key: 'offline', label: t('Not connected'), hint: t('They update after they connect again.'), agents: p.offline },
   ];
   return (
-    <Panel title="Progress">
+    <Panel title={t('Progress')}>
       <QueryState query={q}>
         {(d) => (
           <div className="stack-sm">
@@ -58,12 +59,12 @@ export function UpdateProgressPanel({ builds }: { builds: AgentUpdate[] }) {
             </dl>
             {p.waiting.length > DETAILS_MAX ? (
               <p className="muted small" style={{ margin: 0 }}>
-                Only the first {DETAILS_MAX} waiting computers were asked for a reason, so more of them may need an installation by hand.
+                {t('Only the first {max} waiting computers were asked for a reason, so more of them may need an installation by hand.', { max: DETAILS_MAX })}
               </p>
             ) : null}
             {totalOf(d) > AGENTS_MAX ? (
               <p className="muted small" style={{ margin: 0 }}>
-                Only the first {AGENTS_MAX} computers are counted here.
+                {t('Only the first {max} computers are counted here.', { max: AGENTS_MAX })}
               </p>
             ) : null}
             {groups

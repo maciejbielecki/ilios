@@ -9,6 +9,7 @@ import { incidentRef } from '../lib/format';
 import { severityLabel } from '../lib/severity';
 import { createCoalescingInvalidator, invalidationsForFrame, requiresFullResync } from './invalidation';
 import { WsClient, type WsStatus } from './ws';
+import { t } from '../i18n';
 
 type Listener = (f: WsFrame) => void;
 
@@ -68,7 +69,7 @@ export function RealtimeProvider({ children }: { children: ReactNode }) {
               toastRef.current.push(
                 {
                   tone: 'incident',
-                  title: `New incident ${incidentRef(inc)} · ${severityLabel(inc.severity)}`,
+                  title: t('New incident {ref} · {severity}', { ref: incidentRef(inc), severity: severityLabel(inc.severity) }),
                   body: inc.title,
                   href: `/incidents/${id}`,
                 },
@@ -76,7 +77,7 @@ export function RealtimeProvider({ children }: { children: ReactNode }) {
               ),
             )
             .catch(() =>
-              toastRef.current.push({ tone: 'incident', title: 'New incident opened', href: `/incidents/${id}` }, 10000),
+              toastRef.current.push({ tone: 'incident', title: t('New incident opened'), href: `/incidents/${id}` }, 10000),
             );
         }
       },

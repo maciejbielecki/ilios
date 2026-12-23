@@ -1,6 +1,7 @@
 // Pieces shared by the diagram components (FlowDiagram, TreeDiagram, Lifecycle, Summary).
 
 import { Check, Minus, TriangleAlert, X, type LucideIcon } from 'lucide-react';
+import { listAnd, t } from '../i18n';
 
 /** Health of a thing a diagram shows. Always paired with a glyph and text, never colour alone. */
 export type Tone = 'ok' | 'warn' | 'bad' | 'off' | 'neutral';
@@ -8,9 +9,9 @@ export type Tone = 'ok' | 'warn' | 'bad' | 'off' | 'neutral';
 /** Spoken/visible word for a tone ('' for neutral: nothing to announce). */
 export const TONE_WORD: Record<Tone, string> = {
   ok: 'OK',
-  warn: 'Needs attention',
-  bad: 'Problem',
-  off: 'Off',
+  warn: t('Needs attention'),
+  bad: t('Problem'),
+  off: t('Off'),
   neutral: '',
 };
 
@@ -34,8 +35,7 @@ export function ToneGlyph({ tone, size = 12 }: { tone: Tone | undefined; size?: 
 
 /** "A", "A and B", "A, B and C". (Also used by pages: its output is unchanged.) */
 export function joinNames(names: readonly string[]): string {
-  if (names.length <= 1) return names.join('');
-  return `${names.slice(0, -1).join(', ')} and ${names[names.length - 1]}`;
+  return listAnd(names);
 }
 
 /**
