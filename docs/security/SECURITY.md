@@ -1038,7 +1038,7 @@ signatures of updates, plugins and orders apart. Orders are valid for 15 minutes
 | Server, when approved | session, confirmation, permission, four-eyes rule; audit entry in the same transaction as the order |
 | Server, when delivered (answer to a heartbeat) | the setting is still on, the order is waiting and has not expired, and belongs to the agent of the client certificate |
 | Agent main process | nothing. It passes document and signature on and cannot change them |
-| Privileged helper, in this order | `[response]` of its own `agent.toml`; size; a pinned key exists; the signature with the **pinned** key; the strict format; agent id equal to the pinned one; time window (issued at most 5 minutes in the future, not expired, valid for at most an hour); action allowed on this computer; id not used before. The id is stored on disk **before** anything is done |
+| Privileged helper, in this order | `[response]` of its own `agent.toml`; size; a pinned key exists; the signature with the **pinned** key; the strict format; agent id equal to the pinned one; id not used before; action allowed on this computer; time window (issued at most 5 minutes in the future, not expired, valid for at most an hour). The id is stored on disk **before** anything is done |
 | Privileged helper, per action | below |
 
 The helper takes the key, the agent id and the address of the server from its
@@ -1077,6 +1077,12 @@ system, and on Windows every process that the system marks as critical.
 is in the audit log (`response.order`, `response.result`), on the timeline
 of the incident, and sent as a `system_health` notification.
 
+Verified: `response::tests::*`, `response::process::tests::*` (Windows and
+Linux, with a child process of the test), `tests/host_actions.rs`; the nftables rules in a
+network namespace (`a_throw_away_network_namespace_is_isolated`, needs
+`ILIOS_TEST_NETNS=1` and `unshare -n`). Implemented, not verified: the filters on Windows (never
+run), an isolation through the installed services.
+
 **What is not closed:**
 
 * **Whoever holds the signing key can sign orders** for every computer that
@@ -1085,6 +1091,8 @@ of the incident, and sent as a `system_health` notification.
   attacker can install any program with full rights anyway. Host actions
   add a risk of their own only on computers that do not take updates.
 * DNS stays open during an isolation and can be used as a slow tunnel.
+* On Windows, traffic that the computer only forwards (virtual machines, shared
+  connections) is not covered.
 * The result is what the computer says. A compromised agent account cannot
   give orders, but it can hold them back and report false results.
 * A program that already runs with administrator rights can lift the isolation.

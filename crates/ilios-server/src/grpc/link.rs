@@ -171,7 +171,8 @@ impl ilios_proto::AgentLink for AgentLinkService {
             "UPDATE agents SET hostname = $2, os_name = $3, os_version = $4, kernel = $5, arch = $6, machine_id = $7,
                     ip_addresses = $8, agent_version = $9, privilege_level = $10, privilege_separated = $11,
                     host_info = $12, modules = $13, remote_addr = $14, last_hello_at = now(), last_seen_at = now(), updated_at = now(),
-                    update_package = coalesce($15, update_package), update_enabled = $16, update_packages_allowed = $17
+                    update_package = coalesce($15, update_package), update_enabled = $16, update_packages_allowed = $17,
+                    response_settings = $18
              WHERE id = $1 RETURNING config_version",
         )
         .bind(agent.agent_id)
@@ -191,6 +192,7 @@ impl ilios_proto::AgentLink for AgentLinkService {
         .bind(hello.update.as_ref().map(|u| clip(&u.package, 16)))
         .bind(hello.update.as_ref().map(|u| u.enabled))
         .bind(hello.update.as_ref().map(|u| u.allow_package_updates))
+        .bind(hello.response.as_ref().map(|r| bounded_json("response", r, MAX_HOST_INFO_BYTES)).transpose()?)
         .fetch_one(&st.db_work)
         .await
         .map_err(internal)?;
@@ -234,6 +236,8 @@ impl ilios_proto::AgentLink for AgentLinkService {
         if st.agents.mark_online(agent.agent_id) {
             st.bus.publish(DomainEvent::AgentOnline { agent_id: agent.agent_id });
         }
+        crate::host_actions::note_health(st, agent.agent_id, &health).await.map_err(internal)?;
+        let orders = crate::host_actions::due(st, agent.agent_id).await.map_err(internal)?;
         let update_available = !agent_version.is_empty()
             && find_update(st, agent.agent_id, agent.os, &arch, None, &agent_version).await.map_err(internal)?.is_some();
         Ok(Response::new(HeartbeatResponse {
@@ -242,6 +246,7 @@ impl ilios_proto::AgentLink for AgentLinkService {
             renew_certificate: should_renew(agent.cert_not_before, agent.cert_not_after, Utc::now()),
             update_available,
             resend_hello: !st.agents.hello_seen(agent.agent_id),
+            orders,
         }))
     }
 

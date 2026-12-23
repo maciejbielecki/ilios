@@ -545,13 +545,16 @@ REST.
   administrator marks the endpoint `trusted_endpoint`
   (`ai_service/locality.rs`). Changing local-only mode or the data policies
   needs `ai:egress`.
-* Remediation is a fixed catalog of 13 typed actions. Proposals (from AI,
+* Remediation is a fixed catalog of 16 typed actions. Proposals (from AI,
   rules or users) go through `remediation_policies`; approval by a user with
   `remediation:approve` is **always** required — automatic remediation is not
   supported (`require_approval: false` is rejected). With
   `remediation.require_distinct_approver` (default `true`) a user cannot
   approve their own proposal (409 `self_approval_forbidden`). Actions marked manual are
-  operator tasks: ILIOS has no remote command channel to agents.
+  operator tasks. Three host actions (isolate, release, stop a process) can be
+  ordered from the agent helper by a signed document; they are off by default on
+  the server and on every computer (SECURITY.md section 13). There is no general
+  command channel to agents.
 
 ## 7. Plugins
 

@@ -166,8 +166,9 @@ pub fn module_manifests() -> Vec<ModuleManifest> {
     rem.enabled_by_default = true;
     rem.capabilities = remediation::catalog().iter().map(|a| format!("remediation.{}", a.action_type)).collect();
     rem.docs = "Server actions (disable/revoke agent, suppression, threat indicator, false positive) are executed by the \
-        server after approval; host actions are tracked manual tasks with operator instructions — ILIOS has no remote \
-        command channel to agents."
+        server after approval; most actions on a computer are tracked manual tasks with operator instructions. Three of them \
+        (isolate, release, stop a process) can be ordered from the agent when the server setting `remediation.host_actions` \
+        and `[response]` in agent.toml on that computer allow it."
         .into();
     out.push(rem);
     out

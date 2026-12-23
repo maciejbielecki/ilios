@@ -640,6 +640,7 @@ Module ids differ per platform; `ilios-agent modules` lists the ones present on 
 | `[update] enabled` | `true` |
 | `[update] allow_package_updates` | `false` |
 | `[update] package` | `binary` |
+| `[response] enabled`, `actions`, `server_addresses` | off, `[]`, `[]` (section 7.5; no environment variables) |
 
 - Keys can be overridden with `ILIOS_AGENT_<KEY>` environment variables
   ([../status/agent-core.md](../status/agent-core.md)).
@@ -1292,11 +1293,12 @@ panel). API: `crates/ilios-server/src/api/incidents.rs`, `crates/ilios-server/sr
 Remediation in ILIOS is **proposal → human approval → execution**:
 
 - There is no automatic remediation.
-- There is no remote command channel to agents.
-- Actions marked `manual` are tracked operator tasks with instructions. Only the `server` actions
+- There is no general command channel to agents. Three host actions can be ordered from an agent;
+  they are off by default (section 7.5).
+- Actions marked `manual` are tracked operator tasks with instructions. The `server` actions
   are carried out by ILIOS itself (`crates/ilios-server/src/pipeline/remediation.rs`).
 
-### 7.1 Action catalog (13)
+### 7.1 Action catalog (16)
 
 `GET /remediation/catalog` returns the catalog with JSON Schemas for `params`. All actions apply
 to Windows and Linux.
@@ -1316,6 +1318,9 @@ to Windows and Linux.
 | `quarantine_file` | manual | medium | agent | `path` |
 | `rotate_credentials` | manual | low | | `account`, `scope?` |
 | `collect_forensics` | manual | low | agent | `artifacts` (`memory`, `processes`, `network`, `logs`, `persistence`, `disk`) |
+| `agent_isolate_host` | agent | high | agent | `hours` (1 to 72, default 4) |
+| `agent_release_host` | agent | low | agent | none |
+| `agent_stop_process` | agent | high | agent | `event_id` (an event that names the process) |
 
 For actions that need an agent, `agent_id` defaults to the incident's agent.
 
@@ -1326,11 +1331,11 @@ UI: **Settings → Remediation**. API: `GET /remediation/policies`; `PUT /remedi
 
 Initial state:
 
-| Field | Server actions | Manual actions |
-|---|---|---|
-| `enabled` | `false` | `true` |
-| `require_approval` | `true` | `true` |
-| `allow_ai_proposal` | `true` | `true` |
+| Field | Server actions | Manual actions | Host actions (`agent`) |
+|---|---|---|---|
+| `enabled` | `false` | `true` | `true` (section 7.5 describes their locks) |
+| `require_approval` | `true` | `true` | `true` |
+| `allow_ai_proposal` | `true` | `true` | `false`, cannot be changed |
 
 Enable a server action explicitly before it can be approved.
 
@@ -1369,9 +1374,57 @@ remediation they proposed themselves:
 - Proposals made by AI analysis or by rules are not affected.
 - Changing the setting needs `settings:write` (admin only): `PUT /settings/remediation.require_distinct_approver`
   with `{"value": false}`. The change is audited. `GET /remediation/settings`
-  (`remediation:read`) returns `require_distinct_approver` and `proposal_expiry_hours`.
+  (`remediation:read`) returns `require_distinct_approver`, `proposal_expiry_hours` and `host_actions`.
 - In the UI, **Approve** is disabled for one's own proposal, with an explanation (implemented; not
   yet verified in a browser).
+
+### 7.5 Host actions: isolate a computer, stop a process
+
+An agent can isolate its computer, end the isolation and stop one process. Nothing else can be
+ordered, and nothing happens without a person's approval. All of this has to be done first:
+
+1. On the server: `PUT /settings/remediation.host_actions` with `{"value": true}` (admin, asks for
+   the password).
+2. On each computer where it is wanted, as administrator, in `agent.toml`:
+
+   ```toml
+   privilege_mode = "separated"
+
+   [response]
+   enabled = true
+   actions = ["isolate_host", "release_host", "stop_process"]
+   ```
+
+   Restart both services, then run `ilios-agent response check`. It says for each action whether it
+   would work, without doing it. Linux needs the package `nftables`. When the check cannot find
+   out the address of the server, name it in `server_addresses`. After enrolling with another
+   server run `ilios-agent pin-update-key`.
+3. A user proposes the action (`POST /agents/{id}/response`, or for an incident), and **another
+   user** approves it within a session confirmed with the password (section 7.4).
+
+The agent gets the order with its next heartbeat. An order that is not carried out within 15 minutes
+expires.
+
+**Isolation.** Only the ILIOS server, DNS, DHCP and loopback stay reachable; remote desktop, SSH and file
+shares do not. It ends:
+
+- at the end of the time (1 to 72 hours), also without the server and after a restart;
+- with `agent_release_host`;
+- on the computer with `ilios-agent response release`, as administrator;
+- after 2 minutes when the agent cannot reach the server through it; the order then counts as failed;
+- when `[response]` is switched off and the services are restarted.
+
+On Windows it also ends while the service `ilios-agent-helper` is stopped, and it is set up again when
+that starts. On Linux the kernel keeps it when the helper stops.
+
+**Stopping a process.** The process has to be the one of the event: same pid, start time and executable.
+The agent refuses processes of the operating system, of logon sessions and of ILIOS.
+
+Isolating and stopping a process are refused while the agent is being updated. Every step is in the
+audit log, on the timeline of the incident and sent to policies with the trigger `system_health`.
+
+Try it on a computer you can reach at its console before you rely on it. On Windows the isolation has
+been written against the documentation of the Windows Filtering Platform and has not been run yet.
 
 Only `admin` holds `remediation:approve`. A site with a single administrator must either create a
 second administrator account for approvals or turn the setting off; the first-run setup in the
@@ -1900,6 +1953,7 @@ Runtime settings are stored in the database and changed without a restart (unles
 | `pipeline.behavior_persist_secs` | 300 | 30–86400 | baseline save interval |
 | `rules.test_max_events` | 50000 | 100–1000000 | dry-run event cap |
 | `rules.test_max_range_days` | 7 | 1–30 | dry-run window cap |
+| `remediation.host_actions` | `false` | boolean | allow orders to agents (section 7.5); changing it asks for the password |
 | `remediation.proposal_expiry_hours` | 72 | 1–8760 | undecided proposals expire |
 | `notifications.allow_private_addresses` | true | bool | channels, threat lists and the advisory synchronisation may use loopback and private addresses |
 | `notifications.public_base_url` | empty | ≤ 256 chars | base URL for deep links |

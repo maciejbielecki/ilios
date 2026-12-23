@@ -608,8 +608,8 @@ as unencrypted PKCS#8 (the server encrypts it); zeroization best effort; server 
 [server-ai-notify](status/server-ai-notify.md)): OTLP export not implemented (rejected at start); audit
 chain cannot detect tail truncation; TOTP replay protection per process; retention job, `tls = files`,
 inventory upsert, JSON logging, CLI `migrate`, systemd notify and the Windows service not verified;
-behaviour baselines saved every 5 min only; merged incidents get no alias; no remote command channel to
-agents (manual remediation = operator task); automatic remediation not supported; threshold extensions fire
+behaviour baselines saved every 5 min only; merged incidents get no alias; manual remediation = operator task; host
+actions of agents: isolation verified on Linux only (network namespace), never run on Windows; automatic remediation not supported; threshold extensions fire
 at doubling milestones; only `detection` plugins run; `system_health` notification trigger not offered.
 Residual risks of the closed authorization gaps: the four-eyes rule does not stop one person with two
 accounts or an administrator who disables it (audited); agent updates are offered to every matching agent

@@ -238,7 +238,7 @@ pub async fn load_incident(state: &AppState, id: Uuid) -> anyhow::Result<Option<
 }
 
 /// Remediation action types AI may propose: enabled policies with
-/// `allow_ai_proposal`. Empty table = no proposals.
+/// `allow_ai_proposal`, but never host actions. Empty table = no proposals.
 pub async fn allowed_actions(db: &sqlx::PgPool) -> anyhow::Result<Vec<AllowedAction>> {
     let types: Vec<String> =
         sqlx::query_scalar("SELECT action_type FROM remediation_policies WHERE enabled AND allow_ai_proposal ORDER BY action_type")
@@ -246,6 +246,7 @@ pub async fn allowed_actions(db: &sqlx::PgPool) -> anyhow::Result<Vec<AllowedAct
             .await?;
     Ok(types
         .into_iter()
+        .filter(|t| crate::host_actions::kind_of(t).is_none())
         .map(|t| {
             let description = crate::pipeline::remediation::action(&t)
                 .map(|d| format!("{} — params (JSON Schema): {}", d.description, d.params_schema))
@@ -502,7 +503,7 @@ impl JobCtx<'_> {
             .bind(&p.action_type)
             .fetch_one(&mut *tx)
             .await?;
-            if !allowed {
+            if !allowed || crate::host_actions::kind_of(&p.action_type).is_some() {
                 tracing::info!(action = %p.action_type, "AI remediation proposal dropped: not allowed by remediation_policies");
                 continue;
             }

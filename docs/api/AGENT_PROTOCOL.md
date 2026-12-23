@@ -70,7 +70,7 @@ service AgentLink {                // mutual TLS
 | `HelloRequest` | `hello_json` (JSON `AgentHello`: host info, module manifests, capability reports, privilege mode) |
 | `HelloResponse` | `server_time_unix_ms`, `config_version`, `server_version`, `contract_version` |
 | `HeartbeatRequest` | `health_json` (JSON `AgentHealth`), `agent_time_unix_ms` |
-| `HeartbeatResponse` | `server_time_unix_ms`, `config_version`, `renew_certificate`, `update_available`, `resend_hello` |
+| `HeartbeatResponse` | `server_time_unix_ms`, `config_version`, `renew_certificate`, `update_available`, `resend_hello`, `orders` (`SignedOrder`: `document`, `signature`; since 0.2) |
 | `EventBatch` | `seq`, `events: [EventEnvelope]` |
 | `EventEnvelope` | `id` (event UUID), `event_json` (canonical JSON of the event) |
 | `BatchAck` | `seq`, `accepted`, `duplicates`, `rejected: [RejectedEvent{id, reason}]` |
@@ -234,12 +234,15 @@ the id of the new agent.
    updates the agent row, and publishes `agent_online` (on transition) and
    `agent_updated`. `AgentHello.update` (since 0.2, optional) is what the
    configuration of the computer says about updates: `package`, `enabled`,
-   `allow_package_updates`.
+   `allow_package_updates`. `AgentHello.response` (since 0.2, optional) is what it says
+   about host actions: `enabled`, `actions` and `unavailable` (action → reason).
 2. `Heartbeat` every `heartbeat_interval_secs` (default 30). The server stores
    `AgentHealth` and the applied configuration version. `AgentHealth.update`
    (since 0.2, optional) is the update that the agent is busy with: `version`,
    `phase` (`downloading`, `installing`, `delayed`, `refused`, `manual`) and
-   `detail`. Response flags:
+   `detail`. `AgentHealth.response` (since 0.2, optional) holds the `isolation` in force
+   (`order_id`, `since`, `until`, `confirmed`) and the latest `orders` (`id`, `state`:
+   `running`, `executed`, `refused`, `failed`; `detail`, `at`). Response flags:
 
    | Flag | Meaning |
    |---|---|
@@ -247,6 +250,7 @@ the id of the new agent.
    | `renew_certificate` | < 1/3 of the certificate lifetime left |
    | `update_available` | an enabled update newer than `agent_version` exists for the agent's OS and architecture and is offered to it (a staged rollout begins with a few agents) |
    | `resend_hello` | the server has not seen a `Hello` from this agent since it started |
+   | `orders` | approved host actions for this agent, repeated until their result is known (SECURITY.md section 13). The agent passes them to its helper unchanged; an agent before 0.2 ignores the field |
 
    The agent logs a clock-skew warning from `server_time_unix_ms`.
 3. `SendEvents` whenever the buffer holds events (section 6).

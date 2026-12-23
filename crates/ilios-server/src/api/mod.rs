@@ -34,6 +34,7 @@ pub mod incidents;
 pub mod maintenance_windows;
 pub mod osv_sync;
 pub mod remediation;
+pub mod response;
 pub mod rules;
 pub mod sigma;
 pub mod summary;
@@ -82,6 +83,7 @@ pub fn router() -> Router<AppState> {
         .merge(vulnerabilities::router())
         .merge(osv_sync::router())
         .merge(remediation::router())
+        .merge(response::router())
         // AI-NOTIFY
         .merge(ai::router())
         .merge(notifications::router())

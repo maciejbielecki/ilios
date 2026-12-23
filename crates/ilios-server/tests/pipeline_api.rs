@@ -360,12 +360,12 @@ async fn remediation_policy_approval_execution_and_manual_tasks() {
     let (s, cat) = viewer.get("/remediation/catalog").await;
     assert_eq!(s, StatusCode::OK, "{cat}");
     let cat = cat.as_array().unwrap();
-    assert_eq!(cat.len(), 13);
+    assert_eq!(cat.len(), 16);
     let da = cat.iter().find(|c| c["action_type"] == "disable_agent").unwrap();
     assert_eq!((da["executor"].clone(), da["params_schema"]["type"].clone()), (json!("server"), json!("object")));
     assert_eq!(cat.iter().find(|c| c["action_type"] == "isolate_host").unwrap()["executor"], "manual");
     let (_, pol) = viewer.get("/remediation/policies").await;
-    assert_eq!(pol["total"], json!(13), "one policy row per action: {pol}");
+    assert_eq!(pol["total"], json!(16), "one policy row per action: {pol}");
 
     // disabled by default → blocked_by_policy
     let path = format!("/incidents/{iid}/remediations");

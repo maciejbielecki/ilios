@@ -51,6 +51,10 @@ fn guard(auth: &AuthContext, key: &str) -> ApiResult<()> {
         auth.require(Permission::AiEgress)?;
         return auth.require_session();
     }
+    // the first lock of the only feature that changes something on monitored computers
+    if key == crate::host_actions::K_HOST_ACTIONS {
+        return auth.require_confirmed();
+    }
     if SESSION_ONLY.iter().any(|p| key.starts_with(p)) {
         return auth.require_session();
     }
