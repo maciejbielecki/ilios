@@ -19,7 +19,7 @@ use std::time::Duration;
 
 use chrono::{DateTime, Utc};
 use ilios_detect::Advisory;
-use ilios_detect::vuln::{RangeKind, parse_osv_value};
+use ilios_detect::vuln::{RangeEvent, RangeKind, parse_osv_value};
 use ilios_notify::{DownloadError, DownloadRequest, Url, download};
 use serde_json::{Value, json};
 use sqlx::Row;
@@ -54,11 +54,22 @@ const MAX_ARCHIVE: u64 = 2 * 1024 * 1024 * 1024;
 const ARCHIVE_TIMEOUT: Duration = Duration::from_secs(2 * 3600);
 const MAX_ADVISORY: u64 = 16 * 1024 * 1024;
 const MAX_INDEX: u64 = 256 * 1024 * 1024;
+/// The same limit as for the id of an advisory.
+const MAX_ID: usize = 200;
 /// More changed advisories than this are taken from the archive.
 const MAX_SINGLE: usize = 500;
-/// Advisories stored in one transaction.
+/// Advisories stored in one transaction, and the memory they may take: a
+/// source decides how large they are. One more is being read and one may wait
+/// in between.
 const BATCH: usize = 200;
+const BATCH_BYTES: usize = 32 * 1024 * 1024;
 const POLL: Duration = Duration::from_secs(60);
+
+/// Changes dated later than this are not believed. With one of them noted as
+/// the newest change, no real one would be fetched any more.
+fn latest_credible() -> DateTime<Utc> {
+    Utc::now() + chrono::Duration::days(1)
+}
 
 #[derive(Default)]
 struct Wake(Notify);
@@ -171,7 +182,12 @@ pub async fn sync(state: &AppState, eco: &str) -> anyhow::Result<()> {
     let revision: i32 = row.try_get("revision")?;
     let interval = Duration::from_secs(row.try_get::<i32, _>("interval_hours")?.max(1) as u64 * 3600);
     let base: String = row.try_get("base_url")?;
-    let r = update(state, eco, &base, row.try_get("changed_until")?, row.try_get("etag")?).await;
+    let until: Option<DateTime<Utc>> = row.try_get("changed_until")?;
+    // Earlier versions may have stored such a time and missed changes since:
+    // read everything once more.
+    let lost = until.is_some_and(|u| u > latest_credible());
+    let etag = row.try_get::<Option<String>, _>("etag")?.filter(|_| !lost);
+    let r = update(state, eco, &base, until.filter(|_| !lost), etag).await;
     let _ = tokio::fs::remove_file(archive_path(state)).await;
     match r {
         Ok(d) => {
@@ -183,7 +199,7 @@ pub async fn sync(state: &AppState, eco: &str) -> anyhow::Result<()> {
                 "UPDATE osv_ecosystems SET last_success_at = now(), last_error = '', failures = 0, last_counts = $3,
                     last_result = CASE WHEN $4 THEN 'ok' ELSE 'unchanged' END,
                     last_changed_at = CASE WHEN $4 THEN now() ELSE last_changed_at END,
-                    etag = COALESCE($5, etag), changed_until = GREATEST(changed_until, $6), next_run_at = now() + make_interval(secs => $7)
+                    etag = COALESCE($5, etag), changed_until = GREATEST(CASE WHEN $8 THEN NULL ELSE changed_until END, $6), next_run_at = now() + make_interval(secs => $7)
                  WHERE ecosystem = $1 AND revision = $2",
             )
             .bind(eco)
@@ -193,6 +209,7 @@ pub async fn sync(state: &AppState, eco: &str) -> anyhow::Result<()> {
             .bind(d.etag)
             .bind(d.changed_until)
             .bind(interval.as_secs_f64())
+            .bind(lost)
             .execute(&mut *tx)
             .await?;
             if changed {
@@ -265,7 +282,7 @@ async fn update(state: &AppState, eco: &str, base: &str, until: Option<DateTime<
     }
     file.flush()?;
     drop(file);
-    let (tx, mut rx) = mpsc::channel(BATCH);
+    let (tx, mut rx) = mpsc::channel(1);
     let reader = tokio::task::spawn_blocking(move || read_archive(&path, &tx));
     let mut store = Store::new(state);
     while let Some(a) = rx.recv().await {
@@ -287,21 +304,26 @@ struct Index {
     newest: Option<DateTime<Utc>>,
 }
 
+/// An id that can be part of an address.
+fn is_file_id(id: &str) -> bool {
+    !id.is_empty() && id.len() <= MAX_ID && !id.starts_with('.') && id.bytes().all(|b| b.is_ascii_alphanumeric() || b"-_.:".contains(&b))
+}
+
 impl Index {
     /// Take one line (`<time>,<id>`, newest first). `false` = the rest is known.
     fn line(&mut self, line: &[u8], until: Option<DateTime<Utc>>) -> bool {
         let line = String::from_utf8_lossy(line);
         let Some((ts, id)) = line.trim().split_once(',') else { return true };
         let Ok(ts) = DateTime::parse_from_rfc3339(ts).map(|t| t.with_timezone(&Utc)) else { return true };
+        if ts > latest_credible() || !is_file_id(id) {
+            return true;
+        }
         self.newest = self.newest.max(Some(ts));
         // the same second may have had more changes than were seen last time
         if until.is_none_or(|u| ts < u) || self.ids.len() > MAX_SINGLE {
             return false;
         }
-        let ok = id.len() <= 200 && !id.starts_with('.') && id.bytes().all(|b| b.is_ascii_alphanumeric() || b"-_.:".contains(&b));
-        if ok {
-            self.ids.push(id.to_string());
-        }
+        self.ids.push(id.to_string());
         true
     }
 }
@@ -337,7 +359,8 @@ enum Item {
 fn read_advisory(body: &[u8]) -> Item {
     let Ok(v) = serde_json::from_slice::<Value>(body) else { return Item::Unusable };
     if v.get("withdrawn").is_some_and(|w| !w.is_null()) {
-        return v.get("id").and_then(Value::as_str).map_or(Item::Unusable, |id| Item::Withdrawn(id.to_string()));
+        let id = v.get("id").and_then(Value::as_str).filter(|id| id.len() <= MAX_ID);
+        return id.map_or(Item::Unusable, |id| Item::Withdrawn(id.to_string()));
     }
     let Ok(mut a) = parse_osv_value(v) else { return Item::Unusable };
     for p in &mut a.affected {
@@ -364,34 +387,70 @@ fn read_archive(path: &Path, tx: &mpsc::Sender<Item>) -> std::io::Result<()> {
     Ok(())
 }
 
+/// About the memory an advisory takes.
+fn weight(a: &Advisory) -> usize {
+    const EACH: usize = 32;
+    let texts = |v: &[String]| v.iter().map(|s| s.len() + EACH).sum::<usize>();
+    let affected = a.affected.iter().map(|p| {
+        let events = p.ranges.iter().flat_map(|r| &r.events).map(|e| EACH + event_text(e).len()).sum::<usize>();
+        4 * EACH + p.ecosystem.len() + p.name.len() + texts(&p.versions) + p.ranges.len() * EACH + events
+    });
+    a.summary.len() + a.details.len() + texts(&a.aliases) + texts(&a.references) + affected.sum::<usize>()
+}
+
+fn event_text(e: &RangeEvent) -> &str {
+    match e {
+        RangeEvent::Introduced(v) | RangeEvent::Fixed(v) | RangeEvent::LastAffected(v) | RangeEvent::Limit(v) => v,
+    }
+}
+
+/// What is stored in one transaction.
+#[derive(Default)]
+struct Batch {
+    advisories: Vec<Advisory>,
+    withdrawn: Vec<String>,
+    bytes: usize,
+}
+
+impl Batch {
+    fn is_full(&self) -> bool {
+        self.advisories.len() + self.withdrawn.len() >= BATCH || self.bytes >= BATCH_BYTES
+    }
+
+    fn add(&mut self, a: Advisory) {
+        self.bytes += weight(&a);
+        self.advisories.push(a);
+    }
+}
+
 /// Collects advisories and stores them in batches.
 struct Store<'a> {
     state: &'a AppState,
-    advisories: Vec<Advisory>,
-    withdrawn: Vec<String>,
+    batch: Batch,
     done: Done,
 }
 
 impl<'a> Store<'a> {
     fn new(state: &'a AppState) -> Self {
-        Store { state, advisories: Vec::new(), withdrawn: Vec::new(), done: Done::default() }
+        Store { state, batch: Batch::default(), done: Done::default() }
     }
 
     async fn add(&mut self, item: Item) -> Result<(), SyncError> {
         self.done.read += 1;
         match item {
-            Item::Advisory(a) => self.advisories.push(*a),
-            Item::Withdrawn(id) => self.withdrawn.push(id),
+            Item::Advisory(a) => self.batch.add(*a),
+            Item::Withdrawn(id) => self.batch.withdrawn.push(id),
             Item::Unusable => self.done.skipped += 1,
         }
-        if self.advisories.len() + self.withdrawn.len() >= BATCH { self.flush().await } else { Ok(()) }
+        if self.batch.is_full() { self.flush().await } else { Ok(()) }
     }
 
     async fn flush(&mut self) -> Result<(), SyncError> {
+        let batch = std::mem::take(&mut self.batch);
         let mut tx = self.state.db_work.begin().await?;
-        let (stored, names) = vuln::store_changed(&mut tx, std::mem::take(&mut self.advisories)).await?;
+        let (stored, names) = vuln::store_changed(&mut tx, batch.advisories).await?;
         let gone = sqlx::query("DELETE FROM vulnerability_advisories WHERE id = ANY($1)")
-            .bind(std::mem::take(&mut self.withdrawn))
+            .bind(batch.withdrawn)
             .execute(&mut *tx)
             .await?
             .rows_affected();
@@ -434,6 +493,44 @@ mod tests {
         let mut many = Index::default();
         let n = (0..5000).take_while(|n| many.line(format!("2026-03-03T00:00:00Z,X-{n}").as_bytes(), at("2026-01-01T00:00:00Z"))).count();
         assert_eq!((n, many.ids.len()), (MAX_SINGLE + 1, MAX_SINGLE + 1));
+    }
+
+    #[test]
+    fn times_that_cannot_be_true_are_ignored() {
+        let soon = (Utc::now() + chrono::Duration::hours(2)).to_rfc3339();
+        let lines = ["9999-01-01T00:00:00Z,X-1".to_string(), format!("{soon},../x"), format!("{soon},"), "2026-03-03T00:00:00Z,B-2".into()];
+        let mut i = Index::default();
+        assert!(lines.iter().all(|l| i.line(l.as_bytes(), at("2026-03-02T00:00:00Z"))));
+        assert_eq!(i, Index { ids: vec!["B-2".into()], newest: at("2026-03-03T00:00:00Z") });
+        // a clock that is a little ahead is no reason to miss a change
+        assert!(i.line(format!("{soon},B-3").as_bytes(), at("2026-03-02T00:00:00Z")));
+        assert_eq!((i.ids.len(), i.newest), (2, at(&soon)));
+    }
+
+    /// The source decides how large advisories are, not how much memory they
+    /// take together.
+    #[test]
+    fn large_advisories_are_stored_in_small_batches() {
+        let of = |versions: usize| {
+            let doc = json!({ "id": "D-1", "affected": [
+                { "package": { "ecosystem": "PyPI", "name": "b" }, "versions": vec!["1.2.3"; versions] } ] });
+            match read_advisory(doc.to_string().as_bytes()) {
+                Item::Advisory(a) => *a,
+                _ => panic!(),
+            }
+        };
+        let fill = |a: Advisory| {
+            let mut b = Batch::default();
+            while !b.is_full() {
+                b.add(a.clone());
+            }
+            b.advisories.len()
+        };
+        assert_eq!(fill(of(10)), BATCH);
+        let large = fill(of(200_000)); // 1.6 MB of JSON, over 7 MB of memory
+        assert!((2..=5).contains(&large), "{large}");
+        let id = "D".repeat(1_000_000);
+        assert!(matches!(read_advisory(json!({ "id": id, "withdrawn": "2026-01-01T00:00:00Z" }).to_string().as_bytes()), Item::Unusable));
     }
 
     #[test]
