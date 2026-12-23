@@ -521,12 +521,17 @@ Source: [devops](status/devops.md). Linux runs: WSL2 Ubuntu 26.04 with systemd; 
 Recorded on 2026-12-23. "Tests" are integration tests against PostgreSQL and in-process stand-ins; "live" is a
 trial server with a copy of real data and one Windows agent, seen in Chromium.
 
+All tests on the final code: 1041 on Windows, 1053 on Linux (WSL Ubuntu, for the first time with those of the
+server), 1849 of the console; none failed. The upgrade of the copy (811,795 events) from migration 0061 to 0075
+took less than 2 seconds and left the events unchanged. Not run: the installers and packages of this state.
+
 | Feature | Status | Not verified |
 |---|---|---|
 | Durable detection queue and notification outbox; both survive a crash, a restart and a database outage | verified (tests, live) | a database on another computer |
-| One server per database (advisory lock) | verified (tests) | PgBouncer; for about 45 s after a lost connection two servers can overlap |
+| One server per database (advisory lock) | verified (tests, live) | PgBouncer; for about 45 s after a lost connection two servers can overlap |
 | Parts of ILIOS on **System status**, silent agents, failing channels | verified (tests, live) | |
 | Maintenance windows | verified (tests, live) | |
+| Asking a mail server again for recipients it refused for now | verified (tests, live with a stand-in server) | a real mail server |
 | Periodic summary | verified (tests), form live | sending it through a real mail server |
 | Staged agent updates that stop by themselves | verified (tests with simulated agents) | real agents |
 | Undoing a failed agent update (`binary` only) | verified (tests) | a real service on either OS; an update from 0.1.x cannot be undone |
@@ -539,7 +544,7 @@ trial server with a copy of real data and one Windows agent, seen in Chromium.
 | Passkeys | verified with a software authenticator | a real authenticator in a browser |
 | Host actions by signed order: isolate, release, stop a process | Linux: isolation between two network namespaces; stopping a process on both OSes | **isolation on Windows (the filters have never run)**, orders through installed services |
 | Polish interface | verified (tests: every text has a translation; live) | proofreading by a native speaker; reports and sent messages stay in English |
-| Masking of secrets in events and command lines | verified (tests) | it goes by the form of the text and is no guarantee; secrets that older agents stored stay in the database |
+| Masking of secrets in events and command lines | verified (tests, live with a made-up password) | it goes by the form of the text and is no guarantee; secrets that older agents stored stay in the database |
 
 ## Code changes not yet covered by a status file
 
