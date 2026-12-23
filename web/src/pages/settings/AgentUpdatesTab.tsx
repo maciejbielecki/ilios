@@ -1,23 +1,37 @@
 import { useState } from 'react';
-import { Trash2, Upload } from 'lucide-react';
+import { ListOrdered, Trash2, Upload } from 'lucide-react';
 import { api, asItems, errorMessage } from '../../api/client';
 import { useApiMutation, useApiQuery } from '../../api/hooks';
-import type { AgentUpdate, ListResponse } from '../../api/types';
+import type { StagedAgentUpdate } from '../../api/operations';
+import type { ListResponse, SettingsResponse } from '../../api/types';
 import { useAuth } from '../../auth/AuthContext';
-import { BoolBadge, OsBadge, Time } from '../../components/badges';
+import { OsBadge, Time } from '../../components/badges';
+import { ChoiceCards } from '../../components/ChoiceCards';
 import { DataTable, type Column } from '../../components/DataTable';
 import { QueryState } from '../../components/QueryState';
 import { useToast } from '../../components/Toasts';
-import { Button, ConfirmButton, CopyButton, Field, InlineError, Input, Modal, Panel, Select, Textarea } from '../../components/ui';
+import { Badge, Button, ConfirmButton, CopyButton, Field, InlineError, Input, Modal, Panel, Select, Textarea } from '../../components/ui';
 import { formatBytes } from '../../lib/format';
+import { RolloutPanel, StartRolloutDialog } from './RolloutPanel';
+import { RolloutPlanFields } from './RolloutPlanFields';
+import { isOpen, newPlan, offerWord, planOf } from './rolloutText';
 import { UpdateProgressPanel } from './UpdateProgressPanel';
 import { t } from '../../i18n';
 import { T } from '../../i18n/T';
+
+type Mode = 'staged' | 'all_at_once';
 
 function UploadDialog({ open, onOpenChange }: { open: boolean; onOpenChange: (o: boolean) => void }) {
   const toast = useToast();
   const [f, setF] = useState({ version: '', os: 'linux', arch: 'x86_64', package: 'deb', release_notes: '' });
   const [file, setFile] = useState<File | null>(null);
+  const { can } = useAuth();
+  const settings = useApiQuery<SettingsResponse>(can('settings:read') ? '/settings' : null, undefined, { staleTime: 60_000 });
+  const [chosen, setChosen] = useState<Mode | null>(null);
+  const mode: Mode = chosen ?? (settings.data?.['agents.update_rollout']?.value === 'staged' ? 'staged' : 'all_at_once');
+  const [planForm, setPlanForm] = useState(newPlan);
+  const { plan, errors: planErrors } = planOf(planForm);
+  const planReady = mode !== 'staged' || Object.keys(planErrors).length === 0;
   const up = useApiMutation(
     () => {
       const fd = new FormData();
@@ -26,8 +40,9 @@ function UploadDialog({ open, onOpenChange }: { open: boolean; onOpenChange: (o:
       fd.set('arch', f.arch.trim());
       fd.set('package', f.package);
       if (f.release_notes) fd.set('release_notes', f.release_notes);
+      fd.set('rollout', mode === 'staged' ? JSON.stringify(plan) : mode);
       if (file) fd.set('file', file, file.name);
-      return api.upload<AgentUpdate>('/agent-updates', fd);
+      return api.upload<StagedAgentUpdate>('/agent-updates', fd);
     },
     {
       invalidate: ['/agent-updates'],
@@ -54,13 +69,13 @@ function UploadDialog({ open, onOpenChange }: { open: boolean; onOpenChange: (o:
       open={open}
       onOpenChange={onOpenChange}
       title={t('Publish agent build')}
-      description={t('The server computes the SHA-256 and signs the package with its update-signing key; agents verify both before installing. Once uploaded, the build is offered to every matching agent at once.')}
+      description={t('The server computes the SHA-256 and signs the package with its update-signing key; agents verify both before installing.')}
       footer={
         <>
           <Button variant="ghost" onClick={() => onOpenChange(false)}>
             {t('Cancel')}
           </Button>
-          <Button variant="primary" icon={<Upload size={14} />} loading={up.isPending} disabled={!file || !f.version.trim() || !f.arch.trim()} onClick={() => up.mutate()}>
+          <Button variant="primary" icon={<Upload size={14} />} loading={up.isPending} disabled={!file || !f.version.trim() || !f.arch.trim() || !planReady} onClick={() => up.mutate()}>
             {t('Upload')}
           </Button>
         </>
@@ -93,6 +108,19 @@ function UploadDialog({ open, onOpenChange }: { open: boolean; onOpenChange: (o:
         <Field label={t('Release notes')} htmlFor="au-notes" className="full" error={fe.release_notes}>
           <Textarea id="au-notes" value={f.release_notes} maxLength={10000} onChange={(e) => setF({ ...f, release_notes: e.target.value })} />
         </Field>
+        <div className="full stack-sm">
+          <ChoiceCards
+            legend={t('Who gets it')}
+            name="au-rollout"
+            value={mode}
+            onChange={setChosen}
+            options={[
+              { value: 'staged', label: t('In stages'), hint: t('A few computers first, then more. It stops by itself when something goes wrong. Recommended.') },
+              { value: 'all_at_once', label: t('Everybody at once'), hint: t('Every matching computer is offered the build as soon as it is uploaded.') },
+            ]}
+          />
+          {mode === 'staged' ? <RolloutPlanFields value={planForm} onChange={setPlanForm} os={f.os} arch={f.arch.trim()} errors={{ ...fe, ...planErrors }} /> : null}
+        </div>
       </div>
       {up.error && Object.keys(fe).length === 0 ? <InlineError error={up.error} /> : null}
     </Modal>
@@ -104,14 +132,15 @@ export function AgentUpdatesTab() {
   const toast = useToast();
   // upload/delete: updates:manage (admin only); listing: agents:read
   const canWrite = can('updates:manage');
-  const q = useApiQuery<ListResponse<AgentUpdate>>('/agent-updates', { limit: 200 });
+  const q = useApiQuery<ListResponse<StagedAgentUpdate>>('/agent-updates', { limit: 200 }, { refetchInterval: (query) => (asItems(query.state.data).some((u) => isOpen(u.rollout)) ? 30_000 : false) });
   const [uploading, setUploading] = useState(false);
+  const [starting, setStarting] = useState<StagedAgentUpdate | null>(null);
   const del = useApiMutation((id: string) => api.del(`/agent-updates/${id}`), {
     invalidate: ['/agent-updates'],
     onSuccess: () => toast.success(t('Agent build removed')),
     onError: (e) => toast.error(t('Delete failed'), errorMessage(e)),
   });
-  const columns: Column<AgentUpdate>[] = [
+  const columns: Column<StagedAgentUpdate>[] = [
     {
       id: 'ver',
       header: t('Version'),
@@ -127,38 +156,66 @@ export function AgentUpdatesTab() {
         </div>
       ),
     },
-    { id: 'os', header: 'OS', width: 100, cell: (u) => <OsBadge os={u.os} /> },
-    { id: 'arch', header: t('Arch'), width: 90, cell: (u) => <span className="mono">{u.arch}</span> },
-    { id: 'pkg', header: t('Package'), width: 80, cell: (u) => u.package },
-    { id: 'file', header: t('File'), hideBelow: 'md', cell: (u) => <span className="mono small truncate">{u.file_name}</span> },
-    { id: 'size', header: t('Size'), width: 90, align: 'right', cell: (u) => <span className="mono">{formatBytes(u.size_bytes)}</span> },
     {
-      id: 'sha',
-      header: 'SHA-256',
-      hideBelow: 'sm',
+      id: 'os',
+      header: 'OS',
+      width: 120,
       cell: (u) => (
-        <span className="row" style={{ flexWrap: 'nowrap', gap: 4 }}>
-          <span className="mono small" title={u.sha256}>{u.sha256?.slice(0, 16)}…</span>
-          {u.sha256 ? <CopyButton value={u.sha256} label={t('Copy SHA-256')} /> : null}
-        </span>
+        <div>
+          <OsBadge os={u.os} />
+          <div className="small muted mono">
+            {u.arch}, {u.package}
+          </div>
+        </div>
       ),
     },
-    { id: 'enabled', header: t('Offered'), width: 80, cell: (u) => <BoolBadge value={u.enabled} /> },
+    {
+      id: 'file',
+      header: t('File'),
+      hideBelow: 'sm',
+      cell: (u) => (
+        <div style={{ minWidth: 0 }}>
+          <span className="mono small truncate">{u.file_name}</span> <span className="small muted">{formatBytes(u.size_bytes)}</span>
+          <span className="row" style={{ flexWrap: 'nowrap', gap: 4 }}>
+            <span className="small muted nowrap">{t('SHA-256')}</span>
+            <span className="mono small" title={u.sha256}>{u.sha256?.slice(0, 16)}…</span>
+            {u.sha256 ? <CopyButton value={u.sha256} label={t('Copy SHA-256')} /> : null}
+          </span>
+        </div>
+      ),
+    },
+    {
+      id: 'enabled',
+      header: t('Offered'),
+      width: 130,
+      cell: (u) => {
+        const w = offerWord(u.rollout, u.enabled);
+        return <Badge tone={w.tone}>{w.word}</Badge>;
+      },
+    },
     { id: 'pub', header: t('Published'), width: 100, sortValue: (u) => u.published_at, cell: (u) => <Time value={u.published_at} /> },
     {
       id: 'del',
       header: '',
-      width: 90,
+      width: 170,
       cell: (u) =>
         canWrite ? (
+          <span className="row" style={{ gap: 4 }}>
+          {isOpen(u.rollout) || !u.enabled ? null : (
+            <Button size="sm" variant="ghost" icon={<ListOrdered size={13} />} onClick={() => setStarting(u)}>
+              {t('Offer in stages')}
+            </Button>
+          )}
           <ConfirmButton size="sm" variant="ghost" icon={<Trash2 size={13} />} title={t('Remove agent build')} message={t('Remove {fileName}? Agents will no longer be offered this build.', { fileName: u.file_name })} confirmLabel={t('Remove')} onConfirm={() => del.mutateAsync(u.id)}>
             {t('Remove')}
           </ConfirmButton>
+          </span>
         ) : null,
     },
   ];
   return (
     <div className="stack">
+      {asItems(q.data).map((u) => (isOpen(u.rollout) ? <RolloutPanel key={u.id} build={{ ...u, rollout: u.rollout }} canWrite={canWrite} /> : null))}
       <UpdateProgressPanel builds={asItems(q.data)} />
       <Panel
         flush
@@ -172,7 +229,7 @@ export function AgentUpdatesTab() {
         }
       >
         <p className="muted small settings-prose" style={{ margin: '10px 14px 0' }}>
-          {t('A published build is offered to every agent of the matching system type at its next check-in. A build cannot be paused: remove it to stop the offer.')}
+          {t('A published build is offered to the matching computers at their next check-in: to all of them at once, or in stages. In stages, a few computers get it first, and ILIOS stops when something goes wrong. Remove a build to stop offering it.')}
         </p>
         <p className="small settings-prose" style={{ margin: '6px 14px 12px' }}>
           <T text="<b>MSI, deb and rpm packages do not install themselves by default.</b> Each computer has to allow it with <span>allow_package_updates = true</span> in the <span2>[update]</span2> section of its agent.toml. Without it, the agent only reports “manual installation required”, and you install the package on that computer yourself." tags={{ b: (c) => <strong>{c}</strong>, span: (c) => <span className="mono">{c}</span>, span2: (c) => <span className="mono">{c}</span> }} />
@@ -186,6 +243,7 @@ export function AgentUpdatesTab() {
           {(d) => <DataTable columns={columns} rows={asItems(d)} rowKey={(u) => u.id} defaultSort={{ key: 'pub', dir: 'desc' }} empty={t('No agent builds published.')} />}
         </QueryState>
         {uploading ? <UploadDialog open onOpenChange={setUploading} /> : null}
+        {starting ? <StartRolloutDialog build={starting} onClose={() => setStarting(null)} /> : null}
       </Panel>
     </div>
   );

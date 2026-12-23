@@ -1,7 +1,8 @@
 // Which computers have the published agent build, from what the API gives: the agent list (version, system type, online)
 // and, for "manual installation required", the last error each agent reports in its detail.
 
-import type { Agent, AgentUpdate } from '../../api/types';
+import type { StagedAgentUpdate } from '../../api/operations';
+import type { Agent } from '../../api/types';
 
 /** Same order as the server's `compare_versions` (crates/ilios-core/src/version.rs). */
 export function compareVersions(a: string, b: string): number {
@@ -29,10 +30,11 @@ export interface UpdateProgress {
 }
 
 /** Active agents for whose system type a build is offered, against the newest such build. */
-export function updateProgress(agents: readonly Agent[], builds: readonly AgentUpdate[]): UpdateProgress {
+export function updateProgress(agents: readonly Agent[], builds: readonly StagedAgentUpdate[]): UpdateProgress {
   const newest = new Map<string, string>();
   for (const b of builds) {
-    if (!b.enabled) continue;
+    // nobody is offered a build whose rollout stopped or was given up
+    if (!b.enabled || b.rollout?.state === 'stopped' || b.rollout?.state === 'aborted') continue;
     const key = `${b.os}/${b.arch}`;
     const have = newest.get(key);
     if (have === undefined || compareVersions(b.version, have) > 0) newest.set(key, b.version);

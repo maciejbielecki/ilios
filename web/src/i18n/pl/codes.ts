@@ -688,4 +688,11 @@ export const codes: Dictionary = {
   'finding.accepted': 'Zaakceptowana',
   'finding.fixed': 'Naprawiona',
   'word.api_token': 'Token API',
+  // collection profiles
+  'profile.workstation': 'Stacja robocza',
+  'profile.workstation.description': 'Komputery stacjonarne i laptopy: wszystkie źródła ważne dla bezpieczeństwa, mniejsze obciążenie i mniej zdarzeń. Pomiary co 5 minut, połączenia sprawdzane rzadziej, bez kontenerów.',
+  'profile.server': 'Serwer',
+  'profile.server.description': 'Komputery stale włączone: wszystko, co jest domyślnie włączone, a także dzienniki baz danych i szukanie haseł i kluczy w plikach. Przechowuje więcej zdarzeń, gdy serwer ILIOS jest nieosiągalny.',
+  'profile.minimal': 'Minimalny',
+  'profile.minimal.description': 'Małe lub wolne komputery: logowania, konta, usługi, zaplanowane zadania, zapora, programy ochronne, zainstalowane programy i podstawowe pomiary. Reguły dotyczące procesów, połączeń i zmian plików nie mają wtedy danych.',
 };

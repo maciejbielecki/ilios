@@ -66,6 +66,7 @@ const LABELS: Record<string, string> = {
   'agents.offline_after_secs': t('Mark an agent offline after'),
   'agents.offline_grace_secs': t('Wait after a server start before reporting offline agents'),
   'agents.certificate_days': t('Agent certificate validity'),
+  'agents.update_rollout': t('Who gets a new agent version'),
   'enrollment.default_expiry_hours': t('Install code lifetime'),
   'retention.events_days': t('Keep events for'),
   'retention.metrics_days': t('Keep metrics for'),
@@ -111,6 +112,7 @@ const HELP: Record<string, string> = {
   'agents.offline_after_secs': t('How long an agent may stay silent before it is shown as offline. 0 means three times the agent’s own check-in interval.'),
   'agents.offline_grace_secs': t('After the server starts, or after its database was away, agents get this much time to report before anybody is told that they are offline.'),
   'agents.certificate_days': t('How long the certificate an agent receives stays valid. Agents renew it before it expires.'),
+  'agents.update_rollout': t('The choice suggested when a new agent version is uploaded. In stages, a few computers get it first, and ILIOS stops when something goes wrong.'),
   'enrollment.default_expiry_hours': t('How long a new install code can be used when you do not choose a lifetime yourself.'),
   'retention.events_days': t('Events older than this are deleted automatically (whole days at a time).'),
   'retention.metrics_days': t('Performance measurements older than this are deleted automatically.'),
@@ -189,6 +191,7 @@ export const STATUS_TAB_KEYS: ReadonlySet<string> = new Set(['monitoring.heartbe
 /** What most installations look at. Every other key, also one this UI does not know, is an expert setting. */
 const EVERYDAY_KEYS: ReadonlySet<string> = new Set([
   'agents.offline_after_secs',
+  'agents.update_rollout',
   'enrollment.default_expiry_hours',
   'retention.events_days',
   'retention.metrics_days',
@@ -246,6 +249,12 @@ function kindOf(entry: Entry): ValueKind {
   if (typeof probe === 'string') return 'string';
   return 'json';
 }
+
+/** Words for the values of settings with a fixed choice; others show the value itself. */
+const CHOICE: Record<string, Record<string, string>> = {
+  'agents.update_rollout': { all_at_once: t('Everybody at once'), staged: t('In stages') },
+};
+const choiceWord = (key: string, v: string): string => CHOICE[key]?.[v] ?? v;
 
 function toDraft(kind: ValueKind, v: unknown): Draft {
   if (kind === 'boolean') return v === true;
@@ -331,7 +340,7 @@ function SettingRow({
         aria-label={label}
         value={String(shown)}
         disabled={!canWrite}
-        options={(entry.schema?.values ?? []).map((v) => ({ value: v, label: v }))}
+        options={(entry.schema?.values ?? []).map((v) => ({ value: v, label: choiceWord(key, v) }))}
         onChange={(e) => set(e.target.value)}
       />
     );
@@ -370,7 +379,7 @@ function SettingRow({
         {control}
         {error ? <div className="field-error" role="alert">{error}</div> : null}
         <div className="field-hint">
-          <T text="Default: {value}" values={{ value: <><span className={kind === 'boolean' ? undefined : 'mono'}>{showDefault(entry.default)}</span>{unit && entry.default !== '' ? ` ${unit}` : ''}</> }} />
+          <T text="Default: {value}" values={{ value: <><span className={kind === 'boolean' ? undefined : 'mono'}>{typeof entry.default === 'string' && CHOICE[key] ? choiceWord(key, entry.default) : showDefault(entry.default)}</span>{unit && entry.default !== '' ? ` ${unit}` : ''}</> }} />
         </div>
         {canWrite && !atDefault ? (
           <div className="row">

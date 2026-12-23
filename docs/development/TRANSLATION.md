@@ -109,6 +109,11 @@ Written for an administrator who is not a security specialist.
 | policy (notifications) | zasada powiadomień | |
 | policy (agents, privacy, AI data) | zasady | |
 | channel | kanał | |
+| maintenance window | prace serwisowe | |
+| (regular) summary | (regularne) podsumowanie | |
+| rollout in stages, stage | aktualizacja etapami, etap | |
+| agent build | wersja agenta | |
+| collection profile | profil zbierania danych | |
 | trigger (notifications) | powód powiadomienia | |
 | delivery, delivery log | wysyłka, dziennik wysyłki | |
 | throttling | ograniczenie liczby wiadomości | |

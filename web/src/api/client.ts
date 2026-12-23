@@ -86,14 +86,14 @@ export class ApiError extends Error {
             const o = e as Record<string, unknown>;
             const path = String(o.path ?? o.field ?? o.instance_path ?? o.pointer ?? '').replace(/^\/|^\$\.?/, '').replace(/\//g, '.');
             const msg = String(o.message ?? o.error ?? '');
-            if (msg) out[path] = msg;
+            if (msg) out[path] = tServer(msg);
           }
         }
         if (Object.keys(out).length) return out;
       } else if (c && typeof c === 'object' && c !== d) {
         for (const [k, v] of Object.entries(c as Record<string, unknown>)) {
-          if (typeof v === 'string') out[k] = v;
-          else if (Array.isArray(v) && typeof v[0] === 'string') out[k] = v.join('; ');
+          if (typeof v === 'string') out[k] = tServer(v);
+          else if (Array.isArray(v) && typeof v[0] === 'string') out[k] = v.map((m) => tServer(String(m))).join('; ');
         }
         if (Object.keys(out).length) return out;
       }

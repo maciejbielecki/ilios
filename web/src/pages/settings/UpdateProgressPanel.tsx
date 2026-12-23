@@ -2,11 +2,13 @@ import { useQueries } from '@tanstack/react-query';
 import { Link } from 'react-router';
 import { api, asItems, totalOf } from '../../api/client';
 import { apiKey, useApiQuery } from '../../api/hooks';
-import type { Agent, AgentUpdate, ListResponse } from '../../api/types';
+import type { StagedAgentUpdate } from '../../api/operations';
+import type { Agent, ListResponse } from '../../api/types';
 import { QueryState } from '../../components/QueryState';
 import { Disclosure, Panel } from '../../components/ui';
+import { isOpen } from './rolloutText';
 import { updateProgress, updateTrouble } from './updateProgress';
-import { t } from '../../i18n';
+import { t, tc } from '../../i18n';
 
 const AGENTS_MAX = 500;
 /** The reason sits only in the detail of each agent, so not more than this many are asked. */
@@ -25,7 +27,7 @@ function Names({ agents }: { agents: Agent[] }) {
 }
 
 /** How far the published builds have got: updated, on the way, or waiting for a person. */
-export function UpdateProgressPanel({ builds }: { builds: AgentUpdate[] }) {
+export function UpdateProgressPanel({ builds }: { builds: StagedAgentUpdate[] }) {
   const q = useApiQuery<ListResponse<Agent>>(builds.length > 0 ? '/agents' : null, { limit: AGENTS_MAX });
   const p = updateProgress(asItems(q.data), builds);
   const asked = p.waiting.slice(0, DETAILS_MAX);
@@ -38,8 +40,8 @@ export function UpdateProgressPanel({ builds }: { builds: AgentUpdate[] }) {
   const waiting = p.waiting.filter((a) => !manual.includes(a) && !failed.includes(a));
   if (builds.length === 0) return null;
   const groups = [
-    { key: 'updated', label: t('Updated'), hint: t('They have the newest build published for their system.'), agents: p.updated },
-    { key: 'waiting', label: t('Waiting'), hint: t('They are connected and will pick up the build or report why they cannot.'), agents: waiting },
+    { key: 'updated', label: tc('agent', 'Updated'), hint: t('They have the newest build published for their system.'), agents: p.updated },
+    { key: 'waiting', label: t('Waiting'), hint: builds.some((b) => isOpen(b.rollout)) ? t('They are connected. With a rollout in stages they get the build when their stage begins.') : t('They are connected and will pick up the build or report why they cannot.'), agents: waiting },
     { key: 'manual', label: t('Install by hand'), hint: t('Automatic installation is not allowed on these computers. Install the package there, or allow it as described below.'), agents: manual },
     { key: 'failed', label: t('Failed'), hint: t('The agent refused the build or could not install it. The reason is on the page of the computer.'), agents: failed },
     { key: 'offline', label: t('Not connected'), hint: t('They update after they connect again.'), agents: p.offline },
