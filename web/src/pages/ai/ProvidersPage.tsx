@@ -839,10 +839,10 @@ export default function ProvidersPage() {
           </>
         }
       />
-      {kindsQ.isError ? (
+      {kindsQ.isError && !kindsQ.data ? (
         <div className="banner banner-warn">{t('The provider catalog (/ai/provider-kinds) could not be loaded: {message}', { message: kindsQ.error.message })}</div>
       ) : null}
-      {modelsQ.isError ? <div className="banner banner-warn">{t('Models could not be loaded: {message}', { message: modelsQ.error.message })}</div> : null}
+      {modelsQ.isError && !modelsQ.data ? <div className="banner banner-warn">{t('Models could not be loaded: {message}', { message: modelsQ.error.message })}</div> : null}
       {localOnly ? (
         <div className="banner banner-info">
           <T text="Local-only AI mode is on: only providers marked <b>Local</b> are used, tested or queried. Change it in the <a>Analysis settings</a> policy." tags={{ b: (c) => <strong>{c}</strong>, a: (c) => <Link to="/ai">{c}</Link> }} />

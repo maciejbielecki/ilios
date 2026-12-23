@@ -45,7 +45,8 @@ export default function IncidentDetailPage() {
   const { id = '' } = useParams();
   const q = useApiQuery<Incident>(`/incidents/${id}`, undefined, { placeholderData: undefined });
 
-  if (q.isError) {
+  // a refresh that failed takes nothing away: the page may hold a comment that is being written
+  if (q.isError && !q.data) {
     return (
       <div className="stack">
         <BackLink />

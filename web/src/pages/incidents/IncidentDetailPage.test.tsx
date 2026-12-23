@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { screen, waitFor, within } from '@testing-library/react';
+import { act, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { apiError, mockServer, renderPage, type MockRoute } from '../../test/harness';
 import {
@@ -12,6 +12,7 @@ import {
   remPolicies,
 } from '../../test/fixtures/incidents';
 import IncidentDetailPage from './IncidentDetailPage';
+import { IncidentPane } from './IncidentPane';
 
 const UUID = incidentDetail.id;
 
@@ -50,6 +51,28 @@ describe('IncidentDetailPage (live payloads)', () => {
     renderDetail();
     expect(await screen.findByText('Resolution')).toBeInTheDocument();
     expect(screen.queryByText('Previous resolution')).not.toBeInTheDocument();
+  });
+
+  it('keeps the page, a comment and an open window when a refresh fails', async () => {
+    let status = 200;
+    const failing = (path: string, body: unknown): MockRoute => ({ path, status: () => status, body: () => (status === 200 ? body : apiError('internal_error', 'boom')) });
+    mockServer(
+      routes([
+        failing('/incidents/INC-000001', incidentDetail),
+        failing(`/incidents/${UUID}/events`, incidentEvents),
+        failing(`/incidents/${UUID}/detections`, incidentDetections),
+      ]),
+      { role: 'admin' },
+    );
+    const { qc } = renderDetail();
+    await userEvent.type(await screen.findByLabelText('Add comment'), 'half a thought');
+    await userEvent.click(screen.getByRole('button', { name: 'Don’t alert again…' }));
+    await userEvent.type(await screen.findByLabelText(/^Why/), 'our backup');
+    status = 500;
+    await act(async () => qc.invalidateQueries());
+    expect(qc.getQueryState(['/incidents/INC-000001', {}])?.status).toBe('error');
+    expect(screen.getByLabelText(/^Why/)).toHaveValue('our backup');
+    expect(document.getElementById('inc-comment')).toHaveValue('half a thought');
   });
 
   it('keeps the rarely used facts behind More details', async () => {
@@ -475,5 +498,20 @@ describe('IncidentDetailPage (live payloads)', () => {
     const panels = screen.queryAllByRole('region');
     expect(panels.every((p) => !within(p).queryByText('Target incident'))).toBe(true);
     expect(screen.queryByLabelText('Target incident')).not.toBeInTheDocument();
+  });
+});
+
+describe('IncidentPane', () => {
+  afterEach(() => vi.unstubAllGlobals());
+
+  it('stays when a refresh fails', async () => {
+    let status = 200;
+    mockServer([{ path: `/incidents/${UUID}`, status: () => status, body: () => (status === 200 ? incidentDetail : apiError('internal_error', 'boom')) }]);
+    const { qc } = renderPage(<IncidentPane id={UUID} />);
+    expect(await screen.findByText(incidentDetail.ref)).toBeInTheDocument();
+    status = 500;
+    await act(async () => qc.invalidateQueries());
+    expect(qc.getQueryState([`/incidents/${UUID}`, {}])?.status).toBe('error');
+    expect(screen.getByText(incidentDetail.ref)).toBeInTheDocument();
   });
 });

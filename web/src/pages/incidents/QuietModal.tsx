@@ -32,8 +32,8 @@ export function QuietModal({ inc, onClose }: { inc: Incident; onClose: () => voi
       </Modal>
     );
   }
-  const failed = events.error ?? detections.error;
-  if (failed || !events.data || !detections.data) {
+  if (!events.data || !detections.data) {
+    const failed = (events.data ? null : events.error) ?? (detections.data ? null : detections.error);
     return (
       <Modal open onOpenChange={(o) => !o && onClose()} title={TITLE} footer={<Button onClick={onClose}>{t('Close')}</Button>}>
         {failed ? <InlineError error={failed} /> : <Skeleton rows={5} />}

@@ -64,7 +64,7 @@ export function MergeModal({ inc, onClose }: { inc: Incident; onClose: () => voi
         <p className="muted small" style={{ margin: 0 }}>
           {t('Merge this incident into another live incident. Its events, detections and history move to the target.')}
         </p>
-        {live.isError ? (
+        {live.isError && !live.data ? (
           <ErrorPanel error={live.error} compact />
         ) : (
           <Field label={t('Target incident')} htmlFor="merge-target">
