@@ -248,13 +248,124 @@ fn a_newer_isolation_takes_the_place_of_the_older_one() {
     let (r, _) = c.start();
     let first = c.isolate(&r, 1);
     r.answered(first, c.now);
-    let o = c.order(ResponseAction::IsolateHost { hours: 3 });
-    let ev = c.give(&r, &o);
-    assert_eq!(actions(&ev), ["response_released"]);
+    // The first one is over only when the second has worked.
+    let second = c.isolate(&r, 3);
+    let ev = r.answered(second, c.now);
+    assert_eq!(actions(&ev), ["response_released", "response_isolated"]);
     assert_eq!(ev[0].fields["isolation_order_id"], first.to_string());
-    assert_eq!(actions(&r.answered(o.id, c.now)), ["response_isolated"]);
     c.pass(2 * 3600);
     assert!(r.tick(c.now).is_empty() && c.fw.get().is_some(), "the end of the first one does not count any more");
+}
+
+#[test]
+fn a_newer_isolation_that_fails_leaves_the_older_one() {
+    type Fail = fn(&mut Computer, Responder, Uuid) -> (Responder, Vec<Event>);
+    let ways: [(&str, Fail); 3] = [
+        ("no answer", |c, r, _| {
+            c.pass(121);
+            let ev = r.tick(c.now);
+            (r, ev)
+        }),
+        ("a restart", |c, r, _| {
+            drop(r);
+            c.start()
+        }),
+        // Replaced by a third one before it was confirmed.
+        ("a third one", |c, r, second| {
+            let o = c.order(ResponseAction::IsolateHost { hours: 5 });
+            let ev = c.give(&r, &o);
+            assert_eq!((actions(&ev), ev[0].fields["order_id"] == second.to_string()), (vec!["response_failed"], true));
+            c.pass(121);
+            let ev = r.tick(c.now);
+            (r, ev)
+        }),
+    ];
+    for (what, fail) in ways {
+        let mut c = Computer::new();
+        let (r, _) = c.start();
+        let first = c.isolate(&r, 2);
+        r.answered(first, c.now);
+        c.pass(600);
+        let second = c.isolate(&r, 4);
+        let (r, ev) = fail(&mut c, r, second);
+        assert_eq!(actions(&ev), ["response_failed"], "{what}");
+        assert!(ev[0].message.contains("goes on"), "{what}: {}", ev[0].message);
+        let left = c.fw.get().expect("isolated").1;
+        assert!((6000..=6600).contains(&left.as_secs()), "{what}: {left:?}");
+        let state = r.subscribe().borrow().state.clone();
+        assert!(state.isolation.is_some_and(|i| i.order_id == first && i.confirmed), "{what}");
+        c.pass(6601);
+        assert_eq!(actions(&r.tick(c.now)), ["response_released"], "{what}");
+        assert!(c.fw.get().is_none() && !c.file("isolation.json").exists(), "{what}");
+    }
+
+    // Whoever releases means both, and a time that is over does not begin again.
+    let mut c = Computer::new();
+    let (r, _) = c.start();
+    let first = c.isolate(&r, 1);
+    r.answered(first, c.now);
+    c.isolate(&r, 4);
+    let o = c.order(ResponseAction::ReleaseHost {});
+    assert_eq!(actions(&c.give(&r, &o)), ["response_failed", "response_released", "response_executed"]);
+    assert!(c.fw.get().is_none());
+    let first = c.isolate(&r, 1);
+    r.answered(first, c.now);
+    c.pass(3500);
+    c.isolate(&r, 4);
+    c.pass(121);
+    assert_eq!(actions(&r.tick(c.now)), ["response_failed", "response_released"]);
+    assert!(c.fw.get().is_none());
+}
+
+/// Something that cannot be replaced has the name of the list, as if the disk were full.
+#[test]
+fn a_release_needs_no_room_on_the_disk() {
+    let c = Computer::new();
+    let (r, _) = c.start();
+    let id = c.isolate(&r, 1);
+    r.answered(id, c.now);
+    std::fs::remove_file(c.file("orders.json")).unwrap();
+    std::fs::create_dir_all(c.file("orders.json").join("x")).unwrap();
+    let o = c.order(ResponseAction::IsolateHost { hours: 1 });
+    assert_eq!(actions(&c.give(&r, &o)), ["response_refused"]);
+    let o = c.order(ResponseAction::ReleaseHost {});
+    assert_eq!(actions(&c.give(&r, &o)), ["response_released", "response_executed"]);
+    assert!(c.fw.get().is_none());
+    assert!(c.give(&r, &o).is_empty(), "still only once");
+
+    // Nor a list that can be read.
+    *c.fw.active.lock().unwrap() = Some((Allowed { servers: vec![], port: 1 }, Duration::from_secs(1)));
+    let (r, _) = c.start();
+    let o = c.order(ResponseAction::ReleaseHost {});
+    assert_eq!(actions(&c.give(&r, &o)), ["response_executed"]);
+    assert!(c.fw.get().is_none());
+}
+
+/// The Base Filtering Engine of Windows takes a moment to restart.
+#[test]
+fn rules_that_are_gone_are_set_up_again_for_a_while() {
+    let mut c = Computer::new();
+    let (r, _) = c.start();
+    let id = c.isolate(&r, 1);
+    r.answered(id, c.now);
+    let lose = |c: &Computer, broken: bool| {
+        *c.fw.active.lock().unwrap() = None;
+        *c.fw.broken.lock().unwrap() = broken;
+    };
+    lose(&c, true);
+    for _ in 0..20 {
+        assert!(r.tick(c.now).is_empty() && c.fw.get().is_none(), "nothing half-way stays");
+        c.pass(5);
+    }
+    *c.fw.broken.lock().unwrap() = false;
+    assert!(r.tick(c.now).is_empty() && c.fw.get().is_some());
+    // The next time counts anew, and it does not go on for ever.
+    lose(&c, true);
+    for _ in 0..24 {
+        assert!(r.tick(c.now).is_empty());
+        c.pass(5);
+    }
+    assert_eq!(actions(&r.tick(c.now)), ["response_released"]);
 }
 
 #[test]

@@ -102,15 +102,13 @@ struct Counters {
     limit: AtomicU64,
 }
 
-type Job = Box<dyn FnOnce() + Send>;
-
 /// Handle to the buffer. Cheap to clone.
 #[derive(Clone)]
 pub struct Buffer {
     inner: Arc<Mutex<Inner>>,
     counters: Arc<Counters>,
     quarantined: Arc<Mutex<Option<Quarantined>>>,
-    worker: std::sync::mpsc::Sender<Job>,
+    worker: crate::worker::Worker,
     path: PathBuf,
 }
 
@@ -327,16 +325,7 @@ impl Buffer {
             std::fs::create_dir_all(parent).with_context(|| format!("cannot create {}", parent.display()))?;
         }
         let (inner, quarantined) = Inner::open_or_replace(path)?;
-        let (worker, jobs) = std::sync::mpsc::channel::<Job>();
-        std::thread::Builder::new()
-            .name("ilios-buffer".into())
-            .spawn(move || {
-                for job in jobs {
-                    // The caller sees its answer missing; the thread must survive for the others.
-                    let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(job));
-                }
-            })
-            .context("cannot start the buffer thread")?;
+        let worker = crate::worker::Worker::start("ilios-buffer")?;
         let b = Buffer {
             inner: Arc::new(Mutex::new(inner)),
             counters: Arc::default(),
@@ -497,17 +486,15 @@ impl Buffer {
     // -- async wrappers (run on the buffer thread) ---------------------------
 
     async fn run<R: Send + 'static>(&self, f: impl FnOnce(&Buffer) -> Result<R> + Send + 'static) -> Result<R> {
-        let (tx, rx) = tokio::sync::oneshot::channel();
         let b = self.clone();
         self.worker
-            .send(Box::new(move || {
+            .run(move || {
                 let r = f(&b);
                 // Before the answer: whoever gets it may drop the last handle and open the file again.
                 drop(b);
-                let _ = tx.send(r);
-            }))
-            .map_err(|_| anyhow!("the buffer thread has ended"))?;
-        rx.await.context("buffer task failed")?
+                r
+            })
+            .await?
     }
 
     pub async fn insert(&self, events: Vec<Event>) -> Result<InsertOutcome> {

@@ -59,6 +59,11 @@ impl StateLock {
         }
     }
 
+    /// Whether a running process has locked `dir`.
+    pub fn is_held(dir: &Path) -> bool {
+        Self::acquire(dir, Duration::ZERO).is_err_and(|e| e.is::<InUse>())
+    }
+
     /// For the start of a process, before it does or counts anything: only a
     /// lock held by another process is an error. A directory that does not
     /// exist or cannot be opened is left to the actual start to report.

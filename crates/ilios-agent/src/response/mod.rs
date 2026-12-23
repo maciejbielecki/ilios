@@ -54,6 +54,9 @@ pub const TICK: Duration = Duration::from_secs(5);
 const SETTINGS_INTERVAL: Duration = Duration::from_secs(600);
 /// The same while one of them is not: the network may only be starting.
 const UNAVAILABLE_INTERVAL: Duration = Duration::from_secs(60);
+/// Rules that something else removed are set up again for this long before the
+/// isolation is given up: what keeps them may only be restarting.
+const RESTORE_TIME: Duration = Duration::from_secs(120);
 /// Used ids are kept this long after the order expired.
 const KEEP_DAYS: i64 = 90;
 const MAX_ORDERS: usize = 5000;
@@ -97,6 +100,23 @@ struct Isolation {
     confirmed: bool,
     servers: Vec<IpAddr>,
     port: u16,
+    /// The confirmed isolation that this one replaces once it is confirmed
+    /// itself. If it fails, the earlier one goes on.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    previous: Option<Box<Isolation>>,
+}
+
+impl Isolation {
+    fn allowed(&self) -> Allowed {
+        Allowed { servers: self.servers.clone(), port: self.port }
+    }
+
+    fn time_left(&self, now: Now) -> Duration {
+        if clock_went_back(self, now) {
+            return Duration::ZERO;
+        }
+        (self.until - now.utc).to_std().unwrap_or_default().min(max_time())
+    }
 }
 
 /// `status.json`: what the helper itself found, for `ilios-agent response
@@ -123,6 +143,16 @@ struct Active {
     ends: Instant,
     /// Not confirmed yet: when it is given up.
     check_by: Option<Instant>,
+    /// Since when its rules are missing.
+    gone: Option<Instant>,
+    /// Why it has to end, while its rules cannot be removed.
+    ending: Option<String>,
+}
+
+impl Active {
+    fn new(saved: Isolation, ends: Instant, check_by: Option<Instant>) -> Active {
+        Active { saved, ends, check_by, gone: None, ending: None }
+    }
 }
 
 #[derive(Default)]
@@ -253,36 +283,18 @@ impl Responder {
                 return;
             }
         };
-        let left = (saved.until - now.utc).to_std().unwrap_or_default().min(max_time());
-        let allowed = Allowed { servers: saved.servers.clone(), port: saved.port };
+        let left = saved.time_left(now);
         let confirmed = saved.confirmed;
-        let order_id = saved.order_id;
-        st.active = Some(Active { saved: saved.clone(), ends: now.mono + left, check_by: None });
-        let why = if !self.cfg.allows(ResponseKind::IsolateHost) {
-            "host actions were switched off on this computer"
-        } else if !confirmed {
-            "the agent was stopped before the server had answered"
-        } else if left.is_zero() || clock_went_back(&saved, now) || self.release_asked() {
+        st.active = Some(Active::new(saved, now.mono + left, (!confirmed).then_some(now.mono)));
+        if !self.cfg.allows(ResponseKind::IsolateHost) {
+            events.extend(self.end(st, "host actions were switched off on this computer", now));
+        } else if self.release_asked() || (confirmed && left.is_zero()) {
             self.end_if_due(st, now, events);
-            return;
+        } else if !confirmed {
+            events.extend(self.give_up(st, "the agent was stopped before the server had answered", now));
         } else {
-            match self.tools.firewall.isolate(&allowed, left) {
-                Ok(()) => {
-                    tracing::warn!(until = %saved.until, "this computer is isolated (continued after a restart)");
-                    return;
-                }
-                Err(e) => {
-                    tracing::error!(error = %format!("{e:#}"), "the isolation cannot be continued");
-                    "the isolation could not be continued after a restart"
-                }
-            }
-        };
-        if self.lift(st, now) {
-            if !confirmed {
-                events.push(self.finish(st, order_id, OrderState::Failed, why, now));
-            } else {
-                events.push(released(&saved, why));
-            }
+            tracing::warn!("this computer was isolated when the helper stopped; the isolation continues");
+            events.extend(self.set_up_again(st, now));
         }
     }
 
@@ -320,15 +332,18 @@ impl Responder {
             return Vec::new();
         }
         let kind = order.action.kind();
-        let refused = if let Some(e) = &st.unreadable {
-            Err(format!("the list of used orders cannot be read ({e})"))
-        } else if !self.cfg.allows(kind) {
+        // It must work when nothing can be stored, for example on a full disk. All that a second
+        // use of the order could do is to end an isolation, in the few minutes before it expires.
+        let ends_isolation = kind == ResponseKind::ReleaseHost;
+        let refused = if !self.cfg.allows(kind) {
             Err(format!("{kind} is not allowed in agent.toml"))
+        } else if let Some(e) = st.unreadable.as_ref().filter(|_| !ends_isolation) {
+            Err(format!("the list of used orders cannot be read ({e})"))
         } else {
             order.check_time(now.utc)
         };
         st.orders.retain(|o| o.expires_at > now.utc - chrono::Duration::days(KEEP_DAYS));
-        if st.orders.len() >= MAX_ORDERS {
+        if st.orders.len() >= MAX_ORDERS && !ends_isolation {
             return vec![refusal_event(&order, "too many orders are remembered already")];
         }
         st.orders.push(Entry {
@@ -343,7 +358,9 @@ impl Responder {
             return vec![self.finish(st, order.id, OrderState::Refused, &why, now)];
         }
         // Before anything is done: an order must not be carried out twice.
-        if let Err(e) = self.save_orders(st) {
+        if let Err(e) = self.save_orders(st)
+            && !ends_isolation
+        {
             st.orders.pop();
             return vec![refusal_event(&order, &format!("its id cannot be stored ({e:#})"))];
         }
@@ -391,11 +408,13 @@ impl Responder {
     }
 
     fn isolate(&self, st: &mut Inner, order: &ResponseOrder, hours: u8, now: Now) -> Vec<Event> {
-        let allowed = match self.server().and_then(|(a, _)| self.tools.firewall.check().map(|_| a)) {
-            Ok(a) => a,
+        // First whether it can be done at all: without the network of the host the rest is not known either.
+        let allowed = match self.tools.firewall.check().and_then(|_| self.server()) {
+            Ok((a, _)) => a,
             Err(e) => return vec![self.finish(st, order.id, OrderState::Refused, &format!("{e:#}"), now)],
         };
         let time = Duration::from_secs(u64::from(hours) * 3600);
+        let before = st.active.take();
         let saved = Isolation {
             order_id: order.id,
             since: now.utc,
@@ -403,25 +422,22 @@ impl Responder {
             confirmed: false,
             servers: allowed.servers.clone(),
             port: allowed.port,
+            previous: before.as_ref().and_then(|b| match b.check_by {
+                None => Some(Box::new(b.saved.clone())),
+                Some(_) => b.saved.previous.clone(),
+            }),
         };
-        let before = st.active.take();
         // A request to end an earlier isolation does not concern this one.
         let _ = std::fs::remove_file(self.dir.join("release"));
         // The record first: whatever happens next, it is ended by it.
         let done = self.save_isolation(&saved).and_then(|()| self.tools.firewall.isolate(&allowed, CHECK_TIME + CHECK_MARGIN));
-        st.active = Some(Active { saved, ends: now.mono + time, check_by: Some(now.mono + CHECK_TIME) });
+        st.active = Some(Active::new(saved, now.mono + time, Some(now.mono + CHECK_TIME)));
         let mut events = Vec::new();
-        if let Some(b) = before {
-            let why = "replaced by a newer order to isolate";
-            events.push(match b.check_by {
-                Some(_) => self.finish(st, b.saved.order_id, OrderState::Failed, why, now),
-                None => released(&b.saved, why),
-            });
+        if let Some(b) = before.filter(|b| b.check_by.is_some()) {
+            events.push(self.finish(st, b.saved.order_id, OrderState::Failed, REPLACED, now));
         }
         if let Err(e) = done {
-            self.lift(st, now);
-            let why = format!("the isolation could not be set up and was undone: {e:#}");
-            events.push(self.finish(st, order.id, OrderState::Failed, &why, now));
+            events.extend(self.give_up(st, &format!("the isolation could not be set up and was undone: {e:#}"), now));
             return events;
         }
         tracing::warn!(servers = ?allowed.servers, port = allowed.port, "this computer is isolated; waiting for an answer of the server");
@@ -432,26 +448,23 @@ impl Responder {
     /// The server has answered a request sent after the isolation `order`.
     pub fn answered(&self, order: Uuid, now: Now) -> Vec<Event> {
         let mut st = self.lock();
-        let Some(a) = st.active.clone().filter(|a| a.check_by.is_some() && a.saved.order_id == order) else { return Vec::new() };
-        let saved = Isolation { confirmed: true, ..a.saved };
+        let Some(a) = st.active.clone().filter(|a| a.check_by.is_some() && a.ending.is_none() && a.saved.order_id == order) else {
+            return Vec::new();
+        };
+        let previous = a.saved.previous.clone();
+        let saved = Isolation { confirmed: true, previous: None, ..a.saved };
         let left = a.ends.saturating_duration_since(now.mono);
-        let done = self.save_isolation(&saved).and_then(|()| self.tools.firewall.extend(left));
+        let fw = &self.tools.firewall;
+        let done = self.save_isolation(&saved).and_then(|()| fw.extend(left).or_else(|_| fw.isolate(&saved.allowed(), left)));
         let events = match done {
             Ok(()) => {
                 let detail = until(&saved);
-                st.active = Some(Active { saved, ends: a.ends, check_by: None });
-                vec![self.finish(&mut st, order, OrderState::Executed, &detail, now)]
+                st.active = Some(Active::new(saved, a.ends, None));
+                let mut events: Vec<Event> = previous.iter().map(|p| released(p, REPLACED)).collect();
+                events.push(self.finish(&mut st, order, OrderState::Executed, &detail, now));
+                events
             }
-            Err(e) => {
-                self.lift(&mut st, now);
-                vec![self.finish(
-                    &mut st,
-                    order,
-                    OrderState::Failed,
-                    &format!("the isolation could not be kept and was undone: {e:#}"),
-                    now,
-                )]
-            }
+            Err(e) => self.give_up(&mut st, &format!("the isolation could not be kept and was undone: {e:#}"), now),
         };
         self.publish(&st);
         events
@@ -461,16 +474,13 @@ impl Responder {
         let Some(a) = st.active.clone() else {
             return vec![self.finish(st, order.id, OrderState::Executed, "this computer was not isolated", now)];
         };
-        if !self.lift(st, now) {
-            return vec![self.finish(st, order.id, OrderState::Failed, "the rules cannot be removed now; it is tried again", now)];
-        }
-        let mut events = Vec::new();
-        if a.check_by.is_some() {
-            events.push(self.finish(st, a.saved.order_id, OrderState::Failed, "released before the server had answered", now));
+        let why = if a.check_by.is_some() { "released before the server had answered" } else { "released by an order of the server" };
+        let mut events = self.end(st, why, now);
+        events.push(if st.active.is_some() {
+            self.finish(st, order.id, OrderState::Failed, "the rules cannot be removed now; it is tried again", now)
         } else {
-            events.push(released(&a.saved, "released by an order of the server"));
-        }
-        events.push(self.finish(st, order.id, OrderState::Executed, "the isolation was ended", now));
+            self.finish(st, order.id, OrderState::Executed, "the isolation was ended", now)
+        });
         events
     }
 
@@ -481,22 +491,10 @@ impl Responder {
         if st.active.is_some() {
             self.end_if_due(&mut st, now, &mut events);
         }
-        if let Some(a) = st.active.clone()
-            && !self.tools.firewall.in_force().unwrap_or(true)
-        {
-            // For example `nft flush ruleset` by another service.
+        if st.active.as_ref().is_some_and(|a| a.ending.is_none()) && !self.tools.firewall.in_force().unwrap_or(true) {
+            // For example `nft flush ruleset` by another service, or a restart of the Base Filtering Engine.
             tracing::warn!("the rules of the isolation are gone; setting them up again");
-            let until = a.check_by.map_or(a.ends, |c| c + CHECK_MARGIN);
-            let allowed = Allowed { servers: a.saved.servers.clone(), port: a.saved.port };
-            if let Err(e) = self.tools.firewall.isolate(&allowed, until.saturating_duration_since(now.mono)) {
-                let why = format!("its rules were removed by something else and could not be set up again: {e:#}");
-                if self.lift(&mut st, now) {
-                    events.push(match a.check_by {
-                        Some(_) => self.finish(&mut st, a.saved.order_id, OrderState::Failed, &why, now),
-                        None => released(&a.saved, &why),
-                    });
-                }
-            }
+            events.extend(self.set_up_again(&mut st, now));
         }
         let interval = if self.report.borrow().settings.unavailable.is_empty() { SETTINGS_INTERVAL } else { UNAVAILABLE_INTERVAL };
         let due = self.cfg.enabled && st.settings_checked.is_none_or(|t| now.mono.duration_since(t) >= interval);
@@ -513,38 +511,80 @@ impl Responder {
         let asked = self.release_asked() || !self.dir.join("isolation.json").exists();
         let why = if asked {
             "ended by an administrator of the computer"
+        } else if let Some(why) = &a.ending {
+            why.as_str()
         } else if given_up {
-            "the server could not be reached within 2 minutes after isolating; the isolation was lifted"
-        } else if now.mono >= a.ends || now.utc >= a.saved.until {
-            "the time is over"
+            let why = "the server could not be reached within 2 minutes after isolating; the isolation was lifted";
+            events.extend(self.give_up(st, why, now));
+            return;
         } else if clock_went_back(&a.saved, now) {
             "the clock was set back"
+        } else if now.mono >= a.ends || now.utc >= a.saved.until {
+            "the time is over"
         } else {
             return;
         };
-        if self.lift(st, now) {
-            events.push(match a.check_by {
-                Some(_) => self.finish(st, a.saved.order_id, OrderState::Failed, why, now),
-                None => released(&a.saved, why),
-            });
-        }
+        events.extend(self.end(st, why, now));
     }
 
-    /// End the isolation. When the rules cannot be removed it is tried again
-    /// with the next tick, and false is returned.
-    fn lift(&self, st: &mut Inner, now: Now) -> bool {
+    /// The isolation that is not confirmed yet has failed: go on with the one
+    /// from before, if there was one, or end it.
+    fn give_up(&self, st: &mut Inner, why: &str, now: Now) -> Vec<Event> {
+        let Some(a) = st.active.clone() else { return Vec::new() };
+        if let Some(p) = a.saved.previous.filter(|p| !p.time_left(now).is_zero()) {
+            let left = p.time_left(now);
+            match self.save_isolation(&p).and_then(|()| self.tools.firewall.isolate(&p.allowed(), left)) {
+                Ok(()) => {
+                    let detail = format!("{why}; the isolation from before goes on ({})", until(&p));
+                    st.active = Some(Active::new(*p, now.mono + left, None));
+                    return vec![self.finish(st, a.saved.order_id, OrderState::Failed, &detail, now)];
+                }
+                Err(e) => tracing::error!(error = %format!("{e:#}"), "the isolation from before cannot be continued"),
+            }
+        }
+        self.end(st, why, now)
+    }
+
+    /// Put the rules of the isolation back in force. As long as that fails it
+    /// is tried again with every tick, for a while.
+    fn set_up_again(&self, st: &mut Inner, now: Now) -> Vec<Event> {
+        let Some(a) = &mut st.active else { return Vec::new() };
+        let until = a.check_by.map_or(a.ends, |c| c + CHECK_MARGIN);
+        let Err(e) = self.tools.firewall.isolate(&a.saved.allowed(), until.saturating_duration_since(now.mono)) else {
+            a.gone = None;
+            return Vec::new();
+        };
+        let gone = *a.gone.get_or_insert(now.mono);
+        let unconfirmed = a.check_by.is_some();
+        tracing::error!(error = %format!("{e:#}"), "the rules of the isolation cannot be set up again");
+        self.undo();
+        if now.mono.duration_since(gone) < RESTORE_TIME {
+            return Vec::new();
+        }
+        let why = format!("its rules were removed by something else and could not be set up again: {e:#}");
+        if unconfirmed { self.give_up(st, &why, now) } else { self.end(st, &why, now) }
+    }
+
+    /// End the isolation and report it. When the rules cannot be removed it is
+    /// tried again with the next tick, and nothing is returned.
+    fn end(&self, st: &mut Inner, why: &str, now: Now) -> Vec<Event> {
         if !self.undo() {
             if let Some(a) = &mut st.active {
-                a.ends = now.mono;
+                a.ending = Some(why.to_string());
             }
-            return false;
+            return Vec::new();
         }
-        st.active = None;
         for f in ["isolation.json", "release"] {
             let _ = std::fs::remove_file(self.dir.join(f));
         }
-        tracing::warn!("this computer is not isolated any more");
-        true
+        let Some(a) = st.active.take() else { return Vec::new() };
+        tracing::warn!(reason = why, "this computer is not isolated any more");
+        if a.check_by.is_none() {
+            return vec![released(&a.saved, why)];
+        }
+        let mut events = vec![self.finish(st, a.saved.order_id, OrderState::Failed, why, now)];
+        events.extend(a.saved.previous.map(|p| released(&p, why)));
+        events
     }
 
     fn undo(&self) -> bool {
@@ -582,6 +622,10 @@ impl Responder {
     }
 
     fn save_isolation(&self, i: &Isolation) -> Result<()> {
+        // On a full disk the record that is there already is enough.
+        if read_json::<Isolation>(&self.dir.join("isolation.json")).is_ok_and(|r| r.as_ref() == Some(i)) {
+            return Ok(());
+        }
         crate::fsutil::write_atomic(&self.dir.join("isolation.json"), &serde_json::to_vec(i)?)
     }
 
@@ -632,8 +676,8 @@ impl Responder {
             ready()?;
             match k {
                 ResponseKind::IsolateHost => {
-                    let (a, source) = self.server()?;
                     let how = self.tools.firewall.check()?;
+                    let (a, source) = self.server()?;
                     let list: Vec<String> = a.servers.iter().map(IpAddr::to_string).collect();
                     Ok(format!("{how}; the server stays reachable at {}, port {} ({source})", list.join(", "), a.port))
                 }
@@ -739,6 +783,8 @@ fn usable(mut addresses: Vec<IpAddr>) -> Vec<IpAddr> {
     addresses.dedup();
     addresses
 }
+
+const REPLACED: &str = "replaced by a newer order to isolate";
 
 struct Refusal {
     why: String,

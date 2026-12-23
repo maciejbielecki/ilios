@@ -32,6 +32,7 @@ use crate::response::{self, Now, Responder};
 use crate::rollback::{self, Verdict, Watch};
 use crate::runtime::{AbortOnDrop, ModuleRuntime, Registry, agent_event, needs_elevation};
 use crate::state_lock::StateLock;
+use crate::worker::Worker;
 
 /// Largest event batch sent in one frame.
 const BATCH_EVENTS: usize = 500;
@@ -71,6 +72,8 @@ pub struct HelperEnv {
     pub restart: CancellationToken,
     /// Host actions; [`HelperEnv::new`] sets one that refuses everything.
     pub response: Arc<Responder>,
+    /// Their thread: ending an isolation must not wait for a collector.
+    pub response_thread: Option<Worker>,
 }
 
 impl HelperEnv {
@@ -83,6 +86,7 @@ impl HelperEnv {
             module_state: helper_dir.join("modules"),
             response: Arc::new(Responder::new(&AgentConfig::default(), &helper_dir, response::Tools::system())),
             watch: Arc::new(Mutex::new(Watch::new(rollback::Store::new(&helper_dir).is_pending(), true))),
+            response_thread: Worker::start("ilios-response").inspect_err(|e| tracing::error!("{e:#}")).ok(),
             helper_dir,
             update,
             shutdown_timeout,
@@ -106,7 +110,12 @@ impl HelperEnv {
     /// Run something of the [`Responder`], which may block, and emit its events.
     async fn respond(&self, f: impl FnOnce(&Responder) -> Vec<Event> + Send + 'static) {
         let r = self.response.clone();
-        match tokio::task::spawn_blocking(move || f(&r)).await {
+        let job = move || f(&r);
+        let done = match &self.response_thread {
+            Some(t) => t.run(job).await,
+            None => tokio::task::spawn_blocking(job).await.map_err(anyhow::Error::from),
+        };
+        match done {
             Ok(events) => events.into_iter().for_each(|ev| self.emit(ev)),
             Err(e) => tracing::error!(error = %e, "a host action was interrupted"),
         }
@@ -573,6 +582,21 @@ mod tests {
         let os = ilios_core::OsFamily::current().as_str();
         let sig = sign_update(sk, &UpdateInfo { version, os, arch: std::env::consts::ARCH, package: "deb" }, &d).unwrap();
         install_package(env, &pkg.to_string_lossy(), version, "deb", &hex::encode(d), &sig).await.unwrap_err().to_string()
+    }
+
+    /// Collectors that hang may occupy the whole blocking pool.
+    #[test]
+    fn host_actions_do_not_wait_for_collectors() {
+        let rt = tokio::runtime::Builder::new_current_thread().max_blocking_threads(1).enable_all().build().unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let env = HelperEnv::new(Registry::default(), dir.path().to_path_buf(), Default::default(), Duration::from_secs(1));
+        let (release, wait) = std::sync::mpsc::channel::<()>();
+        rt.block_on(async {
+            let _busy = tokio::task::spawn_blocking(move || wait.recv());
+            let ran = tokio::time::timeout(Duration::from_secs(5), env.respond(|r| r.tick(Now::get()))).await;
+            release.send(()).unwrap();
+            ran.expect("not blocked by the pool");
+        });
     }
 
     #[tokio::test]

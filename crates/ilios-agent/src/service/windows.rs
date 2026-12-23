@@ -72,7 +72,7 @@ fn service_main(_args: Vec<OsString>) {
 }
 
 /// Longest orderly shutdown: modules, helper events, buffer, transport.
-const STOP_WAIT: Duration = Duration::from_secs(45);
+pub(super) const STOP_WAIT: Duration = Duration::from_secs(45);
 
 fn report(handle: &ServiceStatusHandle, state: ServiceState, code: u32) {
     let _ = handle.set_service_status(status_of(state, code));

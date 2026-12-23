@@ -35,6 +35,7 @@ pub mod trust;
 pub mod update;
 #[cfg(windows)]
 pub mod winsec;
+pub mod worker;
 
 /// Agent version (from Cargo).
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");

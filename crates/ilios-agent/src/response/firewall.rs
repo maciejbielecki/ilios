@@ -26,6 +26,7 @@ pub trait Firewall: Send + Sync {
     fn extend(&self, time: Duration) -> Result<()>;
     /// End it; also when there is none.
     fn lift(&self) -> Result<()>;
+    /// An error when it cannot be found out.
     fn in_force(&self) -> Result<bool>;
 }
 
@@ -94,10 +95,16 @@ mod imp {
 
     use super::*;
 
-    pub struct System;
+    /// How it is found out whether this process sees the network of the host.
+    pub struct System(fn() -> Result<(), String>);
 
     pub fn system() -> System {
-        System
+        System(crate::platform::network_namespace)
+    }
+
+    #[cfg(test)]
+    pub fn anywhere() -> System {
+        System(|| Ok(()))
     }
 
     /// Run `nft` with `script` as its input. By full path: the search path is not ours.
@@ -131,14 +138,26 @@ mod imp {
         Ok(())
     }
 
+    impl System {
+        /// The unit of the helper up to 0.1.3 gave it an empty network of its
+        /// own, and an update of the executable alone leaves the unit. Rules set
+        /// up there change nothing, while the main process reaches the server
+        /// and confirms.
+        fn of_the_host(&self) -> Result<()> {
+            (self.0)().map_err(|e| anyhow!(e))
+        }
+    }
+
     impl Firewall for System {
         fn check(&self) -> Result<String> {
+            self.of_the_host()?;
             let example = Allowed { servers: vec![[192, 0, 2, 1].into(), std::net::Ipv6Addr::LOCALHOST.into()], port: 1 };
             run(&["-c", "-f", "-"], &nft_rules(&example, Duration::from_secs(60)))?;
             Ok("nftables can be used".into())
         }
 
         fn isolate(&self, allowed: &Allowed, time: Duration) -> Result<()> {
+            self.of_the_host()?;
             run(&["-f", "-"], &nft_rules(allowed, time))
         }
 
@@ -229,7 +248,7 @@ fn wfp_rules(allowed: &Allowed) -> Vec<Rule> {
 mod imp {
     use std::ptr::{null, null_mut};
 
-    use windows_sys::Win32::Foundation::{FWP_E_SUBLAYER_NOT_FOUND, HANDLE};
+    use windows_sys::Win32::Foundation::HANDLE;
     use windows_sys::Win32::NetworkManagement::WindowsFilteringPlatform::*;
     use windows_sys::Win32::System::Rpc::RPC_C_AUTHN_WINNT;
     use windows_sys::core::GUID;
@@ -365,18 +384,21 @@ mod imp {
             ok(unsafe { FwpmFilterAdd0(self.engine, &filter, null_mut(), null_mut()) }, "add a filter")
         }
 
-        fn exists(&self) -> Result<bool> {
+        /// Any error means no: when the service of the platform (Base Filtering
+        /// Engine) restarts, the session and its filters are gone, and only a
+        /// new session can bring them back.
+        fn exists(&self) -> bool {
             let mut found: *mut FWPM_SUBLAYER0 = null_mut();
             // SAFETY: open engine, valid pointers.
             let code = unsafe { FwpmSubLayerGetByKey0(self.engine, &self.sublayer, &mut found) };
-            if code == FWP_E_SUBLAYER_NOT_FOUND as u32 {
-                return Ok(false);
+            if let Err(e) = ok(code, "find the filters of the isolation") {
+                tracing::warn!("{e:#}");
+                return false;
             }
-            ok(code, "be queried")?;
             let mut p: *mut core::ffi::c_void = found.cast();
             // SAFETY: allocated by the call above, freed once.
             unsafe { FwpmFreeMemory0(&mut p) };
-            Ok(true)
+            true
         }
     }
 
@@ -414,7 +436,7 @@ mod imp {
         }
 
         fn in_force(&self) -> Result<bool> {
-            self.lock().as_ref().map_or(Ok(false), Session::exists)
+            Ok(self.lock().as_ref().is_some_and(Session::exists))
         }
     }
 }
@@ -580,7 +602,12 @@ mod tests {
             assert_eq!(reached(), (false, false), "in, {when}");
         };
 
-        let fw = system();
+        // As the helper with a unit of 0.1.3 would.
+        let e = system().check().unwrap_err().to_string();
+        assert!(e.contains("ilios-agent service install"), "{e}");
+        assert!(system().isolate(&allowed(), Duration::from_secs(60)).is_err());
+
+        let fw = imp::anywhere();
         open("before");
         fw.check().unwrap();
         open("the check changes nothing");

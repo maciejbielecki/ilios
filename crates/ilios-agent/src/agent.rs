@@ -368,6 +368,23 @@ impl MaxLevel for PrivilegeLevel {
 /// two minutes. Meanwhile the channel fills and the collectors wait, which
 /// loses nothing for sources that keep their own records.
 const STORE_ATTEMPTS: u32 = 10;
+/// Parts of an orderly stop, one after the other: what the helper still
+/// delivers, the way into the buffer, the last batch, the connection.
+const PIPE_WAIT: Duration = Duration::from_secs(5);
+const FLUSH_WAIT: Duration = Duration::from_secs(2);
+const LINK_WAIT: Duration = Duration::from_secs(5);
+
+/// The helper stops its modules with the same grace period as this process,
+/// and then waits for acknowledgements.
+fn helper_drain(cfg: &AgentConfig) -> Duration {
+    Duration::from_secs(cfg.shutdown_timeout_secs) + crate::helper::ACK_WAIT + Duration::from_secs(2)
+}
+
+/// The service manager must not end the process before this.
+pub fn longest_stop(cfg: &AgentConfig) -> Duration {
+    helper_drain(cfg) + Duration::from_secs(1) + PIPE_WAIT + FLUSH_WAIT + LINK_WAIT
+}
+
 const STORE_BACKOFF: Duration = Duration::from_millis(500);
 const STORE_BACKOFF_MAX: Duration = Duration::from_secs(30);
 /// Repetitions while the agent stops.
@@ -613,8 +630,7 @@ pub async fn run(opts: AgentOptions, cancel: CancellationToken) -> Result<i32> {
     let contact: Arc<ServerContact> = Arc::default();
     let response_changed: Arc<Notify> = Arc::default();
     let (helper_tx, helper_rx) = mpsc::channel(4);
-    // The helper stops its modules with the same grace period, then waits for acknowledgements.
-    let helper_drain = Duration::from_secs(cfg.shutdown_timeout_secs) + crate::helper::ACK_WAIT + Duration::from_secs(2);
+    let helper_drain = helper_drain(&cfg);
     let helper = (cfg.privilege_mode == PrivilegeMode::Separated).then(|| {
         let out = Outputs {
             events: tx.clone(),
@@ -738,15 +754,15 @@ pub async fn run(opts: AgentOptions, cancel: CancellationToken) -> Result<i32> {
         let _ = tokio::time::timeout(helper_drain + Duration::from_secs(1), h.ended()).await;
     }
     pipeline_stop.cancel();
-    let _ = tokio::time::timeout(Duration::from_secs(5), pipe).await;
+    let _ = tokio::time::timeout(PIPE_WAIT, pipe).await;
     // Give the transport a moment to flush the final events, then stop it.
     shared.buffered.notify_one();
-    let flush_until = tokio::time::Instant::now() + Duration::from_secs(2);
+    let flush_until = tokio::time::Instant::now() + FLUSH_WAIT;
     while shared.link_state().connected && shared.buffer.counters().0 > 0 && tokio::time::Instant::now() < flush_until {
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
     link_cancel.cancel();
-    let _ = tokio::time::timeout(Duration::from_secs(5), link).await;
+    let _ = tokio::time::timeout(LINK_WAIT, link).await;
     let mut snap = shared.snapshot().await;
     snap.connected = false;
     snap.running = false;

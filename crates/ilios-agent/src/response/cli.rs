@@ -119,8 +119,9 @@ fn describe(allowed: &[ResponseKind], findings: &[Finding]) -> Vec<(ResponseKind
 /// End an isolation without the server.
 pub fn release(cfg: &AgentConfig) -> Result<i32> {
     need_admin()?;
-    let dir = cfg.helper_dir().join("response");
-    if ask_release(&dir, &*firewall::system(), Duration::from_secs(20))? {
+    let helper_dir = cfg.helper_dir();
+    let runs = || crate::state_lock::StateLock::is_held(&helper_dir);
+    if ask_release(&helper_dir.join("response"), &*firewall::system(), &runs, Duration::from_secs(20))? {
         println!("this computer is not isolated any more");
     } else {
         println!("this computer was not isolated by ILIOS");
@@ -128,28 +129,47 @@ pub fn release(cfg: &AgentConfig) -> Result<i32> {
     Ok(0)
 }
 
+const RESTART_HELPER: &str = if cfg!(windows) {
+    "restart the helper, which ends the isolation: Restart-Service ilios-agent-helper -Force"
+} else {
+    "restart the helper, which ends the isolation: sudo systemctl restart ilios-agent-helper"
+};
+
 /// Returns whether there was an isolation. The rules can be removed here on
 /// Linux; on Windows they belong to the helper, which is asked, or are gone
 /// with it.
-fn ask_release(dir: &Path, fw: &dyn Firewall, wait: Duration) -> Result<bool> {
+fn ask_release(dir: &Path, fw: &dyn Firewall, helper_runs: &dyn Fn() -> bool, wait: Duration) -> Result<bool> {
     let record = dir.join("isolation.json");
     let there = record.exists();
-    if there {
-        crate::fsutil::write_atomic(&dir.join("release"), b"")?;
-    }
     let rules = cfg!(target_os = "linux") && fw.in_force().unwrap_or(there);
-    if rules {
-        fw.lift()?;
-    }
+    // First of all: the rest needs room on the disk.
+    let lifted = if rules { fw.lift() } else { Ok(()) };
     if there {
+        let asked = crate::fsutil::write_atomic(&dir.join("release"), b"");
+        if asked.is_err() {
+            // The helper takes a missing record for the same request.
+            std::fs::remove_file(&record).context("the record of the isolation cannot be removed")?;
+        }
         let until = Instant::now() + wait;
         while record.exists() && Instant::now() < until {
             std::thread::sleep(Duration::from_millis(100));
         }
-        if record.exists() {
-            // No helper is running that could do it; a later one finds nothing to continue.
-            std::fs::remove_file(&record).context("the record of the isolation cannot be removed")?;
+        if !helper_runs() {
+            // Without it a later one must find nothing to continue.
+            if record.exists() {
+                std::fs::remove_file(&record).context("the record of the isolation cannot be removed")?;
+            }
+        } else if cfg!(target_os = "linux") {
+            // It finds the request with its next step.
+        } else if record.exists() {
+            bail!("the helper has not ended the isolation; {RESTART_HELPER}");
+        } else if let Err(e) = asked {
+            bail!("the helper was asked, but cannot tell whether it has ended the isolation ({e:#}). If it goes on, {RESTART_HELPER}");
         }
+    }
+    lifted?;
+    if cfg!(target_os = "linux") && fw.in_force().unwrap_or(false) {
+        bail!("the rules of the isolation are still there; {RESTART_HELPER}");
     }
     Ok(there || rules)
 }
@@ -196,9 +216,42 @@ mod tests {
     fn a_release_works_without_the_helper() {
         let d = tempfile::tempdir().unwrap();
         let fw = FakeFirewall::default();
-        assert!(!ask_release(d.path(), &fw, Duration::ZERO).unwrap());
+        let release = |fw: &FakeFirewall| ask_release(d.path(), fw, &|| false, Duration::ZERO);
+        assert!(!release(&fw).unwrap());
         std::fs::write(d.path().join("isolation.json"), b"{}").unwrap();
-        assert!(ask_release(d.path(), &fw, Duration::ZERO).unwrap());
+        assert!(release(&fw).unwrap());
         assert!(!d.path().join("isolation.json").exists());
+
+        // Also when nothing can be stored: here something else has the name of the request.
+        std::fs::remove_file(d.path().join("release")).unwrap();
+        std::fs::create_dir_all(d.path().join("release/x")).unwrap();
+        std::fs::write(d.path().join("isolation.json"), b"{}").unwrap();
+        fw.isolate(&Allowed { servers: vec![], port: 1 }, Duration::from_secs(9)).unwrap();
+        assert!(release(&fw).unwrap());
+        assert!(!d.path().join("isolation.json").exists());
+        assert_eq!(fw.in_force().unwrap(), !cfg!(target_os = "linux"), "elsewhere the rules belong to the helper");
+    }
+
+    /// On Windows only the helper can remove the rules.
+    #[test]
+    fn a_helper_that_does_not_answer_is_no_success() {
+        let d = tempfile::tempdir().unwrap();
+        std::fs::write(d.path().join("isolation.json"), b"{}").unwrap();
+        let fw = FakeFirewall::default();
+        let r = ask_release(d.path(), &fw, &|| true, Duration::ZERO);
+        if cfg!(target_os = "linux") {
+            assert!(r.unwrap());
+        } else {
+            assert!(r.unwrap_err().to_string().contains("Restart-Service ilios-agent-helper"));
+        }
+        assert!(d.path().join("isolation.json").exists() && d.path().join("release").exists(), "the request stays");
+    }
+
+    #[test]
+    fn a_running_helper_is_recognised() {
+        let d = tempfile::tempdir().unwrap();
+        assert!(!crate::state_lock::StateLock::is_held(d.path()));
+        let _lock = crate::state_lock::StateLock::acquire(d.path(), Duration::ZERO).unwrap();
+        assert!(crate::state_lock::StateLock::is_held(d.path()));
     }
 }

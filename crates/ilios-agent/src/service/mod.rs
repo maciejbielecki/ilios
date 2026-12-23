@@ -101,3 +101,17 @@ pub async fn shutdown_signal() {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_orderly_stop_is_not_cut_off() {
+        let value = MAIN_UNIT.lines().find_map(|l| l.strip_prefix("TimeoutStopSec=")).unwrap();
+        let limit = std::time::Duration::from_secs(value.parse().unwrap());
+        assert!(limit > crate::agent::longest_stop(&Default::default()) + std::time::Duration::from_secs(5));
+        #[cfg(windows)]
+        assert_eq!(limit, windows::STOP_WAIT);
+    }
+}
