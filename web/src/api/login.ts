@@ -31,6 +31,9 @@ export interface PasskeyList {
   unavailable: string | null;
 }
 
+/** The setting with the web address of the console: passkeys and the login provider need it. */
+export const WEB_ADDRESS_SETTING = '/settings?tab=general&setting=notifications.public_base_url';
+
 export type AutoCreate = 'off' | 'mapped' | 'all';
 
 export interface RoleRule {

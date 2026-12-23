@@ -5,7 +5,7 @@
 // which lives on the Remediation tab.
 
 import { Fragment, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
-import { Link } from 'react-router';
+import { Link, useSearchParams } from 'react-router';
 import { Activity, RotateCcw, ShieldCheck, Sparkles } from 'lucide-react';
 import { api } from '../../api/client';
 import { useApiMutation, useApiQuery } from '../../api/hooks';
@@ -76,7 +76,7 @@ const LABELS: Record<string, string> = {
   'retention.incident_timeline_days': t('Keep the history of closed incidents for'),
   'retention.software_versions_days': t('Keep software that is no longer installed for'),
   'security.require_mfa_for_admins': t('Require two-step sign-in for administrators'),
-  'notifications.public_base_url': t('Web address used in notification links'),
+  'notifications.public_base_url': t('Web address of this console'),
   'notifications.retry_hours': t('Try to send a message again for'),
   'notifications.allow_private_addresses': t('Allow channels in your own network'),
   'remediation.proposal_expiry_hours': t('Proposals expire after'),
@@ -121,7 +121,7 @@ const HELP: Record<string, string> = {
   'retention.incident_timeline_days': t('History entries of incidents that are no longer open are deleted after this time; the incidents stay. 0 keeps them for good.'),
   'retention.software_versions_days': t('A program or version that a computer no longer reports disappears from its software list after this time. 0 keeps it for good.'),
   'security.require_mfa_for_admins': t('When on, administrators who have not set up two-step sign-in can only do that (and sign out) until they have.'),
-  'notifications.public_base_url': t('The address of this console as people reach it, for example https://ilios.example.org. Notifications use it to link to incidents. Leave empty to send messages without links.'),
+  'notifications.public_base_url': t('The address under which everybody opens this console, for example https://ilios.example.org. Links in notifications, passkeys and the login provider need it. Passkeys belong to the host name: after you change it, the existing ones no longer work and people have to add new ones. A change also needs the new callback address at the login provider.'),
   'notifications.retry_hours': t('When a channel does not accept a message, ILIOS tries again for this long, at growing intervals. With 0 it tries only a few times at once.'),
   'notifications.allow_private_addresses': t('On: channels may use a mail server, Gotify or ntfy in your own network. Turn it off when the people who edit channels must not reach internal services through this server.'),
   'remediation.proposal_expiry_hours': t('A remediation proposal that nobody approves or rejects within this time expires.'),
@@ -255,7 +255,7 @@ function toDraft(kind: ValueKind, v: unknown): Draft {
 
 function showValue(v: unknown): string {
   if (v === undefined) return '—';
-  if (v === '') return '(empty)';
+  if (v === '') return t('(empty)');
   return typeof v === 'string' ? v : JSON.stringify(v);
 }
 
@@ -445,6 +445,16 @@ export function GeneralSettings({ onSection }: { onSection?: (id: SectionId) => 
   const [drafts, setDrafts] = useState<Record<string, Draft>>({});
   const [errors, setErrors] = useState<Record<string, string>>({});
   const [saving, setSaving] = useState<SectionId | null>(null);
+  // a link from another page to one setting: `?setting=<key>`
+  const [sp] = useSearchParams();
+  const wanted = sp.get('setting');
+  const loaded = !!q.data;
+  useEffect(() => {
+    if (!wanted || !loaded) return;
+    const row = [...document.querySelectorAll<HTMLElement>('[data-setting]')].find((e) => e.dataset.setting === wanted);
+    row?.scrollIntoView?.({ block: 'center' });
+    row?.querySelector<HTMLElement>('input, select, textarea, button')?.focus({ preventScroll: true });
+  }, [wanted, loaded]);
 
   const save = useApiMutation(
     async (changes: { key: string; value: unknown }[]): Promise<SaveResult[]> =>

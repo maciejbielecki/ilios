@@ -3,7 +3,7 @@ import { Link } from 'react-router';
 import { KeyRound, Pencil, Trash2 } from 'lucide-react';
 import { api, asItems, errorMessage } from '../../api/client';
 import { useApiMutation, useApiQuery } from '../../api/hooks';
-import { passkeyOptions, type Passkey, type PasskeyList } from '../../api/login';
+import { passkeyOptions, WEB_ADDRESS_SETTING, type Passkey, type PasskeyList } from '../../api/login';
 import { useAuth } from '../../auth/AuthContext';
 import { createPasskey, passkeysSupported } from '../../auth/passkeys';
 import { PasskeyProblemHelp } from '../../auth/PasskeyProblemHelp';
@@ -222,7 +222,7 @@ export function PasskeysPanel({ onAdded }: { onAdded?: () => void }) {
                   {can('settings:write') ? (
                     <>
                       {' '}
-                      <Link to="/settings?tab=general">{t('Open settings')}</Link>
+                      <Link to={WEB_ADDRESS_SETTING}>{t('Open settings')}</Link>
                     </>
                   ) : null}
                 </div>

@@ -51,6 +51,7 @@ describe('the console in Polish', () => {
     expect(screen.getByText('Baza danych odpowiada.')).toBeInTheDocument();
     await router.navigate('/settings?tab=general');
     expect(await screen.findByLabelText(/^Przechowuj zdarzenia przez/)).toBeInTheDocument();
+    expect(screen.getAllByText('(puste)').length).toBeGreaterThan(0);
   });
 
   it('notifications: the sentence, and a refusal of the server in Polish', async () => {
