@@ -63,15 +63,58 @@ export function IsolationBanner({ agent, q }: { agent: Agent; q: HostQuery }) {
 
 const KINDS = (['isolate_host', 'release_host', 'stop_process'] satisfies HostActionKind[]).map((kind) => ({ kind, name: orderKind(kind) }));
 
-const RESPONSE_LINES = '[response]\nenabled = true\nactions = ["isolate_host", "release_host", "stop_process"]';
+const ACTIONS_LINE = 'actions = ["isolate_host", "release_host", "stop_process"]';
+const RESPONSE_LINES = `[response]\nenabled = true\n${ACTIONS_LINE}`;
 const PRIVILEGE_LINE = 'privilege_mode = "separated"';
 const FILES = {
   windows: {
     path: '%ProgramData%\\ILIOS\\agent\\agent.toml',
-    commands: 'Restart-Service ilios-agent-helper, ilios-agent\n& "$env:ProgramFiles\\ILIOS\\ilios-agent.exe" response check',
+    check: '& "$env:ProgramFiles\\ILIOS\\ilios-agent.exe" response check',
+    restart: 'Restart-Service ilios-agent-helper, ilios-agent',
   },
-  linux: { path: '/etc/ilios/agent.toml', commands: 'sudo systemctl restart ilios-agent-helper ilios-agent\nsudo ilios-agent response check' },
+  linux: { path: '/etc/ilios/agent.toml', check: 'sudo ilios-agent response check', restart: 'sudo systemctl restart ilios-agent-helper ilios-agent' },
 };
+
+const code = (c: React.ReactNode) => <span className="mono">{c}</span>;
+
+/** What to change in agent.toml. A section that is there twice, or any other mistake, keeps the agent from starting,
+ *  so the check, which reads the same file, comes before the restart. */
+function FileSteps({ os, helper, section }: { os: Agent['os_family']; helper: boolean; section: 'whole' | 'actions' | null }) {
+  const file = os === 'windows' ? FILES.windows : FILES.linux;
+  return (
+    <ol className="host-steps small">
+      <li>
+        <T text="Open {file} as administrator." values={{ file: code(file.path) }} />
+      </li>
+      {helper ? (
+        <li>
+          <T text="Change the line that starts with <code>privilege_mode</code> to the line below. If there is none, add it above the first line in square brackets, such as <code>[update]</code>." tags={{ code }} />
+          <CodeBlock copy>{PRIVILEGE_LINE}</CodeBlock>
+        </li>
+      ) : null}
+      {section === 'actions' ? (
+        <li>
+          <T text="The section <code>[response]</code> is already in the file. Change its line <code>actions</code> to the line below, or add it there if it is missing." tags={{ code }} />
+          <CodeBlock copy>{ACTIONS_LINE}</CodeBlock>
+        </li>
+      ) : section === 'whole' ? (
+        <li>
+          <T text="Look for a line <code>[response]</code> without # in front. If there is none, add these lines at the end of the file. If there is one, change the lines below it instead: with two such sections the agent does not start." tags={{ code }} />
+          <CodeBlock copy>{RESPONSE_LINES}</CodeBlock>
+        </li>
+      ) : null}
+      <li>
+        {os === 'windows' ? t('Save the file and check it in PowerShell as administrator. The check changes nothing.') : t('Save the file and check it. The check changes nothing. The package nftables has to be installed.')}{' '}
+        {t('If it reports an error in the file, correct it before you restart: the agent does not start with such a file.')}
+        <CodeBlock copy>{file.check}</CodeBlock>
+      </li>
+      <li>
+        {t('Restart the services:')}
+        <CodeBlock copy>{file.restart}</CodeBlock>
+      </li>
+    </ol>
+  );
+}
 
 function Lock({ ok, title, children }: { ok: boolean | null; title: string; children?: React.ReactNode }) {
   return (
@@ -90,13 +133,14 @@ function Lock({ ok, title, children }: { ok: boolean | null; title: string; chil
 /** The three things that have to be in place, each with what to do about it. */
 export function HostLocks({ data, os }: { data: HostResponse; os: Agent['os_family'] }) {
   const { can } = useAuth();
-  const file = os === 'windows' ? FILES.windows : FILES.linux;
   const r = data.reported;
   const missing = r?.enabled ? KINDS.filter((k) => !r.actions.includes(k.kind)) : KINDS;
   const unavailable = KINDS.flatMap((k) => (r?.unavailable[k.kind] ? [{ name: k.name, why: tServer(r.unavailable[k.kind]!) }] : []));
   // one reason for several actions is said once
   const reasons = [...new Set(unavailable.map((u) => u.why))].map((why) => ({ why, names: unavailable.filter((u) => u.why === why).map((u) => u.name) }));
   const allowed = missing.length === 0;
+  // the agent's own words when it runs as one process (agent.rs `response_settings`)
+  const needsHelper = Object.values(r?.unavailable ?? {}).some((why) => why?.includes('privilege_mode'));
   return (
     <ol className="host-locks">
       <Lock ok={data.host_actions} title={t('Switched on for this server')}>
@@ -120,16 +164,7 @@ export function HostLocks({ data, os }: { data: HostResponse; os: Agent['os_fami
                   ? t('The file allows some of the actions. Not allowed: {actions}.', { actions: listAnd(missing.map((k) => k.name)) })
                   : t('Nobody has allowed it there. ILIOS cannot do that from here: it takes an administrator at the computer.')}
             </p>
-            <p className="small">
-              <T text="1. Open {file} as administrator and change the line that starts with <code>privilege_mode</code> to:" values={{ file: <span className="mono">{file.path}</span> }} tags={{ code: (c) => <span className="mono">{c}</span> }} />
-            </p>
-            <CodeBlock copy>{PRIVILEGE_LINE}</CodeBlock>
-            <p className="small">{t('2. Add these lines at the end of the file:')}</p>
-            <CodeBlock copy>{RESPONSE_LINES}</CodeBlock>
-            <p className="small">
-              {os === 'windows' ? t('3. In PowerShell as administrator, restart the services and check. The check changes nothing.') : t('3. Restart the services and check. The check changes nothing. The package nftables has to be installed.')}
-            </p>
-            <CodeBlock copy>{file.commands}</CodeBlock>
+            <FileSteps os={os} helper={!r?.enabled || needsHelper} section={r?.enabled ? 'actions' : 'whole'} />
           </>
         )}
       </Lock>
@@ -139,7 +174,8 @@ export function HostLocks({ data, os }: { data: HostResponse; os: Agent['os_fami
             {t('Not possible: {actions}. The reason: {reason}.', { actions: listAnd(x.names), reason: x.why })}
           </p>
         ))}
-        {reasons.length ? (
+        {allowed && needsHelper ? <FileSteps os={os} helper section={null} /> : null}
+        {reasons.length && !needsHelper ? (
           <p className="small">
             <T text="After a repair, {command} on the computer says whether it works." values={{ command: <span className="mono">ilios-agent response check</span> }} />
           </p>

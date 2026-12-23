@@ -207,7 +207,7 @@ function StopProcessDialog({ ev, computer, onClose }: { ev: IliosEvent; computer
           [t('Program'), <Mono className="ev-wrap">{p.exe}</Mono>],
           ['PID', <Mono>{String(p.pid)}</Mono>],
           [t('Started'), <Time value={p.start_time} absolute />],
-          [t('User'), p.user || null],
+          ...(p.user ? ([[t('User'), p.user]] satisfies [string, ReactNode][]) : []),
         ]}
       />
       <p style={{ margin: 0 }}>

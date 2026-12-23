@@ -43,8 +43,36 @@ describe('Host actions on the page of a computer', () => {
     expect(within(p).getByRole('link', { name: 'Settings, Remediation' })).toHaveAttribute('href', '/settings?tab=remediation');
     expect(within(p).getByText('privilege_mode = "separated"')).toBeInTheDocument();
     expect(within(p).getByText(/\[response\]\s+enabled = true\s+actions = \["isolate_host", "release_host", "stop_process"\]/)).toBeInTheDocument();
-    expect(within(p).getByText(/Restart-Service ilios-agent-helper, ilios-agent[\s\S]*response check/)).toBeInTheDocument();
+    // a second [response] keeps the agent from starting: added only where there is none
+    expect(within(p).getByText(/Look for a line/)).toHaveTextContent('If there is none, add these lines at the end of the file. If there is one, change the lines below it instead');
+    expect(within(p).getByText(/Change the line that starts with/)).toHaveTextContent('If there is none, add it above the first line in square brackets, such as [update].');
+    // the check reads the file, so a mistake is found while the agent still runs
+    const steps = within(p).getAllByRole('listitem').map((li) => li.textContent ?? '');
+    const at = (text: string) => steps.findLastIndex((x) => x.includes(text));
+    expect(at('response check')).toBeGreaterThan(at('[response]'));
+    expect(at('Restart-Service ilios-agent-helper, ilios-agent')).toBeGreaterThan(at('response check'));
     expect(within(p).getByText('not known yet')).toBeInTheDocument();
+  });
+
+  it('changes only the line actions when the section is already there and on', async () => {
+    open(hostResponse({ reported: { enabled: true, actions: ['release_host'], unavailable: {} } }, { code: 'host_action_not_allowed', reason: 'x' }));
+    const p = await panel();
+    await userEvent.click(await within(p).findByRole('button', { name: /What is missing/ }));
+    expect(within(p).getByText('The file allows some of the actions. Not allowed: isolate the computer and stop a process.')).toBeInTheDocument();
+    expect(within(p).getByText(/is already in the file/)).toHaveTextContent('Change its line actions to the line below');
+    expect(within(p).getByText('actions = ["isolate_host", "release_host", "stop_process"]')).toBeInTheDocument();
+    expect(within(p).queryByText(/enabled = true/)).not.toBeInTheDocument();
+    expect(within(p).queryByText(/at the end of the file/)).not.toBeInTheDocument();
+    expect(within(p).queryByText(/privilege_mode/)).not.toBeInTheDocument();
+  });
+
+  it('asks only for privilege_mode when the actions are allowed but the agent runs as one process', async () => {
+    const why = 'host actions need the privileged helper (privilege_mode = "separated")';
+    open(hostResponse({ reported: { enabled: true, actions: ['isolate_host', 'release_host', 'stop_process'], unavailable: { isolate_host: why, release_host: why, stop_process: why } } }, { code: 'host_action_unavailable', reason: why }));
+    const p = await panel();
+    await userEvent.click(await within(p).findByRole('button', { name: /What is missing/ }));
+    expect(within(p).getByText('privilege_mode = "separated"')).toBeInTheDocument();
+    expect(within(p).queryByText(/actions = \[/)).not.toBeInTheDocument();
   });
 
   it('tells an agent that says nothing from one that cannot do it, and says one reason once', async () => {

@@ -1510,7 +1510,10 @@ ordered, and nothing happens without a person's approval. All of this has to be 
 
 1. On the server: `PUT /settings/remediation.host_actions` with `{"value": true}` (admin, in a
    confirmed session: password and code, passkey or login provider).
-2. On each computer where it is wanted, as administrator, in `agent.toml`:
+2. On each computer where it is wanted, as administrator, in `agent.toml`. Change the lines that are
+   already there: a section that is in the file twice is an error, and the agent then does not start.
+   `privilege_mode` stands above the first `[section]`; `[response]` is added at the end only when the
+   file has none yet (lines that start with `#` do not count).
 
    ```toml
    privilege_mode = "separated"
@@ -1520,8 +1523,9 @@ ordered, and nothing happens without a person's approval. All of this has to be 
    actions = ["isolate_host", "release_host", "stop_process"]
    ```
 
-   Restart both services, then run `ilios-agent response check`. It says for each action whether it
-   would work, without doing it. Linux needs the package `nftables`. When the check cannot find
+   Save the file and run `ilios-agent response check` **before** the restart. It reads the file, reports
+   a mistake in it, and says for each action whether it would work, without doing it. Restart both
+   services only when the file has no error. Linux needs the package `nftables`. When the check cannot find
    out the address of the server, name it in `server_addresses`. After enrolling with another
    server run `ilios-agent pin-update-key`.
 3. A user proposes the action (`POST /agents/{id}/response`, or for an incident), and **another

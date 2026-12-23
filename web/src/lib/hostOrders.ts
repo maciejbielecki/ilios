@@ -2,7 +2,7 @@
 
 import type { HostIsolation, ResponseOrder } from '../api/hostActions';
 import type { RemediationAction } from '../api/types';
-import { t, tServer } from '../i18n';
+import { t, tc, tServer } from '../i18n';
 import { formatShortDateTime, humanize } from './format';
 
 const KIND_WORD: Record<string, string> = {
@@ -19,7 +19,7 @@ export function orderKind(kind: string): string {
 type Tone = 'good' | 'bad' | 'warn' | 'info' | 'muted';
 
 const WORD: Record<string, [string, Tone]> = {
-  waiting: [t('Waiting for the computer'), 'info'],
+  waiting: [tc('order', 'Waiting for the computer'), 'info'],
   running: [t('Being carried out'), 'info'],
   executed: [t('Carried out'), 'good'],
   refused: [t('Refused by the computer'), 'bad'],

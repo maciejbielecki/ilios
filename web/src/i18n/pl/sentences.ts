@@ -439,6 +439,7 @@ export const sentences: Record<string, string> = {
   'nft is missing; install the package nftables': 'brakuje programu nft, zainstaluj pakiet nftables',
   'cannot start nft': 'nie można uruchomić programu nft',
   'the agent helper does not run as root / LocalSystem': 'usługa pomocnicza agenta nie działa z prawami administratora (root / LocalSystem)',
+  'host actions need the privileged helper (privilege_mode = "separated")': 'działania agenta wymagają usługi pomocniczej (privilege_mode = "separated")',
   'key and address of the server are not pinned; run `ilios-agent pin-update-key` as administrator': 'na komputerze nie zapisano klucza i adresu serwera, uruchom jako administrator `ilios-agent pin-update-key`',
   'the address of the server is not pinned': 'na komputerze nie zapisano adresu serwera',
   'the address of the server "{host}" cannot be found out; name it in agent.toml: [response] server_addresses = ["…"]': 'nie można ustalić adresu IP serwera „{host}”, podaj go w pliku agent.toml: [response] server_addresses = ["…"]',
