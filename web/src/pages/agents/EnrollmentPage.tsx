@@ -67,6 +67,12 @@ function useEnrollment(result: EnrollmentCreateResponse | null) {
   return { agents, progress, dead: result && !complete ? deadTokenState(tokens, result.record) : null };
 }
 
+/** Whole hours the server gave the code: the form may have left the choice to the setting. */
+function validHours(createdAt: string | undefined, expiresAt: string): number | string {
+  const hours = Math.round((Date.parse(expiresAt) - Date.parse(createdAt ?? '')) / 3_600_000);
+  return Number.isNaN(hours) ? '?' : Math.max(1, hours);
+}
+
 /** "1 day" / "36 hours" for the time between creating the command and its expiry; in Polish as it stands after "przez". */
 export function validityLabel(createdAt: string | undefined, expiresAt: string): string {
   const start = createdAt ? Date.parse(createdAt) : NaN;
@@ -273,11 +279,11 @@ export default function EnrollmentPage() {
   const [newEnv, setNewEnv] = useState('production');
   const [os, setOs] = useState<InstallOs | null>(null);
   const [count, setCount] = useState('1');
-  const [opts, setOpts] = useState({ name: '', expires_in_hours: '24' });
+  const [opts, setOpts] = useState({ name: '', expires_in_hours: '' });
   const files = useReleaseFiles();
   const [result, setResult] = useState<EnrollmentCreateResponse | null>(null);
   // what the form said when the code was created, for the collapsed summary
-  const snapshot = useRef({ systemName: '', hours: '24' });
+  const snapshot = useRef({ systemName: '' });
   const { agents, progress, dead } = useEnrollment(result);
 
   // with no system yet the only sensible choice is to create one
@@ -321,7 +327,6 @@ export default function EnrollmentPage() {
     if (result || create.isPending || !os || !systemOk || !countOk) return;
     snapshot.current = {
       systemName: creating ? newName.trim() : (systems.find((x) => x.id === choice)?.name ?? ''),
-      hours: opts.expires_in_hours || '24',
     };
     create.mutate();
   }
@@ -383,7 +388,7 @@ export default function EnrollmentPage() {
                     n={progress.total}
                     one="{os}, for {system}, valid {hours} h"
                     other="{os}, for {system}, valid {hours} h, up to {n} computers"
-                    values={{ os: os === 'windows' ? 'Windows' : 'Linux', system: <strong>{snapshot.current.systemName || t('the chosen system')}</strong>, hours: snapshot.current.hours }}
+                    values={{ os: os === 'windows' ? 'Windows' : 'Linux', system: <strong>{snapshot.current.systemName || t('the chosen system')}</strong>, hours: validHours(result.record.created_at, result.record.expires_at) }}
                   />
                 </span>
                 <Button onClick={reset}>{t('Create another code')}</Button>
@@ -459,7 +464,7 @@ export default function EnrollmentPage() {
 
               <Disclosure title={t('Options')} id="enr-options" flush>
                 <div className="form-grid" style={{ padding: 14 }}>
-                  <Field label={t('Valid for (hours)')} htmlFor="enr-exp" hint={t('After this the code stops working. Allow more time for many computers: 168 hours are 7 days.')}>
+                  <Field label={t('Valid for (hours)')} htmlFor="enr-exp" hint={t('After this the code stops working. Allow more time for many computers: 168 hours are 7 days. Left empty, the lifetime from the settings applies (24 hours, unless somebody changed it).')}>
                     <Input id="enr-exp" type="number" min={1} max={8760} mono value={opts.expires_in_hours} onChange={(e) => setOpts({ ...opts, expires_in_hours: e.target.value })} />
                   </Field>
                   <Field label={t('Label')} htmlFor="enr-name" className="full" hint={t('Optional note to recognise this code later, for example the computer’s name.')}>

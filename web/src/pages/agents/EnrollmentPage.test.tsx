@@ -15,13 +15,14 @@ const systems = systemsJson as unknown as Page<SystemRecord>;
 const tokens = tokensJson as unknown as Page<EnrollmentToken>;
 const sysId = systems.items[0]!.id;
 const empty = { items: [], total: 0, limit: 500, offset: 0 };
-const record = { ...tokens.items[0]!, id: 'new-token', created_at: '2026-12-18T10:00:00Z', expires_at: new Date(Date.now() + 86_400_000).toISOString(), system_id: sysId };
+const NOW = Date.now();
+const record = { ...tokens.items[0]!, id: 'new-token', created_at: new Date(NOW).toISOString(), expires_at: new Date(NOW + 86_400_000).toISOString(), system_id: sysId };
 const created = {
   record,
   bundle: 'ILIOS-BUNDLE-SECRET',
   install: { windows: 'ilios-agent.exe enroll --bundle WIN-CMD', linux: 'sudo ilios-agent enroll --bundle LINUX-CMD' },
 };
-const connected = { ...(agentJson as unknown as Agent), enrolled_at: '2026-12-18T10:00:30Z' };
+const connected = { ...(agentJson as unknown as Agent), enrolled_at: new Date(NOW + 30_000).toISOString() };
 
 function routes(extra: MockRoute[] = [], opts: { systems?: unknown; agents?: unknown } = {}): MockRoute[] {
   return [
@@ -63,7 +64,7 @@ describe('Add computer', () => {
     expect(screen.queryByText('sudo ilios-agent enroll --bundle LINUX-CMD')).not.toBeInTheDocument();
     expect(screen.getByText(/shown only once/)).toBeInTheDocument();
     expect(calls.find((c) => c.method === 'POST' && c.path === '/systems')?.body).toEqual(newSystemBody('Web shop'));
-    expect(calls.find((c) => c.method === 'POST' && c.path === '/enrollment-tokens')?.body).toEqual({ system_id: 'new-system-id', max_uses: 1, expires_in_hours: 24 });
+    expect(calls.find((c) => c.method === 'POST' && c.path === '/enrollment-tokens')?.body).toEqual({ system_id: 'new-system-id', max_uses: 1 });
   });
 
   it('keeps the options folded, preselects ?system_id and sends the chosen options', async () => {
@@ -75,7 +76,9 @@ describe('Add computer', () => {
     // how many computers is a plain question, not an option
     expect(screen.getByLabelText(/^Number of computers/)).toHaveValue(1);
     await user.click(screen.getByRole('button', { name: 'Options' }));
-    expect(screen.getByLabelText(/^Valid for/)).toHaveValue(24);
+    // empty: the lifetime from the settings applies
+    expect(screen.getByLabelText(/^Valid for/)).toHaveValue(null);
+    await user.type(screen.getByLabelText(/^Valid for/), '48');
     await user.type(screen.getByLabelText('Label'), 'db-01');
     await user.clear(screen.getByLabelText(/^Number of computers/));
     await user.type(screen.getByLabelText(/^Number of computers/), '3');
@@ -84,7 +87,7 @@ describe('Add computer', () => {
     await screen.findByText('sudo ilios-agent enroll --bundle LINUX-CMD');
     expect(screen.getByText('0 of 3 connected')).toBeInTheDocument();
     expect(calls.some((c) => c.method === 'POST' && c.path === '/systems')).toBe(false);
-    expect(calls.find((c) => c.method === 'POST' && c.path === '/enrollment-tokens')?.body).toEqual({ system_id: sysId, name: 'db-01', max_uses: 3, expires_in_hours: 24 });
+    expect(calls.find((c) => c.method === 'POST' && c.path === '/enrollment-tokens')?.body).toEqual({ system_id: sysId, name: 'db-01', max_uses: 3, expires_in_hours: 48 });
   });
 
   it('waits calmly, then reports the host that connected', async () => {
@@ -211,6 +214,16 @@ describe('Add computer', () => {
     expect(calls.find((c) => c.method === 'POST' && c.path === '/systems')?.body).toEqual(newSystemBody('Lab box', 'lab'));
   });
 
+  it('leaves the lifetime to the setting, and names the one the server gave', async () => {
+    const rec = { ...record, expires_at: new Date(NOW + 72 * 3_600_000).toISOString() };
+    const { calls } = mockServer(routes([{ method: 'POST', path: '/enrollment-tokens', status: 201, body: { ...created, record: rec } }]));
+    renderPage(<EnrollmentPage />, { url: `/agents/enroll?system_id=${sysId}` });
+    await choose('Linux');
+    await userEvent.click(await screen.findByRole('button', { name: 'Create install code' }));
+    expect(await screen.findByText(/valid 72 h/)).toBeInTheDocument();
+    expect(calls.find((c) => c.method === 'POST')?.body).not.toHaveProperty('expires_in_hours');
+  });
+
   it('words the validity as a duration with the end date, not as "in 1d"', async () => {
     const user = userEvent.setup();
     const t0 = Date.now();
@@ -291,7 +304,7 @@ describe('Add computer', () => {
   });
 
   it('ignores agents that enrolled before the code was created', () => {
-    expect(connectedAgents([{ ...connected, enrolled_at: '2026-12-18T09:00:00Z' }], record.created_at)).toEqual([]);
+    expect(connectedAgents([{ ...connected, enrolled_at: new Date(NOW - 3_600_000).toISOString() }], record.created_at)).toEqual([]);
     expect(connectedAgents([connected], record.created_at)).toHaveLength(1);
   });
 
