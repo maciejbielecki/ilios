@@ -178,6 +178,10 @@ const PLAIN_MESSAGE: Record<string, string> = {
   internal_error: t('The server ran into a problem with this request. Its log says more.'),
   database_unavailable: t('The server works, but it has no connection to its database right now.'),
   session_required: t('Only a person who is signed in can do this, not an API token.'),
+  sso_required: t('This account signs in through the login provider, not with a password.'),
+  sso_unavailable: t('The login provider does not answer. Try again later or use your password.'),
+  sso_off: t('Sign-in through a login provider is not set up on this server.'),
+  sso_not_linked: t('Your account is not linked with the login provider.'),
 };
 
 async function parseError(res: Response, path: string): Promise<ApiError> {

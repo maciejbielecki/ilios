@@ -77,15 +77,26 @@ export interface User {
   created_at: Timestamp;
 }
 
+export type SecondFactor = 'totp' | 'passkey' | 'recovery_code';
+
 export interface MeResponse {
   user: User;
   permissions: Permission[];
   csrf_token: string;
   mfa_enabled: boolean;
+  second_factors?: SecondFactor[];
+  /** an administrator who has to set up a second factor before anything else */
+  mfa_enrollment_required?: boolean;
+  has_password?: boolean;
+  sso?: { linked: boolean; account: string | null };
+  /** until when sensitive changes need no new confirmation */
+  confirmed_until?: Timestamp | null;
 }
 
 export interface LoginResponse {
   mfa_required: boolean;
+  /** which second factors the account has */
+  methods?: SecondFactor[];
   user?: User;
   permissions?: Permission[];
   csrf_token?: string;
