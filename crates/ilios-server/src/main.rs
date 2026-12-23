@@ -253,7 +253,13 @@ fn installer_start(config: Option<PathBuf>) -> anyhow::Result<()> {
     }
     #[cfg(windows)]
     {
-        // 60 s without progress: waiting for the database and migrating it may take much longer
+        // The service itself waits much longer for a database that starts late, but somebody is
+        // waiting for the installer. A wrong password is not waited for; the service reports it.
+        let db = load_config(&Some(path.clone()))?.database;
+        runtime()?
+            .block_on(ilios_server::db::wait_until_reachable(&db, std::time::Duration::from_secs(60)))
+            .map_err(|e| anyhow::anyhow!("{e:#}; start it and try again"))?;
+        // 60 s without progress: migrating the database may take much longer
         if let Err(e) = ilios_server::service::windows::start_and_wait(std::time::Duration::from_secs(60)) {
             return Err(start_failure(&path, e));
         }

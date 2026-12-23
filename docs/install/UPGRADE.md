@@ -142,8 +142,10 @@ of 0.1.1 was withdrawn: its service did not start under its own account.
 
 **The database is not part of what the MSI puts back.** The installer waits as
 long as the starting service reports progress (up to 2 hours), so a slow
-migration or a database that starts late no longer ends the upgrade; versions
-up to 0.1.3 gave up after 60 seconds. If the new version fails after its
+migration no longer ends the upgrade; versions up to 0.1.3 gave up after 60
+seconds. A database that does not answer is waited for one minute, then the
+upgrade is refused. Windows Installer can need some more minutes to put the
+previous version back while the database is down. If the new version fails after its
 migrations, the previous version is installed again but refuses the migrated
 database and does not run. Then restore the backup from before the upgrade:
 

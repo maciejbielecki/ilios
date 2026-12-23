@@ -211,6 +211,7 @@ pub struct AgentHello {
     pub agent_version: String,
     pub contract_version: u32,
     pub host: HostInfo,
+    /// The highest level of the main process and the connected helper: what the agent can collect.
     pub privilege: PrivilegeLevel,
     /// True when privileged collection runs in a separate helper process.
     #[serde(default)]

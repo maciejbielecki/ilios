@@ -103,9 +103,12 @@ if ($Previous) {
     Step "a server update that fails: the database is down"
     $old = Get-Hash "ilios-server.exe"
     Stop-Service $PgService -Force
+    $begun = Get-Date
     $code = Invoke-Msi "/i" (Get-Msi $New "server")
     $why = Get-Reason
+    $took = [int]((Get-Date) - $begun).TotalSeconds
     Start-Service $PgService
+    Write-Host "    the installer took $took s"
     Write-Host ($why -replace '(?m)^', '      | ')
     Assert ($code -eq 1603) "the update is refused"
     Assert ($why -match "does not answer at localhost:$PgPort") "the reason names the database address"
@@ -146,7 +149,14 @@ if ($Previous) {
 }
 
 Step "the agent as the server sees it"
-Wait-Until "the main service does not claim administrator rights" 90 { $a = @(Get-Agents); $a.Count -eq 1 -and $a[0].privilege_level -ne "full" }
+$version = (Split-Path (Get-Msi $New "agent") -Leaf) -replace '^ilios-agent-(.+)-x64\.msi$', '$1'
+Wait-Until "agent $version is connected, with a separate helper" 90 {
+    $a = @(Get-Agents)
+    $a.Count -eq 1 -and $a[0].online -and $a[0].agent_version -eq $version -and $a[0].privilege_separated
+}
+# The server shows the level of both services together, and the helper has full rights. The log has that of the main service.
+$start = Select-String -Path "$data\agent\logs\agent.log" -Pattern "agent starting version=" | Select-Object -Last 1
+Assert ($start -and $start.Line -match "privilege=" -and $start.Line -notmatch "privilege=Full") "the main service does not claim administrator rights"
 Assert (@(Get-Agents)[0].id -eq $agentId) "it kept its identity"
 Assert (-not (Test-Path $reason)) "no failure reason is left behind"
 
