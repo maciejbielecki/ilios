@@ -33,11 +33,11 @@ describe('labels', () => {
   });
 
   it('describes the time range in words', () => {
-    expect(rangePhrase('24h')).toBe('the last 24 hours');
-    expect(rangePhrase('1h')).toBe('the last hour');
-    expect(rangePhrase('15m')).toBe('the last 15 minutes');
-    expect(rangePhrase('7d')).toBe('the last 7 days');
-    expect(rangePhrase('24h', '2026-12-01T00:00:00Z')).toBe('the selected time range');
+    expect(rangePhrase('24h')).toBe('in the last 24 hours');
+    expect(rangePhrase('1h')).toBe('in the last hour');
+    expect(rangePhrase('15m')).toBe('in the last 15 minutes');
+    expect(rangePhrase('7d')).toBe('in the last 7 days');
+    expect(rangePhrase('24h', '2026-12-01T00:00:00Z')).toBe('in the selected time range');
   });
 });
 

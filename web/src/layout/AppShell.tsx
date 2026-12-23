@@ -8,6 +8,7 @@ import { useAuth } from '../auth/AuthContext';
 import { Logo } from '../components/Logo';
 import { SourceLink } from '../components/SourceLink';
 import { Skeleton, cx } from '../components/ui';
+import { roleName } from '../lib/roles';
 import { isOpenManualTask } from '../lib/remediation';
 import { confirmSignOut } from '../lib/unsavedWork';
 import { useRealtime } from '../realtime/RealtimeProvider';
@@ -16,6 +17,7 @@ import { useThemePref, type ThemePref } from '../lib/theme';
 import { useMediaQuery } from '../lib/useMediaQuery';
 import { HELP_LABEL, HELP_ROUTE, NAV, type NavGroup, type NavItem } from './nav';
 import '../pages/help/shell.css';
+import { t, tid } from '../i18n';
 
 const COLLAPSE_KEY = 'ilios.nav.collapsed';
 const ADMIN_KEY = 'ilios.nav.administration';
@@ -24,11 +26,11 @@ const DRAWER = '(max-width: 860px)';
 
 function ConnectionIndicator({ status }: { status: WsStatus }) {
   const meta: Record<WsStatus, { label: string; cls: string; title: string }> = {
-    open: { label: 'Live', cls: 'dot-good', title: 'Real-time connection established' },
-    connecting: { label: 'Connecting', cls: 'dot-info', title: 'Opening real-time connection' },
-    reconnecting: { label: 'Reconnecting', cls: 'dot-warn', title: 'Real-time connection lost; retrying with backoff' },
-    closed: { label: 'Offline', cls: 'dot-off', title: 'Real-time connection closed' },
-    idle: { label: 'Offline', cls: 'dot-off', title: 'Real-time connection not started' },
+    open: { label: t('Live'), cls: 'dot-good', title: t('Real-time connection established') },
+    connecting: { label: t('Connecting'), cls: 'dot-info', title: t('Opening real-time connection') },
+    reconnecting: { label: t('Reconnecting'), cls: 'dot-warn', title: t('Real-time connection lost; retrying with backoff') },
+    closed: { label: t('Offline'), cls: 'dot-off', title: t('Real-time connection closed') },
+    idle: { label: t('Offline'), cls: 'dot-off', title: t('Real-time connection not started') },
   };
   const m = meta[status];
   return (
@@ -42,14 +44,15 @@ function ThemeToggle() {
   const [pref, setPref] = useThemePref();
   const order: ThemePref[] = ['system', 'light', 'dark'];
   const next = order[(order.indexOf(pref) + 1) % order.length] as ThemePref;
+  const themes = { pref: tid(`theme.${pref}`, pref), next: tid(`theme.${next}`, next) };
   const Icon = pref === 'dark' ? Moon : pref === 'light' ? Sun : Monitor;
   return (
     <button
       type="button"
       className="icon-btn"
       onClick={() => setPref(next)}
-      aria-label={`Theme: ${pref}. Switch to ${next}`}
-      title={`Theme: ${pref} (click for ${next})`}
+      aria-label={t('Theme: {pref}. Switch to {next}', themes)}
+      title={t('Theme: {pref} (click for {next})', themes)}
     >
       <Icon size={16} />
     </button>
@@ -89,7 +92,7 @@ function NavEntries({ group, items, collapsed, approvals }: { group: NavGroup; i
           className="nav-group-toggle"
           aria-expanded={open}
           disabled={here}
-          title={here ? 'You are on one of these pages.' : undefined}
+          title={here ? t('You are on one of these pages.') : undefined}
           onClick={() => {
             setOpened(!opened);
             localStorage.setItem(ADMIN_KEY, opened ? '0' : '1');
@@ -110,7 +113,7 @@ function NavEntries({ group, items, collapsed, approvals }: { group: NavGroup; i
                   <i.icon size={16} aria-hidden />
                   <span className="nav-label">{i.label}</span>
                   {i.badge === 'approvals' && approvals !== null && approvals > 0 ? (
-                    <span className="nav-badge" role="status" aria-label={`Waiting for approval: ${approvals}`} title={`Waiting for approval: ${approvals}`}>
+                    <span className="nav-badge" role="status" aria-label={t('Waiting for approval: {approvals}', { approvals })} title={t('Waiting for approval: {approvals}', { approvals })}>
                       {approvals}
                     </span>
                   ) : null}
@@ -156,10 +159,10 @@ export function AppShell() {
   return (
     <div className={cx('shell', collapsed && 'nav-collapsed', mobileOpen && 'nav-open')}>
       <a className="skip-link" href="#main">
-        Skip to content
+        {t('Skip to content')}
       </a>
       {/* the closed drawer is only moved out of sight: `inert` takes its links out of the tab order as well */}
-      <aside className="sidebar" aria-label="Main navigation" inert={drawer && !mobileOpen}>
+      <aside className="sidebar" aria-label={t('Main navigation')} inert={drawer && !mobileOpen}>
         <div className="sidebar-brand">
           <Logo size={28} wordmark={!collapsed} />
         </div>
@@ -175,15 +178,15 @@ export function AppShell() {
           <span className="nav-label">{HELP_LABEL}</span>
         </NavLink>
         <SourceLink variant="sidebar" />
-        <button type="button" className="sidebar-collapse" onClick={() => setCollapsed((c) => !c)} aria-label={collapsed ? 'Expand navigation' : 'Collapse navigation'}>
+        <button type="button" className="sidebar-collapse" onClick={() => setCollapsed((c) => !c)} aria-label={collapsed ? t('Expand navigation') : t('Collapse navigation')}>
           {collapsed ? <ChevronsRight size={16} /> : <ChevronsLeft size={16} />}
-          <span className="nav-label">Collapse</span>
+          <span className="nav-label">{t('Collapse')}</span>
         </button>
       </aside>
       <div className="scrim" onClick={() => setMobileOpen(false)} aria-hidden />
       <div className="main-col">
         <header className="topbar">
-          <button type="button" ref={menuRef} className="icon-btn mobile-only" aria-label="Open navigation" aria-expanded={mobileOpen} onClick={() => setMobileOpen(true)}>
+          <button type="button" ref={menuRef} className="icon-btn mobile-only" aria-label={t('Open navigation')} aria-expanded={mobileOpen} onClick={() => setMobileOpen(true)}>
             <Menu size={18} />
           </button>
           <span className="mobile-only">
@@ -195,16 +198,16 @@ export function AppShell() {
             <CircleHelp size={16} aria-hidden />
           </NavLink>
           <ThemeToggle />
-          <NavLink to="/profile" className="topbar-user" title="Profile & security">
+          <NavLink to="/profile" className="topbar-user" title={t('Profile & security')}>
             <UserRound size={16} aria-hidden />
             <span className="hide-sm">{user?.display_name || user?.username}</span>
-            <span className="role-chip">{user?.role}</span>
+            <span className="role-chip">{roleName(user?.role)}</span>
           </NavLink>
           <button
             type="button"
             className="icon-btn"
-            aria-label="Sign out"
-            title="Sign out"
+            aria-label={t('Sign out')}
+            title={t('Sign out')}
             onClick={async () => {
               if (!confirmSignOut()) return;
               await logout();

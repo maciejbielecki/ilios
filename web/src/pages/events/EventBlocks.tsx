@@ -20,6 +20,8 @@ import { eventHref } from './EventDetailBody';
 import { buildProcessGraph, hostTreeNodes } from './processTree';
 import type { EventRow } from '../../api/types';
 import type { UseQueryResult } from '@tanstack/react-query';
+import { t, tn } from '../../i18n';
+import { T, TN } from '../../i18n/T';
 
 /** One row at 1280 (page 989px): title 130 + 3 chips of about 170 + "More questions" 110 = 750. */
 const VISIBLE_QUESTIONS = 3;
@@ -35,12 +37,12 @@ export function QuickQuestions({ view, filters }: { view: ExplorerView; filters:
     </Link>
   );
   return (
-    <nav className="events-questions" aria-label="Quick questions">
-      <span className="small muted events-questions-title">Start with a question:</span>
+    <nav className="events-questions" aria-label={t('Quick questions')}>
+      <span className="small muted events-questions-title">{t('Start with a question:')}</span>
       {here.slice(0, VISIBLE_QUESTIONS).map(link)}
       {rest.length > 0 ? (
         <details className="events-more-questions">
-          <summary className="small">More questions</summary>
+          <summary className="small">{t('More questions')}</summary>
           <div className="events-questions-list">{rest.map(link)}</div>
         </details>
       ) : null}
@@ -103,32 +105,32 @@ export function EventOverview({
       return !o;
     });
   return (
-    <section className="events-strip" aria-label="What happened">
+    <section className="events-strip" aria-label={t('What happened')}>
       <div className="events-compact">
         <div className="events-compact-hist" id="ev-hist">
           <div className="events-compact-title small">
-            <strong>Activity over time</strong>
+            <strong>{t('Activity over time')}</strong>
             {busiest ? <span className="events-busiest">{busiest}</span> : null}
-  <button type="button" className="events-details-toggle small" aria-expanded={open} aria-controls="events-cards" onClick={toggle}>
-              {open ? 'Hide details' : 'Details'}
+            <button type="button" className="events-details-toggle small" aria-expanded={open} aria-controls="events-cards" onClick={toggle}>
+              {open ? t('Hide details') : t('Details')}
             </button>
           </div>
           <QueryState query={histogram} compact skeletonRows={2}>
             {(d) => <TimeSeriesChart data={d} groupBy={groupBy} height={68} label={label} />}
           </QueryState>
         </div>
-        <div className="events-chips" role="group" aria-label="Most common values">
+        <div className="events-chips" role="group" aria-label={t('Most common values')}>
           {cards.map((c) => (
             <div key={c.field} className="events-chipgroup" role="group" aria-label={c.title}>
               <span className="small muted events-chipgroup-title">{c.title}</span>
               <QueryState query={c.query} compact skeletonRows={1}>
                 {(d) => {
                   const items = valuesOf(d).slice(0, 3);
-                  if (items.length === 0) return <span className="small muted">No values in this range.</span>;
+                  if (items.length === 0) return <span className="small muted">{t('No values in this range.')}</span>;
                   return (
                     <>
                       {items.map((x) => (
-                        <button key={String(x.value)} type="button" className="chip events-valuechip" title={`Show only ${String(x.value)} (${formatNumber(x.count)})`} onClick={() => c.onPick(String(x.value))}>
+                        <button key={String(x.value)} type="button" className="chip events-valuechip" title={t('Show only {value} ({count})', { value: String(x.value), count: formatNumber(x.count) })} onClick={() => c.onPick(String(x.value))}>
                           <span className="truncate">{c.label ? c.label(String(x.value)) : String(x.value)}</span>
                           <span className="events-valuechip-n">{formatNumber(x.count)}</span>
                         </button>
@@ -142,20 +144,20 @@ export function EventOverview({
         </div>
       </div>
       {open ? (
-        <div className="events-cards" id="events-cards" role="group" aria-label="Top values" style={{ '--cards': cards.length } as CSSProperties}>
+        <div className="events-cards" id="events-cards" role="group" aria-label={t('Top values')} style={{ '--cards': cards.length } as CSSProperties}>
           {cards.map((c) => (
             <Panel key={c.field} title={c.title}>
               <QueryState query={c.query} compact skeletonRows={4}>
                 {(d) => (
                   <BarList
                     mono={!c.label}
-                    empty="No values in this range."
+                    empty={t('No values in this range.')}
                     items={valuesOf(d)
                       .slice(0, limit)
                       .map((x) => ({
                         key: String(x.value),
                         label: c.label ? c.label(String(x.value)) : String(x.value),
-                        title: `Show only ${String(x.value)}`,
+                        title: t('Show only {value}', { value: String(x.value) }),
                         value: x.count,
                         onClick: () => c.onPick(String(x.value)),
                       }))}
@@ -178,9 +180,18 @@ export function ProcessTreeView({ rows, detections, loading }: { rows: readonly 
   if (graph.hosts.length === 0) {
     return (
       <div className="events-empty">
-        <p className="events-empty-title">No process starts to draw a tree from.</p>
+        <p className="events-empty-title">{t('No process starts to draw a tree from.')}</p>
         <p className="events-empty-text">
-          The tree is built from the loaded <span className="mono">process_start</span> events that carry a process id{graph.skipped ? ` (${graph.skipped} loaded without one)` : ''}. Switch to the table, load more events or widen the filters.
+          {graph.skipped ? (
+            <TN
+              n={graph.skipped}
+              one="The tree is built from the loaded <code>process_start</code> events that carry a process id ({n} loaded without one). Switch to the table, load more events or widen the filters."
+              other="The tree is built from the loaded <code>process_start</code> events that carry a process id ({n} loaded without one). Switch to the table, load more events or widen the filters."
+              tags={{ code: (c) => <span className="mono">{c}</span> }}
+            />
+          ) : (
+            <T text="The tree is built from the loaded <code>process_start</code> events that carry a process id. Switch to the table, load more events or widen the filters." tags={{ code: (c) => <span className="mono">{c}</span> }} />
+          )}
         </p>
       </div>
     );
@@ -188,23 +199,27 @@ export function ProcessTreeView({ rows, detections, loading }: { rows: readonly 
   return (
     <div className="events-tree">
       <p className="small muted">
-        {formatNumber(graph.hosts.reduce((n, h) => n + h.count, 0))} process starts from the loaded events, one tree per host. A process whose parent is not among them hangs under “parent not in view”; a badge means a detection rule matched it.
-        {graph.skipped ? ` ${graph.skipped} starts without a process id are left out.` : ''}
+        {tn(
+          graph.hosts.reduce((n, h) => n + h.count, 0),
+          '{n} process start from the loaded events, one tree per host. A process whose parent is not among them hangs under “parent not in view”; a badge means a detection rule matched it.',
+          '{n} process starts from the loaded events, one tree per host. A process whose parent is not among them hangs under “parent not in view”; a badge means a detection rule matched it.',
+        )}
+        {graph.skipped ? ` ${tn(graph.skipped, '{n} start without a process id is left out.', '{n} starts without a process id are left out.')}` : ''}
       </p>
       {shownHosts.map((h) => (
-        <section key={h.host} className="events-tree-host" aria-label={`Processes on ${h.host}`}>
+        <section key={h.host} className="events-tree-host" aria-label={t('Processes on {host}', { host: h.host })}>
           <h3 className="events-tree-title">
-            <span className="mono">{h.host}</span> <span className="small muted">{h.count} processes{h.orphans ? `, ${h.orphans} with a parent not in view` : ''}</span>
+            <span className="mono">{h.host}</span> <span className="small muted">{[tn(h.count, '{n} process', '{n} processes'), h.orphans ? tn(h.orphans, '{n} with a parent not in view', '{n} with a parent not in view') : ''].filter(Boolean).join(', ')}</span>
           </h3>
           <TreeDiagram
-            label={`Process tree of ${h.host}`}
+            label={t('Process tree of {host}', { host: h.host })}
             nodes={hostTreeNodes(graph, h, { detections, href: (id) => eventHref(location.search, location.pathname, id) })}
             defaultOpenDepth={3}
             maxChildren={12}
           />
         </section>
       ))}
-      {graph.hosts.length > shownHosts.length ? <p className="small muted">…and {graph.hosts.length - shownHosts.length} more hosts. Filter by host to see them.</p> : null}
+      {graph.hosts.length > shownHosts.length ? <p className="small muted">{tn(graph.hosts.length - shownHosts.length, '…and {n} more host. Filter by host to see it.', '…and {n} more hosts. Filter by host to see them.')}</p> : null}
     </div>
   );
 }
@@ -212,35 +227,38 @@ export function ProcessTreeView({ rows, detections, loading }: { rows: readonly 
 export function EventsGuide({ id }: { id: string }) {
   const [more, setMore] = useState(false);
   return (
-    <PageGuide id={id} title="How events work">
+    <PageGuide id={id} title={t('How events work')}>
       <p>
-        An event is one thing that happened on a machine. Read each row as when · where · what happened; click a bar to show only that host, process or action, or a row for its full story.{' '}
+        {t('An event is one thing that happened on a machine. Read each row as when · where · what happened; click a bar to show only that host, process or action, or a row for its full story.')}{' '}
         <button type="button" className="events-guide-toggle" aria-expanded={more} onClick={() => setMore((m) => !m)}>
-          {more ? 'Hide where events come from' : 'Where events come from'}
+          {more ? t('Hide where events come from') : t('Where events come from')}
         </button>
       </p>
       {more ? (
         <div className="events-guide-more">
           <p>
-            A <Term help="A small part of the agent that watches one kind of thing, for example processes or the Windows event log.">collector</Term> on the host sees it, the agent sends it here, the server keeps it for the retention period (30 days by default) and the detection rules read every new event.
+            <T
+              text="A <term>collector</term> on the host sees it, the agent sends it here, the server keeps it for the retention period (30 days by default) and the detection rules read every new event."
+              tags={{ term: (c) => <Term help={t('A small part of the agent that watches one kind of thing, for example processes or the Windows event log.')}>{c}</Term> }}
+            />
           </p>
           <FlowDiagram
-            label="Where events come from"
+            label={t('Where events come from')}
             layout="pipeline"
             nodes={[
-              { id: 'mod', label: 'Collector on a host', sublabel: 'sees what happens', icon: HardDrive, to: '/modules' },
-              { id: 'agent', label: 'Agent', sublabel: 'sends it securely', icon: Radar, to: '/agents' },
-              { id: 'server', label: 'Server', sublabel: 'keeps it for the retention period', icon: Server },
-              { id: 'events', label: 'This page', sublabel: 'you read and filter it', icon: Database },
-              { id: 'rules', label: 'Detection rules', sublabel: 'read every event', icon: ShieldCheck, to: '/rules' },
+              { id: 'mod', label: t('Collector on a host'), sublabel: t('sees what happens'), icon: HardDrive, to: '/modules' },
+              { id: 'agent', label: t('Agent'), sublabel: t('sends it securely'), icon: Radar, to: '/agents' },
+              { id: 'server', label: t('Server'), sublabel: t('keeps it for the retention period'), icon: Server },
+              { id: 'events', label: t('This page'), sublabel: t('you read and filter it'), icon: Database },
+              { id: 'rules', label: t('Detection rules'), sublabel: t('read every event'), icon: ShieldCheck, to: '/rules' },
             ]}
           />
           <ol className="page-guide-steps" role="list">
             <li>
-              <strong>Severity</strong> is how serious ILIOS thinks the event is; a red cross means the action failed.
+              <T text="<b>Severity</b> is how serious ILIOS thinks the event is; a red cross means the action failed." tags={{ b: (c) => <strong>{c}</strong> }} />
             </li>
             <li>
-              <strong>Repeats are folded.</strong> Identical events from the same process within a minute become one row marked ×N. Click ×N to unfold them, or switch “Group repeats” off.
+              <T text="<b>Repeats are folded.</b> Identical events from the same process within a minute become one row marked ×N. Click ×N to unfold them, or switch “Group repeats” off." tags={{ b: (c) => <strong>{c}</strong> }} />
             </li>
           </ol>
         </div>

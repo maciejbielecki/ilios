@@ -36,6 +36,8 @@ import { PatchError } from './PatchError';
 import { QuietModal } from './QuietModal';
 import { RemediationPanel } from './RemediationPanel';
 import { EscalateModal, ReopenModal, ResolveModal } from './ResolveModal';
+import { t, tn, tServer } from '../../i18n';
+import { T } from '../../i18n/T';
 
 type IncidentPatch = Partial<Pick<Incident, 'status' | 'severity' | 'assignee_id' | 'title' | 'description' | 'tags' | 'resolution' | 'category'>>;
 
@@ -68,7 +70,7 @@ export function layoutFor(width: number | null, prev: LayoutMode = 1): LayoutMod
   if (width === null) return 1;
   // the margin is only on the way down: the taller layout may add a scrollbar and take a few px from the width,
   // and a 1920 px screen with the sidebar open gives the page only about 1617 px
-  const up = (t: number, mode: LayoutMode, at: LayoutMode) => (mode >= at ? width >= t - HYSTERESIS : width >= t);
+  const up = (ms: number, mode: LayoutMode, at: LayoutMode) => (mode >= at ? width >= ms - HYSTERESIS : width >= ms);
   if (up(THREE_COLUMNS_FROM, prev, 3)) return 3;
   if (up(TWO_COLUMNS_FROM, prev, 2)) return 2;
   return 1;
@@ -101,8 +103,8 @@ function IncidentView({ inc }: { inc: Incident }) {
   const story = useStory(inc);
 
   const goTo = useCallback(
-    (t: LifecycleTarget) => {
-      const id = t === 'ai' ? 'incident-ai' : 'incident-remediation';
+    (entry: LifecycleTarget) => {
+      const id = entry === 'ai' ? 'incident-ai' : 'incident-remediation';
       if (mode === 1 && tab !== 'summary') setF({ tab: 'summary' });
       setTimeout(() => scrollToId(id), 60);
     },
@@ -113,23 +115,22 @@ function IncidentView({ inc }: { inc: Incident }) {
     <div className="stack incident-view" ref={ref} data-layout={mode}>
       <div className="row-between">
         <BackLink />
-        <PageGuideTrigger id={GUIDE} label="How to read this page" />
+        <PageGuideTrigger id={GUIDE} label={t('How to read this page')} />
       </div>
-      <PageGuide id={GUIDE} title="How to read an incident">
+      <PageGuide id={GUIDE} title={t('How to read an incident')}>
         <p>
-          An incident is one problem ILIOS found, with everything that belongs to it. Read the page from the top: the progress bar says where it stands and what you should do
-          next, the story explains what happened in words and as a picture, the evidence is the raw material, and the timeline records who did what.
+          {t('An incident is one problem ILIOS found, with everything that belongs to it. Read the page from the top: the progress bar says where it stands and what you should do next, the story explains what happened in words and as a picture, the evidence is the raw material, and the timeline records who did what.')}
         </p>
         <details className="inc-guide-more">
-          <summary>Show more</summary>
+          <summary>{t('Show more')}</summary>
           <FlowDiagram
-            label="How to read an incident page"
+            label={t('How to read an incident page')}
             layout="pipeline"
             nodes={[
-              { id: 'p', label: 'Progress', sublabel: 'where it stands, what is next' },
-              { id: 's', label: 'Story', sublabel: 'what happened, in words and a picture' },
-              { id: 'e', label: 'Evidence', sublabel: 'the events and detections behind it' },
-              { id: 't', label: 'History', sublabel: 'who did what, and when' },
+              { id: 'p', label: t('Progress'), sublabel: t('where it stands, what is next') },
+              { id: 's', label: t('Story'), sublabel: t('what happened, in words and a picture') },
+              { id: 'e', label: t('Evidence'), sublabel: t('the events and detections behind it') },
+              { id: 't', label: t('History'), sublabel: t('who did what, and when') },
             ]}
           />
         </details>
@@ -142,7 +143,7 @@ function IncidentView({ inc }: { inc: Incident }) {
       ) : (
         <Header inc={inc} railFacts={mode === 2} onGoTo={goTo} />
       )}
-      <Sections inc={inc} mode={mode} tab={tab} story={story} setTab={(t) => setF({ tab: t })} />
+      <Sections inc={inc} mode={mode} tab={tab} story={story} setTab={(txt) => setF({ tab: txt })} />
     </div>
   );
 }
@@ -188,12 +189,12 @@ function Column({ id, title, children }: { id: string; title: string; children: 
   );
 }
 
-function Sections({ inc, mode, tab, story, setTab }: { inc: Incident; mode: LayoutMode; tab: string; story: ReturnType<typeof useStory>; setTab: (t: string) => void }) {
+function Sections({ inc, mode, tab, story, setTab }: { inc: Incident; mode: LayoutMode; tab: string; story: ReturnType<typeof useStory>; setTab: (txt: string) => void }) {
   const timeline = useIncidentTimeline(inc.id);
   // grouped entries, the same number the Summary link and the Timeline panel show
   const timelineCount = timeline.data ? groupTimeline(asItems(timeline.data)).length : null;
-  const evidenceLabel = `Evidence (${formatNumber(inc.event_count)} events, ${formatNumber(inc.detection_count)} detections)`;
-  const timelineLabel = timelineCount === null ? 'Timeline' : `Timeline (${formatNumber(timelineCount)})`;
+  const evidenceLabel = t('Evidence ({events}, {detections})', { events: tn(inc.event_count, '{n} event', '{n} events'), detections: tn(inc.detection_count, '{n} detection', '{n} detections') });
+  const timelineLabel = timelineCount === null ? t('Timeline') : t('Timeline ({count})', { count: formatNumber(timelineCount) });
 
   // wide pages: the picture and the actions need the whole width, so they are rows above the columns,
   // and the columns below hold text and tables of comparable length
@@ -201,7 +202,7 @@ function Sections({ inc, mode, tab, story, setTab }: { inc: Incident; mode: Layo
     return (
       <div className="stack inc-wide">
         <div className="inc-cols inc-cols-3">
-          <Column id="incident-col-summary" title="Summary">
+          <Column id="incident-col-summary" title={t('Summary')}>
             <div className="stack incident-summary">
               <WordsBlocks inc={inc} />
               <ActionsBlock inc={inc} />
@@ -226,7 +227,7 @@ function Sections({ inc, mode, tab, story, setTab }: { inc: Incident; mode: Layo
         <StoryGraphPanel story={story} maxHeight={240} />
         <div className="inc-cols inc-cols-2">
           <div className="inc-main stack">
-            <Column id="incident-col-summary" title="Summary">
+            <Column id="incident-col-summary" title={t('Summary')}>
               <div className="stack incident-summary">
                 <WordsBlocks inc={inc} />
                 <ActionsBlock inc={inc} />
@@ -237,8 +238,8 @@ function Sections({ inc, mode, tab, story, setTab }: { inc: Incident; mode: Layo
               <Detections incident={inc} />
             </Column>
           </div>
-          <aside className="inc-rail stack" aria-label="Facts and timeline">
-            <Panel title="Facts">
+          <aside className="inc-rail stack" aria-label={t('Facts and timeline')}>
+            <Panel title={t('Facts')}>
               <div className="stack-sm">
                 <IncidentFacts inc={inc} cols={1} />
               </div>
@@ -260,7 +261,7 @@ function Sections({ inc, mode, tab, story, setTab }: { inc: Incident; mode: Layo
       tabs={[
         {
           value: 'summary',
-          label: 'Summary',
+          label: t('Summary'),
           content: (
             <div className="stack incident-summary">
               <StoryBlocks inc={inc} />
@@ -287,7 +288,7 @@ function Sections({ inc, mode, tab, story, setTab }: { inc: Incident; mode: Layo
 function BackLink() {
   return (
     <Link to="/incidents" className="row small" style={{ gap: 4 }}>
-      <ArrowLeft size={14} aria-hidden /> Incidents
+      <ArrowLeft size={14} aria-hidden />{' '}{t('Incidents')}
     </Link>
   );
 }
@@ -296,13 +297,13 @@ function usePatch(inc: Incident) {
   const toast = useToast();
   return useApiMutation((patch: IncidentPatch) => api.patch<Incident>(`/incidents/${inc.id}`, patch), {
     invalidate: ['/incidents', '/dashboard'],
-    onSuccess: () => toast.success('Incident updated'),
+    onSuccess: () => toast.success(t('Incident updated')),
   });
 }
 
 export { isMerged };
 
-function Header({ inc, railFacts, onGoTo }: { inc: Incident; railFacts: boolean; onGoTo: (t: LifecycleTarget) => void }) {
+function Header({ inc, railFacts, onGoTo }: { inc: Incident; railFacts: boolean; onGoTo: (entry: LifecycleTarget) => void }) {
   const { can, user } = useAuth();
   const users = useAssignableUsers();
   const patch = usePatch(inc);
@@ -326,7 +327,7 @@ function Header({ inc, railFacts, onGoTo }: { inc: Incident; railFacts: boolean;
   const sev = normalizeSeverity(inc.severity);
 
   const assigneeOptions = [
-    ...(user ? [{ value: user.id, label: `Me (${user.display_name || user.username})` }] : []),
+    ...(user ? [{ value: user.id, label: t('Me ({name})', { name: user.display_name || user.username }) }] : []),
     ...users.filter((u) => u.id !== user?.id).map((u) => ({ value: u.id, label: u.display_name || u.username })),
   ];
   if (inc.assignee_id && !assigneeOptions.some((o) => o.value === inc.assignee_id)) {
@@ -334,7 +335,7 @@ function Header({ inc, railFacts, onGoTo }: { inc: Incident; railFacts: boolean;
   }
 
   return (
-    <section className={`panel sev-stripe-${sev}`} aria-label="Incident summary">
+    <section className={`panel sev-stripe-${sev}`} aria-label={t('Incident summary')}>
       <div className="panel-body stack incident-head">
         <div className="row-between" style={{ alignItems: 'flex-start' }}>
           <div className="stack-sm" style={{ minWidth: 0 }}>
@@ -343,11 +344,11 @@ function Header({ inc, railFacts, onGoTo }: { inc: Incident; railFacts: boolean;
               <SeverityBadge value={inc.severity} />
               <IncidentStatusBadge status={inc.status} />
               <Badge tone="neutral">
-                <Term help="How sure the detection rule is that this activity is malicious.">Rule confidence</Term> {formatConfidence(inc.confidence)}
+                <Term help={t('How sure the detection rule is that this activity is malicious.')}>{t('Rule confidence')}</Term> {formatConfidence(inc.confidence)}
               </Badge>
-              <Badge tone="muted">source: {humanize(inc.source)}</Badge>
+              <Badge tone="muted">{t('source: {source}', { source: humanize(inc.source) })}</Badge>
               <span className="faint small incident-age">
-                Opened <Time value={inc.created_at} /> · last event <Time value={inc.last_event_at} />
+                <T text="Opened {opened} · last event {last}" values={{ opened: <Time value={inc.created_at} />, last: <Time value={inc.last_event_at} /> }} />
               </span>
             </div>
             <h1 style={{ fontSize: 19, overflowWrap: 'anywhere' }}>{inc.title}</h1>
@@ -356,31 +357,31 @@ function Header({ inc, railFacts, onGoTo }: { inc: Incident; railFacts: boolean;
             <div className="row incident-actions">
               {!merged && finished ? (
                 <Button variant="primary" icon={<RotateCcw size={14} />} onClick={() => setDialog('reopen')}>
-                  Reopen
+                  {t('Reopen')}
                 </Button>
               ) : null}
               {!merged && !finished ? (
                 <Button variant="primary" icon={<CheckCircle2 size={14} />} onClick={() => openResolve()}>
-                  Resolve…
+                  {t('Resolve…')}
                 </Button>
               ) : null}
               {!merged && !finished ? (
                 <Button icon={<ArrowUpRight size={14} />} onClick={() => setDialog('escalate')}>
-                  Mark for review…
+                  {t('Mark for review…')}
                 </Button>
               ) : null}
               {!merged ? (
                 <Button icon={<GitMerge size={14} />} onClick={() => setDialog('merge')}>
-                  Merge…
+                  {t('Merge…')}
                 </Button>
               ) : null}
               {!merged ? (
                 <Button icon={<BellOff size={14} />} onClick={() => setDialog('quiet')}>
-                  Don’t alert again…
+                  {t('Don’t alert again…')}
                 </Button>
               ) : null}
               <Button variant="ghost" icon={<Pencil size={14} />} onClick={() => setEditing(true)}>
-                Edit details
+                {t('Edit details')}
               </Button>
             </div>
           ) : null}
@@ -390,33 +391,33 @@ function Header({ inc, railFacts, onGoTo }: { inc: Incident; railFacts: boolean;
         <IncidentLifecycle incident={inc} onDecide={() => openResolve()} onEscalate={() => setDialog('escalate')} onGoTo={onGoTo} />
 
         <div className="row incident-controls">
-          <Field label="Status" htmlFor="inc-status">
+          <Field label={t('Status')} htmlFor="inc-status">
             <Select
               id="inc-status"
-              aria-label="Status"
+              aria-label={t('Status')}
               value={inc.status}
               disabled={!writable || patch.isPending}
               onChange={(e) => changeStatus(e.target.value as Incident['status'])}
               options={INCIDENT_STATUSES.map((s) => ({ value: s, label: humanize(s) }))}
             />
           </Field>
-          <Field label="Severity" htmlFor="inc-sev">
+          <Field label={t('Severity')} htmlFor="inc-sev">
             <Select
               id="inc-sev"
-              aria-label="Severity"
+              aria-label={t('Severity')}
               value={sev}
               disabled={!writable || patch.isPending}
               onChange={(e) => patch.mutate({ severity: e.target.value as Incident['severity'] })}
               options={SEVERITIES.map((s) => ({ value: s, label: SEVERITY_LABEL[s] }))}
             />
           </Field>
-          <Field label="Assignee" htmlFor="inc-assignee">
+          <Field label={t('Assignee')} htmlFor="inc-assignee">
             <Select
               id="inc-assignee"
-              aria-label="Assignee"
+              aria-label={t('Assignee')}
               value={inc.assignee_id ?? ''}
               disabled={!writable || patch.isPending}
-              placeholder="Unassigned"
+              placeholder={t('Unassigned')}
               onChange={(e) => patch.mutate({ assignee_id: e.target.value || null })}
               options={assigneeOptions}
             />
@@ -425,7 +426,7 @@ function Header({ inc, railFacts, onGoTo }: { inc: Incident; railFacts: boolean;
         {patch.error ? <PatchError error={patch.error} /> : null}
         {isMerged(inc) ? (
           <div className="banner banner-info">
-            {inc.resolution}. Its detections and events now belong to the target incident.
+            {`${tServer(inc.resolution)}. ${t('Its detections and events now belong to the target incident.')}`}
           </div>
         ) : null}
 
@@ -451,7 +452,7 @@ function ClippedMarkdown({ source }: { source: string }) {
       <Markdown source={open || !rest ? source : (parts[0] ?? source)} />
       {rest ? (
         <button type="button" className="link-button small" aria-expanded={open} onClick={() => setOpen((o) => !o)}>
-          {open ? 'Show less' : 'Show more'}
+          {open ? t('Show less') : t('Show more')}
         </button>
       ) : null}
     </>
@@ -473,49 +474,49 @@ function Narrative({ inc }: { inc: Incident }) {
   const causes = harmlessCauses(rule.data);
   const meaning = rule.data?.description?.trim();
   return (
-    <Panel title="In plain words">
+    <Panel title={t('In plain words')}>
       <div className="grid-3">
         <div>
-          <div className="section-title">What this means</div>
+          <div className="section-title">{t('What this means')}</div>
           {meaning ? <ClippedMarkdown source={meaning} /> : null}
           {inc.description ? (
             <>
-              {meaning ? <div className="small muted">Found here:</div> : null}
+              {meaning ? <div className="small muted">{t('Found here:')}</div> : null}
               <ClippedMarkdown source={inc.description} />
             </>
           ) : null}
-          {!meaning && !inc.description ? <p className="muted small">Nobody described this incident.</p> : null}
+          {!meaning && !inc.description ? <p className="muted small">{t('Nobody described this incident.')}</p> : null}
           {inc.potential_impact ? (
             <>
-              <div className="small muted">If it is an attack:</div>
+              <div className="small muted">{t('If it is an attack:')}</div>
               <ClippedMarkdown source={inc.potential_impact} />
             </>
           ) : null}
         </div>
         <div>
-          <div className="section-title">Is it probably harmless?</div>
+          <div className="section-title">{t('Is it probably harmless?')}</div>
           {causes.length ? (
             <>
-              <p className="small" style={{ margin: '0 0 4px' }}>It can be harmless if one of these is the reason:</p>
+              <p className="small" style={{ margin: '0 0 4px' }}>{t('It can be harmless if one of these is the reason:')}</p>
               <ul className="inc-causes">
                 {causes.map((c) => (
                   <li key={c}>{c}</li>
                 ))}
               </ul>
-              <p className="small" style={{ margin: '4px 0 0' }}>If you do not recognise any of them, treat it as a real problem.</p>
+              <p className="small" style={{ margin: '4px 0 0' }}>{t('If you do not recognise any of them, treat it as a real problem.')}</p>
             </>
           ) : rule.isFetching ? (
             <Skeleton rows={2} />
           ) : (
-            <p className="muted small">ILIOS knows no typical harmless reason for this. Treat it as a real problem until you have checked.</p>
+            <p className="muted small">{t('ILIOS knows no typical harmless reason for this. Treat it as a real problem until you have checked.')}</p>
           )}
         </div>
         <div>
-          <div className="section-title">Do this first</div>
+          <div className="section-title">{t('Do this first')}</div>
           {inc.recommended_response ? (
             <ClippedMarkdown source={inc.recommended_response} />
           ) : (
-            <p className="muted small">There is no advice for this one. Look at the evidence, and ask the person who uses the computer whether they did this.</p>
+            <p className="muted small">{t('There is no advice for this one. Look at the evidence, and ask the person who uses the computer whether they did this.')}</p>
           )}
         </div>
       </div>
@@ -540,14 +541,14 @@ function EditModal({ inc, onClose }: { inc: Incident; onClose: () => void }) {
         category: form.category,
         tags: form.tags
           .split(',')
-          .map((t) => t.trim())
+          .map((txt) => txt.trim())
           .filter(Boolean),
         resolution: form.resolution,
       }),
     {
       invalidate: ['/incidents'],
       onSuccess: () => {
-        toast.success('Incident updated');
+        toast.success(t('Incident updated'));
         onClose();
       },
     },
@@ -557,33 +558,33 @@ function EditModal({ inc, onClose }: { inc: Incident; onClose: () => void }) {
     <Modal
       open
       onOpenChange={(o) => !o && onClose()}
-      title={`Edit ${incidentRef(inc)}`}
+      title={t('Edit {ref}', { ref: incidentRef(inc) })}
       wide
       footer={
         <>
           <Button variant="ghost" onClick={onClose}>
-            Cancel
+            {t('Cancel')}
           </Button>
           <Button variant="primary" loading={m.isPending} disabled={!form.title.trim()} onClick={() => m.mutate()}>
-            Save
+            {t('Save')}
           </Button>
         </>
       }
     >
       <div className="form-grid">
-        <Field label="Title" htmlFor="ie-title" className="full" required error={fe.title}>
+        <Field label={t('Title')} htmlFor="ie-title" className="full" required error={fe.title}>
           <Input id="ie-title" value={form.title} onChange={(e) => setForm({ ...form, title: e.target.value })} />
         </Field>
-        <Field label="Category" htmlFor="ie-cat" error={fe.category}>
+        <Field label={t('Category')} htmlFor="ie-cat" error={fe.category}>
           <Input id="ie-cat" mono value={form.category} onChange={(e) => setForm({ ...form, category: e.target.value })} />
         </Field>
-        <Field label="Tags" htmlFor="ie-tags" hint="Comma separated" error={fe.tags}>
+        <Field label={t('Tags')} htmlFor="ie-tags" hint={t('Comma separated')} error={fe.tags}>
           <Input id="ie-tags" mono value={form.tags} onChange={(e) => setForm({ ...form, tags: e.target.value })} />
         </Field>
-        <Field label="Description" htmlFor="ie-desc" className="full" error={fe.description}>
+        <Field label={t('Description')} htmlFor="ie-desc" className="full" error={fe.description}>
           <Textarea id="ie-desc" rows={5} value={form.description} onChange={(e) => setForm({ ...form, description: e.target.value })} />
         </Field>
-        <Field label="Resolution" htmlFor="ie-res" className="full" hint="Summary of how the incident was resolved" error={fe.resolution}>
+        <Field label={t('Resolution')} htmlFor="ie-res" className="full" hint={t('Summary of how the incident was resolved')} error={fe.resolution}>
           <Textarea id="ie-res" rows={3} value={form.resolution} onChange={(e) => setForm({ ...form, resolution: e.target.value })} />
         </Field>
       </div>

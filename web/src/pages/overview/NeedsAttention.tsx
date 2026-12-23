@@ -5,8 +5,8 @@ import { asItems, totalOf } from '../../api/client';
 import { useApiQuery } from '../../api/hooks';
 import type { AiStatusResponse, IncidentListItem, ListResponse, NotificationDelivery, RemediationAction } from '../../api/types';
 import { useAuth } from '../../auth/AuthContext';
-import { formatCount } from '../../lib/format';
 import { isOpenManualTask } from '../../lib/remediation';
+import { listAnd, t, tn } from '../../i18n';
 
 export interface AttentionRow {
   key: string;
@@ -20,12 +20,12 @@ export interface AttentionRow {
 /** Why AI analysis cannot do its job right now, or null when it is fine (or switched off on purpose). */
 export function aiProblem(s: AiStatusResponse | undefined): string | null {
   if (!s || !s.enabled) return null;
-  if (!s.service_running) return 'AI analysis is enabled, but its service is not running.';
+  if (!s.service_running) return t('AI analysis is enabled, but its service is not running.');
   const open = Object.values(s.breakers ?? {}).filter((b) => b?.open).length;
-  if (open > 0) return `${formatCount(open, 'LLM provider')} ${open === 1 ? 'is' : 'are'} failing and temporarily paused.`;
-  if ((s.routes_configured ?? 0) === 0) return 'AI analysis is enabled, but no model is ready to answer: add a provider and route a task to it.';
+  if (open > 0) return tn(open, '{n} LLM provider is failing and temporarily paused.', '{n} LLM providers are failing and temporarily paused.');
+  if ((s.routes_configured ?? 0) === 0) return t('AI analysis is enabled, but no model is ready to answer: add a provider and route a task to it.');
   const failed = s.analyses_24h?.error ?? 0;
-  if (failed > 0) return `${formatCount(failed, 'AI analysis', 'AI analyses')} failed in the last 24 hours.`;
+  if (failed > 0) return tn(failed, '{n} AI analysis failed in the last 24 hours.', '{n} AI analyses failed in the last 24 hours.');
   return null;
 }
 
@@ -45,8 +45,8 @@ export function buildAttentionRows(i: AttentionInput): AttentionRow[] {
   if (i.agentsOffline > 0) {
     rows.push({
       key: 'agents',
-      text: `${formatCount(i.agentsOffline, 'agent')} ${i.agentsOffline === 1 ? 'is' : 'are'} offline and not reporting.`,
-      action: 'Review agents',
+      text: tn(i.agentsOffline, '{n} agent is offline and not reporting.', '{n} agents are offline and not reporting.'),
+      action: t('Review agents'),
       to: `/agents?online=false${i.systemId ? `&system_id=${encodeURIComponent(i.systemId)}` : ''}`,
       tone: 'bad',
     });
@@ -55,8 +55,8 @@ export function buildAttentionRows(i: AttentionInput): AttentionRow[] {
   if (u > 0) {
     rows.push({
       key: 'incidents',
-      text: `${formatCount(u, 'high or critical incident')} ${u === 1 ? 'has' : 'have'} no owner yet.`,
-      action: 'Review high and critical incidents',
+      text: tn(u, '{n} high or critical incident has no owner yet.', '{n} high or critical incidents have no owner yet.'),
+      action: t('Review high and critical incidents'),
       // `assignee=unassigned` is the Incidents list's own filter value (UNASSIGNED in IncidentsPage)
       to: '/incidents?severity_min=high&assignee=unassigned',
       tone: 'bad',
@@ -64,21 +64,24 @@ export function buildAttentionRows(i: AttentionInput): AttentionRow[] {
   }
   const a = i.approvals;
   if (a && a.proposed + a.tasks > 0) {
-    const parts = [a.proposed > 0 ? `${formatCount(a.proposed, 'response action')} awaiting approval` : '', a.tasks > 0 ? `${formatCount(a.tasks, 'manual task')} to complete` : ''].filter(Boolean);
-    rows.push({ key: 'approvals', text: `${parts.join(' and ')}.`, action: 'Open approvals', to: '/approvals', tone: 'warn' });
+    const parts = [
+      a.proposed > 0 ? tn(a.proposed, '{n} response action awaiting approval', '{n} response actions awaiting approval') : '',
+      a.tasks > 0 ? tn(a.tasks, '{n} manual task to complete', '{n} manual tasks to complete') : '',
+    ].filter(Boolean);
+    rows.push({ key: 'approvals', text: `${listAnd(parts)}.`, action: t('Open approvals'), to: '/approvals', tone: 'warn' });
   }
   if ((i.failedDeliveries ?? 0) > 0) {
     const n = i.failedDeliveries as number;
     rows.push({
       key: 'deliveries',
-      text: `${formatCount(n, 'notification')} could not be delivered in the last 24 hours.`,
-      action: 'See delivery log',
+      text: tn(n, '{n} notification could not be delivered in the last 24 hours.', '{n} notifications could not be delivered in the last 24 hours.'),
+      action: t('See delivery log'),
       to: '/notifications?tab=deliveries',
       tone: 'warn',
     });
   }
   const ai = aiProblem(i.ai);
-  if (ai) rows.push({ key: 'ai', text: ai, action: 'Open AI settings', to: '/ai', tone: 'warn' });
+  if (ai) rows.push({ key: 'ai', text: ai, action: t('Open AI settings'), to: '/ai', tone: 'warn' });
   return rows;
 }
 
@@ -117,7 +120,7 @@ export function useAttentionSources(): {
 }
 
 /** The rows as a panel (nothing when there are none: the caller says "all quiet" in its own words). */
-export function NeedsAttentionList({ rows, title = 'Needs attention' }: { rows: readonly AttentionRow[]; title?: string }) {
+export function NeedsAttentionList({ rows, title = t('Needs attention') }: { rows: readonly AttentionRow[]; title?: string }) {
   if (rows.length === 0) return null;
   return (
     <section className="panel attention" aria-labelledby="attention-title">
@@ -160,8 +163,8 @@ export function NeedsAttention({ agentsOffline, systemId }: { agentsOffline: num
 
   if (rows.length === 0) {
     return (
-      <section className="attention attention-calm" aria-label="Needs attention">
-        <CheckCircle2 size={16} aria-hidden /> <span>Nothing needs your attention.</span>
+      <section className="attention attention-calm" aria-label={t('Needs attention')}>
+        <CheckCircle2 size={16} aria-hidden /> <span>{t('Nothing needs your attention.')}</span>
       </section>
     );
   }

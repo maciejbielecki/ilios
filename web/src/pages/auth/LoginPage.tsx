@@ -3,8 +3,11 @@ import { Navigate, useSearchParams } from 'react-router';
 import { ApiError, errorMessage } from '../../api/client';
 import { lastSignedInUserId, useAuth } from '../../auth/AuthContext';
 import { Button, Field, Input } from '../../components/ui';
+import { outageTitle } from '../../components/QueryState';
+import { OutagePage } from './OutagePage';
 import { AuthLayout, FullScreenLoader } from './AuthLayout';
 import { SignInHelp } from './SignInHelp';
+import { t } from '../../i18n';
 
 /** Only allow in-app redirect targets (no protocol-relative or absolute URLs). */
 export function safeNext(next: string | null): string {
@@ -27,6 +30,7 @@ export default function LoginPage() {
   const [error, setError] = useState<string | null>(null);
 
   if (auth.needsSetup) return <Navigate to="/setup" replace />;
+  if (auth.outage) return <OutagePage />;
   if (auth.me === undefined && !auth.setupError) return <FullScreenLoader />;
   // `next` is honoured only for the user whose session expired; anyone else starts at the home page.
   const next = alreadySignedIn || (auth.me && expiredUserId === auth.me.user.id) ? requested : '/';
@@ -49,9 +53,9 @@ export default function LoginPage() {
     } catch (err) {
       setError(
         err instanceof ApiError && err.status === 401
-          ? 'Invalid username or password.'
+          ? t('Invalid username or password.')
           : err instanceof ApiError && err.status === 429
-            ? 'Too many attempts. Wait a moment and try again.'
+            ? t('Too many attempts. Wait a moment and try again.')
             : errorMessage(err),
       );
     } finally {
@@ -66,7 +70,7 @@ export default function LoginPage() {
     try {
       await auth.verifyMfa(code.trim());
     } catch (err) {
-      setError(err instanceof ApiError && (err.status === 401 || err.status === 400) ? 'The code was not accepted.' : errorMessage(err));
+      setError(err instanceof ApiError && (err.status === 401 || err.status === 400) ? t('The code was not accepted.') : errorMessage(err));
     } finally {
       setBusy(false);
     }
@@ -74,21 +78,21 @@ export default function LoginPage() {
 
   return (
     <AuthLayout
-      title={step === 'password' ? 'Sign in' : 'Two-factor verification'}
-      subtitle={step === 'mfa' ? 'Enter the 6-digit code from your authenticator app, or one of your recovery codes.' : undefined}
+      title={step === 'password' ? t('Sign in') : t('Two-factor verification')}
+      subtitle={step === 'mfa' ? t('Enter the 6-digit code from your authenticator app, or one of your recovery codes.') : undefined}
     >
       {backendDown ? (
         <div className="banner banner-error" role="alert">
-          <strong>Server not reachable.</strong> {backendDown.message}
-          {backendDown.status ? <span className="mono"> (HTTP {backendDown.status})</span> : null}
+          <strong>{outageTitle(backendDown)}.</strong> {t('Try again in a moment.')}
+          {backendDown.status ? <span className="mono small">{' '}{t('(HTTP {status})', { status: backendDown.status })}</span> : null}
         </div>
       ) : null}
       {step === 'password' ? (
         <form onSubmit={submitPassword} className="form-stack">
-          <Field label="Username" htmlFor="login-user">
+          <Field label={t('Username')} htmlFor="login-user">
             <Input id="login-user" autoComplete="username" value={username} onChange={(e) => setUsername(e.target.value)} required autoFocus />
           </Field>
-          <Field label="Password" htmlFor="login-pass">
+          <Field label={t('Password')} htmlFor="login-pass">
             <Input id="login-pass" type="password" autoComplete="current-password" value={password} onChange={(e) => setPassword(e.target.value)} required />
           </Field>
           {error ? (
@@ -97,12 +101,12 @@ export default function LoginPage() {
             </div>
           ) : null}
           <Button type="submit" variant="primary" loading={busy} disabled={!username || !password}>
-            Sign in
+            {t('Sign in')}
           </Button>
         </form>
       ) : (
         <form onSubmit={submitCode} className="form-stack">
-          <Field label="Verification code" htmlFor="login-code">
+          <Field label={t('Verification code')} htmlFor="login-code">
             <Input
               id="login-code"
               mono
@@ -120,7 +124,7 @@ export default function LoginPage() {
             </div>
           ) : null}
           <Button type="submit" variant="primary" loading={busy} disabled={!code.trim()}>
-            Verify
+            {t('Verify')}
           </Button>
           <Button
             variant="ghost"
@@ -130,7 +134,7 @@ export default function LoginPage() {
               setError(null);
             }}
           >
-            Back
+            {t('Back')}
           </Button>
         </form>
       )}

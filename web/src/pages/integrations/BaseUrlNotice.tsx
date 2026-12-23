@@ -6,6 +6,7 @@ import type { SettingsResponse } from '../../api/types';
 import { useAuth } from '../../auth/AuthContext';
 import { useToast } from '../../components/Toasts';
 import { Button } from '../../components/ui';
+import { t } from '../../i18n';
 
 export const BASE_URL_KEY = 'notifications.public_base_url';
 
@@ -27,8 +28,8 @@ export function BaseUrlNotice({ origin = window.location.origin }: { origin?: st
   const q = useApiQuery<SettingsResponse>(can('settings:read') ? '/settings' : null, undefined, { staleTime: 60_000 });
   const save = useApiMutation((value: string) => api.put(`/settings/${encodeURIComponent(BASE_URL_KEY)}`, { value }), {
     invalidate: ['/settings'],
-    onSuccess: () => toast.success('Address saved', 'New messages link to the incident.'),
-    onError: (e) => toast.error('Could not save the address', errorMessage(e)),
+    onSuccess: () => toast.success(t('Address saved'), t('New messages link to the incident.')),
+    onError: (e) => toast.error(t('Could not save the address'), errorMessage(e)),
   });
   const entry = q.data?.[BASE_URL_KEY];
   if (!entry || entry.value !== '') return null;
@@ -37,22 +38,22 @@ export function BaseUrlNotice({ origin = window.location.origin }: { origin?: st
     <div className="banner banner-warn base-url-notice" role="note">
       <TriangleAlert size={16} aria-hidden />
       <div className="grow">
-        <strong>Messages are sent without links.</strong>
+        <strong>{t('Messages are sent without links.')}</strong>
         <div>
-          The server does not know the web address of this console, so nobody can open an incident from a message.{' '}
+          {t('The server does not know the web address of this console, so nobody can open an incident from a message.')}{' '}
           {offer
-            ? 'If other people reach the console at the address you are using now, save it.'
+            ? t('If other people reach the console at the address you are using now, save it.')
             : can('settings:write')
-              ? 'Enter the address other people use in the settings. The one you are using now works only on this computer.'
-              : 'Somebody who may change the settings can enter the address there.'}
+              ? t('Enter the address other people use in the settings. The one you are using now works only on this computer.')
+              : t('Somebody who may change the settings can enter the address there.')}
         </div>
       </div>
       {offer ? (
         <Button loading={save.isPending} onClick={() => save.mutate(offer)}>
-          Use {offer}
+          {t('Use {address}', { address: offer })}
         </Button>
       ) : null}
-      <Link to="/settings">Open settings</Link>
+      <Link to="/settings">{t('Open settings')}</Link>
     </div>
   );
 }

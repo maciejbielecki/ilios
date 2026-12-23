@@ -17,6 +17,7 @@ import * as Dialog from '@radix-ui/react-dialog';
 import * as RTabs from '@radix-ui/react-tabs';
 import { Check, ChevronRight, Copy, Loader2, X } from 'lucide-react';
 import { Link, NavLink } from 'react-router';
+import { t } from '../i18n';
 
 export function cx(...parts: (string | false | null | undefined)[]): string {
   return parts.filter(Boolean).join(' ');
@@ -67,7 +68,7 @@ export function IconButton({
   );
 }
 
-export function CopyButton({ value, label = 'Copy' }: { value: string; label?: string }) {
+export function CopyButton({ value, label = t('Copy') }: { value: string; label?: string }) {
   const [state, setState] = useState<'idle' | 'done' | 'failed'>('idle');
   const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   useEffect(() => () => clearTimeout(timer.current), []);
@@ -90,7 +91,7 @@ export function CopyButton({ value, label = 'Copy' }: { value: string; label?: s
   }
   return (
     <IconButton
-      label={state === 'done' ? 'Copied' : state === 'failed' ? 'Copy failed: select and copy manually' : label}
+      label={state === 'done' ? t('Copied') : state === 'failed' ? t('Copy failed: select and copy manually') : label}
       onClick={copy}
     >
       {state === 'done' ? <Check size={14} /> : state === 'failed' ? <X size={14} /> : <Copy size={14} />}
@@ -142,7 +143,7 @@ export function PageHeader({
 export function Page({
   width = 'full',
   aside,
-  asideLabel = 'Related information',
+  asideLabel = t('Related information'),
   className,
   children,
 }: {
@@ -235,7 +236,7 @@ export function Mono({ children, className, title }: { children: ReactNode; clas
   );
 }
 
-export function Spinner({ label = 'Loading' }: { label?: string }) {
+export function Spinner({ label = t('Loading') }: { label?: string }) {
   return (
     <span className="spinner" role="status">
       <Loader2 className="spin" size={16} aria-hidden />
@@ -352,7 +353,7 @@ export function Term({ children, help }: { children: ReactNode; help: string }) 
 
 export function LinkTabs({
   tabs,
-  ariaLabel = 'Sections',
+  ariaLabel = t('Sections'),
 }: {
   tabs: { to: string; label: ReactNode; end?: boolean; hidden?: boolean }[];
   ariaLabel?: string;
@@ -360,10 +361,10 @@ export function LinkTabs({
   return (
     <nav className="tab-list" aria-label={ariaLabel}>
       {tabs
-        .filter((t) => !t.hidden)
-        .map((t) => (
-          <NavLink key={t.to} to={t.to} end={t.end} className={({ isActive }) => cx('tab', isActive && 'active')}>
-            {t.label}
+        .filter((entry) => !entry.hidden)
+        .map((entry) => (
+          <NavLink key={entry.to} to={entry.to} end={entry.end} className={({ isActive }) => cx('tab', isActive && 'active')}>
+            {entry.label}
           </NavLink>
         ))}
     </nav>
@@ -545,7 +546,7 @@ export function CheckboxGroup({
 export function SearchInput({
   value,
   onChange,
-  placeholder = 'Search…',
+  placeholder = t('Search…'),
   delay = 300,
   ariaLabel,
   className,
@@ -561,8 +562,8 @@ export function SearchInput({
   useEffect(() => setV(value), [value]);
   useEffect(() => {
     if (v === value) return;
-    const t = setTimeout(() => onChange(v), delay);
-    return () => clearTimeout(t);
+    const ms = setTimeout(() => onChange(v), delay);
+    return () => clearTimeout(ms);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [v]);
   return (
@@ -647,7 +648,7 @@ export function Modal({
           <div className="modal-head">
             <Dialog.Title className="modal-title">{title}</Dialog.Title>
             <Dialog.Close asChild>
-              <IconButton label="Close">
+              <IconButton label={t('Close')}>
                 <X size={16} />
               </IconButton>
             </Dialog.Close>
@@ -685,13 +686,13 @@ export function Drawer({
             <div className="drawer-actions">
               {actions}
               <Dialog.Close asChild>
-                <IconButton label="Close">
+                <IconButton label={t('Close')}>
                   <X size={16} />
                 </IconButton>
               </Dialog.Close>
             </div>
           </div>
-          <Dialog.Description className="sr-only">Details</Dialog.Description>
+          <Dialog.Description className="sr-only">{t('Details')}</Dialog.Description>
           <div className="drawer-body">{children}</div>
         </Dialog.Content>
       </Dialog.Portal>
@@ -704,7 +705,7 @@ export function ConfirmButton({
   children,
   title,
   message,
-  confirmLabel = 'Confirm',
+  confirmLabel = t('Confirm'),
   onConfirm,
   variant = 'secondary',
   confirmVariant = 'danger',
@@ -739,7 +740,7 @@ export function ConfirmButton({
         footer={
           <>
             <Button variant="ghost" onClick={() => setOpen(false)}>
-              Cancel
+              {t('Cancel')}
             </Button>
             <Button
               variant={confirmVariant}
@@ -782,12 +783,12 @@ export function Tabs({
   onValueChange?: (v: string) => void;
   defaultValue?: string;
 }) {
-  const visible = tabs.filter((t) => !t.hidden);
+  const visible = tabs.filter((entry) => !entry.hidden);
   // Own the selection so the active tab can be the single tab stop. Radix makes the list itself
   // focusable until a tab has been focused, which left an invisible stop (the list has no ring).
   const [inner, setInner] = useState(defaultValue ?? visible[0]?.value);
   const current = value ?? inner;
-  const stop = visible.some((t) => t.value === current) ? current : visible[0]?.value;
+  const stop = visible.some((entry) => entry.value === current) ? current : visible[0]?.value;
   return (
     <RTabs.Root
       className="tabs"
@@ -797,16 +798,16 @@ export function Tabs({
         onValueChange?.(v);
       }}
     >
-      <RTabs.List className="tab-list" aria-label="Sections" tabIndex={-1}>
-        {visible.map((t) => (
-          <RTabs.Trigger key={t.value} value={t.value} className="tab" tabIndex={t.value === stop ? 0 : -1}>
-            {t.label}
+      <RTabs.List className="tab-list" aria-label={t('Sections')} tabIndex={-1}>
+        {visible.map((entry) => (
+          <RTabs.Trigger key={entry.value} value={entry.value} className="tab" tabIndex={entry.value === stop ? 0 : -1}>
+            {entry.label}
           </RTabs.Trigger>
         ))}
       </RTabs.List>
-      {visible.map((t) => (
-        <RTabs.Content key={t.value} value={t.value} className="tab-panel">
-          {t.content}
+      {visible.map((entry) => (
+        <RTabs.Content key={entry.value} value={entry.value} className="tab-panel">
+          {entry.content}
         </RTabs.Content>
       ))}
     </RTabs.Root>
@@ -839,9 +840,9 @@ export function Tags({ tags }: { tags: readonly string[] | null | undefined }) {
   if (!tags || tags.length === 0) return <span className="muted">—</span>;
   return (
     <span className="tags">
-      {tags.map((t) => (
-        <span key={t} className="tag">
-          {t}
+      {tags.map((txt) => (
+        <span key={txt} className="tag">
+          {txt}
         </span>
       ))}
     </span>

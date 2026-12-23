@@ -11,6 +11,8 @@ import { useToast } from '../../components/Toasts';
 import { Button, ConfirmButton, CopyButton, Field, InlineError, Input, Modal, Panel, Select, Textarea } from '../../components/ui';
 import { formatBytes } from '../../lib/format';
 import { UpdateProgressPanel } from './UpdateProgressPanel';
+import { t } from '../../i18n';
+import { T } from '../../i18n/T';
 
 function UploadDialog({ open, onOpenChange }: { open: boolean; onOpenChange: (o: boolean) => void }) {
   const toast = useToast();
@@ -32,7 +34,7 @@ function UploadDialog({ open, onOpenChange }: { open: boolean; onOpenChange: (o:
       onSuccess: (r) => {
         // stays on screen: agents may already be installing it
         if (r?.warning) return;
-        toast.success('Agent build published', 'The server hashed and signed the package.');
+        toast.success(t('Agent build published'), t('The server hashed and signed the package.'));
         onOpenChange(false);
       },
     },
@@ -40,9 +42,9 @@ function UploadDialog({ open, onOpenChange }: { open: boolean; onOpenChange: (o:
   const fe = up.error?.fieldErrors() ?? {};
   if (up.data?.warning) {
     return (
-      <Modal open={open} onOpenChange={onOpenChange} title="Published, but check the version" footer={<Button onClick={() => onOpenChange(false)}>Close</Button>}>
+      <Modal open={open} onOpenChange={onOpenChange} title={t('Published, but check the version')} footer={<Button onClick={() => onOpenChange(false)}>{t('Close')}</Button>}>
         <div className="banner banner-warn" role="alert">
-          The server could not read the version from this file. Make sure that it really is version {up.data.version}. If it is not, remove the build from the list now, because computers install it soon.
+          {t('The server could not read the version from this file. Make sure that it really is version {version}. If it is not, remove the build from the list now, because computers install it soon.', { version: up.data.version })}
         </div>
       </Modal>
     );
@@ -51,24 +53,24 @@ function UploadDialog({ open, onOpenChange }: { open: boolean; onOpenChange: (o:
     <Modal
       open={open}
       onOpenChange={onOpenChange}
-      title="Publish agent build"
-      description="The server computes the SHA-256 and signs the package with its update-signing key; agents verify both before installing. Once uploaded, the build is offered to every matching agent at once."
+      title={t('Publish agent build')}
+      description={t('The server computes the SHA-256 and signs the package with its update-signing key; agents verify both before installing. Once uploaded, the build is offered to every matching agent at once.')}
       footer={
         <>
           <Button variant="ghost" onClick={() => onOpenChange(false)}>
-            Cancel
+            {t('Cancel')}
           </Button>
           <Button variant="primary" icon={<Upload size={14} />} loading={up.isPending} disabled={!file || !f.version.trim() || !f.arch.trim()} onClick={() => up.mutate()}>
-            Upload
+            {t('Upload')}
           </Button>
         </>
       }
     >
       <div className="form-grid">
-        <Field label="Version" htmlFor="au-ver" required hint="Letters, digits, '.', '-', '+'." error={fe.version}>
+        <Field label={t('Version')} htmlFor="au-ver" required hint={t("Letters, digits, '.', '-', '+'.")} error={fe.version}>
           <Input id="au-ver" mono placeholder="0.2.0" value={f.version} onChange={(e) => setF({ ...f, version: e.target.value })} />
         </Field>
-        <Field label="Operating system" htmlFor="au-os" required>
+        <Field label={t('Operating system')} htmlFor="au-os" required>
           <Select
             id="au-os"
             value={f.os}
@@ -79,16 +81,16 @@ function UploadDialog({ open, onOpenChange }: { open: boolean; onOpenChange: (o:
             ]}
           />
         </Field>
-        <Field label="Architecture" htmlFor="au-arch" required hint="Lowercase as reported by agents, e.g. x86_64, aarch64." error={fe.arch}>
+        <Field label={t('Architecture')} htmlFor="au-arch" required hint={t('Lowercase as reported by agents, e.g. x86_64, aarch64.')} error={fe.arch}>
           <Input id="au-arch" mono value={f.arch} onChange={(e) => setF({ ...f, arch: e.target.value })} />
         </Field>
-        <Field label="Package" htmlFor="au-pkg" required error={fe.package}>
+        <Field label={t('Package')} htmlFor="au-pkg" required error={fe.package}>
           <Select id="au-pkg" value={f.package} onChange={(e) => setF({ ...f, package: e.target.value })} options={['msi', 'deb', 'rpm', 'binary']} />
         </Field>
-        <Field label="File" htmlFor="au-file" required className="full" error={fe.file}>
+        <Field label={t('File')} htmlFor="au-file" required className="full" error={fe.file}>
           <input id="au-file" type="file" onChange={(e) => setFile(e.target.files?.[0] ?? null)} />
         </Field>
-        <Field label="Release notes" htmlFor="au-notes" className="full" error={fe.release_notes}>
+        <Field label={t('Release notes')} htmlFor="au-notes" className="full" error={fe.release_notes}>
           <Textarea id="au-notes" value={f.release_notes} maxLength={10000} onChange={(e) => setF({ ...f, release_notes: e.target.value })} />
         </Field>
       </div>
@@ -106,13 +108,13 @@ export function AgentUpdatesTab() {
   const [uploading, setUploading] = useState(false);
   const del = useApiMutation((id: string) => api.del(`/agent-updates/${id}`), {
     invalidate: ['/agent-updates'],
-    onSuccess: () => toast.success('Agent build removed'),
-    onError: (e) => toast.error('Delete failed', errorMessage(e)),
+    onSuccess: () => toast.success(t('Agent build removed')),
+    onError: (e) => toast.error(t('Delete failed'), errorMessage(e)),
   });
   const columns: Column<AgentUpdate>[] = [
     {
       id: 'ver',
-      header: 'Version',
+      header: t('Version'),
       sortValue: (u) => u.version,
       cell: (u) => (
         <div style={{ minWidth: 0 }}>
@@ -126,10 +128,10 @@ export function AgentUpdatesTab() {
       ),
     },
     { id: 'os', header: 'OS', width: 100, cell: (u) => <OsBadge os={u.os} /> },
-    { id: 'arch', header: 'Arch', width: 90, cell: (u) => <span className="mono">{u.arch}</span> },
-    { id: 'pkg', header: 'Package', width: 80, cell: (u) => u.package },
-    { id: 'file', header: 'File', hideBelow: 'md', cell: (u) => <span className="mono small truncate">{u.file_name}</span> },
-    { id: 'size', header: 'Size', width: 90, align: 'right', cell: (u) => <span className="mono">{formatBytes(u.size_bytes)}</span> },
+    { id: 'arch', header: t('Arch'), width: 90, cell: (u) => <span className="mono">{u.arch}</span> },
+    { id: 'pkg', header: t('Package'), width: 80, cell: (u) => u.package },
+    { id: 'file', header: t('File'), hideBelow: 'md', cell: (u) => <span className="mono small truncate">{u.file_name}</span> },
+    { id: 'size', header: t('Size'), width: 90, align: 'right', cell: (u) => <span className="mono">{formatBytes(u.size_bytes)}</span> },
     {
       id: 'sha',
       header: 'SHA-256',
@@ -137,20 +139,20 @@ export function AgentUpdatesTab() {
       cell: (u) => (
         <span className="row" style={{ flexWrap: 'nowrap', gap: 4 }}>
           <span className="mono small" title={u.sha256}>{u.sha256?.slice(0, 16)}…</span>
-          {u.sha256 ? <CopyButton value={u.sha256} label="Copy SHA-256" /> : null}
+          {u.sha256 ? <CopyButton value={u.sha256} label={t('Copy SHA-256')} /> : null}
         </span>
       ),
     },
-    { id: 'enabled', header: 'Offered', width: 80, cell: (u) => <BoolBadge value={u.enabled} /> },
-    { id: 'pub', header: 'Published', width: 100, sortValue: (u) => u.published_at, cell: (u) => <Time value={u.published_at} /> },
+    { id: 'enabled', header: t('Offered'), width: 80, cell: (u) => <BoolBadge value={u.enabled} /> },
+    { id: 'pub', header: t('Published'), width: 100, sortValue: (u) => u.published_at, cell: (u) => <Time value={u.published_at} /> },
     {
       id: 'del',
       header: '',
       width: 90,
       cell: (u) =>
         canWrite ? (
-          <ConfirmButton size="sm" variant="ghost" icon={<Trash2 size={13} />} title="Remove agent build" message={`Remove ${u.file_name}? Agents will no longer be offered this build.`} confirmLabel="Remove" onConfirm={() => del.mutateAsync(u.id)}>
-            Remove
+          <ConfirmButton size="sm" variant="ghost" icon={<Trash2 size={13} />} title={t('Remove agent build')} message={t('Remove {fileName}? Agents will no longer be offered this build.', { fileName: u.file_name })} confirmLabel={t('Remove')} onConfirm={() => del.mutateAsync(u.id)}>
+            {t('Remove')}
           </ConfirmButton>
         ) : null,
     },
@@ -160,29 +162,28 @@ export function AgentUpdatesTab() {
       <UpdateProgressPanel builds={asItems(q.data)} />
       <Panel
         flush
-        title="Agent updates"
+        title={t('Agent updates')}
         actions={
           canWrite ? (
             <Button size="sm" variant="primary" icon={<Upload size={13} />} onClick={() => setUploading(true)}>
-              Publish build
+              {t('Publish build')}
             </Button>
           ) : null
         }
       >
         <p className="muted small settings-prose" style={{ margin: '10px 14px 0' }}>
-          A published build is offered to every agent of the matching system type at its next check-in. A build cannot be paused: remove it to stop the offer.
+          {t('A published build is offered to every agent of the matching system type at its next check-in. A build cannot be paused: remove it to stop the offer.')}
         </p>
         <p className="small settings-prose" style={{ margin: '6px 14px 12px' }}>
-          <strong>MSI, deb and rpm packages do not install themselves by default.</strong> Each computer has to allow it with <span className="mono">allow_package_updates = true</span> in the{' '}
-          <span className="mono">[update]</span> section of its agent.toml. Without it, the agent only reports “manual installation required”, and you install the package on that computer yourself.
+          <T text="<b>MSI, deb and rpm packages do not install themselves by default.</b> Each computer has to allow it with <span>allow_package_updates = true</span> in the <span2>[update]</span2> section of its agent.toml. Without it, the agent only reports “manual installation required”, and you install the package on that computer yourself." tags={{ b: (c) => <strong>{c}</strong>, span: (c) => <span className="mono">{c}</span>, span2: (c) => <span className="mono">{c}</span> }} />
         </p>
         {canWrite ? null : (
           <p className="small" style={{ margin: '6px 14px 0' }} role="note">
-            Publishing and removing agent updates is reserved for administrators (permission <span className="mono">updates:manage</span>).
+            <T text="Publishing and removing agent updates is reserved for administrators (permission <span>updates:manage</span>)." tags={{ span: (c) => <span className="mono">{c}</span> }} />
           </p>
         )}
         <QueryState query={q}>
-          {(d) => <DataTable columns={columns} rows={asItems(d)} rowKey={(u) => u.id} defaultSort={{ key: 'pub', dir: 'desc' }} empty="No agent builds published." />}
+          {(d) => <DataTable columns={columns} rows={asItems(d)} rowKey={(u) => u.id} defaultSort={{ key: 'pub', dir: 'desc' }} empty={t('No agent builds published.')} />}
         </QueryState>
         {uploading ? <UploadDialog open onOpenChange={setUploading} /> : null}
       </Panel>

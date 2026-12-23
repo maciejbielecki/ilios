@@ -5,6 +5,7 @@
 import type { EventRow, IliosEvent, Severity } from '../../api/types';
 import { humanize } from '../../lib/format';
 import { normalizeSeverity } from '../../lib/severity';
+import { t, tc, tid, tn } from '../../i18n';
 
 export type ExplorerView = 'network' | 'processes' | 'files' | 'databases' | 'applications' | 'logs';
 
@@ -53,22 +54,78 @@ export const VIEW_PATH: Record<ExplorerView, string> = {
 };
 
 export const VIEW_LABEL: Record<ExplorerView, string> = {
-  logs: 'Logs',
-  processes: 'Processes',
-  network: 'Network',
-  files: 'Files',
-  databases: 'Databases',
-  applications: 'Applications',
+  logs: t('Logs'),
+  processes: t('Processes'),
+  network: t('Network'),
+  files: t('Files'),
+  databases: t('Databases'),
+  applications: t('Applications'),
 };
 
-/** Lower-case noun used in sentences: "No database events in the last 24 hours". */
-export const VIEW_NOUN: Record<ExplorerView, string> = {
-  logs: 'log',
-  processes: 'process',
-  network: 'network',
-  files: 'file',
-  databases: 'database',
-  applications: 'application',
+/** The events of a view in the sentences about them. */
+export interface ViewWords {
+  /** "process events" */
+  events: string;
+  /** "12 process events" */
+  count: (n: number) => string;
+  /** "No process events" */
+  none: string;
+  /** "No process events in the last 24 hours." */
+  noneWhen: (when: string) => string;
+  noneMatching: (when: string) => string;
+  /** Actions whose name only repeats what the view is about: "mostly process starts" says nothing about process events. */
+  saidBy: readonly string[];
+}
+
+export const VIEW_WORDS: Record<ExplorerView, ViewWords> = {
+  logs: {
+    events: t('log events'),
+    count: (n) => tn(n, '{n} log event', '{n} log events'),
+    none: t('No log events'),
+    noneWhen: (when) => t('No log events {when}.', { when }),
+    noneMatching: (when) => t('No log events match these filters {when}.', { when }),
+    saidBy: ['log_record'],
+  },
+  processes: {
+    events: t('process events'),
+    count: (n) => tn(n, '{n} process event', '{n} process events'),
+    none: t('No process events'),
+    noneWhen: (when) => t('No process events {when}.', { when }),
+    noneMatching: (when) => t('No process events match these filters {when}.', { when }),
+    saidBy: ['process_start', 'process_stop', 'process_crash'],
+  },
+  network: {
+    events: t('network events'),
+    count: (n) => tn(n, '{n} network event', '{n} network events'),
+    none: t('No network events'),
+    noneWhen: (when) => t('No network events {when}.', { when }),
+    noneMatching: (when) => t('No network events match these filters {when}.', { when }),
+    saidBy: [],
+  },
+  files: {
+    events: t('file events'),
+    count: (n) => tn(n, '{n} file event', '{n} file events'),
+    none: t('No file events'),
+    noneWhen: (when) => t('No file events {when}.', { when }),
+    noneMatching: (when) => t('No file events match these filters {when}.', { when }),
+    saidBy: ['file_create', 'file_modify', 'file_delete', 'file_rename'],
+  },
+  databases: {
+    events: t('database events'),
+    count: (n) => tn(n, '{n} database event', '{n} database events'),
+    none: t('No database events'),
+    noneWhen: (when) => t('No database events {when}.', { when }),
+    noneMatching: (when) => t('No database events match these filters {when}.', { when }),
+    saidBy: ['db_query', 'db_login_failed'],
+  },
+  applications: {
+    events: t('application events'),
+    count: (n) => tn(n, '{n} application event', '{n} application events'),
+    none: t('No application events'),
+    noneWhen: (when) => t('No application events {when}.', { when }),
+    noneMatching: (when) => t('No application events match these filters {when}.', { when }),
+    saidBy: ['app_error', 'app_restart'],
+  },
 };
 
 /** URL parameters that apply to every view; switching tabs carries them over. */
@@ -88,13 +145,13 @@ export function carryCommonFilters(search: string | URLSearchParams): string {
 
 /** Human label of a facet filter chip: `process` + `powershell` → "Process: powershell". */
 export const FILTER_CHIP_LABEL: Record<string, string> = {
-  action: 'Action',
-  user: 'User',
-  host: 'Host',
-  process: 'Process',
-  ip: 'IP address',
-  path: 'Path',
-  module: 'Module',
+  action: tc('event', 'Action'),
+  user: t('User'),
+  host: t('Host'),
+  process: t('Process'),
+  ip: t('IP address'),
+  path: t('Path'),
+  module: t('Module'),
 };
 
 export function filterChipText(key: string, value: string): string {
@@ -114,14 +171,14 @@ export const VIEW_MODULES: Record<ExplorerView, string[]> = {
   logs: ['windows.eventlog', 'linux.journald', 'linux.syslog', 'linux.auth', 'agent.logfile'],
 };
 
-/** "the last 24 hours" / "the selected time range" for sentences. */
+/** "in the last 24 hours" / "in the selected time range" for sentences. */
 export function rangePhrase(range: string, customFrom?: string): string {
-  if (customFrom) return 'the selected time range';
-  const m = /^(\d+)([mhd])$/.exec(range);
-  if (!m) return 'the selected time range';
+  const m = customFrom ? null : /^(\d+)([mhd])$/.exec(range);
+  if (!m) return t('in the selected time range');
   const n = Number(m[1]);
-  const unit = m[2] === 'm' ? 'minute' : m[2] === 'h' ? 'hour' : 'day';
-  return n === 1 ? `the last ${unit}` : `the last ${n} ${unit}s`;
+  if (m[2] === 'm') return n === 1 ? t('in the last minute') : tn(n, 'in the last {n} minute', 'in the last {n} minutes');
+  if (m[2] === 'h') return n === 1 ? t('in the last hour') : tn(n, 'in the last {n} hour', 'in the last {n} hours');
+  return n === 1 ? t('in the last day') : tn(n, 'in the last {n} day', 'in the last {n} days');
 }
 
 /** The full event of a row, or a minimal one synthesized from projected columns. */
@@ -225,7 +282,7 @@ export function rowFile(row: EventRow): {
 
 /** Change type of a file event, e.g. `file_modify` → `modify`. */
 export function fileChange(action: string): string {
-  return action.startsWith('file_') ? action.slice(5).replace(/_/g, ' ') : action.replace(/_/g, ' ');
+  return tid(`change.${action}`, action.replace(/^file_/, '').replace(/_/g, ' '));
 }
 
 /** First present string-ish value among `fields` keys (case-insensitive). */
@@ -246,7 +303,7 @@ export function dbStatementClass(row: EventRow): string {
   const explicit = fieldValue(row, 'statement_class', 'statement_type', 'command', 'operation');
   if (explicit) return explicit;
   const a = row.data?.action ?? row.action;
-  return a.startsWith('db_') ? a.slice(3).replace(/_/g, ' ') : a.replace(/_/g, ' ');
+  return tid(`change.${a}`, a.replace(/^db_/, '').replace(/_/g, ' '));
 }
 
 /** Health/check state of an application event. */
@@ -305,9 +362,9 @@ export function newestTs(rows: readonly EventRow[]): string | null {
   let best: string | null = null;
   let bestMs = -Infinity;
   for (const r of rows) {
-    const t = Date.parse(r.ts);
-    if (Number.isFinite(t) && t > bestMs) {
-      bestMs = t;
+    const ms = Date.parse(r.ts);
+    if (Number.isFinite(ms) && ms > bestMs) {
+      bestMs = ms;
       best = r.ts;
     }
   }

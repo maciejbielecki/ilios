@@ -1,7 +1,9 @@
 // One sentence per system and for the list, and the health bar's segments, from `SystemRecord` counts.
 
 import type { Agent, SystemRecord } from '../../api/types';
+import { formatNumber } from '../../lib/format';
 import { computerCounts } from '../agents/agentGroups';
+import { t, tn } from '../../i18n';
 
 export interface HealthBar {
   online: number;
@@ -33,27 +35,33 @@ export function healthBar(c: HostCounts): HealthBar {
   return { online, offline: total - online, total };
 }
 
-import { nOfM } from '../agents/words';
-const plural = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
-
 export function systemsSentence(list: readonly SystemRecord[], by?: ReadonlyMap<string, HostCounts>): { sentence: string; tone: 'ok' | 'warn' | 'bad' | 'neutral' } {
-  if (list.length === 0) return { sentence: 'No system yet. A system is a group of hosts you manage together.', tone: 'neutral' };
+  if (list.length === 0) return { sentence: t('No system yet. A system is a group of hosts you manage together.'), tone: 'neutral' };
   const bars = list.map((x) => healthBar(countsOf(x, by)));
   const empty = list.filter((_, i) => bars[i]?.total === 0).length;
   const degraded = list.filter((_, i) => (bars[i]?.offline ?? 0) > 0).length;
   const incidents = list.reduce((n, s) => n + (s.open_incidents ?? 0), 0);
-  const parts = [`${plural(list.length, 'system')}: ${list.length - degraded - empty} fully reporting`];
-  if (degraded) parts.push(`${degraded} with hosts that are silent`);
-  if (empty) parts.push(`${empty} without any host`);
-  const tail = incidents ? ` ${plural(incidents, 'incident is', 'incidents are')} open across them.` : '';
-  return { sentence: `${parts.join(', ')}.${tail}`, tone: degraded ? 'warn' : incidents ? 'warn' : 'ok' };
+  const parts = [tn(list.length - degraded - empty, '{n} fully reporting', '{n} fully reporting')];
+  if (degraded) parts.push(tn(degraded, '{n} with hosts that are silent', '{n} with hosts that are silent'));
+  if (empty) parts.push(tn(empty, '{n} without any host', '{n} without any host'));
+  const sentences = [`${tn(list.length, '{n} system', '{n} systems')}: ${parts.join(', ')}.`];
+  if (incidents) sentences.push(tn(incidents, '{n} incident is open across them.', '{n} incidents are open across them.'));
+  return { sentence: sentences.join(' '), tone: degraded ? 'warn' : incidents ? 'warn' : 'ok' };
 }
 
 export function systemSentence(s: SystemRecord, by?: ReadonlyMap<string, HostCounts>): { sentence: string; tone: 'ok' | 'warn' | 'bad' | 'neutral' } {
+  const { name } = s;
   const b = healthBar(countsOf(s, by));
-  if (b.total === 0) return { sentence: `${s.name} has no host yet. Add one to start collecting events for it.`, tone: 'neutral' };
+  if (b.total === 0) return { sentence: t('{name} has no host yet. Add one to start collecting events for it.', { name }), tone: 'neutral' };
   const inc = s.open_incidents ?? 0;
-  const hosts = b.offline === 0 ? (b.total === 1 ? 'its host is reporting' : `all ${b.total} hosts are reporting`) : nOfM(b.online, b.total, 'host', 'reporting');
-  const tail = inc ? ` ${plural(inc, 'incident is', 'incidents are')} open.` : ' No open incidents.';
-  return { sentence: `In ${s.name}, ${hosts}.${tail}`, tone: b.offline || inc ? 'warn' : 'ok' };
+  const hosts =
+    b.offline === 0
+      ? b.total === 1
+        ? t('In {name}, its host is reporting.', { name })
+        : tn(b.total, 'In {name}, all {n} hosts are reporting.', 'In {name}, all {n} hosts are reporting.', { name })
+      : b.online === 0
+        ? tn(b.total, 'In {name}, 0 of {n} host is reporting.', 'In {name}, 0 of {n} hosts is reporting.', { name })
+        : tn(b.online, 'In {name}, {n} of {total} hosts is reporting.', 'In {name}, {n} of {total} hosts are reporting.', { name, total: formatNumber(b.total) });
+  const incidents = inc ? tn(inc, '{n} incident is open.', '{n} incidents are open.') : t('No open incidents.');
+  return { sentence: `${hosts} ${incidents}`, tone: b.offline || inc ? 'warn' : 'ok' };
 }

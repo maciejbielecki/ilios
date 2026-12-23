@@ -15,6 +15,7 @@ import { TreeDiagram, type TreeNode } from '../../components/TreeDiagram';
 import { Panel, Skeleton } from '../../components/ui';
 import { formatNumber } from '../../lib/format';
 import { buildProcessTree, buildStory, evidenceWindow, overflowSentence, storyIntro, type ProcTreeNode, type StoryKind } from './storyModel';
+import { listOr, t, tn } from '../../i18n';
 
 /** Same page size as the Evidence tab: one request is shared by both. */
 const MAX_ROWS = 500;
@@ -65,15 +66,17 @@ function GraphBody({ story, maxHeight }: { story: Story; maxHeight: number }) {
     <div className="stack story">
       <p className="muted small story-intro">
         {storyIntro(graph.columns)}
-        {loaded < total ? ` Built from the first ${formatNumber(loaded)} of ${formatNumber(total)} events.` : ''}
+        {loaded < total ? ` ${t('Built from the first {loaded} of {total} events.', { loaded: formatNumber(loaded), total: formatNumber(total) })}` : ''}
       </p>
-      <FlowDiagram label="How the activity of this incident fits together" layout="columns" columns={graph.columns} nodes={nodes} edges={graph.edges} maxHeight={maxHeight} />
+      <FlowDiagram label={t('How the activity of this incident fits together')} layout="columns" columns={graph.columns} nodes={nodes} edges={graph.edges} maxHeight={maxHeight} />
       {graph.omitted.length ? (
         <p className="muted small story-more">
-          The evidence does not record {graph.omitted.join(' or ')}, so there is no column for {graph.omitted.length > 1 ? 'them' : 'it'}.
+          {graph.omitted.length > 1
+            ? t('The evidence does not record {what}, so there is no column for them.', { what: listOr(graph.omitted) })
+            : t('The evidence does not record {what}, so there is no column for it.', { what: graph.omitted.join() })}
         </p>
       ) : null}
-      {graph.overflow.length ? <p className="muted small story-more">{overflowSentence(graph.overflow)}. The tables under Evidence list everything.</p> : null}
+      {graph.overflow.length ? <p className="muted small story-more">{`${overflowSentence(graph.overflow)}. ${t('The tables under Evidence list everything.')}`}</p> : null}
     </div>
   );
 }
@@ -84,17 +87,17 @@ function TreeBody({ story, maxHeight }: { story: Story; maxHeight?: number }) {
   if (!tree) return null;
   return (
     <div className="stack-sm">
-      <div className="section-title">Which process started which</div>
-      <p className="muted small story-more">The highlighted process is the first one a rule fired on; other processes a rule fired on carry a “detected” badge.</p>
+      <div className="section-title">{t('Which process started which')}</div>
+      <p className="muted small story-more">{t('The highlighted process is the first one a rule fired on; other processes a rule fired on carry a “detected” badge.')}</p>
       <div className="story-tree" style={maxHeight && !whole ? { maxHeight, overflow: 'auto' } : undefined}>
-        <TreeDiagram key={whole ? 'whole' : 'short'} label="Process ancestry" nodes={tree.roots.map(toTree)} defaultOpenDepth={whole ? 99 : 2} />
+        <TreeDiagram key={whole ? 'whole' : 'short'} label={t('Process ancestry')} nodes={tree.roots.map(toTree)} defaultOpenDepth={whole ? 99 : 2} />
       </div>
       {maxHeight ? (
         <button type="button" className="link-button small" aria-expanded={whole} onClick={() => setWhole((w) => !w)}>
-          {whole ? 'Show the short tree' : 'Show the whole tree'}
+          {whole ? t('Show the short tree') : t('Show the whole tree')}
         </button>
       ) : null}
-      {tree.hidden > 0 ? <p className="muted small story-more">{formatNumber(tree.hidden)} more processes are not drawn.</p> : null}
+      {tree.hidden > 0 ? <p className="muted small story-more">{tn(tree.hidden, '{n} more process is not drawn.', '{n} more processes are not drawn.')}</p> : null}
     </div>
   );
 }
@@ -103,14 +106,14 @@ function TreeBody({ story, maxHeight }: { story: Story; maxHeight?: number }) {
 export function StoryGraphPanel({ story, maxHeight }: { story: Story; maxHeight: number }) {
   if (story.pending) {
     return (
-      <Panel title="What happened">
+      <Panel title={t('What happened')}>
         <Skeleton rows={4} />
       </Panel>
     );
   }
   if (!story.graph) return null;
   return (
-    <Panel title="What happened">
+    <Panel title={t('What happened')}>
       <GraphBody story={story} maxHeight={maxHeight} />
     </Panel>
   );
@@ -120,7 +123,7 @@ export function StoryGraphPanel({ story, maxHeight }: { story: Story; maxHeight:
 export function ProcessTreePanel({ story }: { story: Story }) {
   if (!story.tree) return null;
   return (
-    <Panel title="Process ancestry">
+    <Panel title={t('Process ancestry')}>
       <TreeBody story={story} maxHeight={560} />
     </Panel>
   );
@@ -131,14 +134,14 @@ export function IncidentStory({ incident }: { incident: Incident }) {
   const story = useStory(incident);
   if (story.pending) {
     return (
-      <Panel title="What happened">
+      <Panel title={t('What happened')}>
         <Skeleton rows={4} />
       </Panel>
     );
   }
   if (!story.graph && !story.tree) return null;
   return (
-    <Panel title="What happened">
+    <Panel title={t('What happened')}>
       <div className="stack">
         <GraphBody story={story} maxHeight={520} />
         <TreeBody story={story} />

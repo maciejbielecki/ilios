@@ -11,6 +11,8 @@ import { QueryState } from '../../components/QueryState';
 import { Button, CopyButton, Disclosure, Field, Input } from '../../components/ui';
 import { saveTextFile } from '../../lib/saveFile';
 import { AuthLayout } from './AuthLayout';
+import { t } from '../../i18n';
+import { T } from '../../i18n/T';
 
 export interface CaInfo {
   ca_pem: string;
@@ -40,14 +42,14 @@ function Compare({ fingerprint }: { fingerprint: string }) {
   const same = text.trim() !== '' && sameFingerprint(text, fingerprint);
   return (
     <>
-      <Field label="Fingerprint from the server" htmlFor="trust-fp" hint="Paste the value, or the whole line from the log.">
+      <Field label={t('Fingerprint from the server')} htmlFor="trust-fp" hint={t('Paste the value, or the whole line from the log.')}>
         <Input id="trust-fp" mono value={text} onChange={(e) => setText(e.target.value)} />
       </Field>
       <div aria-live="polite">
         {text.trim() === '' ? null : same ? (
-          <p className="banner banner-good">The fingerprints are the same. This certificate comes from your server, and you can install it.</p>
+          <p className="banner banner-good">{t('The fingerprints are the same. This certificate comes from your server, and you can install it.')}</p>
         ) : (
-          <p className="banner banner-error">The fingerprints are different. Do not install the certificate. Check that you copied the newest line, and if you did, somebody may be between you and the server.</p>
+          <p className="banner banner-error">{t('The fingerprints are different. Do not install the certificate. Check that you copied the newest line, and if you did, somebody may be between you and the server.')}</p>
         )}
       </div>
     </>
@@ -58,64 +60,62 @@ function Steps({ ca }: { ca: CaInfo }) {
   return (
     <div className="stack">
       <section className="stack-sm">
-        <h2>1. Download the certificate</h2>
+        <h2>{t('1. Download the certificate')}</h2>
         <div>
           <Button variant="primary" icon={<Download size={14} aria-hidden />} onClick={() => saveTextFile(FILE, ca.ca_pem, 'application/x-x509-ca-cert')}>
-            Download {FILE}
+            {t('Download {file}', { file: FILE })}
           </Button>
         </div>
-        <p>Its SHA-256 fingerprint:</p>
+        <p>{t('Its SHA-256 fingerprint:')}</p>
         <div className="row" style={{ flexWrap: 'nowrap' }}>
           <span className="mono small break" data-testid="fingerprint">{groupFingerprint(ca.fingerprint_sha256)}</span>
-          <CopyButton value={ca.fingerprint_sha256} label="Copy fingerprint" />
+          <CopyButton value={ca.fingerprint_sha256} label={t('Copy fingerprint')} />
         </div>
       </section>
 
       <section className="stack-sm">
-        <h2>2. Make sure it is really your server</h2>
-        <p>The server writes the same fingerprint to its log every time it starts. Look it up on the server itself, not through this page.</p>
-        <p>On a Linux server:</p>
+        <h2>{t('2. Make sure it is really your server')}</h2>
+        <p>{t('The server writes the same fingerprint to its log every time it starts. Look it up on the server itself, not through this page.')}</p>
+        <p>{t('On a Linux server:')}</p>
         <CodeBlock copy>{'sudo journalctl -u ilios-server | grep "agent CA"'}</CodeBlock>
-        <p>On a Windows server, in PowerShell started as administrator:</p>
+        <p>{t('On a Windows server, in PowerShell started as administrator:')}</p>
         <CodeBlock copy>{'Select-String "agent CA" "$env:ProgramData\\ILIOS\\server\\logs\\ilios-server.log" | Select-Object -Last 1'}</CodeBlock>
         <Compare fingerprint={ca.fingerprint_sha256} />
       </section>
 
       <section className="stack-sm">
-        <h2>3. Install it on this computer</h2>
-        <Disclosure title="Windows (Edge and Chrome)" defaultOpen>
-          <p>In PowerShell started as administrator, in the folder with the downloaded file:</p>
+        <h2>{t('3. Install it on this computer')}</h2>
+        <Disclosure title={t('Windows (Edge and Chrome)')} defaultOpen>
+          <p>{t('In PowerShell started as administrator, in the folder with the downloaded file:')}</p>
           <CodeBlock copy>{`Import-Certificate -FilePath .\\${FILE} -CertStoreLocation Cert:\\LocalMachine\\Root`}</CodeBlock>
           <p>
-            Without PowerShell: open the file, choose Install Certificate, Local Machine, then “Place all certificates in the following store”, and select Trusted Root Certification Authorities. For many
-            computers use Group Policy: Computer Configuration, Policies, Windows Settings, Security Settings, Public Key Policies.
+            {t('Without PowerShell: open the file, choose Install Certificate, Local Machine, then “Place all certificates in the following store”, and select Trusted Root Certification Authorities. For many computers use Group Policy: Computer Configuration, Policies, Windows Settings, Security Settings, Public Key Policies.')}
           </p>
         </Disclosure>
         <Disclosure title="Linux">
-          <p>Debian and Ubuntu:</p>
+          <p>{t('Debian and Ubuntu:')}</p>
           <CodeBlock copy>{`sudo cp ${FILE} /usr/local/share/ca-certificates/ && sudo update-ca-certificates`}</CodeBlock>
-          <p>Fedora, Red Hat and similar:</p>
+          <p>{t('Fedora, Red Hat and similar:')}</p>
           <CodeBlock copy>{`sudo cp ${FILE} /etc/pki/ca-trust/source/anchors/ && sudo update-ca-trust`}</CodeBlock>
-          <p>Browsers on Linux often keep a list of their own. If the warning stays, import the file in the browser’s certificate settings, under Authorities.</p>
+          <p>{t('Browsers on Linux often keep a list of their own. If the warning stays, import the file in the browser’s certificate settings, under Authorities.')}</p>
         </Disclosure>
         <Disclosure title="macOS">
           <CodeBlock copy>{`sudo security add-trusted-cert -d -r trustRoot -k /Library/Keychains/System.keychain ${FILE}`}</CodeBlock>
         </Disclosure>
-        <Disclosure title="Firefox on any system">
+        <Disclosure title={t('Firefox on any system')}>
           <p>
-            Open Settings, Privacy &amp; Security, Certificates, View Certificates. On the Authorities tab choose Import, select the file, and tick “Trust this CA to identify websites”.
+            {t('Open Settings, Privacy & Security, Certificates, View Certificates. On the Authorities tab choose Import, select the file, and tick “Trust this CA to identify websites”.')}
           </p>
         </Disclosure>
-        <p>Then close the browser completely and open the console again.</p>
+        <p>{t('Then close the browser completely and open the console again.')}</p>
       </section>
 
-      <Disclosure title="Use your own certificate instead">
+      <Disclosure title={t('Use your own certificate instead')}>
         <p>
-          If your organisation has a certificate for this server that browsers already trust, nobody has to install anything. Set these lines in the <span className="mono">[http]</span> section of server.toml, with your
-          own paths, and restart the server:
+          <T text="If your organisation has a certificate for this server that browsers already trust, nobody has to install anything. Set these lines in the <span>[http]</span> section of server.toml, with your own paths, and restart the server:" tags={{ span: (c) => <span className="mono">{c}</span> }} />
         </p>
         <CodeBlock copy>{'tls = "files"\ncert_file = "/etc/ilios/tls/server.crt"\nkey_file = "/etc/ilios/tls/server.key"'}</CodeBlock>
-        <p>Both files are in PEM format. The connection of the monitored computers does not change: they keep using the certificate above.</p>
+        <p>{t('Both files are in PEM format. The connection of the monitored computers does not change: they keep using the certificate above.')}</p>
       </Disclosure>
     </div>
   );
@@ -127,12 +127,12 @@ export default function TrustPage() {
   return (
     <AuthLayout
       wide
-      title="Trust this server"
-      subtitle="Browsers warn about this console because the server made its own certificate. The connection is encrypted, but the browser cannot tell whether it is your server. Once you install the server’s certificate, it can."
+      title={t('Trust this server')}
+      subtitle={t('Browsers warn about this console because the server made its own certificate. The connection is encrypted, but the browser cannot tell whether it is your server. Once you install the server’s certificate, it can.')}
     >
       <QueryState query={q}>{(ca) => <Steps ca={ca} />}</QueryState>
       <p>
-        <Link to={me ? '/' : '/login'}>{me ? 'Back to the console' : 'Back to sign in'}</Link>
+        <Link to={me ? '/' : '/login'}>{me ? t('Back to the console') : t('Back to sign in')}</Link>
       </p>
     </AuthLayout>
   );

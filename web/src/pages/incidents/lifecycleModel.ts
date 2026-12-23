@@ -5,8 +5,9 @@
 
 import type { Incident, RemediationAction, TimelineEntry } from '../../api/types';
 import { formatConfidence, humanize } from '../../lib/format';
-import { dateEn, relativeEn as formatRelative } from './dates';
-import { decisionLabel, isMerged, statusLabel, TERMINAL_STATUSES } from './labels';
+import { sentenceDate, sentenceRelative } from './dates';
+import { decisionLabel, isMerged, lowerWord, statusLabel, TERMINAL_STATUSES } from './labels';
+import { t, tn, tServer } from '../../i18n';
 
 export type StepId = 'detected' | 'analysed' | 'decision' | 'response' | 'resolved';
 export type StepState = 'done' | 'current' | 'upcoming' | 'skipped' | 'failed';
@@ -67,7 +68,6 @@ export interface LifecycleInput {
 }
 
 const isTerminal = (status: string) => TERMINAL_STATUSES.includes(status);
-const plural = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`;
 const str = (v: unknown): string | null => (typeof v === 'string' && v ? v : null);
 
 function byTime(a: TimelineEntry, b: TimelineEntry): number {
@@ -98,15 +98,31 @@ function reopening(entries: readonly TimelineEntry[], status: string): TimelineE
   return last;
 }
 
-const VERDICT_PHRASE: Record<string, string> = {
-  true_positive: 'is a real threat',
-  false_positive: 'is a false alarm',
-  benign: 'looks like expected activity',
-  needs_review: 'needs review',
-};
+/** What the AI thinks and what to do about it, one sentence pair per verdict. */
+function aiOpinion(verdict: string): string {
+  switch (verdict) {
+    case 'true_positive':
+      return t('The AI thinks this is a real threat. Decide what this is.');
+    case 'false_positive':
+      return t('The AI thinks this is a false alarm. Decide what this is.');
+    case 'benign':
+      return t('The AI thinks this looks like expected activity. Decide what this is.');
+    case 'needs_review':
+      return t('The AI thinks this needs review. Decide what this is.');
+    default:
+      return t('The AI thinks this {verdict}. Decide what this is.', { verdict: lowerWord(humanize(verdict)) });
+  }
+}
+
+/** Caption of the analysis: "AI: needs review (75%), verified". */
+function aiCaption(verdict: string | null, confidence: number | null | undefined, verified: boolean): string {
+  const word = verdict ? lowerWord(humanize(verdict)) : t('analysed');
+  const result = typeof confidence === 'number' ? `${word} (${formatConfidence(confidence)})` : word;
+  return verified ? t('AI: {result}, verified', { result }) : t('AI: {result}', { result });
+}
 
 function actorOf(e: TimelineEntry): string {
-  return e.actor_type === 'system' ? 'the server' : e.actor_name || humanize(e.actor_type);
+  return e.actor_type === 'system' ? t('the server') : e.actor_name || humanize(e.actor_type);
 }
 
 interface Counts {
@@ -144,11 +160,11 @@ function countActions(input: LifecycleInput): Counts {
 }
 
 function detectedCaption(inc: LifecycleIncident, now: number): string {
-  const when = formatRelative(inc.created_at, now);
-  if (inc.source === 'manual') return `Opened by hand · ${when}`;
+  const when = sentenceRelative(inc.created_at, now);
+  if (inc.source === 'manual') return t('Opened by hand · {when}', { when });
   if (inc.source === 'rule') {
     const name = inc.rule?.name ?? inc.rule_id;
-    return name ? `Rule ${name} · ${when}` : `By a rule · ${when}`;
+    return name ? t('Rule {name} · {when}', { name, when }) : t('By a rule · {when}', { when });
   }
   return `${humanize(inc.source)} · ${when}`;
 }
@@ -173,42 +189,40 @@ export function buildLifecycle(input: LifecycleInput): LifecycleModel {
   const aiOk = ai === 'analyzed' || ai === 'verified' || ai === 'disputed';
   const analystInvolved =
     !!inc.assignee_id || inc.status === 'investigating' || inc.status === 'contained' || entries.some((e) => e.kind === 'comment' && e.actor_type === 'user');
-  const analystName = inc.assignee_name ? `by ${inc.assignee_name}` : 'by an analyst';
+  const analyst = inc.assignee_name;
   const primary = input.analysis !== undefined ? input.analysis : inc.latest_analysis;
   const verdict = primary?.verdict ?? null;
   let analysed: StepModel;
   if (aiOk) {
-    const v = verdict ? humanize(verdict).toLowerCase() : 'analysed';
-    const conf = primary?.confidence;
-    const caption = ai === 'disputed' ? 'AI and verifier disagree' : `AI: ${v}${typeof conf === 'number' ? ` (${formatConfidence(conf)})` : ''}${ai === 'verified' ? ', verified' : ''}`;
-    analysed = { id: 'analysed', label: 'Analysed', state: 'done', caption };
+    const caption = ai === 'disputed' ? t('AI and verifier disagree') : aiCaption(verdict, primary?.confidence, ai === 'verified');
+    analysed = { id: 'analysed', label: t('Analysed'), state: 'done', caption };
   } else if (ai === 'pending') {
-    analysed = { id: 'analysed', label: 'Analysed', state: decided ? 'skipped' : 'current', caption: decided ? 'AI did not finish' : 'AI is analysing' };
+    analysed = { id: 'analysed', label: t('Analysed'), state: decided ? 'skipped' : 'current', caption: decided ? t('AI did not finish') : t('AI is analysing') };
   } else if (ai === 'failed') {
     analysed = analystInvolved
-      ? { id: 'analysed', label: 'Analysed', state: 'done', caption: `${analystName} (AI failed)` }
+      ? { id: 'analysed', label: t('Analysed'), state: 'done', caption: analyst ? t('by {name} (AI failed)', { name: analyst }) : t('by an analyst (AI failed)') }
       : decided
-        ? { id: 'analysed', label: 'Analysed', state: 'skipped', caption: 'AI analysis failed' }
-        : { id: 'analysed', label: 'Analysed', state: 'failed', caption: 'AI analysis failed' };
+        ? { id: 'analysed', label: t('Analysed'), state: 'skipped', caption: t('AI analysis failed') }
+        : { id: 'analysed', label: t('Analysed'), state: 'failed', caption: t('AI analysis failed') };
   } else if (analystInvolved) {
-    analysed = { id: 'analysed', label: 'Analysed', state: 'done', caption: analystName };
+    analysed = { id: 'analysed', label: t('Analysed'), state: 'done', caption: analyst ? t('by {name}', { name: analyst }) : t('by an analyst') };
   } else {
-    analysed = { id: 'analysed', label: 'Analysed', state: 'skipped', caption: ai === 'skipped' ? 'AI analysis is off' : 'No AI analysis' };
+    analysed = { id: 'analysed', label: t('Analysed'), state: 'skipped', caption: ai === 'skipped' ? t('AI analysis is off') : t('No AI analysis') };
   }
 
   // ---- decision -----------------------------------------------------------------------------------
   let decision: StepModel;
   if (merged) {
-    decision = { id: 'decision', label: 'Decision', state: 'skipped', caption: 'Merged into another incident' };
+    decision = { id: 'decision', label: t('Decision'), state: 'skipped', caption: t('Merged into another incident') };
   } else if (outcome) {
     const v = decisionOf(outcome)!;
-    decision = { id: 'decision', label: 'Decision', state: 'done', caption: `${decisionLabel(v)} · ${actorOf(outcome)}, ${formatRelative(outcome.ts, now)}` };
+    decision = { id: 'decision', label: t('Decision'), state: 'done', caption: `${decisionLabel(v)} · ${actorOf(outcome)}, ${sentenceRelative(outcome.ts, now)}` };
   } else if (terminal) {
-    decision = { id: 'decision', label: 'Decision', state: 'done', caption: `Marked ${statusLabel(inc.status).toLowerCase()}` };
+    decision = { id: 'decision', label: t('Decision'), state: 'done', caption: t('Marked {status}', { status: lowerWord(statusLabel(inc.status)) }) };
   } else if (escalation) {
-    decision = { id: 'decision', label: 'Decision', state: 'upcoming', caption: `Marked for review · ${actorOf(escalation)}, ${formatRelative(escalation.ts, now)}` };
+    decision = { id: 'decision', label: t('Decision'), state: 'upcoming', caption: t('Marked for review · {who}, {when}', { who: actorOf(escalation), when: sentenceRelative(escalation.ts, now) }) };
   } else {
-    decision = { id: 'decision', label: 'Decision', state: 'upcoming', caption: reopen ? 'Reopened: decide again' : 'Not decided yet' };
+    decision = { id: 'decision', label: t('Decision'), state: 'upcoming', caption: reopen ? t('Reopened: decide again') : t('Not decided yet') };
   }
 
   // ---- response -----------------------------------------------------------------------------------
@@ -216,36 +230,36 @@ export function buildLifecycle(input: LifecycleInput): LifecycleModel {
   let response: StepModel;
   let responseActive: 'approvals' | 'running' | null = null;
   if (merged) {
-    response = { id: 'response', label: 'Response', state: 'skipped', caption: 'Moved to the target incident' };
+    response = { id: 'response', label: t('Response'), state: 'skipped', caption: t('Moved to the target incident') };
   } else if (c.failed + c.blocked > 0) {
-    const parts = [c.failed ? `${plural(c.failed, 'action', 'actions')} failed` : '', c.blocked ? `${c.blocked} blocked by policy` : ''].filter(Boolean);
-    response = { id: 'response', label: 'Response', state: 'failed', caption: parts.join(', ') };
+    const parts = [c.failed ? tn(c.failed, '{n} action failed', '{n} actions failed') : '', c.blocked ? tn(c.blocked, '{n} blocked by policy', '{n} blocked by policy') : ''].filter(Boolean);
+    response = { id: 'response', label: t('Response'), state: 'failed', caption: parts.join(', ') };
   } else if (c.proposed + c.tasks > 0) {
     responseActive = 'approvals';
-    const parts = [c.proposed ? `${c.proposed} to approve` : '', c.tasks ? `${plural(c.tasks, 'task', 'tasks')} to complete` : ''].filter(Boolean);
-    response = { id: 'response', label: 'Response', state: 'upcoming', caption: parts.join(', ') };
+    const parts = [c.proposed ? tn(c.proposed, '{n} to approve', '{n} to approve') : '', c.tasks ? tn(c.tasks, '{n} task to complete', '{n} tasks to complete') : ''].filter(Boolean);
+    response = { id: 'response', label: t('Response'), state: 'upcoming', caption: parts.join(', ') };
   } else if (c.running > 0) {
     responseActive = 'running';
-    response = { id: 'response', label: 'Response', state: 'upcoming', caption: `${plural(c.running, 'action', 'actions')} running` };
+    response = { id: 'response', label: t('Response'), state: 'upcoming', caption: tn(c.running, '{n} action running', '{n} actions running') };
   } else if (c.done > 0) {
-    response = { id: 'response', label: 'Response', state: 'done', caption: `${plural(c.done, 'action', 'actions')} executed` };
+    response = { id: 'response', label: t('Response'), state: 'done', caption: tn(c.done, '{n} action executed', '{n} actions executed') };
   } else if (c.other > 0) {
-    response = { id: 'response', label: 'Response', state: 'skipped', caption: 'Proposed actions were not carried out' };
+    response = { id: 'response', label: t('Response'), state: 'skipped', caption: t('Proposed actions were not carried out') };
   } else {
-    response = { id: 'response', label: 'Response', state: decided ? 'skipped' : 'upcoming', caption: decided ? 'No actions needed' : 'None proposed yet' };
+    response = { id: 'response', label: t('Response'), state: decided ? 'skipped' : 'upcoming', caption: decided ? t('No actions needed') : t('None proposed yet') };
   }
 
   // ---- resolved -----------------------------------------------------------------------------------
   let resolved: StepModel;
   if (merged) {
-    resolved = { id: 'resolved', label: 'Resolved', state: 'done', caption: inc.resolution };
+    resolved = { id: 'resolved', label: t('Resolved'), state: 'done', caption: tServer(inc.resolution) };
   } else if (terminal) {
-    resolved = { id: 'resolved', label: 'Resolved', state: 'done', caption: `${statusLabel(inc.status)} · ${formatRelative(inc.resolved_at ?? inc.closed_at, now)}` };
+    resolved = { id: 'resolved', label: t('Resolved'), state: 'done', caption: `${statusLabel(inc.status)} · ${sentenceRelative(inc.resolved_at ?? inc.closed_at, now)}` };
   } else {
-    resolved = { id: 'resolved', label: 'Resolved', state: 'upcoming' };
+    resolved = { id: 'resolved', label: t('Resolved'), state: 'upcoming' };
   }
 
-  const detected: StepModel = { id: 'detected', label: 'Detected', state: 'done', caption: detectedCaption(inc, now) };
+  const detected: StepModel = { id: 'detected', label: t('Detected'), state: 'done', caption: detectedCaption(inc, now) };
   const steps = [detected, analysed, decision, response, resolved];
 
   // ---- which step is current ----------------------------------------------------------------------
@@ -254,56 +268,56 @@ export function buildLifecycle(input: LifecycleInput): LifecycleModel {
   const need = (kind: AlsoNeeds['kind'], text: string) => also.push({ kind, text });
   const approvalsText = () =>
     [
-      c.proposed ? `${plural(c.proposed, 'action waits', 'actions wait')} for approval.` : '',
-      c.tasks ? `${plural(c.tasks, 'manual task is', 'manual tasks are')} approved; record ${c.tasks === 1 ? 'its' : 'their'} outcome once ${c.tasks === 1 ? 'it is' : 'they are'} done.` : '',
+      c.proposed ? tn(c.proposed, '{n} action waits for approval.', '{n} actions wait for approval.') : '',
+      c.tasks ? tn(c.tasks, '{n} manual task is approved; record its outcome once it is done.', '{n} manual tasks are approved; record their outcome once they are done.') : '',
     ]
       .filter(Boolean)
       .join(' ');
 
   if (!merged) {
     if (analysed.state === 'current') {
-      focus = { step: 'analysed', kind: 'ai-running', text: 'The AI is analysing this incident. You do not have to wait for it: the evidence below is enough to decide.', decide: false };
+      focus = { step: 'analysed', kind: 'ai-running', text: t('The AI is analysing this incident. You do not have to wait for it: the evidence below is enough to decide.'), decide: false };
     } else if (analysed.state === 'failed') {
       focus = {
         step: 'analysed',
         kind: 'ai-failed',
-        text: 'The AI analysis failed. Run it again from the AI analysis panel, or read the evidence and decide yourself.',
+        text: t('The AI analysis failed. Run it again from the AI analysis panel, or read the evidence and decide yourself.'),
         decide: true,
       };
       decision.state = 'current';
     } else if (!decided) {
       decision.state = 'current';
       let text: string;
-      if (reopen) text = `Reopened by ${actorOf(reopen)}, ${formatRelative(reopen.ts, now)}. The earlier decision no longer stands: decide what this is.`;
-      else if (escalation) text = `Marked for review by ${actorOf(escalation)}, ${formatRelative(escalation.ts, now)}. It still needs a decision: decide what this is.`;
-      else if (ai === 'disputed') text = 'The AI and its verifier disagree about this incident. Read the evidence and decide what this is.';
-      else if (aiOk && verdict) text = `The AI thinks this ${VERDICT_PHRASE[verdict] ?? humanize(verdict).toLowerCase()}. Decide what this is.`;
-      else text = 'Nobody has decided what this is yet. Read the story and the evidence below, then decide.';
+      if (reopen) text = t('Reopened by {who}, {when}. The earlier decision no longer stands: decide what this is.', { who: actorOf(reopen), when: sentenceRelative(reopen.ts, now) });
+      else if (escalation) text = t('Marked for review by {who}, {when}. It still needs a decision: decide what this is.', { who: actorOf(escalation), when: sentenceRelative(escalation.ts, now) });
+      else if (ai === 'disputed') text = t('The AI and its verifier disagree about this incident. Read the evidence and decide what this is.');
+      else if (aiOk && verdict) text = aiOpinion(verdict);
+      else text = t('Nobody has decided what this is yet. Read the story and the evidence below, then decide.');
       focus = { step: 'decision', kind: reopen ? 'redecide' : escalation ? 'escalated' : 'decide', text, decide: true };
     } else if (responseActive === 'approvals') {
       response.state = 'current';
       focus = { step: 'response', kind: 'approvals', text: approvalsText(), decide: false };
     } else if (responseActive === 'running') {
       response.state = 'current';
-      focus = { step: 'response', kind: 'actions-running', text: `${plural(c.running, 'action is', 'actions are')} being carried out. The result appears here when it is verified.`, decide: false };
+      focus = { step: 'response', kind: 'actions-running', text: tn(c.running, '{n} action is being carried out. The result appears here when it is verified.', '{n} actions are being carried out. The result appears here when it is verified.'), decide: false };
     } else if (response.state === 'failed') {
-      focus = { step: 'response', kind: 'actions-failed', text: `${response.caption ?? 'An action failed'}. Read why in the Remediation panel, then propose another step or decide it is not needed.`, decide: false };
+      focus = { step: 'response', kind: 'actions-failed', text: `${response.caption}. ${t('Read why in the Remediation panel, then propose another step or decide it is not needed.')}`, decide: false };
     } else if (!terminal) {
       resolved.state = 'current';
-      focus = { step: 'resolved', kind: 'finish', text: 'Everything is decided and done. Close the incident with Resolve… when you are satisfied.', decide: true };
+      focus = { step: 'resolved', kind: 'finish', text: t('Everything is decided and done. Close the incident with Resolve… when you are satisfied.'), decide: true };
     }
     // everything else that needs the operator, when the focus is on an earlier step
     if (focus && focus.step !== 'response') {
-      if (responseActive === 'approvals') need('approvals', `Also: ${approvalsText()}`);
-      if (response.state === 'failed') need('actions-failed', `Also: ${response.caption}.`);
+      if (responseActive === 'approvals') need('approvals', t('Also: {what}', { what: approvalsText() }));
+      if (response.state === 'failed') need('actions-failed', t('Also: {what}', { what: `${response.caption}.` }));
     }
     // a closed incident with leftovers: say so on the response step
     if (!focus && terminal) {
       if (responseActive === 'approvals') {
         response.state = 'current';
-        focus = { step: 'response', kind: 'approvals', text: `${approvalsText()} The incident itself is closed.`, decide: false };
+        focus = { step: 'response', kind: 'approvals', text: `${approvalsText()} ${t('The incident itself is closed.')}`, decide: false };
       } else if (response.state === 'failed') {
-        focus = { step: 'response', kind: 'actions-failed', text: `${response.caption}. The incident is closed; check that nothing was left half done.`, decide: false };
+        focus = { step: 'response', kind: 'actions-failed', text: `${response.caption}. ${t('The incident is closed; check that nothing was left half done.')}`, decide: false };
       }
     }
   }
@@ -317,14 +331,14 @@ export function buildLifecycle(input: LifecycleInput): LifecycleModel {
   }
 
   let closedNote: string | null = null;
-  if (merged) closedNote = `${inc.resolution}. Continue there; nothing more is needed here.`;
+  if (merged) closedNote = `${tServer(inc.resolution)}. ${t('Continue there; nothing more is needed here.')}`;
   else if (terminal) {
-    const when = dateEn(inc.resolved_at ?? inc.closed_at, now);
-    const how = outcome ? decisionLabel(decisionOf(outcome)!).toLowerCase() : null;
-    const head =
-      inc.status === 'false_positive' ? `Marked as a false positive on ${when}`
-      : `${statusLabel(inc.status)}${how ? ` as ${how.replace(/ \(.*\)$/, '')}` : ''} on ${when}`;
-    closedNote = `${head}. Reopen it if the activity returns.`;
+    const when = sentenceDate(inc.resolved_at ?? inc.closed_at, now);
+    // the label without its explanation in brackets
+    const as = outcome ? lowerWord(decisionLabel(decisionOf(outcome)!).replace(/ \(.*\)$/, '')) : null;
+    if (inc.status === 'false_positive') closedNote = t('Marked as a false positive on {when}. Reopen it if the activity returns.', { when });
+    else if (inc.status === 'resolved') closedNote = as ? t('Resolved as {outcome} on {when}. Reopen it if the activity returns.', { outcome: as, when }) : t('Resolved on {when}. Reopen it if the activity returns.', { when });
+    else closedNote = as ? t('Closed as {outcome} on {when}. Reopen it if the activity returns.', { outcome: as, when }) : t('Closed on {when}. Reopen it if the activity returns.', { when });
   }
 
   return { steps, focus, alsoNeeds: also, reopened: !!reopen, closedNote };

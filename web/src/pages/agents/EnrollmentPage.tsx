@@ -16,14 +16,16 @@ import { InstallSteps, type InstallOs } from './InstallSteps';
 import { tokenState, type TokenStateKey } from './tokens';
 import { useReleaseFiles } from '../../lib/release';
 import '../../styles/agents.css';
+import { t, tc, tn } from '../../i18n';
+import { T, TN } from '../../i18n/T';
 
 const NEW_SYSTEM = '__new__';
 
 /** Agents of `systemId` that enrolled after the install code was created, newest first. */
 export function connectedAgents(agents: Agent[], since: string | undefined): Agent[] {
-  const t = since ? Date.parse(since) : NaN;
-  if (Number.isNaN(t)) return [];
-  return agents.filter((a) => a.enrolled_at && Date.parse(a.enrolled_at) >= t - 1000).sort((a, b) => Date.parse(b.enrolled_at) - Date.parse(a.enrolled_at));
+  const ms = since ? Date.parse(since) : NaN;
+  if (Number.isNaN(ms)) return [];
+  return agents.filter((a) => a.enrolled_at && Date.parse(a.enrolled_at) >= ms - 1000).sort((a, b) => Date.parse(b.enrolled_at) - Date.parse(a.enrolled_at));
 }
 
 export interface EnrollProgress {
@@ -39,7 +41,7 @@ export interface EnrollProgress {
  * code, the computers that appeared in its system since then stand in for it.
  */
 export function enrollProgress(record: EnrollmentToken, tokens: EnrollmentToken[], agents: Agent[]): EnrollProgress {
-  const listed = tokens.find((t) => t.id === record.id);
+  const listed = tokens.find((token) => token.id === record.id);
   const total = Math.max(1, record.max_uses);
   const connected = Math.min(total, listed ? listed.uses : connectedAgents(agents, record.created_at).length);
   return { connected, total, complete: connected >= total };
@@ -64,17 +66,16 @@ function useEnrollment(result: EnrollmentCreateResponse | null) {
   return { agents, progress, dead: result && !complete ? deadTokenState(tokens, result.record) : null };
 }
 
-/** "1 day" / "36 hours" for the time between creating the command and its expiry. */
+/** "1 day" / "36 hours" for the time between creating the command and its expiry; in Polish as it stands after "przez". */
 export function validityLabel(createdAt: string | undefined, expiresAt: string): string {
   const start = createdAt ? Date.parse(createdAt) : NaN;
   const end = Date.parse(expiresAt);
   if (Number.isNaN(start) || Number.isNaN(end) || end <= start) return '';
   const hours = Math.max(1, Math.round((end - start) / 3_600_000));
   if (hours >= 24 && hours % 24 === 0) {
-    const d = hours / 24;
-    return `${d} ${d === 1 ? 'day' : 'days'}`;
+    return tn(hours / 24, '{n} day', '{n} days');
   }
-  return `${hours} ${hours === 1 ? 'hour' : 'hours'}`;
+  return tn(hours, '{n} hour', '{n} hours');
 }
 
 /**
@@ -82,7 +83,7 @@ export function validityLabel(createdAt: string | undefined, expiresAt: string):
  * (or while the list does not know it yet).
  */
 export function deadTokenState(tokens: EnrollmentToken[], record: EnrollmentToken, now: number = Date.now()): TokenStateKey | null {
-  const listed = tokens.find((t) => t.id === record.id);
+  const listed = tokens.find((token) => token.id === record.id);
   const key = tokenState(listed ?? record, now).key;
   return key === 'active' ? null : key;
 }
@@ -99,25 +100,25 @@ export function enrollmentSteps(state: { created: boolean; progress: EnrollProgr
   return [
     {
       id: 'system',
-      label: 'Choose',
+      label: t('Choose'),
       state: st(1),
-      caption: dead ? 'the last code no longer works' : created ? 'install code created' : 'Windows or Linux, and how many',
-      next: dead ? <>{why} Create another install code to continue.</> : <>Say what kind of computer it is and where it belongs, then create the install code.</>,
+      caption: dead ? t('the last code no longer works') : created ? t('install code created') : t('Windows or Linux, and how many'),
+      next: dead ? <>{why} {t('Create another install code to continue.')}</> : <>{t('Say what kind of computer it is and where it belongs, then create the install code.')}</>,
     },
-    { id: 'install', label: 'Install the agent', state: st(2), caption: 'on the computer', next: <>Follow the steps below on the computer.</> },
+    { id: 'install', label: t('Install the agent'), state: st(2), caption: t('on the computer'), next: <>{t('Follow the steps below on the computer.')}</> },
     {
       id: 'connect',
-      label: 'Computer connects',
+      label: t('Computer connects'),
       state: st(3),
-      caption: progress && some ? progressText(progress) : 'appears here by itself',
-      next: <>Install the agent on the other computers in the same way.</>,
+      caption: progress && some ? progressText(progress) : t('appears here by itself'),
+      next: <>{t('Install the agent on the other computers in the same way.')}</>,
     },
   ];
 }
 
 /** "12 of 50 connected" / "connected". */
 export function progressText(p: EnrollProgress): string {
-  return p.total === 1 ? (p.complete ? 'connected' : 'not connected yet') : `${p.connected} of ${p.total} connected`;
+  return p.total === 1 ? (p.complete ? t('connected') : t('not connected yet')) : t('{connected} of {total} connected', { connected: p.connected, total: p.total });
 }
 
 /** The lead sentence: what state the installation is in and what to do next. */
@@ -130,57 +131,54 @@ export function enrollmentSummary(state: {
 }): { tone: 'ok' | 'warn' | 'neutral'; text: string } {
   const p = state.progress;
   if (p?.complete) {
-    if (p.total > 1) return { tone: 'ok', text: `All ${p.total} computers are connected and report to this server.` };
+    if (p.total > 1) return { tone: 'ok', text: t('All {total} computers are connected and report to this server.', { total: p.total }) };
     const name = state.latest?.name || state.latest?.hostname;
-    return { tone: 'ok', text: name ? `Connected: ${name} is reporting to this server.` : 'Connected: the computer is reporting to this server.' };
+    return { tone: 'ok', text: name ? t('Connected: {name} is reporting to this server.', { name }) : t('Connected: the computer is reporting to this server.') };
   }
   if (state.dead) {
-    const rest = p && p.connected > 0 ? ` ${p.connected} of ${p.total} computers are connected; create another code for the others.` : ' No computer can connect with it any more; create another code.';
-    return { tone: 'warn', text: `${DEAD_REASON[state.dead]}${rest}` };
+    const rest = p && p.connected > 0 ? t('{connected} of {total} computers are connected; create another code for the others.', { connected: p.connected, total: p.total }) : t('No computer can connect with it any more; create another code.');
+    return { tone: 'warn', text: `${DEAD_REASON[state.dead]} ${rest}` };
   }
-  if (p && p.connected > 0) return { tone: 'neutral', text: `${p.connected} of ${p.total} computers are connected. Install the agent on the others.` };
-  if (state.created) return { tone: 'neutral', text: 'Waiting for the computer to connect. Follow the steps below on the computer.' };
-  return { tone: 'neutral', text: 'Three steps: choose the kind of computer, install the agent there, and watch it appear here.' };
+  if (p && p.connected > 0) return { tone: 'neutral', text: t('{connected} of {total} computers are connected. Install the agent on the others.', { connected: p.connected, total: p.total }) };
+  if (state.created) return { tone: 'neutral', text: t('Waiting for the computer to connect. Follow the steps below on the computer.') };
+  return { tone: 'neutral', text: t('Three steps: choose the kind of computer, install the agent there, and watch it appear here.') };
 }
 
-function ValidFor({ record }: { record: EnrollmentToken }) {
-  const v = validityLabel(record.created_at, record.expires_at);
-  return v ? (
-    <>
-      Valid for {v} (until <Time value={record.expires_at} absolute />)
-    </>
+function ValidFor({ record, computers }: { record: EnrollmentToken; computers: number }) {
+  const validity = validityLabel(record.created_at, record.expires_at);
+  const time = <Time value={record.expires_at} absolute />;
+  return validity ? (
+    <TN n={computers} one="Valid for {validity} (until {time}), for {n} computer." other="Valid for {validity} (until {time}), for up to {n} computers." values={{ validity, time }} />
   ) : (
-    <>
-      Valid until <Time value={record.expires_at} absolute />
-    </>
+    <TN n={computers} one="Valid until {time}, for {n} computer." other="Valid until {time}, for up to {n} computers." values={{ time }} />
   );
 }
 
 const DEAD_REASON: Record<TokenStateKey, string> = {
   active: '',
-  revoked: 'This install code was revoked.',
-  expired: 'This install code has expired.',
-  used: 'This install code has been used up.',
+  revoked: t('This install code was revoked.'),
+  expired: t('This install code has expired.'),
+  used: t('This install code has been used up.'),
 };
 
 function CodeUnusable({ reason, onAnother }: { reason: TokenStateKey; onAnother: () => void }) {
   const box = useRef<HTMLDivElement>(null);
   // the control that revoked the code is gone and the closed dialog leaves focus on <main>: put it on the way forward
   useEffect(() => {
-    const t = window.setTimeout(() => {
+    const ms = window.setTimeout(() => {
       const a = document.activeElement;
       if (!a || a === document.body || a.tagName === 'MAIN' || a.id === 'main') box.current?.querySelector('button')?.focus();
     }, 250);
-    return () => window.clearTimeout(t);
+    return () => window.clearTimeout(ms);
   }, []);
   return (
     <div ref={box} className="banner banner-warn enroll-expired" role="status">
       <TriangleAlert size={16} aria-hidden />
       <div className="grow">
-        <strong>No longer waiting for a computer.</strong>
-        <div>{DEAD_REASON[reason]} No computer can connect with it any more.</div>
+        <strong>{t('No longer waiting for a computer.')}</strong>
+        <div>{DEAD_REASON[reason]} {t('No computer can connect with it any more.')}</div>
       </div>
-      <Button onClick={onAnother}>Create another code</Button>
+      <Button onClick={onAnother}>{t('Create another code')}</Button>
     </div>
   );
 }
@@ -189,26 +187,27 @@ const SHOWN_NAMES = 10;
 
 function Waiting({ os, progress, agents }: { os: InstallOs; progress: EnrollProgress; agents: Agent[] }) {
   const names = agents.slice(0, SHOWN_NAMES);
+  const first = names[0]?.name || names[0]?.hostname;
   return (
     <div className="stack-sm">
       {progress.total > 1 ? (
         <div className="stack-sm">
           <strong role="status">
-            {progress.connected} of {progress.total} connected
+            {t('{connected} of {total} connected', { connected: progress.connected, total: progress.total })}
           </strong>
-          <progress className="enroll-progress" aria-label="Connected computers" value={progress.connected} max={progress.total} />
+          <progress className="enroll-progress" aria-label={t('Connected computers')} value={progress.connected} max={progress.total} />
         </div>
       ) : null}
       {progress.complete ? (
         <div className="banner banner-good" role="status">
           <CheckCircle2 size={16} aria-hidden />
           <div>
-            <strong>{progress.total > 1 ? 'All computers are connected.' : `Connected: ${names[0]?.name || names[0]?.hostname || 'the computer'}`}</strong>
+            <strong>{progress.total > 1 ? t('All computers are connected.') : first ? t('Connected: {name}', { name: first }) : t('Connected: the computer')}</strong>
             <div>
               {progress.total === 1 && names[0] ? (
-                <Link to={`/agents/${names[0].id}`}>Open {names[0].name || names[0].hostname || `agent ${names[0].id.slice(0, 8)}`}</Link>
+                <Link to={`/agents/${names[0].id}`}>{first ? t('Open {name}', { name: first }) : t('Open agent {id}', { id: names[0].id.slice(0, 8) })}</Link>
               ) : (
-                <Link to="/agents">Open the list of agents</Link>
+                <Link to="/agents">{t('Open the list of agents')}</Link>
               )}
             </div>
           </div>
@@ -217,16 +216,15 @@ function Waiting({ os, progress, agents }: { os: InstallOs; progress: EnrollProg
         <div className="banner banner-info enroll-waiting" role="status">
           <LoaderCircle size={16} className="spin" aria-hidden />
           <div>
-            <strong>{progress.connected > 0 ? 'Waiting for the other computers.' : 'No computer has connected yet.'}</strong>
-            <div>This page updates by itself, usually within a minute after the installation.</div>
+            <strong>{progress.connected > 0 ? t('Waiting for the other computers.') : t('No computer has connected yet.')}</strong>
+            <div>{t('This page updates by itself, usually within a minute after the installation.')}</div>
             {os === 'windows' ? (
               <div className="small">
-                Nothing happening? If Setup showed an error, the reason is in <span className="mono">C:\ProgramData\ILIOS\setup-error.txt</span> on the computer. Otherwise run{' '}
-                <span className="mono">{'& "$env:ProgramFiles\\ILIOS\\ilios-agent.exe" status'}</span> there in PowerShell as administrator.
+                <T text={'Nothing happening? If Setup showed an error, the reason is in <file>C:\\ProgramData\\ILIOS\\setup-error.txt</file> on the computer. Otherwise run <command>& "$env:ProgramFiles\\ILIOS\\ilios-agent.exe" status</command> there in PowerShell as administrator.'} tags={{ file: (c) => <span className="mono">{c}</span>, command: (c) => <span className="mono">{c}</span> }} />
               </div>
             ) : (
               <div className="small">
-                Nothing happening? Run <span className="mono">sudo ilios-agent status</span> on the computer: it says whether it can reach this server.
+                <T text="Nothing happening? Run <command>sudo ilios-agent status</command> on the computer: it says whether it can reach this server." tags={{ command: (c) => <span className="mono">{c}</span> }} />
               </div>
             )}
           </div>
@@ -234,7 +232,7 @@ function Waiting({ os, progress, agents }: { os: InstallOs; progress: EnrollProg
       )}
       {progress.total > 1 && names.length > 0 ? (
         <p className="small" style={{ margin: 0 }}>
-          Connected last:{' '}
+          {t('Connected last:')}{' '}
           {names.map((a, i) => (
             <span key={a.id}>
               {i > 0 ? ', ' : ''}
@@ -252,20 +250,20 @@ function StepHead({ n, done, children }: { n: number; done?: boolean; children: 
     <h2 className={`enroll-step-head${done ? ' enroll-step-done' : ''}`}>
       <span className="enroll-step-num" aria-hidden>{done ? '✓' : n}</span>
       {children}
-      {done ? <span className="sr-only"> (done)</span> : null}
+      {done ? <span className="sr-only">{' '}{t('(done)')}</span> : null}
     </h2>
   );
 }
 
 const OS_CHOICES: { value: InstallOs; label: string; help: string }[] = [
-  { value: 'windows', label: 'Windows', help: 'Setup wizard, one code to paste.' },
-  { value: 'linux', label: 'Linux', help: 'Package or script, with systemd.' },
+  { value: 'windows', label: 'Windows', help: t('Setup wizard, one code to paste.') },
+  { value: 'linux', label: 'Linux', help: t('Package or script, with systemd.') },
 ];
 
 function OsChoice({ value, onChange }: { value: InstallOs | null; onChange: (v: InstallOs) => void }) {
   return (
     <fieldset className="os-choice">
-      <legend>What kind of computer is it?</legend>
+      <legend>{t('What kind of computer is it?')}</legend>
       {OS_CHOICES.map((o) => (
         <label key={o.value} className={value === o.value ? 'is-chosen' : undefined}>
           <input type="radio" name="enr-os" value={o.value} checked={value === o.value} onChange={() => onChange(o.value)} />
@@ -324,7 +322,7 @@ export default function EnrollmentPage() {
       invalidate: ['/enrollment-tokens', '/systems', '/dashboard'],
       onSuccess: (r) => {
         setResult(r);
-        toast.success('Install code created');
+        toast.success(t('Install code created'));
       },
     },
   );
@@ -348,42 +346,41 @@ export default function EnrollmentPage() {
     <Page
       width="reading"
       className="enroll-page"
-      asideLabel="How adding a computer works"
+      asideLabel={t('How adding a computer works')}
       aside={
         <>
-          <Panel title="How it works">
+          <Panel title={t('How it works')}>
             <ol className="enroll-how small">
-              <li>Choose Windows or Linux and the system the computer belongs to.</li>
-              <li>Install the agent on the computer and give it the install code.</li>
-              <li>The computer connects by itself and appears in the Agents list, usually within a minute.</li>
+              <li>{t('Choose Windows or Linux and the system the computer belongs to.')}</li>
+              <li>{t('Install the agent on the computer and give it the install code.')}</li>
+              <li>{t('The computer connects by itself and appears in the Agents list, usually within a minute.')}</li>
             </ol>
           </Panel>
-          <Disclosure title="Security details" id="enr-security">
+          <Disclosure title={t('Security details')} id="enr-security">
             <ul className="enroll-how small">
-              <li>The code carries the server address, the fingerprint of the server’s certificate authority (CA) and a secret that works only for the chosen number of computers and time.</li>
-              <li>The agent checks the server against that pinned CA, generates its private key on the computer and sends only a certificate signing request (CSR).</li>
-              <li>The server answers with a client certificate bound to a new agent identity. The private key never leaves the computer.</li>
+              <li>{t('The code carries the server address, the fingerprint of the server’s certificate authority (CA) and a secret that works only for the chosen number of computers and time.')}</li>
+              <li>{t('The agent checks the server against that pinned CA, generates its private key on the computer and sends only a certificate signing request (CSR).')}</li>
+              <li>{t('The server answers with a client certificate bound to a new agent identity. The private key never leaves the computer.')}</li>
             </ul>
           </Disclosure>
         </>
       }
     >
       <Link to="/agents" className="back-link">
-        <ArrowLeft size={14} aria-hidden /> Agents
+        <ArrowLeft size={14} aria-hidden />{' '}{t('Agents')}
       </Link>
-      <PageHeader icon={<Plus size={20} />} title="Add computer" subtitle="Install the ILIOS agent on a Windows or Linux computer so that it reports to this server." />
+      <PageHeader icon={<Plus size={20} />} title={t('Add computer')} subtitle={t('Install the ILIOS agent on a Windows or Linux computer so that it reports to this server.')} />
       {(() => {
         const sm = enrollmentSummary({ created: !!result, progress, latest: agents[0], dead, systemName: snapshot.current.systemName });
         return <Summary tone={sm.tone}>{sm.text}</Summary>;
       })()}
-      <PageGuide id="page-enroll" title="What adding a computer does">
+      <PageGuide id="page-enroll" title={t('What adding a computer does')}>
         <p>
-          A service (the agent) is installed on the computer and starts by itself. It connects out to this server on the agent port (8444 unless your administrator changed it)
-          and sends events. Nothing on the computer listens for connections from the network.
+          {t('A service (the agent) is installed on the computer and starts by itself. It connects out to this server on the agent port (8444 unless your administrator changed it) and sends events. Nothing on the computer listens for connections from the network.')}
         </p>
       </PageGuide>
       <Panel>
-        <Lifecycle label="Steps to add a computer" steps={enrollmentSteps({ created: !!result, progress, dead })} />
+        <Lifecycle label={t('Steps to add a computer')} steps={enrollmentSteps({ created: !!result, progress, dead })} />
       </Panel>
       <div className="enroll-steps">
         {result && dead ? (
@@ -394,31 +391,34 @@ export default function EnrollmentPage() {
           <>
             <Panel>
               <StepHead n={1} done>
-                What do you want to add?
+                {t('What do you want to add?')}
               </StepHead>
               <div className="enroll-summary">
                 <span>
-                  {os === 'windows' ? 'Windows' : 'Linux'}, for <strong>{snapshot.current.systemName || 'the chosen system'}</strong>, valid {snapshot.current.hours} h
-                  {progress.total === 1 ? '' : `, up to ${progress.total} computers`}
+                  <TN
+                    n={progress.total}
+                    one="{os}, for {system}, valid {hours} h"
+                    other="{os}, for {system}, valid {hours} h, up to {n} computers"
+                    values={{ os: os === 'windows' ? 'Windows' : 'Linux', system: <strong>{snapshot.current.systemName || t('the chosen system')}</strong>, hours: snapshot.current.hours }}
+                  />
                 </span>
-                <Button onClick={reset}>Create another code</Button>
+                <Button onClick={reset}>{t('Create another code')}</Button>
               </div>
             </Panel>
             <Panel>
               <div className="stack">
                 <div className="banner banner-warn" role="alert">
-                  <TriangleAlert size={14} aria-hidden /> The code is shown only once. Whoever has it can add a computer to this server, so do not publish it. <ValidFor record={result.record} />
-                  , {progress.total === 1 ? 'for 1 computer' : `for up to ${progress.total} computers`}.
+                  <TriangleAlert size={14} aria-hidden />{' '}{t('The code is shown only once. Whoever has it can add a computer to this server, so do not publish it.')}{' '}<ValidFor record={result.record} computers={progress.total} />
                 </div>
                 <div>
                   <StepHead n={2} done={progress.complete}>
-                    Install the agent
+                    {t('Install the agent')}
                   </StepHead>
                   <InstallSteps os={os} code={result.bundle} commands={result.install ?? {}} files={files} many={progress.total > 1} />
                 </div>
                 <div>
                   <StepHead n={3} done={progress.complete}>
-                    Wait until it connects
+                    {t('Wait until it connects')}
                   </StepHead>
                   <Waiting os={os} progress={progress} agents={agents} />
                 </div>
@@ -428,57 +428,57 @@ export default function EnrollmentPage() {
         ) : (
           <Panel>
             <form className="stack" onSubmit={submit}>
-              <StepHead n={1}>What do you want to add?</StepHead>
+              <StepHead n={1}>{t('What do you want to add?')}</StepHead>
               <OsChoice value={os} onChange={setOs} />
               <div className="form-grid">
                 <Field
-                  label="Number of computers"
+                  label={t('Number of computers')}
                   htmlFor="enr-uses"
                   required
                   className="full"
-                  error={countOk ? null : `Enter a number from 1 to ${MAX_COMPUTERS}.`}
-                  hint="One code works for all of them. With more than one, you also get the command for an installation without questions."
+                  error={countOk ? null : t('Enter a number from 1 to {max}.', { max: MAX_COMPUTERS })}
+                  hint={t('One code works for all of them. With more than one, you also get the command for an installation without questions.')}
                 >
                   <Input id="enr-uses" type="number" min={1} max={MAX_COMPUTERS} mono value={count} onChange={(e) => setCount(e.target.value)} />
                 </Field>
                 <Field
-                  label="System"
+                  label={t('System')}
                   htmlFor="enr-sys"
                   required
                   className="full"
                   hint={
-                    <>
-                      A <Term help="A group of computers that belong together, for example one application or one site. Events and incidents are grouped by system.">system</Term> is a group
-                      of computers that belong together, for example one application or one site.
-                    </>
+                    <T
+                      text="A <term/> is a group of computers that belong together, for example one application or one site."
+                      tags={{ term: () => <Term help={t('A group of computers that belong together, for example one application or one site. Events and incidents are grouped by system.')}>{tc('first word of a sentence', 'system')}</Term> }}
+                    />
                   }
                 >
                   <Select
                     id="enr-sys"
                     value={creating ? NEW_SYSTEM : choice}
                     onChange={(e) => setChoice(e.target.value)}
-                    placeholder={sysQ.isPending ? 'Loading…' : 'Choose a system'}
-                    options={[...systems.map((s) => ({ value: s.id, label: s.name })), { value: NEW_SYSTEM, label: '＋ Create a new system…' }]}
+                    placeholder={sysQ.isPending ? t('Loading…') : t('Choose a system')}
+                    options={[...systems.map((s) => ({ value: s.id, label: s.name })), { value: NEW_SYSTEM, label: t('＋ Create a new system…') }]}
                   />
                 </Field>
                 {creating ? (
                   <>
-                    <Field label="New system name" htmlFor="enr-new-name" required className="full" hint="For example “Web shop” or “Office network”. You can add more details later.">
+                    <Field label={t('New system name')} htmlFor="enr-new-name" required className="full" hint={t('For example “Web shop” or “Office network”. You can add more details later.')}>
                       <Input id="enr-new-name" value={newName} onChange={(e) => setNewName(e.target.value)} autoFocus={systems.length > 0} />
                     </Field>
-                    <Field label="Environment" htmlFor="enr-new-env" className="full" hint="A label for the Systems list and its filter. You can change it later.">
+                    <Field label={t('Environment')} htmlFor="enr-new-env" className="full" hint={t('A label for the Systems list and its filter. You can change it later.')}>
                       <Select id="enr-new-env" value={newEnv} onChange={(e) => setNewEnv(e.target.value)} options={ENVIRONMENTS} />
                     </Field>
                   </>
                 ) : null}
               </div>
 
-              <Disclosure title="Options" id="enr-options" flush>
+              <Disclosure title={t('Options')} id="enr-options" flush>
                 <div className="form-grid" style={{ padding: 14 }}>
-                  <Field label="Valid for (hours)" htmlFor="enr-exp" hint="After this the code stops working. Allow more time for many computers: 168 hours are 7 days.">
+                  <Field label={t('Valid for (hours)')} htmlFor="enr-exp" hint={t('After this the code stops working. Allow more time for many computers: 168 hours are 7 days.')}>
                     <Input id="enr-exp" type="number" min={1} max={8760} mono value={opts.expires_in_hours} onChange={(e) => setOpts({ ...opts, expires_in_hours: e.target.value })} />
                   </Field>
-                  <Field label="Label" htmlFor="enr-name" className="full" hint="Optional note to recognise this code later, for example the computer’s name.">
+                  <Field label={t('Label')} htmlFor="enr-name" className="full" hint={t('Optional note to recognise this code later, for example the computer’s name.')}>
                     <Input id="enr-name" value={opts.name} onChange={(e) => setOpts({ ...opts, name: e.target.value })} />
                   </Field>
                 </div>
@@ -487,16 +487,16 @@ export default function EnrollmentPage() {
               {create.error ? <InlineError error={create.error} /> : null}
               <div className="form-actions">
                 <Button type="submit" variant="primary" loading={create.isPending} disabled={!os || !systemOk || !countOk}>
-                  Create install code
+                  {t('Create install code')}
                 </Button>
               </div>
-              {!os ? <p className="field-hint">Choose Windows or Linux first.</p> : null}
+              {!os ? <p className="field-hint">{t('Choose Windows or Linux first.')}</p> : null}
             </form>
           </Panel>
         )}
       </div>
 
-      <Panel title="Install codes" flush>
+      <Panel title={t('Install codes')} flush>
         <EnrollmentTokens />
       </Panel>
     </Page>

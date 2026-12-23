@@ -1225,6 +1225,10 @@ kbd,
   border: 1px solid var(--border);
   border-radius: 999px;
   font-size: var(--fs-xs);
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .status-badge {
@@ -1994,6 +1998,10 @@ button.barlist-row:hover {
 .auth-help { margin-top: 14px; color: var(--text-2); font-size: var(--fs-sm); }
 .auth-help summary { cursor: pointer; }
 .auth-help > p { margin-top: 8px; }
+.lang-switch { display: flex; align-items: center; justify-content: center; gap: 4px; margin-top: 18px; color: var(--text-3); font-size: var(--fs-sm); }
+.lang-switch button { border: 0; background: none; font: inherit; color: var(--text-2); cursor: pointer; padding: 4px 8px; border-radius: var(--radius); }
+.lang-switch button:hover { background: var(--panel-3); }
+.lang-switch button[aria-pressed='true'] { color: var(--text); font-weight: 600; }
 .auth-loading {
   display: flex;
   flex-direction: column;
@@ -2086,6 +2094,13 @@ button.barlist-row:hover {
 
 @media (max-width: 560px) {
   .hide-sm {
+    display: none;
+  }
+  /* the state of the connection is more useful here than the own role, and there is no room for both */
+  .topbar {
+    gap: 6px;
+  }
+  .topbar .role-chip {
     display: none;
   }
   .grid-4 {

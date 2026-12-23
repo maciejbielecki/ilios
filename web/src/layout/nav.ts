@@ -1,5 +1,6 @@
 import { BookCheck, Bell, Bot, Boxes, FileText, Gauge, Puzzle, ScrollText, Server, Settings, ShieldAlert, ShieldCheck, Siren, type LucideIcon } from 'lucide-react';
 import type { Permission } from '../api/types';
+import { t } from '../i18n';
 
 export interface NavItem {
   to: string;
@@ -24,31 +25,31 @@ export const NAV: NavGroup[] = [
   {
     label: null,
     items: [
-      { to: '/', label: 'Overview', icon: Gauge, perms: ['dashboard:read'] },
+      { to: '/', label: t('Overview'), icon: Gauge, perms: ['dashboard:read'] },
       // Approvals is the second tab of this page (`IncidentTabs`)
-      { to: '/incidents', label: 'Incidents', icon: Siren, perms: ['incidents:read'], match: ['/incidents', '/approvals'], badge: 'approvals' },
-      { to: '/systems', label: 'Systems', icon: Boxes, perms: ['systems:read'] },
-      { to: '/agents', label: 'Agents', icon: Server, perms: ['agents:read'] },
+      { to: '/incidents', label: t('Incidents'), icon: Siren, perms: ['incidents:read'], match: ['/incidents', '/approvals'], badge: 'approvals' },
+      { to: '/systems', label: t('Systems'), icon: Boxes, perms: ['systems:read'] },
+      { to: '/agents', label: t('Agents'), icon: Server, perms: ['agents:read'] },
       {
         to: '/logs',
-        label: 'Events',
+        label: t('Events'),
         icon: ScrollText,
         perms: ['events:read'],
         match: ['/logs', '/processes', '/network', '/files', '/databases', '/applications'],
       },
-      { to: '/rules', label: 'Detection Rules', icon: ShieldAlert, perms: ['rules:read'] },
+      { to: '/rules', label: t('Detection Rules'), icon: ShieldAlert, perms: ['rules:read'] },
       { to: '/ai', label: 'AI', icon: Bot, perms: ['ai:read'], match: ['/ai', '/ai/providers'] },
-      { to: '/notifications', label: 'Notifications', icon: Bell, perms: ['integrations:read'] },
+      { to: '/notifications', label: t('Notifications'), icon: Bell, perms: ['integrations:read'] },
     ],
   },
   {
-    label: 'Administration',
+    label: t('Administration'),
     folded: true,
     items: [
-      { to: '/settings', label: 'Settings', icon: Settings, perms: ['settings:read', 'users:manage', 'remediation:read', 'agents:read'] },
-      { to: '/modules', label: 'Modules', icon: Puzzle, perms: ['modules:read'] },
-      { to: '/reports', label: 'Reports', icon: FileText, perms: ['reports:read'] },
-      { to: '/audit', label: 'Audit Logs', icon: BookCheck, perms: ['audit:read'] },
+      { to: '/settings', label: t('Settings'), icon: Settings, perms: ['settings:read', 'users:manage', 'remediation:read', 'agents:read'] },
+      { to: '/modules', label: t('Modules'), icon: Puzzle, perms: ['modules:read'] },
+      { to: '/reports', label: t('Reports'), icon: FileText, perms: ['reports:read'] },
+      { to: '/audit', label: t('Audit Logs'), icon: BookCheck, perms: ['audit:read'] },
     ],
   },
 ];
@@ -57,4 +58,4 @@ export const PROFILE_ICON = ShieldCheck;
 
 /** The in-app "How ILIOS works" page: linked from the top bar, the sidebar footer and the Overview. Open to every signed-in user. */
 export const HELP_ROUTE = '/how-it-works';
-export const HELP_LABEL = 'How ILIOS works';
+export const HELP_LABEL = t('How ILIOS works');

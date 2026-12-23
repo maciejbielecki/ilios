@@ -2,18 +2,19 @@
 
 import type { Agent, ModuleConfig, ScopeType, SystemRecord } from '../../api/types';
 import { shortId } from '../../lib/format';
+import { t } from '../../i18n';
 
-export function scopeLabel(t: string, id: string | null, systems: SystemRecord[], agents: Agent[]): string {
-  if (t === 'global') return 'All agents';
-  if (t === 'system') return `System ${systems.find((s) => s.id === id)?.name ?? shortId(id)}`;
+export function scopeLabel(scope: string, id: string | null, systems: SystemRecord[], agents: Agent[]): string {
+  if (scope === 'global') return t('All agents');
+  if (scope === 'system') return t('System {name}', { name: systems.find((s) => s.id === id)?.name ?? shortId(id) });
   const a = agents.find((x) => x.id === id);
-  return `Agent ${a ? a.name || a.hostname : shortId(id)}`;
+  return t('Agent {name}', { name: a ? a.name || a.hostname : shortId(id) });
 }
 
 /** Short name of the audience of a scope, for button labels: "all agents", "Web shop", "web-01". */
-export function scopeName(t: string, id: string | null, systems: SystemRecord[], agents: Agent[]): string {
-  if (t === 'global') return 'all agents';
-  if (t === 'system') return systems.find((s) => s.id === id)?.name ?? shortId(id);
+export function scopeName(scope: string, id: string | null, systems: SystemRecord[], agents: Agent[]): string {
+  if (scope === 'global') return t('all agents');
+  if (scope === 'system') return systems.find((s) => s.id === id)?.name ?? shortId(id);
   const a = agents.find((x) => x.id === id);
   return a ? a.name || a.hostname : shortId(id);
 }
@@ -32,32 +33,44 @@ export function levelState(
   systems: SystemRecord[] = [],
 ): { kind: LevelKind; label: string } {
   const mine = configs.filter((c) => c.module_id === moduleId);
-  const at = (t: ScopeType, id: string | null) => mine.some((c) => c.scope_type === t && (t === 'global' ? !c.scope_id : c.scope_id === id));
-  if (at(scopeType, scopeId)) return { kind: 'custom', label: 'Customised here' };
+  const at = (scope: ScopeType, id: string | null) => mine.some((c) => c.scope_type === scope && (scope === 'global' ? !c.scope_id : c.scope_id === id));
+  if (at(scopeType, scopeId)) return { kind: 'custom', label: t('Customised here') };
   if (scopeType === 'agent') {
     const sysId = agents.find((a) => a.id === scopeId)?.system_id ?? null;
     if (sysId && at('system', sysId)) {
       const name = systems.find((x) => x.id === sysId)?.name;
-      return { kind: 'inherited', label: name ? `Inherited from ${name}` : 'Inherited from its system' };
+      return { kind: 'inherited', label: name ? t('Inherited from {name}', { name }) : t('Inherited from its system') };
     }
   }
-  if (scopeType !== 'global' && at('global', null)) return { kind: 'inherited', label: 'Inherited from all agents' };
-  return { kind: 'default', label: 'Default' };
+  if (scopeType !== 'global' && at('global', null)) return { kind: 'inherited', label: t('Inherited from all agents') };
+  return { kind: 'default', label: t('Default') };
+}
+
+function defaultTitle(global: boolean, on: boolean | undefined): string {
+  if (global) {
+    if (on === undefined) return t("Nothing was saved for any agent: the module's built-in defaults apply.");
+    return on
+      ? t("Nothing was saved for any agent: the module's built-in defaults apply (turned on by default).")
+      : t("Nothing was saved for any agent: the module's built-in defaults apply (turned off by default).");
+  }
+  if (on === undefined) return t("Nothing was saved here or at a broader level: the module's built-in defaults apply.");
+  return on
+    ? t("Nothing was saved here or at a broader level: the module's built-in defaults apply (turned on by default).")
+    : t("Nothing was saved here or at a broader level: the module's built-in defaults apply (turned off by default).");
 }
 
 /** Wording and tooltip of a level state, for the scope the page is looking at. */
 export function levelText(st: { kind: LevelKind; label: string }, scopeType: ScopeType, enabledByDefault?: boolean): { label: string; title: string } {
-  const dflt = enabledByDefault === undefined ? '' : ` (${enabledByDefault ? 'turned on' : 'turned off'} by default)`;
   if (st.kind === 'custom') {
-    const label = scopeType === 'global' ? 'Customised for all agents' : 'Customised here';
-    return { label, title: `Settings were saved for exactly this level, so they apply here and win over broader levels.` };
+    const label = scopeType === 'global' ? t('Customised for all agents') : t('Customised here');
+    return { label, title: t('Settings were saved for exactly this level, so they apply here and win over broader levels.') };
   }
   if (st.kind === 'inherited') {
-    return { label: st.label, title: 'Nothing is saved for this level; the setting of a broader level applies.' };
+    return { label: st.label, title: t('Nothing is saved for this level; the setting of a broader level applies.') };
   }
   return {
-    label: 'Default',
-    title: scopeType === 'global' ? `Nothing was saved for any agent: the module's built-in defaults apply${dflt}.` : `Nothing was saved here or at a broader level: the module's built-in defaults apply${dflt}.`,
+    label: t('Default'),
+    title: defaultTitle(scopeType === 'global', enabledByDefault),
   };
 }
 
@@ -71,7 +84,7 @@ export function effectiveEnabled(
   enabledByDefault: boolean,
 ): { enabled: boolean; onElsewhere: number } {
   const mine = configs.filter((c) => c.module_id === moduleId);
-  const at = (t: ScopeType, id: string | null) => mine.find((c) => c.scope_type === t && (t === 'global' ? !c.scope_id : c.scope_id === id));
+  const at = (scope: ScopeType, id: string | null) => mine.find((c) => c.scope_type === scope && (scope === 'global' ? !c.scope_id : c.scope_id === id));
   const sysId = scopeType === 'agent' ? (agents.find((a) => a.id === scopeId)?.system_id ?? null) : null;
   const chain = [
     scopeType === 'agent' ? at('agent', scopeId) : undefined,

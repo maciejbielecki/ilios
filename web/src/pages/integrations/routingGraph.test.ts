@@ -143,7 +143,7 @@ describe('routingSummary', () => {
       [ch({ id: 'c1', name: 'e-mail', last_delivery_status: 'sent' }), ch({ id: 'c2', name: 'ops webhook', last_delivery_status: 'failed' }), ch({ id: 'c3', name: 'spare' })],
     );
     expect(s.text).toBe(
-      "On-call sends incident created and incident escalated of High severity and above to e-mail and ops webhook. 1 channel is not used by any active policy. The last delivery to 'ops webhook' failed.",
+      "Policy 'On-call': new incidents and incidents that become more severe go to 'e-mail' and 'ops webhook'. Incidents count from High severity up. 1 channel is not used by any active policy. The last delivery to 'ops webhook' failed. Nobody is told when ILIOS itself has a problem.",
     );
     expect(s.tone).toBe('bad');
   });
@@ -151,7 +151,29 @@ describe('routingSummary', () => {
   it('everything fine is ok; every kind of event is summed up', () => {
     const all = pol({ id: 'p1', name: 'All', enabled: true, min_severity: 'info', channel_ids: ['c1'], triggers: ['incident_created', 'incident_escalated', 'incident_status_changed', 'incident_ai_analyzed', 'agent_offline', 'agent_online', 'remediation_pending', 'system_health'] });
     const s = routingSummary([all], [ch({ id: 'c1', name: 'mail', last_delivery_status: 'sent' })]);
-    expect(s).toEqual({ tone: 'ok', text: 'All sends every kind of event of any severity to mail.' });
+    expect(s).toEqual({ tone: 'ok', text: "Policy 'All': everything ILIOS can report goes to 'mail'." });
+  });
+
+  it('the severity belongs to the incidents, not to the computers', () => {
+    const one = (over: Partial<NotificationPolicy>) => routingSummary([pol({ id: 'p1', name: 'all', enabled: true, min_severity: 'low', channel_ids: ['c1'], triggers: ['incident_created', 'agent_offline'], ...over })], [ch({ id: 'c1', name: 'hook', last_delivery_status: 'sent' })]).text;
+    expect(one({})).toContain("Policy 'all': new incidents from Low severity up and computers that stop reporting go to 'hook'.");
+    expect(one({ min_severity: 'critical' })).toContain("new incidents of Critical severity and computers that stop reporting go to 'hook'.");
+    expect(one({ min_severity: 'info' })).toContain("Policy 'all': new incidents and computers that stop reporting go to 'hook'.");
+    // named in the policy, but never sent with this severity
+    expect(one({ triggers: ['incident_created', 'agent_online'], min_severity: 'high' })).toContain("Policy 'all': new incidents from High severity up go to 'hook'.");
+  });
+
+  it('says calmly that nobody hears about ILIOS itself, and names the policy that could', () => {
+    const hook = ch({ id: 'c1', name: 'hook', last_delivery_status: 'sent' });
+    const p = pol({ id: 'p1', name: 'all', enabled: true, channel_ids: ['c1'], triggers: ['incident_created'] });
+    const limited = pol({ id: 'p0', name: 'limited', enabled: true, channel_ids: ['c1'], triggers: ['incident_created'], categories: ['malware'] });
+    const s = routingSummary([limited, p], [hook]);
+    expect(s).toMatchObject({ tone: 'neutral', addHealth: { id: 'p1' } });
+    expect(s.text).toMatch(/Nobody is told when ILIOS itself has a problem\.$/);
+    expect(routingSummary([limited], [hook]).addHealth).toBeNull();
+    // a policy that names the trigger in vain does not count
+    expect(routingSummary([{ ...limited, triggers: ['system_health', 'incident_created'] }], [hook]).addHealth).toBeNull();
+    expect(routingSummary([{ ...p, triggers: ['incident_created', 'system_health'] }], [hook])).not.toHaveProperty('addHealth');
   });
 
   it('an active policy whose channels are all off sends nothing', () => {

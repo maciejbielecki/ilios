@@ -24,9 +24,11 @@ import { IncidentPane } from './IncidentPane';
 import { IncidentTabs } from './IncidentTabs';
 import { listSummary, overviewOf } from './listModel';
 import { Button, Field, Input, Modal, PageHeader, Panel, SearchInput, Select, Stat, Term, Textarea, Toolbar } from '../../components/ui';
-import { formatConfidence, formatCount, formatDuration, formatNumber, humanize, isoToLocalInput, localInputToIso } from '../../lib/format';
+import { formatConfidence, formatDuration, formatNumber, humanize, isoToLocalInput, localInputToIso } from '../../lib/format';
 import { normalizeSeverity, SEVERITY_LABEL } from '../../lib/severity';
 import { useUrlState } from '../../lib/urlState';
+import { t, tc, tid, tn } from '../../i18n';
+import { T } from '../../i18n/T';
 
 const LIMIT = 50;
 
@@ -59,7 +61,7 @@ const DOCKED_WIDE = 1450;
 const DOCKED_FULL = 1800;
 
 const STATUS_CHIPS = ['live', ...INCIDENT_STATUSES] as const;
-const ACTIVE_HELP = 'Open, investigating and contained incidents: everything that is not yet resolved or closed.';
+const ACTIVE_HELP = t('Open, investigating and contained incidents: everything that is not yet resolved or closed.');
 
 export interface AssignableUser {
   id: string;
@@ -169,12 +171,12 @@ export default function IncidentsPage() {
   const fits = (min: number) => pageWidth !== null && (!paneShown || listWidth >= min);
   const openIncident = (i: IncidentListItem) => (docked ? setOpen(i.id) : navigate(`/incidents/${i.id}`));
   const all: (Column<IncidentListItem> | false)[] = [
-    canWrite && selectionColumn({ rows: asItems(q.data), sel, id: (i) => i.id, label: (i) => `Select ${i.ref}`, all: 'Select all incidents on this page' }),
-    { id: 'ref', header: 'Ref', width: 104, nowrap: true, sortKey: 'number', cell: (i) => <IncidentRef id={i.id} ref={i.ref} number={i.number} /> },
-    { id: 'sev', header: 'Severity', width: 104, sortKey: 'severity', cell: (i) => <SeverityBadge value={i.severity} /> },
+    canWrite && selectionColumn({ rows: asItems(q.data), sel, id: (i) => i.id, label: (i) => t('Select {ref}', { ref: i.ref }), all: t('Select all incidents on this page') }),
+    { id: 'ref', header: t('Ref'), width: 104, nowrap: true, sortKey: 'number', cell: (i) => <IncidentRef id={i.id} ref={i.ref} number={i.number} /> },
+    { id: 'sev', header: t('Severity'), width: 104, sortKey: 'severity', cell: (i) => <SeverityBadge value={i.severity} /> },
     {
       id: 'title',
-      header: 'Title',
+      header: t('Title'),
       sortKey: 'title',
       className: 'cell-grow',
       cell: (i) => (
@@ -197,11 +199,11 @@ export default function IncidentsPage() {
         </div>
       ),
     },
-    { id: 'status', header: 'Status', width: 120, sortKey: 'status', cell: (i) => <IncidentStatusBadge status={i.status} /> },
-    fits(DOCKED_WIDE) && { id: 'system', header: 'System', width: 140, hideBelow: 'xl', cell: (i) => <SystemLink id={i.system_id} name={i.system_name} /> },
+    { id: 'status', header: t('Status'), width: 120, sortKey: 'status', cell: (i) => <IncidentStatusBadge status={i.status} /> },
+    fits(DOCKED_WIDE) && { id: 'system', header: t('System'), width: 140, hideBelow: 'xl', cell: (i) => <SystemLink id={i.system_id} name={i.system_name} /> },
     fits(DOCKED_MID) && {
       id: 'host',
-      header: 'Host',
+      header: t('Host'),
       width: 180,
       hideBelow: 'sm',
       cell: (i) => (
@@ -219,20 +221,20 @@ export default function IncidentsPage() {
     },
     fits(DOCKED_WIDE) && {
       id: 'conf',
-      header: <Term help="How sure the detection logic is that this is a real threat (0–100%).">Confidence</Term>,
+      header: <Term help={t('How sure the detection logic is that this is a real threat (0–100%).')}>{t('Confidence')}</Term>,
       width: 96,
       align: 'right',
       sortKey: 'confidence',
       hideBelow: 'xl', cell: (i) => <span className="mono small">{formatConfidence(i.confidence)}</span>,
     },
-    fits(DOCKED_WIDE) && { id: 'events', header: 'Events', width: 70, align: 'right', sortKey: 'event_count', hideBelow: 'xl', cell: (i) => <span className="mono small">{formatNumber(i.event_count)}</span> },
-    fits(DOCKED_MID) && { id: 'assignee', header: 'Assignee', width: 120, hideBelow: 'lg', cell: (i) => (i.assignee_name ? <span className="small">{i.assignee_name}</span> : <span className="faint small">unassigned</span>) },
+    fits(DOCKED_WIDE) && { id: 'events', header: t('Events'), width: 70, align: 'right', sortKey: 'event_count', hideBelow: 'xl', cell: (i) => <span className="mono small">{formatNumber(i.event_count)}</span> },
+    fits(DOCKED_MID) && { id: 'assignee', header: t('Assignee'), width: 120, hideBelow: 'lg', cell: (i) => (i.assignee_name ? <span className="small">{i.assignee_name}</span> : <span className="faint small">{t('unassigned')}</span>) },
     // only with lots of room (from 1920 / 2560 px)
-    fits(DOCKED_FULL) && { id: 'source', header: 'Source', width: 110, hideBelow: '2xl', cell: (i) => <span className="small">{humanize(i.source)}</span> },
-    fits(DOCKED_FULL) && { id: 'first', header: 'First seen', width: 104, nowrap: true, hideBelow: '2xl', cell: (i) => <Time value={i.first_event_at} /> },
-    fits(DOCKED_FULL) && { id: 'dets', header: 'Detections', width: 96, align: 'right', hideBelow: '3xl', cell: (i) => <span className="mono small">{formatNumber(i.detection_count)}</span> },
-    fits(DOCKED_FULL) && { id: 'ai', header: 'AI', width: 104, hideBelow: '3xl', cell: (i) => <span className="small">{i.ai_status === 'none' ? <span className="faint">not analysed</span> : humanize(i.ai_status)}</span> },
-    { id: 'last', header: 'Last event', width: 104, nowrap: true, sortKey: 'last_event_at', cell: (i) => <Time value={i.last_event_at} /> },
+    fits(DOCKED_FULL) && { id: 'source', header: t('Source'), width: 110, hideBelow: '2xl', cell: (i) => <span className="small">{humanize(i.source)}</span> },
+    fits(DOCKED_FULL) && { id: 'first', header: t('First seen'), width: 104, nowrap: true, hideBelow: '2xl', cell: (i) => <Time value={i.first_event_at} /> },
+    fits(DOCKED_FULL) && { id: 'dets', header: t('Detections'), width: 96, align: 'right', hideBelow: '3xl', cell: (i) => <span className="mono small">{formatNumber(i.detection_count)}</span> },
+    fits(DOCKED_FULL) && { id: 'ai', header: 'AI', width: 104, hideBelow: '3xl', cell: (i) => <span className="small">{i.ai_status === 'none' ? <span className="faint">{t('not analysed')}</span> : tid(`ai_status.${i.ai_status}`, humanize(i.ai_status))}</span> },
+    { id: 'last', header: t('Last event'), width: 104, nowrap: true, sortKey: 'last_event_at', cell: (i) => <Time value={i.last_event_at} /> },
   ];
   const columns = all.filter((c): c is Column<IncidentListItem> => c !== false);
 
@@ -259,15 +261,15 @@ export default function IncidentsPage() {
   return (
     <div className="stack" ref={pageRef}>
       <PageHeader
-        title="Incidents"
-        subtitle="Correlated detections requiring attention"
+        title={t('Incidents')}
+        subtitle={t('Correlated detections requiring attention')}
         icon={<Siren size={20} />}
         actions={
           <>
             <PageGuideTrigger id={GUIDE} />
             <Can perm="incidents:write">
               <Button variant="primary" icon={<Plus size={14} />} onClick={() => setCreating(true)}>
-                New incident
+                {t('New incident')}
               </Button>
             </Can>
           </>
@@ -280,33 +282,32 @@ export default function IncidentsPage() {
 
       <PageGuide
         id={GUIDE}
-        title="How incidents work"
+        title={t('How incidents work')}
         steps={[
-          { title: 'Open', text: 'new: nobody has started on it.' },
-          { title: 'Investigating', text: 'someone is working on it.' },
-          { title: 'Contained', text: 'the threat is stopped, the clean-up is not finished.' },
-          { title: 'Resolved, False positive, Closed', text: 'finished; you can reopen it if it comes back.' },
+          { title: tc('status', 'Open'), text: t('new: nobody has started on it.') },
+          { title: t('Investigating'), text: t('someone is working on it.') },
+          { title: t('Contained'), text: t('the threat is stopped, the clean-up is not finished.') },
+          { title: t('Resolved, False positive, Closed'), text: t('finished; you can reopen it if it comes back.') },
         ]}
       >
         <p>
-          An incident is one problem for you to handle. Agents send what happens on a machine; rules (and the AI) mark the suspicious parts as detections; detections that belong
-          together are grouped into one incident, so you read one story instead of hundreds of alerts.
+          {t('An incident is one problem for you to handle. Agents send what happens on a machine; rules (and the AI) mark the suspicious parts as detections; detections that belong together are grouped into one incident, so you read one story instead of hundreds of alerts.')}
         </p>
         <FlowDiagram
-          label="How an incident is born"
+          label={t('How an incident is born')}
           layout="pipeline"
           nodes={[
-            { id: 'ev', label: 'Events', sublabel: 'what machines report' },
-            { id: 'det', label: 'Detections', sublabel: 'rules and AI mark the suspicious ones' },
-            { id: 'inc', label: 'Incident', sublabel: 'related detections, grouped' },
-            { id: 'you', label: 'You decide', sublabel: 'close it, or act on it' },
+            { id: 'ev', label: t('Events'), sublabel: t('what machines report') },
+            { id: 'det', label: t('Detections'), sublabel: t('rules and AI mark the suspicious ones') },
+            { id: 'inc', label: t('Incident'), sublabel: t('related detections, grouped') },
+            { id: 'you', label: t('You decide'), sublabel: t('close it, or act on it') },
           ]}
         />
       </PageGuide>
 
       <IncidentKpis stats={stats.data} />
 
-      <div className="chip-list" role="group" aria-label="Status filter">
+      <div className="chip-list" role="group" aria-label={t('Status filter')}>
         {STATUS_CHIPS.map((s) => (
           <button
             key={s}
@@ -316,23 +317,23 @@ export default function IncidentsPage() {
             title={s === 'live' ? ACTIVE_HELP : undefined}
             onClick={() => toggleStatus(s)}
           >
-            {s === 'live' ? 'Active' : humanize(s)}
+            {s === 'live' ? tc('incidents', 'Active') : humanize(s)}
           </button>
         ))}
-        {statuses.length === 0 ? <span className="muted small">All statuses</span> : null}
+        {statuses.length === 0 ? <span className="muted small">{t('All statuses')}</span> : null}
       </div>
 
       <Toolbar>
-        <SearchInput value={f.q} onChange={(v) => setF({ q: v, offset: '0' })} placeholder="Search title, host, rule…" />
+        <SearchInput value={f.q} onChange={(v) => setF({ q: v, offset: '0' })} placeholder={t('Search title, host, rule…')} />
         <SeveritySelect value={f.severity_min} onChange={(v) => setF({ severity_min: v, offset: '0' })} />
         <Select
-          aria-label="Assignee"
+          aria-label={t('Assignee')}
           value={f.assignee}
           onChange={(e) => setF({ assignee: e.target.value, offset: '0' })}
-          placeholder="Any assignee"
+          placeholder={t('Any assignee')}
           options={[
-            { value: UNASSIGNED, label: 'Unassigned' },
-            ...(user ? [{ value: user.id, label: 'Assigned to me' }] : []),
+            { value: UNASSIGNED, label: t('Unassigned') },
+            ...(user ? [{ value: user.id, label: t('Assigned to me') }] : []),
             ...users.filter((u) => u.id !== user?.id).map((u) => ({ value: u.id, label: u.display_name || u.username })),
           ]}
         />
@@ -340,9 +341,9 @@ export default function IncidentsPage() {
           <SystemSelect value={f.system} onChange={(v) => setF({ system: v, agent: '', offset: '0' })} />
           <AgentSelect value={f.agent} systemId={f.system || undefined} onChange={(v) => setF({ agent: v, offset: '0' })} />
           <Input
-            aria-label="Category"
+            aria-label={t('Category')}
             list={categoryListId}
-            placeholder="Category"
+            placeholder={t('Category')}
             value={f.category}
             onChange={(e) => setF({ category: e.target.value, offset: '0' })}
             style={{ width: 180 }}
@@ -353,12 +354,12 @@ export default function IncidentsPage() {
             ))}
           </datalist>
           <label className="row small muted" style={{ gap: 4 }}>
-            From
-            <Input type="datetime-local" aria-label="From" value={isoToLocalInput(f.from)} onChange={(e) => setF({ from: localInputToIso(e.target.value) ?? '', offset: '0' })} style={{ width: 190 }} />
+            {t('From')}
+            <Input type="datetime-local" aria-label={t('From')} value={isoToLocalInput(f.from)} onChange={(e) => setF({ from: localInputToIso(e.target.value) ?? '', offset: '0' })} style={{ width: 190 }} />
           </label>
           <label className="row small muted" style={{ gap: 4 }}>
-            To
-            <Input type="datetime-local" aria-label="To" value={isoToLocalInput(f.to)} onChange={(e) => setF({ to: localInputToIso(e.target.value) ?? '', offset: '0' })} style={{ width: 190 }} />
+            {t('To')}
+            <Input type="datetime-local" aria-label={t('To')} value={isoToLocalInput(f.to)} onChange={(e) => setF({ to: localInputToIso(e.target.value) ?? '', offset: '0' })} style={{ width: 190 }} />
           </label>
         </MoreFilters>
       </Toolbar>
@@ -369,11 +370,11 @@ export default function IncidentsPage() {
         keepPaneFrom={PANE_ALWAYS_FROM}
         placeholder={<ListOverviewPane rows={asItems(q.data)} total={q.data ? totalOf(q.data) : 0} />}
         minWidth={SPLIT_MIN_WIDTH}
-        title={selected ? `${selected.ref} ${selected.title}` : 'Incident'}
+        title={selected ? `${selected.ref} ${selected.title}` : t('Incident')}
         detail={openId ? <IncidentPane id={openId} key={openId} /> : null}
       >
       <div ref={masterRef} className="inc-list-cap" onKeyDown={(e) => { if (e.key === 'Escape' && openId) { e.stopPropagation(); closePane(); } else followFocus(e, asItems(q.data)); }}>
-      <Panel flush title={q.data ? formatCount(totalOf(q.data), 'incident') : 'Incidents'}>
+      <Panel flush title={q.data ? tn(totalOf(q.data), '{n} incident', '{n} incidents') : t('Incidents')}>
         <QueryState query={q} skeletonRows={10}>
           {(d) => (
             <>
@@ -390,16 +391,16 @@ export default function IncidentsPage() {
                 empty={
                   filtered ? (
                     <div className="stack-sm" style={{ alignItems: 'center' }}>
-                      <span>No incidents match these filters.</span>
+                      <span>{t('No incidents match these filters.')}</span>
                       <Button size="sm" icon={<X size={13} aria-hidden />} onClick={clearAll}>
-                        Clear filters
+                        {t('Clear filters')}
                       </Button>
                     </div>
                   ) : (
-                    'No incidents match these filters.'
+                    t('No incidents match these filters.')
                   )
                 }
-                caption="Incidents"
+                caption={t('Incidents')}
               />
               <Pager total={totalOf(d)} limit={LIMIT} offset={offset} onOffset={(o) => setF({ offset: String(o) })} />
             </>
@@ -419,23 +420,24 @@ function ListOverviewPane({ rows, total }: { rows: IncidentListItem[]; total: nu
   const o = overviewOf(rows);
   return (
     <div className="stack inc-overview">
-      <p style={{ margin: 0 }}>Select an incident to see it here.</p>
+      <p style={{ margin: 0 }}>{t('Select an incident to see it here.')}</p>
       <p className="muted small" style={{ margin: 0 }}>
-        The list shows {formatCount(rows.length, 'incident')}
-        {total > rows.length ? ` of ${formatNumber(total)}` : ''}. Click one, or move through them with the arrow keys.
+        {total > rows.length
+          ? tn(rows.length, 'The list shows {n} incident of {total}. Click one, or move through them with the arrow keys.', 'The list shows {n} incidents of {total}. Click one, or move through them with the arrow keys.', { total: formatNumber(total) })
+          : tn(rows.length, 'The list shows {n} incident. Click one, or move through them with the arrow keys.', 'The list shows {n} incidents. Click one, or move through them with the arrow keys.')}
       </p>
       {rows.length === 0 ? null : (
         <dl className="kv kv-cols-1">
           <div className="kv-row">
-            <dt>Open, by severity</dt>
-            <dd>{o.bySeverity.length ? o.bySeverity.map((x) => `${x.count} ${x.label.toLowerCase()}`).join(', ') : 'none'}</dd>
+            <dt>{t('Open, by severity')}</dt>
+            <dd>{o.bySeverity.length ? o.bySeverity.map((x) => t('{n} {severity}', { n: x.count, severity: x.label.toLowerCase() })).join(', ') : t('none')}</dd>
           </div>
           <div className="kv-row">
-            <dt>Without an owner</dt>
+            <dt>{t('Without an owner')}</dt>
             <dd>{o.unowned}</dd>
           </div>
           <div className="kv-row">
-            <dt>Oldest waiting</dt>
+            <dt>{t('Oldest waiting')}</dt>
             <dd>{o.oldest ?? '—'}</dd>
           </div>
         </dl>
@@ -456,25 +458,27 @@ function IncidentKpis({ stats }: { stats: IncidentStats | undefined }) {
   if (!stats) return null;
   return (
     <div className="grid-stats">
-      <Stat label="Active now" tone={stats.open_now > 0 ? 'warn' : 'good'} value={formatNumber(stats.open_now)} hint="open, investigating or contained" />
-      <Stat label="New (30 days)" value={formatNumber(stats.total)} hint={`${formatNumber(stats.by_status.resolved + stats.by_status.closed + stats.by_status.false_positive)} resolved or closed`} />
+      <Stat label={t('Active now')} tone={stats.open_now > 0 ? 'warn' : 'good'} value={formatNumber(stats.open_now)} hint={t('open, investigating or contained')} />
+      <Stat label={t('New (30 days)')} value={formatNumber(stats.total)} hint={t('{count} resolved or closed', { count: formatNumber(stats.by_status.resolved + stats.by_status.closed + stats.by_status.false_positive) })} />
       <Stat
         label={
-          <>
-            Time to acknowledge (<Term help="Time to acknowledge: how long an incident waits before someone picks it up. The tile shows the median (the typical incident); the average is in the line below.">MTTA</Term>, median, 30 days)
-          </>
+          <T
+            text="Time to acknowledge (<term>MTTA</term>, median, 30 days)"
+            tags={{ term: (c) => <Term help={t('Time to acknowledge: how long an incident waits before someone picks it up. The tile shows the median (the typical incident); the average is in the line below.')}>{c}</Term> }}
+          />
         }
         value={formatDuration(stats.mtta_secs.median)}
-        hint={stats.mtta_secs.samples ? `${formatNumber(stats.mtta_secs.samples)} acknowledged · avg ${formatDuration(stats.mtta_secs.avg)}` : 'no incident acknowledged yet'}
+        hint={stats.mtta_secs.samples ? t('{count} acknowledged · avg {average}', { count: formatNumber(stats.mtta_secs.samples), average: formatDuration(stats.mtta_secs.avg) }) : t('no incident acknowledged yet')}
       />
       <Stat
         label={
-          <>
-            Time to resolve (<Term help="Time to resolve: how long it takes from creation until an incident is resolved. The tile shows the median (the typical incident); the average is in the line below.">MTTR</Term>, median, 30 days)
-          </>
+          <T
+            text="Time to resolve (<term>MTTR</term>, median, 30 days)"
+            tags={{ term: (c) => <Term help={t('Time to resolve: how long it takes from creation until an incident is resolved. The tile shows the median (the typical incident); the average is in the line below.')}>{c}</Term> }}
+          />
         }
         value={formatDuration(stats.mttr_secs.median)}
-        hint={stats.mttr_secs.samples ? `${formatNumber(stats.mttr_secs.samples)} resolved · avg ${formatDuration(stats.mttr_secs.avg)}` : 'no incident resolved yet'}
+        hint={stats.mttr_secs.samples ? t('{count} resolved · avg {average}', { count: formatNumber(stats.mttr_secs.samples), average: formatDuration(stats.mttr_secs.avg) }) : t('no incident resolved yet')}
       />
     </div>
   );
@@ -496,7 +500,7 @@ function CreateIncidentModal({ onClose, onCreated }: { onClose: () => void; onCr
     {
       invalidate: ['/incidents', '/dashboard'],
       onSuccess: (inc) => {
-        toast.success('Incident created', inc?.title);
+        toast.success(t('Incident created'), inc?.title);
         onClose();
         if (inc?.id) onCreated(inc.id);
       },
@@ -507,35 +511,35 @@ function CreateIncidentModal({ onClose, onCreated }: { onClose: () => void; onCr
     <Modal
       open
       onOpenChange={(o) => !o && onClose()}
-      title="Create manual incident"
+      title={t('Create manual incident')}
       footer={
         <>
           <Button variant="ghost" onClick={onClose}>
-            Cancel
+            {t('Cancel')}
           </Button>
           <Button variant="primary" loading={m.isPending} disabled={!form.title.trim() || !form.system_id} onClick={() => m.mutate()}>
-            Create
+            {t('Create')}
           </Button>
         </>
       }
     >
       <div className="form-grid">
-        <Field label="Title" htmlFor="ni-title" required className="full" error={fieldErrors.title}>
+        <Field label={t('Title')} htmlFor="ni-title" required className="full" error={fieldErrors.title}>
           <Input id="ni-title" value={form.title} onChange={(e) => setForm({ ...form, title: e.target.value })} autoFocus />
         </Field>
-        <Field label="Severity" htmlFor="ni-sev" required error={fieldErrors.severity}>
+        <Field label={t('Severity')} htmlFor="ni-sev" required error={fieldErrors.severity}>
           <Select id="ni-sev" value={form.severity} onChange={(e) => setForm({ ...form, severity: e.target.value })} options={SEVERITIES.map((s) => ({ value: s, label: SEVERITY_LABEL[s] }))} />
         </Field>
-        <Field label="Category" htmlFor="ni-cat" hint="e.g. credential_access" error={fieldErrors.category}>
+        <Field label={t('Category')} htmlFor="ni-cat" hint={t('e.g. credential_access')} error={fieldErrors.category}>
           <Input id="ni-cat" mono value={form.category} onChange={(e) => setForm({ ...form, category: e.target.value })} />
         </Field>
-        <Field label="System" htmlFor="ni-sys" required error={fieldErrors.system_id}>
+        <Field label={t('System')} htmlFor="ni-sys" required error={fieldErrors.system_id}>
           <SystemSelect id="ni-sys" required value={form.system_id} onChange={(v) => setForm({ ...form, system_id: v, agent_id: '' })} />
         </Field>
-        <Field label="Agent" htmlFor="ni-agent" error={fieldErrors.agent_id}>
-          <AgentSelect id="ni-agent" allLabel="(none)" systemId={form.system_id || undefined} value={form.agent_id} onChange={(v) => setForm({ ...form, agent_id: v })} />
+        <Field label={t('Agent')} htmlFor="ni-agent" error={fieldErrors.agent_id}>
+          <AgentSelect id="ni-agent" allLabel={t('(none)')} systemId={form.system_id || undefined} value={form.agent_id} onChange={(v) => setForm({ ...form, agent_id: v })} />
         </Field>
-        <Field label="Description" htmlFor="ni-desc" className="full" error={fieldErrors.description}>
+        <Field label={t('Description')} htmlFor="ni-desc" className="full" error={fieldErrors.description}>
           <Textarea id="ni-desc" rows={4} value={form.description} onChange={(e) => setForm({ ...form, description: e.target.value })} />
         </Field>
       </div>
