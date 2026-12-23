@@ -253,6 +253,7 @@ fn installer_start(config: Option<PathBuf>) -> anyhow::Result<()> {
     }
     #[cfg(windows)]
     {
+        // 60 s without progress: waiting for the database and migrating it may take much longer
         if let Err(e) = ilios_server::service::windows::start_and_wait(std::time::Duration::from_secs(60)) {
             return Err(start_failure(&path, e));
         }
