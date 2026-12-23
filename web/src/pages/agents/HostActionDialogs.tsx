@@ -168,10 +168,10 @@ export function ReleaseDialog({ agentId, computer, onClose }: { agentId: string;
   );
 }
 
-/** What names a process for certain: only such a process can be stopped. */
+/** What names a process for certain, and does not say that it has ended: only such a process can be stopped. */
 export function stoppable(ev: IliosEvent, row?: EventRow | null): boolean {
   const p = ev.process;
-  return !!ev.agent_id && row?.agent_kind !== 'device' && typeof p?.pid === 'number' && !!p.start_time && !!p.exe;
+  return !!ev.agent_id && ev.action !== 'process_stop' && row?.agent_kind !== 'device' && typeof p?.pid === 'number' && !!p.start_time && !!p.exe;
 }
 
 /** "Stop this process" beside an event, for people who may propose. The event has to be a stored one. */
