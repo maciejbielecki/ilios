@@ -398,7 +398,7 @@ Errors listed are the route-specific ones in addition to the generic ones
 |---|---|---|---|---|
 | GET | `/health` | public | — | `{status:"ok", version}` |
 | GET | `/health/ready` | public | — | 200 `{status:"ok", database, migrated}`; 503 `{status:"unavailable", ...}` when the DB is unreachable or not migrated. The database is asked at most every 2 s |
-| GET | `/system/status` | `dashboard:read` | — | `{state, collected_at, version, started_at, components:[{id, name, state, detail, data}], heartbeat:{enabled, last_at, last_error}}`; `state` = `ok\|warning\|failed` (`unknown` in the first seconds after the start, with no components); component ids `database, detection, notifications, retention, disk, certificate, tasks`, and `downloads` once a scheduled download is switched on and `syslog` when a syslog listener is configured; `detail` is a sentence for a person, `data` holds the numbers. Collected every 15 s |
+| GET | `/system/status` | `dashboard:read` | — | `{state, collected_at, version, started_at, components:[{id, name, state, detail, data}], heartbeat:{enabled, last_at, last_error}}`; `state` = `ok\|warning\|failed` (`unknown` in the first seconds after the start, with no components); component ids `database, detection, notifications, retention, disk, certificate, tasks`, and `downloads` once a scheduled download is switched on and `syslog` when a syslog listener is configured; `detail` is a sentence for a person, `data` holds the numbers (`notifications`: also `failing_channels:[{id, name, since, last_failure_at, error}]`, the enabled channels whose latest attempt, tests included, failed). Collected every 15 s |
 | GET | `/setup/status` | public | — | `{needs_setup}` (true while no user exists) |
 | POST | `/setup` | public (auth rate limit) | `{username, password, email?, display_name?}` | 201 `{user}` (role admin); 409 `setup_completed` once any user exists |
 | GET | `/pki/ca` | public | — | `{ca_pem, fingerprint_sha256, grpc_url}` (`grpc_url` = `server.public_grpc_url`) |
@@ -739,8 +739,13 @@ decides (default `all_at_once`). The plan, every field optional:
 
 Violations give 422 with the field in `details.fields` (`rollout` when it is
 not valid JSON). The next stage begins when every computer of the current one is
-healthy. Computers that are switched off, or that do not take the build within
-24 hours, are not waited for as long as another one is healthy.
+healthy. Not waited for, as long as another one of the stage is healthy:
+computers that are switched off (one that began to update, from 45 minutes on)
+and those that do not take the build within 24 hours. When none of the stage is
+healthy, switched off computers are waited for 24 hours; after that the next
+stage begins if the build works on a computer of an earlier one and somebody of
+the next stage is online. If it works nowhere yet, the rollout goes on waiting
+and sends the `system_health` notification once.
 
 `GET /agent-updates/{id}/rollout`:
 
@@ -752,6 +757,7 @@ healthy. Computers that are switched off, or that do not take the build within
   "stages": [{"test_group": true, "percent": null}, {"test_group": false, "percent": 50}, {"test_group": false, "percent": 100}],
   "stage_started_at": "2026-05-04T10:00:00Z",
   "counts": {"waiting": 1, "installing": 0, "updated": 0, "healthy": 1, "failed": 1, "silent": 0, "manual": 0, "total": 3},
+  "waiting_for": [],
   "test_agents": ["0197…"], "test_system_id": null, "soak_minutes": 60, "max_failed_percent": 10,
   "created_by": "0197…", "created_at": "2026-05-04T08:00:00Z", "updated_at": "2026-05-04T10:20:00Z",
   "agents": [{"agent_id": "0197…", "name": "db-2", "agent_version": "0.1.0", "stage": 1, "state": "failed",
@@ -766,12 +772,15 @@ it to everybody. `agents` lists at most 1000 members, problems first. Member
 `state`: `waiting` (offered), `installing` (downloaded), `updated` (runs the
 version, not long enough yet), `healthy`, `failed` (undone, refused, installer
 error, old version 24 hours after the download, or more failed modules than before), `silent` (not heard of for 45
-minutes since the download or update), `manual` (the configuration on the
+minutes since the download or update; time in which the server was not running
+does not count), `manual` (the configuration on the
 computer does not let the agent install the build; it counts neither as failed
 nor for the percentage of failures and holds nothing up). For `waiting` and
 `installing`, `detail` is what the agent says about the update, for example why
 the last attempt did not succeed; it counts as failed after five attempts to
-download it or three to start it. A stop sends the `system_health`
+download it or three to start it. `waiting_for` lists up to 50 computers of the
+current stage that have neither finished nor failed, as `{agent_id, name,
+online}`; empty unless the rollout is `running`. A stop sends the `system_health`
 notification. Later versions are not affected by a stopped or aborted rollout.
 
 ### Agent module configuration and policies (`api/module_config.rs`)

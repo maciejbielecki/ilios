@@ -34,6 +34,7 @@ use uuid::Uuid;
 
 use self::event::Transport;
 use self::parse::{Framer, MAX_MESSAGE};
+use crate::agents::OFFLINE_REPORT_PAUSE;
 use crate::agents::registry::AgentIdentity;
 use crate::auth::clientip;
 use crate::grpc::SharedTls;
@@ -679,8 +680,9 @@ pub async fn check_silence(state: &AppState, observing_since: DateTime<Utc>) -> 
             Trigger::AgentOffline,
             // a device that never sent anything is not set up yet
             format!(
-                "UPDATE agents a SET offline_notified_at = now() FROM devices d WHERE d.id = a.id AND a.status = 'active'
+                "UPDATE agents a SET offline_notified_at = now(), offline_reported_at = now() FROM devices d WHERE d.id = a.id AND a.status = 'active'
                  AND a.offline_notified_at IS NULL AND a.last_seen_at IS NOT NULL AND d.silence_minutes IS NOT NULL AND {SILENT}
+                 AND (a.offline_reported_at IS NULL OR a.offline_reported_at < now() - interval '{OFFLINE_REPORT_PAUSE}')
                  RETURNING a.id"
             ),
         ),

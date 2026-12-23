@@ -110,13 +110,16 @@ fn row_json(r: &PgRow) -> Result<Value, sqlx::Error> {
     }
     counts.insert("total".into(), json!(total));
     let stage: i32 = r.try_get("stage")?;
+    let state: String = r.try_get("state")?;
+    let waiting_for: Value = if state == "running" { r.try_get("waiting_for")? } else { json!([]) };
     Ok(json!({
-        "state": r.try_get::<String, _>("state")?,
+        "state": state,
         "reason": r.try_get::<String, _>("reason")?,
         "stage": (stage >= 0).then_some(stage),
         "stages": stages,
         "stage_started_at": r.try_get::<Option<DateTime<Utc>>, _>("stage_started_at")?,
         "counts": counts,
+        "waiting_for": waiting_for,
         "test_agents": r.try_get::<Vec<Uuid>, _>("test_agents")?,
         "test_system_id": r.try_get::<Option<Uuid>, _>("test_system_id")?,
         "soak_minutes": r.try_get::<i32, _>("soak_minutes")?,

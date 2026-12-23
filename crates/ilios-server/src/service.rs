@@ -16,7 +16,7 @@ pub const DISPLAY_NAME: &str = "ILIOS Management Server";
 /// after a reboot PostgreSQL may well start later.
 pub const DATABASE_WAIT: std::time::Duration = std::time::Duration::from_secs(300);
 
-/// Longest start-up that is announced to systemd (migrating a large database).
+/// Longest start-up that the service managers wait for (migrating a large database).
 const MAX_START: std::time::Duration = std::time::Duration::from_secs(2 * 3600);
 
 /// Keep systemd from giving up on a start that takes long but goes on, until
@@ -103,7 +103,7 @@ pub mod windows {
     use std::ffi::OsString;
     use std::path::{Path, PathBuf};
     use std::sync::OnceLock;
-    use std::time::Duration;
+    use std::time::{Duration, Instant};
 
     use anyhow::Context;
     use windows_service::service::{
@@ -160,7 +160,7 @@ pub mod windows {
         })?;
         handle.set_service_status(status(ServiceState::StartPending, ServiceControlAccept::empty(), 0, Duration::from_secs(60)))?;
         let config_path = CONFIG_PATH.get().cloned().flatten();
-        let started = std::time::Instant::now();
+        let started = Instant::now();
         let running = std::cell::Cell::new(false);
         let result = (|| -> anyhow::Result<()> {
             let cfg = crate::Config::load(config_path.as_deref()).map_err(|e| anyhow::anyhow!("{e}"))?;
@@ -272,17 +272,50 @@ pub mod windows {
         Ok(())
     }
 
+    /// How long a start may take: `idle` after the last sign of progress, and
+    /// [`super::MAX_START`] in total.
+    struct StartWatch {
+        begun: Instant,
+        progress: Instant,
+        checkpoint: u32,
+        idle: Duration,
+    }
+
+    impl StartWatch {
+        fn new(now: Instant, idle: Duration) -> Self {
+            StartWatch { begun: now, progress: now, checkpoint: 0, idle }
+        }
+
+        /// Note the checkpoint the service reports; an error when it is time to give up.
+        fn observe(&mut self, now: Instant, checkpoint: u32) -> anyhow::Result<()> {
+            if checkpoint != self.checkpoint {
+                self.checkpoint = checkpoint;
+                self.progress = now;
+            }
+            if now.duration_since(self.progress) >= self.idle {
+                anyhow::bail!("the service is still starting and has reported no progress for {} seconds", self.idle.as_secs());
+            }
+            if now.duration_since(self.begun) >= super::MAX_START {
+                anyhow::bail!("the service did not start within {} minutes", super::MAX_START.as_secs() / 60);
+            }
+            Ok(())
+        }
+    }
+
     /// Start the installed service and wait until it reports Running and
     /// still does a moment later. A service that stops again is an error
     /// that names its exit code: an installer must not report success for a
     /// server that is not running.
-    pub fn start_and_wait(timeout: std::time::Duration) -> anyhow::Result<()> {
-        use std::time::{Duration, Instant};
+    ///
+    /// While the service reports progress it is waited for, longer than `idle`:
+    /// it may be waiting for the database or migrating it, and an installer that
+    /// gave up then would put the previous version back onto a migrated database.
+    pub fn start_and_wait(idle: Duration) -> anyhow::Result<()> {
         let svc = open(ServiceAccess::START | ServiceAccess::QUERY_STATUS)?;
         if svc.query_status()?.current_state == ServiceState::Stopped {
             svc.start(&[] as &[&str]).context("starting the service")?;
         }
-        let deadline = Instant::now() + timeout;
+        let mut watch = StartWatch::new(Instant::now(), idle);
         let mut running_since: Option<Instant> = None;
         loop {
             let st = svc.query_status()?;
@@ -294,8 +327,7 @@ pub mod windows {
                     }
                 }
                 ServiceState::Stopped => anyhow::bail!("the service stopped while starting (exit code {:?})", st.exit_code),
-                _ if Instant::now() >= deadline => anyhow::bail!("the service did not start within {} seconds", timeout.as_secs()),
-                _ => {}
+                _ => watch.observe(Instant::now(), st.checkpoint)?,
             }
             std::thread::sleep(Duration::from_millis(250));
         }
@@ -305,5 +337,33 @@ pub mod windows {
     pub fn stop() -> anyhow::Result<()> {
         open(ServiceAccess::STOP)?.stop().context("stopping the service")?;
         Ok(())
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        #[test]
+        fn a_start_is_waited_for_while_it_reports_progress() {
+            let t0 = Instant::now();
+            let s = Duration::from_secs;
+            let mut w = StartWatch::new(t0, s(60));
+            // a checkpoint every 10 s, as the service reports them: far beyond 60 s
+            for i in 0..100u32 {
+                w.observe(t0 + s(u64::from(i) * 10), i + 1).unwrap();
+            }
+            // the last one was at 990 s
+            w.observe(t0 + s(1049), 100).unwrap();
+            assert!(w.observe(t0 + s(1050), 100).unwrap_err().to_string().contains("no progress for 60 seconds"));
+
+            let mut silent = StartWatch::new(t0, s(60));
+            silent.observe(t0 + s(59), 0).unwrap();
+            assert!(silent.observe(t0 + s(60), 0).is_err());
+
+            let mut endless = StartWatch::new(t0, s(60));
+            let end = super::super::MAX_START.as_secs() / 10;
+            let gave_up = (0..=end).find(|i| endless.observe(t0 + s(i * 10), *i as u32 + 1).is_err());
+            assert_eq!(gave_up, Some(end));
+        }
     }
 }

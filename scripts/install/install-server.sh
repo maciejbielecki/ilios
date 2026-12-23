@@ -82,13 +82,15 @@ fi
 # 2. files
 was_active=0
 if systemctl is-active --quiet ilios-server 2>/dev/null; then was_active=1; systemctl stop ilios-server; fi
-install -D -m 0755 -o root -g root "$BIN" /usr/bin/ilios-server.new && mv -f /usr/bin/ilios-server.new /usr/bin/ilios-server
+install -D -m 0755 -o root -g root "$BIN" /usr/bin/ilios-server.new
+mv -f /usr/bin/ilios-server.new /usr/bin/ilios-server
 rm -rf /usr/share/ilios/web.new
 install -d -m 0755 /usr/share/ilios
 cp -r "$WEB" /usr/share/ilios/web.new
 find /usr/share/ilios/web.new -type d -exec chmod 0755 {} + ; find /usr/share/ilios/web.new -type f -exec chmod 0644 {} +
 chown -R root:root /usr/share/ilios/web.new
-rm -rf /usr/share/ilios/web && mv /usr/share/ilios/web.new /usr/share/ilios/web
+rm -rf /usr/share/ilios/web
+mv /usr/share/ilios/web.new /usr/share/ilios/web
 install -D -m 0644 "$UNIT" /usr/lib/systemd/system/ilios-server.service
 install -d -m 0755 -o root -g root /etc/ilios
 install -d -m 0700 -o ilios -g ilios /var/lib/ilios

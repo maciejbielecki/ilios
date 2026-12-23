@@ -152,7 +152,7 @@ async fn policies_match_by_severity_system_and_category() {
     let i3 = seed_incident(&srv, sys_a, 2, "Medium on A", "credential_access", &["m"]).await;
     let i4 = seed_incident(&srv, sys_b, 1, "Malware on B", "malware", &["m"]).await;
     for i in [i1, i2, i3, i4] {
-        srv.state.bus.publish(DomainEvent::IncidentCreated { incident_id: i });
+        announce(&srv, i).await;
     }
     wait(15, "deliveries", || async { (hook.count() >= 1 && ntfy.count() >= 1).then_some(()) }).await;
     tokio::time::sleep(Duration::from_millis(800)).await;
@@ -211,7 +211,7 @@ async fn burst_is_throttled_with_one_digest_and_duplicates_are_suppressed() {
         ids.push(seed_incident(&srv, sys, 2, &format!("burst {i}"), "x", &["m"]).await);
     }
     for i in &ids {
-        srv.state.bus.publish(DomainEvent::IncidentCreated { incident_id: *i });
+        announce(&srv, *i).await;
     }
     let all = wait(10, "burst outcomes", || async {
         let r = deliveries(&srv, "trigger = 'incident_created'").await;
@@ -236,7 +236,7 @@ async fn burst_is_throttled_with_one_digest_and_duplicates_are_suppressed() {
     // events are handled concurrently, so any two of the five can be the delivered ones
     let notified = all.iter().find(|r| r["status"] == "sent").unwrap()["incident_id"].as_str().unwrap().parse::<Uuid>().unwrap();
     tokio::time::sleep(Duration::from_secs(3)).await;
-    srv.state.bus.publish(DomainEvent::IncidentCreated { incident_id: notified });
+    announce(&srv, notified).await;
     let dup = wait(10, "dedup", || async {
         let r = deliveries(&srv, &format!("incident_id = '{notified}' AND status = 'deduplicated'")).await;
         (!r.is_empty()).then_some(r)
@@ -257,7 +257,7 @@ async fn failures_are_recorded_with_attempts_and_degrade_health() {
     policy(&admin, json!({ "name": "all", "min_severity": "info", "channel_ids": [w] })).await;
     let sys = create_system(&srv, "sys", 2).await;
     let inc = seed_incident(&srv, sys, 3, "will fail", "x", &["m"]).await;
-    srv.state.bus.publish(DomainEvent::IncidentCreated { incident_id: inc });
+    announce(&srv, inc).await;
     let rows = wait(20, "failed delivery", || async {
         let r = deliveries(&srv, &format!("incident_id = '{inc}' AND attempts > 0")).await;
         (!r.is_empty()).then_some(r)
@@ -271,5 +271,56 @@ async fn failures_are_recorded_with_attempts_and_degrade_health() {
     let (s, m) = admin.get("/modules/notify.webhook").await;
     assert_eq!(s, StatusCode::OK, "{m}");
     assert_eq!(m["health"]["state"], "degraded", "{m}");
+    srv.stop().await;
+}
+
+#[tokio::test]
+async fn a_dead_channel_is_a_problem_until_something_arrives() {
+    let Some(srv) = server!() else { return };
+    let admin = srv.admin().await;
+    let rx = MockReceiver::start().await;
+    rx.set_status(400);
+    let w = webhook(&admin, "broken", &format!("{}/in", rx.url)).await;
+    policy(&admin, json!({ "name": "all", "triggers": ["incident_created"], "min_severity": "info", "channel_ids": [w] })).await;
+    let sys = create_system(&srv, "sys", 2).await;
+    // the state of the component as of a collection that began after now
+    let state = || async {
+        let from = chrono::Utc::now();
+        wait(45, "a new status", || async {
+            let (_, b) = admin.get("/system/status").await;
+            let at = b["collected_at"].as_str()?.parse::<chrono::DateTime<chrono::Utc>>().ok()?;
+            let c = b["components"].as_array()?.iter().find(|c| c["id"] == "notifications")?.clone();
+            // `collected_at` is the end of the collection, which takes well under 5 seconds
+            (at > from + chrono::Duration::seconds(5)).then_some(c)
+        })
+        .await
+    };
+    assert_eq!(state().await["state"], "ok");
+
+    // given up a day after it was created
+    let inc = seed_incident(&srv, sys, 3, "will fail", "x", &["m"]).await;
+    announce(&srv, inc).await;
+    wait(20, "failed delivery", || async { (!deliveries(&srv, "status = 'failed'").await.is_empty()).then_some(()) }).await;
+    for q in [
+        "UPDATE notification_deliveries SET ts = now() - interval '25 hours'",
+        "UPDATE notification_channels SET failing_since = failing_since - interval '3 hours', last_failure_at = last_failure_at - interval '3 hours'",
+    ] {
+        sqlx::query(q).execute(&srv.state.db).await.unwrap();
+    }
+    let c = state().await;
+    assert_eq!(c["state"], "warning", "nothing was sent since the failure: {c}");
+    assert!(c["detail"].as_str().unwrap().contains("broken"), "{c}");
+    assert_eq!((c["data"]["failing_channels"][0]["id"].clone(), c["data"]["failed_last_hour"].clone()), (json!(w), json!(1)), "{c}");
+
+    // a channel that is not in use is no problem, and switching it on again does not repair it
+    let path = format!("/notifications/channels/{w}");
+    assert_eq!(admin.patch(&path, json!({ "enabled": false })).await.0, StatusCode::OK);
+    assert_eq!(state().await["state"], "ok");
+    assert_eq!(admin.patch(&path, json!({ "enabled": true })).await.0, StatusCode::OK);
+    assert_eq!(state().await["state"], "warning");
+    rx.set_status(200);
+    let (s, b) = admin.post(&format!("{path}/test"), json!({})).await;
+    assert_eq!((s, b["ok"].clone()), (StatusCode::OK, json!(true)), "{b}");
+    assert_eq!(state().await["state"], "ok");
     srv.stop().await;
 }

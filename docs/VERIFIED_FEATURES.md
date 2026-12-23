@@ -616,7 +616,7 @@ accounts or an administrator who disables it (audited); agent updates are offere
 at once, and the database plus the master key suffice to sign builds; the provider locality pre-check and
 the connection resolve names separately, and `trusted_endpoint` is an administrator's assertion.
 
-**Detection** ([detect](status/detect.md)): one active sequence run per key; global absence watermark;
+**Detection** ([detect](status/detect.md)): one active sequence run per key;
 engine window state in memory only; OSV `GIT` ranges ignored, CVSS v4 not scored, non-dpkg/RPM ecosystems
 use generic version comparison; behavioural detections are low-confidence hints after a learning period.
 

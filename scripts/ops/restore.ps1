@@ -15,6 +15,10 @@
 
   PostgreSQL client tools: see backup.ps1 (-PgBin / -PgWslDistro / -PgDocker).
 
+    -WorkDir <dir>   where the archive is unpacked (default: a folder next to the archive;
+                     it needs the unpacked size)
+    -CheckOnly       only check that the target database can be reached and is empty
+
 .EXAMPLE
   pwsh ops\restore.ps1 D:\backups\ilios-backup-host-20261217T120000Z.tar.gz -PgWslDistro Ubuntu
 #>
@@ -27,6 +31,8 @@ param(
     [string[]] $DataDirAccount = @(),
     [switch] $RestoreConfig,
     [switch] $DatabaseOnly,
+    [switch] $CheckOnly,
+    [string] $WorkDir = "",
     [string] $PgBin = "",
     [string] $PgWslDistro = "",
     [string] $PgDocker = ""
@@ -35,6 +41,23 @@ $ErrorActionPreference = "Stop"
 Import-Module (Join-Path $PSScriptRoot "IliosOps.psm1") -Force
 $Archive = (Resolve-Path $Archive).Path
 
+# The connection data and tools for the target database, which must be empty.
+function Get-EmptyTarget {
+    $p = Resolve-IliosServerPaths -Config $Config -DbUrl $DbUrl -DataDir $DataDir
+    if (-not $p.DbUrl) { throw "no database URL (-DbUrl, ILIOS_DATABASE__URL or $Config)" }
+    $db = Split-IliosDbUrl $p.DbUrl
+    $tool = Get-IliosPgTool -PgBin $PgBin -WslDistro $PgWslDistro -Docker $PgDocker
+    $count = (Invoke-IliosPg -Tool $tool -Program psql -Arguments @("-X", "-At", "--no-password", "--dbname=$($db.Url)",
+        "-c", "SELECT count(*) FROM pg_tables WHERE schemaname = 'public'") -Password $db.Password) | Select-Object -First 1
+    if ("$count".Trim() -ne "0") { throw "target database is not empty ($count tables in schema public); restore needs an empty database" }
+    return [pscustomobject]@{ DataDir = $p.DataDir; Db = $db; Tool = $tool }
+}
+if ($CheckOnly) {
+    $t = Get-EmptyTarget
+    Write-Host "==> the database $(($t.Db.Url -split '/')[-1]) is empty and can be restored"
+    return
+}
+
 $svc = Get-Service ilios-server -ErrorAction SilentlyContinue
 if ($svc -and $svc.Status -ne "Stopped") { throw "the ilios-server service is $($svc.Status): Stop-Service ilios-server" }
 
@@ -42,7 +65,8 @@ if (-not $DatabaseOnly -and -not $DataDirAccount -and -not (Test-IliosElevated))
     throw "run this elevated: the data directory will be readable by SYSTEM and Administrators only (or name the account that runs the server with -DataDirAccount)"
 }
 
-$work = Join-Path ([System.IO.Path]::GetTempPath()) ("ilios-restore-" + [guid]::NewGuid().ToString("N"))
+if (-not $WorkDir) { $WorkDir = Split-Path $Archive }
+$work = Join-Path $WorkDir (".ilios-restore-" + [guid]::NewGuid().ToString("N"))
 New-Item -ItemType Directory -Force $work | Out-Null
 Set-IliosPrivateAcl -Path $work -Container -ExtraAccounts @("*" + [Security.Principal.WindowsIdentity]::GetCurrent().User.Value)
 try {
@@ -66,14 +90,8 @@ try {
         Write-Host "==> restored $Config (previous file kept as server.toml.pre-restore). Check data_dir/static_dir paths if the backup came from another OS."
     }
 
-    $p = Resolve-IliosServerPaths -Config $Config -DbUrl $DbUrl -DataDir $DataDir
-    if (-not $p.DbUrl) { throw "no database URL (-DbUrl, ILIOS_DATABASE__URL or $Config)" }
-    $db = Split-IliosDbUrl $p.DbUrl
-    $tool = Get-IliosPgTool -PgBin $PgBin -WslDistro $PgWslDistro -Docker $PgDocker
-
-    $count = (Invoke-IliosPg -Tool $tool -Program psql -Arguments @("-X", "-At", "--no-password", "--dbname=$($db.Url)",
-        "-c", "SELECT count(*) FROM pg_tables WHERE schemaname = 'public'") -Password $db.Password) | Select-Object -First 1
-    if ("$count".Trim() -ne "0") { throw "target database is not empty ($count tables in schema public); restore needs an empty database" }
+    $p = Get-EmptyTarget
+    $db = $p.Db; $tool = $p.Tool
     if (-not $DatabaseOnly -and (Test-Path $p.DataDir) -and (Get-ChildItem -Force $p.DataDir | Select-Object -First 1)) {
         throw "data directory $($p.DataDir) is not empty; move it away first (or -DatabaseOnly)"
     }

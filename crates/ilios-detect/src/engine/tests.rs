@@ -353,6 +353,39 @@ fn absence_via_tick_and_watermark() {
 }
 
 #[test]
+fn a_late_backlog_raises_no_absence_and_a_silent_host_does() {
+    let on = |host: &str, action: &str, s: i64| Event { host: host.into(), ..app(action, "nightly", s) };
+    let mut e = engine(vec![rule(ABSENT)]);
+    // The server was away for 10 hours. `db` delivers what it kept, in two
+    // batches; another host is up to date already.
+    let now = 36_000;
+    e.arriving(at(now));
+    assert!(e.process(&on("web", "other", now)).is_empty());
+    assert!(e.process(&on("db", "backup_start", 0)).is_empty());
+    assert!(e.process(&on("web", "other", now + 5)).is_empty(), "the time of another host says nothing about this one");
+    assert!(e.tick(at(now + 30)).is_empty(), "the rest is on its way");
+    e.arriving(at(now + 40));
+    assert!(e.process(&on("db", "backup_done", 180)).is_empty());
+    assert!(e.tick(at(now + 4000)).is_empty());
+
+    // really absent: the host's own later events show it ...
+    assert!(e.process(&on("db", "backup_start", 200)).is_empty());
+    assert_eq!(e.process(&on("db", "other", 200 + 3600 + 301)).len(), 1);
+    // ... or it is not heard of any more
+    let now = now + 5000;
+    e.arriving(at(now));
+    assert!(e.process(&on("db", "backup_start", 5000)).is_empty());
+    assert!(e.tick(at(now + 299)).is_empty());
+    assert_eq!(e.tick(at(now + 300)).len(), 1);
+    // after a pause of the server everybody gets the time to report again
+    assert!(e.process(&on("db", "backup_start", now)).is_empty());
+    e.resumed(at(now + 90_000));
+    assert!(e.tick(at(now + 90_000)).is_empty());
+    assert_eq!(e.tick(at(now + 90_300)).len(), 1);
+    assert_eq!(e.stats().absence_pending, 0);
+}
+
+#[test]
 fn hot_reload_keeps_state_of_unchanged_rules_only() {
     let mut e = engine(vec![rule(BRUTE), rule(SEQ)]);
     let evs: Vec<Event> = (0..9).map(|i| auth("login_failed", "z", "10.5.5.5", i)).collect();

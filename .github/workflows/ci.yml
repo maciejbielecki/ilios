@@ -267,12 +267,14 @@ jobs:
 
   # ------------------------------------------------------------------ Packaging scripts (Linux, fast)
   packaging-lint:
-    name: Packaging scripts (syntax)
+    name: Packaging and upgrade scripts (syntax, tests with stand-ins)
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - name: shell syntax
-        run: for f in scripts/build/*.sh scripts/install/*.sh scripts/ops/*.sh scripts/e2e/*.sh packaging/*/*.sh deploy/docker/*.sh; do bash -n "$f"; done
+        run: for f in scripts/build/*.sh scripts/install/*.sh scripts/ops/*.sh scripts/e2e/*.sh scripts/test/*.sh packaging/*/*.sh deploy/docker/*.sh; do bash -n "$f"; done
+      - name: upgrade, rollback, backup, restore, package scripts
+        run: bash scripts/test/ops-linux.sh
       - name: PowerShell syntax
         shell: pwsh
         run: |
@@ -283,3 +285,16 @@ jobs:
             if ($errs) { $bad++; $errs | ForEach-Object { "$($f.Name): $_" } }
           }
           if ($bad) { exit 1 }
+
+  # ------------------------------------------------------------------ Upgrade scripts for Windows (fast)
+  ops-windows:
+    name: Upgrade scripts (Windows, tests with stand-ins)
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - name: PowerShell 7
+        shell: pwsh
+        run: pwsh -NoProfile -NonInteractive -File scripts/test/ops-windows.ps1
+      - name: Windows PowerShell 5.1
+        shell: pwsh
+        run: powershell -NoProfile -NonInteractive -ExecutionPolicy Bypass -File scripts/test/ops-windows.ps1

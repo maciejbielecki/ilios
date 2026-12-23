@@ -22,7 +22,7 @@ use crate::audit;
 use crate::auth::{Authorized, perm};
 use crate::bus::DomainEvent;
 use crate::error::{ApiError, ApiResult, Json, Path, Query};
-use crate::notify_service::{self, open_config, seal_config};
+use crate::notify_service::{self, open_config, outbox, seal_config};
 use crate::state::AppState;
 
 pub fn router() -> Router<AppState> {
@@ -321,6 +321,8 @@ async fn test_channel(
         .bind(&detail)
         .execute(&mut *tx)
         .await?;
+    let error = code.map(|c| format!("[{c}] {detail}"));
+    outbox::channel_outcome(&mut tx, id, error.as_deref(), !ok).await?;
     audit::append(
         &mut tx,
         &auth

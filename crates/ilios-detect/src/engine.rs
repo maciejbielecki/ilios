@@ -342,6 +342,8 @@ struct Cooldown {
 
 struct Pending {
     deadline: DateTime<Utc>,
+    /// Key in [`Engine::hosts`].
+    host: String,
     trigger: Box<Event>,
     corr: Vec<(String, String)>,
     touch: u64,
@@ -367,19 +369,33 @@ impl RuleState {
 
 type Slot = (u32, u16);
 
+/// How far the events of a host have come. Kept for hosts with a pending
+/// absence: what a host was expected to report may still be on its way when
+/// the host delivers events late.
+struct HostProgress {
+    /// Time of its newest event.
+    latest: DateTime<Utc>,
+    /// When its last event arrived (clock of the server).
+    heard: DateTime<Utc>,
+    /// No pending absence of the host ends before this.
+    next_deadline: DateTime<Utc>,
+}
+
 /// The deterministic detection engine. See the crate documentation.
 pub struct Engine {
     cfg: EngineConfig,
     rules: Vec<CompiledRule>,
     states: Vec<RuleState>,
     index: HashMap<String, HashMap<String, Vec<Slot>>>,
-    has_absence: bool,
     ti: ThreatIntel,
     behavior: Option<BehaviorEngine>,
     stats: EngineStats,
     watermark: Option<DateTime<Utc>>,
     /// Latest time passed to [`Engine::tick`] or [`Engine::expire`].
     ticked: Option<DateTime<Utc>>,
+    /// Latest time passed to [`Engine::arriving`].
+    arrival: Option<DateTime<Utc>>,
+    hosts: HashMap<String, HostProgress>,
     touch: u64,
     since_sweep: u64,
     buf: Vec<Slot>,
@@ -503,12 +519,13 @@ impl Engine {
             rules: Vec::new(),
             states: Vec::new(),
             index: HashMap::new(),
-            has_absence: false,
             ti: ThreatIntel::default(),
             behavior,
             stats: EngineStats::default(),
             watermark: None,
             ticked: None,
+            arrival: None,
+            hosts: HashMap::new(),
             touch: 0,
             since_sweep: 0,
             buf: Vec::new(),
@@ -570,7 +587,6 @@ impl Engine {
                 }
             }
         }
-        self.has_absence = compiled.iter().any(|c| matches!(c.kind, Kind::Absence { .. }));
         self.stats.rules_loaded = compiled.len();
         self.stats.rules_rejected = errors.len();
         self.rules = compiled;
@@ -651,13 +667,30 @@ impl Engine {
         out
     }
 
+    /// The events processed from here on arrived at `now`. Without it they
+    /// count as having arrived when they happened.
+    pub fn arriving(&mut self, now: DateTime<Utc>) {
+        self.arrival = self.arrival.max(Some(now));
+    }
+
+    /// Events could not arrive for a while until `now` (the server was
+    /// suspended, the database was away): every host gets the out-of-order
+    /// tolerance once more before something counts as absent.
+    pub fn resumed(&mut self, now: DateTime<Utc>) {
+        for h in self.hosts.values_mut() {
+            h.heard = h.heard.max(now);
+        }
+    }
+
     /// Advance time without an event: expire state and emit absence
     /// detections whose deadline (plus the out-of-order tolerance) passed.
+    /// A host that is still delivering older events is waited for until it
+    /// has been quiet for the tolerance.
     pub fn tick(&mut self, now: DateTime<Utc>) -> Vec<Detection> {
         let mut out = Vec::new();
         if self.cfg.rules_enabled {
-            let tol = self.tolerance();
-            self.emit_absences(now - tol, &mut out);
+            let until = now - self.tolerance();
+            self.emit_absences(until, &mut out, |_, h| h.is_none_or(|h| h.heard <= until));
             self.stats.detections_rule += out.len() as u64;
         }
         self.expire(now);
@@ -675,6 +708,7 @@ impl Engine {
     /// rules, indicators and behavioural baselines stay.
     pub fn reset_state(&mut self) {
         self.states = self.rules.iter().map(RuleState::for_rule).collect();
+        self.hosts.clear();
         self.refresh_gauges();
     }
 
@@ -688,11 +722,22 @@ impl Engine {
         self.watermark.max(self.ticked).unwrap_or(ev.ts)
     }
 
+    /// When `ev` arrived.
+    fn heard(&self, ev: &Event) -> DateTime<Utc> {
+        self.arrival.max(self.ticked).unwrap_or(ev.ts)
+    }
+
     fn tolerance(&self) -> Duration {
         secs(self.cfg.limits.out_of_order_tolerance_secs)
     }
 
     fn eval_rules(&mut self, ev: &Event, out: &mut Vec<Detection>) {
+        let heard = self.heard(ev);
+        let host = (!self.hosts.is_empty()).then(|| corr_key(&[], ev, false));
+        if let Some(h) = host.as_ref().and_then(|h| self.hosts.get_mut(h)) {
+            h.latest = h.latest.max(ev.ts);
+            h.heard = h.heard.max(heard);
+        }
         let mut buf = std::mem::take(&mut self.buf);
         buf.clear();
         let cat = ev.category.as_str();
@@ -738,12 +783,13 @@ impl Engine {
             }
         }
         self.buf = buf;
-        if self.has_absence
-            && let Some(w) = self.watermark
+        // the host's own events are past the deadline: nothing is on its way any more
+        if let Some(host) = host
+            && let Some(h) = self.hosts.get(&host)
+            && h.next_deadline < h.latest - self.tolerance()
         {
             let before = out.len();
-            let tol = self.tolerance();
-            self.emit_absences(w - tol, out);
+            self.emit_absences(h.latest - self.tolerance(), out, |k, _| *k == host);
             self.stats.detections_rule += (out.len() - before) as u64;
         }
         self.refresh_gauges();
@@ -753,7 +799,9 @@ impl Engine {
         self.touch += 1;
         let touch = self.touch;
         let seen = self.clock(ev);
+        let heard = self.heard(ev);
         let limits = self.cfg.limits.clone();
+        let hosts = &mut self.hosts;
         let cr = &self.rules[ri];
         let state = &mut self.states[ri];
         let stats = &mut self.stats;
@@ -1009,26 +1057,33 @@ impl Engine {
                         }
                     }
                     let deadline = ev.ts + *within;
+                    let host = corr_key(&[], ev, false);
+                    let h = hosts.entry(host.clone()).or_insert(HostProgress { latest: ev.ts, heard, next_deadline: deadline });
+                    h.next_deadline = h.next_deadline.min(deadline);
                     order.insert((deadline, key.clone()), ());
-                    pending.insert(key, Pending { deadline, trigger: Box::new(ev.clone()), corr, touch });
+                    pending.insert(key, Pending { deadline, host, trigger: Box::new(ev.clone()), corr, touch });
                 }
             }
             _ => {}
         }
     }
 
-    fn emit_absences(&mut self, until: DateTime<Utc>, out: &mut Vec<Detection>) {
-        for (ri, cr) in self.rules.iter().enumerate() {
-            let (Kind::Absence { within, .. }, RuleState::Absence { pending, order }) = (&cr.kind, &mut self.states[ri]) else {
+    /// Emit the absences whose deadline is before `until` and whose host is
+    /// `settled`; hosts without pending absences are forgotten.
+    fn emit_absences(&mut self, until: DateTime<Utc>, out: &mut Vec<Detection>, settled: impl Fn(&String, Option<&HostProgress>) -> bool) {
+        for (cr, state) in self.rules.iter().zip(self.states.iter_mut()) {
+            let (Kind::Absence { within, .. }, RuleState::Absence { pending, order }) = (&cr.kind, state) else {
                 continue;
             };
-            while let Some(((deadline, key), _)) = order.first_key_value() {
-                if *deadline >= until {
-                    break;
-                }
-                let key = key.clone();
-                let deadline = *deadline;
-                order.remove(&(deadline, key.clone()));
+            let due: Vec<(DateTime<Utc>, String)> = order
+                .range(..(until, String::new()))
+                .map(|(k, _)| k)
+                .filter(|(_, key)| pending.get(key).is_none_or(|p| settled(&p.host, self.hosts.get(&p.host))))
+                .cloned()
+                .collect();
+            for at in due {
+                order.remove(&at);
+                let (deadline, key) = at;
                 let Some(p) = pending.remove(&key) else { continue };
                 let mut ctx = serde_json::Map::new();
                 ctx.insert("within".into(), format_duration(within.num_seconds() as u64).into());
@@ -1043,6 +1098,26 @@ impl Engine {
                 out.push(d);
             }
         }
+        self.refresh_hosts();
+    }
+
+    /// Recompute [`HostProgress::next_deadline`] and drop the hosts that
+    /// nothing is pending for.
+    fn refresh_hosts(&mut self) {
+        let mut next: HashMap<&String, DateTime<Utc>> = HashMap::new();
+        for st in &self.states {
+            let RuleState::Absence { pending, .. } = st else { continue };
+            for p in pending.values() {
+                next.entry(&p.host).and_modify(|d| *d = (*d).min(p.deadline)).or_insert(p.deadline);
+            }
+        }
+        self.hosts.retain(|k, h| match next.get(k) {
+            Some(d) => {
+                h.next_deadline = *d;
+                true
+            }
+            None => false,
+        });
     }
 
     fn sweep(&mut self, now: DateTime<Utc>) {

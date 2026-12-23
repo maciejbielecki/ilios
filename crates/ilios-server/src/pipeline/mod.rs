@@ -305,6 +305,8 @@ pub struct Pipeline {
     pub counters: Counters,
     /// Memory or table: where the next batch comes from.
     pub gate: backlog::Gate,
+    /// Agents may not have been able to deliver since the last clock tick.
+    pub interrupted: AtomicBool,
     pub vuln: vuln::MatchQueue,
     pub rule_errors: RwLock<Vec<RuleLoadError>>,
     pub indicator_errors: AtomicU64,
@@ -409,6 +411,7 @@ pub async fn start(state: AppState, rx: tokio::sync::mpsc::Receiver<Arc<Ingested
         suppressions: RwLock::new(Arc::new(SuppressionSet::new(Vec::new()).0)),
         counters: Counters::default(),
         gate: backlog::Gate::default(),
+        interrupted: AtomicBool::new(false),
         vuln: vuln::MatchQueue::default(),
         rule_errors: RwLock::new(Vec::new()),
         indicator_errors: AtomicU64::new(0),

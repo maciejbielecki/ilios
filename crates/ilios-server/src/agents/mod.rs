@@ -147,7 +147,15 @@ struct Liveness {
     /// Reported offline and not yet back.
     reported: bool,
     often_off: bool,
+    /// The previous outage was reported within [`OFFLINE_REPORT_PAUSE`].
+    just_reported: bool,
 }
+
+/// After an outage was reported, the next one is reported only when that is
+/// this long ago and the agent is still away: a computer that goes on and off
+/// all the time sends one message in this time, and one that stays away is
+/// never forgotten.
+pub const OFFLINE_REPORT_PAUSE: &str = "15 minutes";
 
 /// Publishes `AgentOnline` / `AgentOffline` on transitions and stores the
 /// notifications about them.
@@ -184,9 +192,11 @@ pub async fn liveness_loop(state: AppState) {
 
 /// One check; `observed` = seconds during which heartbeats could arrive.
 async fn check_liveness(state: &AppState, observed: i64) -> Result<(), sqlx::Error> {
-    let rows = sqlx::query(
-        "SELECT id, status, last_seen_at, offline_notified_at, often_off FROM agents WHERE status = 'active' AND kind = 'agent'",
-    )
+    let rows = sqlx::query(sqlf!(
+        "SELECT id, status, last_seen_at, offline_notified_at, often_off,
+                coalesce(offline_reported_at > now() - interval '{OFFLINE_REPORT_PAUSE}', false) AS just_reported
+         FROM agents WHERE status = 'active' AND kind = 'agent'"
+    ))
     .fetch_all(&state.db_work)
     .await?;
     let mut agents = Vec::with_capacity(rows.len());
@@ -200,6 +210,7 @@ async fn check_liveness(state: &AppState, observed: i64) -> Result<(), sqlx::Err
             online: is_online(state, id, &r.try_get::<String, _>("status")?, Some(last_seen)),
             reported: r.try_get::<Option<DateTime<Utc>>, _>("offline_notified_at")?.is_some(),
             often_off: r.try_get("often_off")?,
+            just_reported: r.try_get("just_reported")?,
         });
     }
     let online: HashSet<Uuid> = agents.iter().filter(|a| a.online).map(|a| a.id).collect();
@@ -219,7 +230,7 @@ async fn check_liveness(state: &AppState, observed: i64) -> Result<(), sqlx::Err
         let may_report = observed >= grace.max(offline_threshold_secs(state, a.id));
         if a.online && a.reported {
             stored |= report_online(state, a).await?;
-        } else if !a.online && !a.reported && !a.often_off && may_report {
+        } else if !a.online && !a.reported && !a.often_off && !a.just_reported && may_report {
             silent.push(a);
         }
     }
@@ -238,7 +249,7 @@ async fn report_offline(state: &AppState, a: &Liveness) -> Result<bool, sqlx::Er
     let mut tx = state.db_work.begin().await?;
     // a heartbeat may have arrived since the check
     let n = sqlx::query(
-        "UPDATE agents SET offline_notified_at = now()
+        "UPDATE agents SET offline_notified_at = now(), offline_reported_at = now()
          WHERE id = $1 AND offline_notified_at IS NULL AND last_seen_at = $2 AND status = 'active' AND NOT often_off",
     )
     .bind(a.id)

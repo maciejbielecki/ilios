@@ -146,7 +146,9 @@ Options: `--config`, `--db-url URL`, `--data-dir DIR`, `--owner USER`
 (default `ilios`; files 0600, directories 0700), `--pg-restore "CMD"`,
 `--psql "CMD"`, `--restore-config` (the existing file is kept as
 `server.toml.pre-restore`), `--database-only` (used by the upgrade
-rollback).
+rollback), `--work-dir DIR` (where the archive is unpacked; default: a private
+folder next to the archive, removed at the end), `--check` (only checks that the
+target database can be reached and is empty).
 
 ### Windows
 
@@ -160,6 +162,7 @@ curl.exe -sk https://127.0.0.1:8443/api/v1/health/ready
 Parameters: `-Archive` (positional), `-Config`, `-DbUrl`, `-DataDir`,
 `-DataDirAccount` (additional accounts for the data directory ACL when the
 server does not run as LocalSystem), `-RestoreConfig`, `-DatabaseOnly`,
+`-WorkDir`, `-CheckOnly` (as `--work-dir` and `--check` above),
 `-PgBin`, `-PgWslDistro`, `-PgDocker`.
 
 ### After a restore
@@ -185,7 +188,8 @@ server does not run as LocalSystem), `-RestoreConfig`, `-DatabaseOnly`,
   The command changes nothing when the mark fits. Otherwise it records the old
   mark in the audit log (`audit.tail_accepted`). It is also needed after a full
   restore: the mark in the archive can be some seconds newer than the dump. The
-  restore scripts do not run it yet.
+  restore scripts do not run it; the rollback of `upgrade-server.sh` / `.ps1` with
+  a database does, because it starts the server itself.
 * A full restore brings back the data directory of the backup, including
   `audit-chain.keyed` (or its absence, for a backup taken before the keyed
   chain existed: the first start then re-seals the chain, see

@@ -18,7 +18,7 @@ use tokio::task::JoinSet;
 use uuid::Uuid;
 
 use super::NotifyService;
-use crate::bus::{DomainEvent, IncidentChange};
+use crate::bus::DomainEvent;
 use crate::maintenance_windows::{self, Held};
 use crate::pipeline::incidents::until_stored;
 use crate::state::AppState;
@@ -51,53 +51,6 @@ pub async fn enqueue_for(conn: &mut PgConnection, trigger: Trigger, subject: Opt
         .execute(conn)
         .await
         .map(|_| ())
-}
-
-/// The intent behind a bus event. Agents going online or offline are not
-/// here: the liveness loop stores those intents itself.
-fn intent_of(ev: &DomainEvent) -> Option<(Trigger, Uuid)> {
-    match ev {
-        DomainEvent::IncidentCreated { incident_id } => Some((Trigger::IncidentCreated, *incident_id)),
-        DomainEvent::IncidentUpdated { incident_id, change: IncidentChange::Escalated } => Some((Trigger::IncidentEscalated, *incident_id)),
-        DomainEvent::IncidentUpdated { incident_id, change: IncidentChange::StatusChanged } => {
-            Some((Trigger::IncidentStatusChanged, *incident_id))
-        }
-        DomainEvent::AiAnalysisCompleted { incident_id, .. } => Some((Trigger::IncidentAiAnalyzed, *incident_id)),
-        DomainEvent::RemediationProposed { remediation_id, .. } => Some((Trigger::RemediationPending, *remediation_id)),
-        _ => None,
-    }
-}
-
-/// Is `ev` something the notifier stores when it is published?
-pub fn is_relevant(ev: &DomainEvent) -> bool {
-    intent_of(ev).is_some()
-}
-
-type Tap = Arc<tokio::sync::Mutex<tokio::sync::mpsc::UnboundedReceiver<DomainEvent>>>;
-
-/// Store the intents of events published on the bus by code that does not
-/// store them itself.
-pub async fn recorder(state: AppState, svc: Arc<NotifyService>, tap: Tap) {
-    let stop = state.tasks.stop_token();
-    let mut tap = tap.lock().await;
-    loop {
-        let ev = tokio::select! {
-            biased;
-            ev = tap.recv() => ev,
-            _ = stop.cancelled() => None,
-        };
-        let Some(ev) = ev else { return };
-        let Some((trigger, subject)) = intent_of(&ev) else { continue };
-        let stored = until_stored(&state, || async {
-            let mut conn = state.db_work.acquire().await?;
-            enqueue(&mut conn, trigger, subject, json!({})).await
-        })
-        .await;
-        match stored {
-            Ok(()) => svc.wake_planner.notify_one(),
-            Err(e) => tracing::error!(%trigger, %subject, "a notification was lost, it could not be stored: {e}"),
-        }
-    }
 }
 
 /// Turn intents into deliveries, and pending digests likewise.
@@ -213,7 +166,7 @@ async fn plan_once(state: &AppState, svc: &NotifyService) -> anyhow::Result<bool
     match store_plan(state, svc, &batches, done, &postponed, &held).await {
         Ok(rows) => {
             for id in rows {
-                state.bus.publish_stored(DomainEvent::NotificationDelivery { delivery_id: id });
+                state.bus.publish(DomainEvent::NotificationDelivery { delivery_id: id });
             }
         }
         Err(e) => {
@@ -239,7 +192,7 @@ async fn messages_of(state: &AppState, i: &Intent, policies: &[Policy], channels
             let (to, c) = crate::summary::message(state, &i.data).await?;
             vec![(Some(to), c)]
         }
-        _ => super::context_for(state, trigger, i.subject, &i.data).await?.map(|c| (None, c)).into_iter().collect(),
+        _ => super::context_for(state, trigger, i.subject, &i.data, i.id).await?.map(|c| (None, c)).into_iter().collect(),
     };
     for (_, c) in &mut out {
         c.notification.ts = i.created_at;
@@ -471,8 +424,12 @@ async fn send_batch(state: AppState, svc: Arc<NotifyService>, list: Vec<Queued>)
 async fn send_one(state: &AppState, svc: &NotifyService, q: &Queued) -> bool {
     let channel = q.channel_id.and_then(|id| svc.channels().into_iter().find(|c| c.id == id));
     let message = q.payload.clone().and_then(|p| serde_json::from_value::<Notification>(p).ok());
+    let mut tried = false;
     let result = match (&channel, &message) {
-        (Some(c), Some(m)) if c.enabled => c.channel.deliver(m).await,
+        (Some(c), Some(m)) if c.enabled => {
+            tried = true;
+            c.channel.deliver(m).await
+        }
         (Some(_), Some(_)) => Err(NotifyError::InvalidConfig("the channel is disabled".into()).into()),
         (None, _) => Err(NotifyError::InvalidConfig("channel not available".into()).into()),
         (_, None) => Err(NotifyError::InvalidConfig("the stored message is unreadable".into()).into()),
@@ -500,9 +457,13 @@ async fn send_one(state: &AppState, svc: &NotifyService, q: &Queued) -> bool {
         }
     }
     let stored = until_stored(state, || async {
+        let mut tx = state.db_work.begin().await?;
+        if let Some(id) = q.channel_id.filter(|_| tried) {
+            channel_outcome(&mut tx, id, (!error.is_empty()).then_some(error.as_str()), status == "failed").await?;
+        }
         sqlx::query(
             "UPDATE notification_deliveries SET status = $2, attempts = $3, error = $4, claimed_at = NULL,
-                sent_at = CASE WHEN $2 = 'sent' THEN now() END,
+                sent_at = CASE WHEN $2 = 'sent' THEN now() END, failed_at = CASE WHEN $2 = 'failed' THEN now() END,
                 next_attempt_at = CASE WHEN $2 = 'queued' THEN now() + make_interval(secs => $5) END,
                 payload = CASE WHEN $2 = 'queued' THEN payload END, dedup_key = CASE WHEN $2 = 'queued' THEN dedup_key END
              WHERE id = $1",
@@ -512,8 +473,9 @@ async fn send_one(state: &AppState, svc: &NotifyService, q: &Queued) -> bool {
         .bind(attempts)
         .bind(&error)
         .bind(retry.unwrap_or_default().as_secs_f64())
-        .execute(&state.db_work)
-        .await
+        .execute(&mut *tx)
+        .await?;
+        tx.commit().await
     })
     .await;
     if let Err(e) = stored {
@@ -525,8 +487,25 @@ async fn send_one(state: &AppState, svc: &NotifyService, q: &Queued) -> bool {
         let _guard = svc.flood.lock().await;
         svc.dispatcher.forget(&k);
     }
-    state.bus.publish_stored(DomainEvent::NotificationDelivery { delivery_id: q.id });
+    state.bus.publish(DomainEvent::NotificationDelivery { delivery_id: q.id });
     status != "queued" || q.attempts == 0
+}
+
+/// Remember on the channel whether it works: `error` of the latest attempt,
+/// and whether that message was given up.
+pub async fn channel_outcome(conn: &mut PgConnection, channel: Uuid, error: Option<&str>, given_up: bool) -> Result<(), sqlx::Error> {
+    sqlx::query(
+        "UPDATE notification_channels SET failing_since = CASE WHEN $2::text IS NOT NULL THEN coalesce(failing_since, now()) END,
+            last_failure_at = CASE WHEN $2::text IS NOT NULL THEN now() ELSE last_failure_at END,
+            last_failure = coalesce($2, last_failure), given_up = $2::text IS NOT NULL AND (given_up OR $3)
+         WHERE id = $1",
+    )
+    .bind(channel)
+    .bind(error)
+    .bind(given_up)
+    .execute(conn)
+    .await
+    .map(|_| ())
 }
 
 /// Pause before the next attempt of a delivery that has been waiting for
@@ -567,13 +546,5 @@ mod tests {
         assert!(retry_after("ntfy", &NotifyError::Auth { detail: String::new() }, s(0)).is_none());
         let limited = NotifyError::RateLimited { retry_after: Some(s(900)), detail: String::new() };
         assert_eq!(retry_after("discord", &limited, s(0)), Some(s(900)));
-    }
-
-    #[test]
-    fn liveness_stores_its_own_intents() {
-        let id = Uuid::nil();
-        assert!(is_relevant(&DomainEvent::IncidentCreated { incident_id: id }));
-        assert!(!is_relevant(&DomainEvent::AgentOffline { agent_id: id }));
-        assert!(!is_relevant(&DomainEvent::IncidentUpdated { incident_id: id, change: IncidentChange::DetectionAdded }));
     }
 }

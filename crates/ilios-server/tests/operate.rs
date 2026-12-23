@@ -517,6 +517,57 @@ async fn a_rollout_goes_in_stages_and_stops_on_failures() {
 }
 
 #[tokio::test]
+async fn an_outage_of_the_server_stops_no_rollout_and_a_long_wait_is_reported() {
+    let Some(srv) = TestServer::start().await else { return };
+    let admin = srv.admin().await;
+    let rx = MockReceiver::start().await;
+    let ch = webhook(&admin, &rx, "all").await;
+    policy(&admin, &ch, json!({ "triggers": ["system_health"] })).await;
+    let mut a = enroll(&srv, &admin, None, "pc-0").await;
+    let away = enroll(&srv, &admin, None, "pc-1").await;
+    let (_, up) = upload(&admin, "9.0.0", Some(json!({ "test_agents": [a.id, away.id], "soak_minutes": 30 }))).await;
+    let path = format!("/agent-updates/{}/rollout", up["id"].as_str().unwrap());
+    let (_, artifact) = offered(&mut a).await.expect("offered");
+    install(&mut a, &artifact).await.unwrap();
+
+    // the server is away for hours, and with it every heartbeat
+    let srv = srv.restart().await;
+    sql(&srv, "UPDATE agents SET last_seen_at = now() - interval '5 hours'").await;
+    sql(&srv, "UPDATE agent_rollout_members SET offered_at = now() - interval '6 hours', started_at = started_at - interval '6 hours'")
+        .await;
+    let tick = || async { ilios_server::rollouts::tick(&srv.state).await.unwrap() };
+    let admin = srv.client();
+    admin.login(common::ADMIN_USER, common::ADMIN_PASS).await;
+    tick().await;
+    let (_, r) = admin.get(&path).await;
+    assert_eq!((r["state"].clone(), r["counts"]["installing"].clone()), (json!("running"), json!(1)), "{r}");
+
+    // for a day nobody could try it
+    let for_whom = json!([{ "agent_id": away.id, "name": "pc-1", "online": false }]);
+    sql(&srv, "UPDATE agents SET update_enabled = false, update_package = 'binary', update_packages_allowed = false WHERE name = 'pc-0'")
+        .await;
+    sql(&srv, "UPDATE agent_rollout_members SET offered_at = now() - interval '25 hours', started_at = NULL").await;
+    tick().await;
+    tick().await;
+    let (_, r) = admin.get(&path).await;
+    assert_eq!((r["stage"].clone(), r["waiting_for"].clone()), (json!(0), for_whom), "{r}");
+    let waiting = || titles(&rx, "/all").iter().filter(|t| t.contains("9.0.0") && t.ends_with("is waiting")).count();
+    wait_for(20, "notification", || async { (waiting() > 0).then_some(()) }).await;
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    assert_eq!(waiting(), 1, "said once");
+    let text = rx.requests().iter().find_map(|r| r.body["notification"]["body"].as_str().filter(|t| t.contains("pc-1")).map(String::from));
+    assert!(text.expect("names the computer").contains("pc-1 (switched off)"));
+
+    // heard of nothing for an hour although the server is there: the update may be the reason
+    sql(&srv, &format!("UPDATE agent_rollout_members SET started_at = now() - interval '2 hours' WHERE agent_id = '{}'", away.id)).await;
+    ilios_server::rollouts::observe_from(&srv.state, Utc::now() - chrono::Duration::minutes(60));
+    tick().await;
+    let (_, r) = admin.get(&path).await;
+    assert_eq!((r["state"].clone(), r["counts"]["silent"].clone()), (json!("stopped"), json!(1)), "{r}");
+    srv.stop().await;
+}
+
+#[tokio::test]
 async fn new_builds_are_staged_when_the_setting_says_so() {
     let Some(srv) = TestServer::start().await else { return };
     let admin = srv.admin().await;

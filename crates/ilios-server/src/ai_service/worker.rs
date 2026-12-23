@@ -20,6 +20,7 @@ use ilios_ai::{
     ModelRef, Route, Router, RouterConfig, RunMeta, SystemContext, TokenBudget, Verdict, VerificationOutput, combine,
 };
 use ilios_core::{Event, OsFamily, Severity};
+use ilios_notify::Trigger;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use serde_json::{Map, Value, json};
@@ -30,6 +31,8 @@ use uuid::Uuid;
 use super::{AiPolicy, AiService, Job};
 use crate::audit::{self, ActorType, AuditEntry};
 use crate::bus::DomainEvent;
+use crate::notify_service::outbox;
+use crate::pipeline::incidents::until_stored;
 use crate::state::AppState;
 
 /// Largest change AI output may make to an incident's confidence.
@@ -375,8 +378,7 @@ pub async fn run_job(state: &AppState, svc: &AiService, job: &Job) -> anyhow::Re
             ctx.timeline_for(&run, "ai_analysis", &summary, job.analysis_id).await;
         }
     }
-    state.bus.publish(DomainEvent::AiAnalysisCompleted { incident_id: job.incident_id, analysis_id: final_id });
-    Ok(())
+    ctx.completed(final_id).await
 }
 
 /// Verdict signal → bounded confidence adjustment around `base`.
@@ -469,6 +471,19 @@ impl JobCtx<'_> {
         Ok(())
     }
 
+    /// Everything about the analysis is stored: tell people and the UI. An
+    /// analysis is stored in several steps over minutes, so the intent of the
+    /// notification follows the last of them instead of sharing a transaction.
+    async fn completed(&self, analysis_id: Uuid) -> anyhow::Result<()> {
+        until_stored(self.state, || async {
+            let mut conn = self.state.db_work.acquire().await?;
+            outbox::enqueue(&mut conn, Trigger::IncidentAiAnalyzed, self.inc.id, json!({})).await
+        })
+        .await?;
+        self.state.bus.publish(DomainEvent::AiAnalysisCompleted { incident_id: self.inc.id, analysis_id });
+        Ok(())
+    }
+
     async fn set_failed_status(&self, status: &str) -> anyhow::Result<()> {
         Ok(failed_status(self.state, self.inc.id, status).await?)
     }
@@ -533,6 +548,7 @@ impl JobCtx<'_> {
                     .details(json!({ "incident_id": self.inc.id, "action_type": p.action_type, "analysis_id": analysis_id })),
             )
             .await?;
+            outbox::enqueue(&mut tx, Trigger::RemediationPending, id, json!({})).await?;
             tx.commit().await?;
             timeline(
                 &self.state.db,
@@ -665,8 +681,7 @@ async fn verify_latest(ctx: &JobCtx<'_>, svc: &AiService, policy: &AiPolicy) -> 
         ctx.insert_analysis(ctx.job.analysis_id, &run, &Map::new(), &Map::new(), None, None, None).await?;
         ctx.timeline_for(&run, "ai_verification", "AI verification not possible: no successful analysis to verify", ctx.job.analysis_id)
             .await;
-        ctx.state.bus.publish(DomainEvent::AiAnalysisCompleted { incident_id: ctx.inc.id, analysis_id: ctx.job.analysis_id });
-        return Ok(());
+        return ctx.completed(ctx.job.analysis_id).await;
     };
     let Some(pout) = prun.output.clone() else { return Ok(()) };
     let router = match ctx.job.model_id {
@@ -675,16 +690,14 @@ async fn verify_latest(ctx: &JobCtx<'_>, svc: &AiService, policy: &AiPolicy) -> 
             Err(msg) => {
                 let run: AnalysisRun<VerificationOutput> = failed(AiTask::Verification, LlmError::Config(msg));
                 ctx.insert_analysis(ctx.job.analysis_id, &run, &Map::new(), &Map::new(), None, None, None).await?;
-                ctx.state.bus.publish(DomainEvent::AiAnalysisCompleted { incident_id: ctx.inc.id, analysis_id: ctx.job.analysis_id });
-                return Ok(());
+                return ctx.completed(ctx.job.analysis_id).await;
             }
         },
         None => svc.router().clone(),
     };
     let analyzer = svc.analyzer(policy, router);
     let id = ctx.verify(&analyzer, policy, &prun, &pout, pid, ctx.job.analysis_id).await?;
-    ctx.state.bus.publish(DomainEvent::AiAnalysisCompleted { incident_id: ctx.inc.id, analysis_id: id });
-    Ok(())
+    ctx.completed(id).await
 }
 
 /// Facts stored next to a run.

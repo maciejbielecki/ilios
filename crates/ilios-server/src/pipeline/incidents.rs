@@ -249,13 +249,13 @@ pub async fn handle(
             if effect == IncidentEffect::Created {
                 c.incidents_created.fetch_add(1, Ordering::Relaxed);
                 out.incidents_created.push(id);
-                state.bus.publish_stored(DomainEvent::IncidentCreated { incident_id: id });
+                state.bus.publish(DomainEvent::IncidentCreated { incident_id: id });
             } else {
                 c.incidents_updated.fetch_add(1, Ordering::Relaxed);
                 out.incidents_updated.push(id);
-                state.bus.publish_stored(DomainEvent::IncidentUpdated { incident_id: id, change: IncidentChange::DetectionAdded });
+                state.bus.publish(DomainEvent::IncidentUpdated { incident_id: id, change: IncidentChange::DetectionAdded });
                 if effect == IncidentEffect::Escalated {
-                    state.bus.publish_stored(DomainEvent::IncidentUpdated { incident_id: id, change: IncidentChange::Escalated });
+                    state.bus.publish(DomainEvent::IncidentUpdated { incident_id: id, change: IncidentChange::Escalated });
                 }
             }
         }

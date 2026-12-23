@@ -312,6 +312,158 @@ async fn agents_that_vanish_while_the_server_is_down_are_reported_once() {
 }
 
 #[tokio::test]
+async fn an_outage_right_after_another_is_reported_when_it_lasts() {
+    let Some(srv) = TestServer::start().await else { return };
+    let admin = srv.admin().await;
+    let rx = MockReceiver::start().await;
+    alerts_to(&admin, &rx, json!({ "triggers": ["agent_offline", "agent_online"] })).await;
+    let pc = enroll(&srv, &admin, None, "pc").await;
+    for (k, v) in [("agents.offline_grace_secs", 0), ("agents.offline_after_secs", 10)] {
+        let (s, b) = admin.put(&format!("/settings/{k}"), json!({ "value": v })).await;
+        assert_eq!(s, StatusCode::OK, "{b}");
+    }
+    let set = |q: &'static str| sqlx::query(q).bind(pc.id).execute(&srv.state.db);
+    let trigger = |n: usize| rx.requests()[n].body["notification"]["trigger"].clone();
+    let (away, here) = (
+        "UPDATE agents SET last_seen_at = now() - interval '10 minutes' WHERE id = $1",
+        "UPDATE agents SET last_seen_at = now() + interval '1 hour' WHERE id = $1",
+    );
+    set(away).await.unwrap();
+    wait_for(40, "offline", || async { (rx.count() == 1).then_some(()) }).await;
+    set(here).await.unwrap();
+    wait_for(20, "back online", || async { (rx.count() == 2).then_some(()) }).await;
+    assert_eq!((trigger(0), trigger(1)), (json!("agent_offline"), json!("agent_online")));
+
+    // it goes on and off: no flood
+    for q in [away, here, away] {
+        set(q).await.unwrap();
+        tokio::time::sleep(Duration::from_secs(7)).await;
+    }
+    assert_eq!(rx.count(), 2);
+    let told = "SELECT count(*) FROM agents WHERE offline_notified_at IS NOT NULL";
+    assert_eq!(count(&srv.db.url, told).await, 0, "nobody was told, and nothing says so");
+    // still away when the pause is over; the window of the policy against duplicates is not
+    set("UPDATE agents SET offline_reported_at = now() - interval '16 minutes' WHERE id = $1").await.unwrap();
+    wait_for(20, "second outage", || async { (rx.count() == 3).then_some(()) }).await;
+    assert_eq!(trigger(2), json!("agent_offline"));
+    srv.stop().await;
+}
+
+#[tokio::test]
+async fn changes_through_the_api_are_stored_together_with_their_notification() {
+    let Some(srv) = TestServer::start().await else { return };
+    let admin = srv.admin().await;
+    let rx = MockReceiver::start().await;
+    alerts_to(&admin, &rx, json!({ "triggers": ["incident_created", "incident_status_changed"] })).await;
+    let a = enroll(&srv, &admin, None, "web-01").await;
+    let url = srv.db.url.clone();
+
+    // the intent cannot be stored: then there is no incident either
+    let held = Held::table(&url, "notification_outbox").await;
+    let body = json!({ "title": "by hand", "severity": "high", "category": "test", "system_id": a.system_id });
+    let mut request = Box::pin(admin.post("/incidents", body));
+    assert!(tokio::time::timeout(Duration::from_secs(2), &mut request).await.is_err(), "the incident waits for its intent");
+    assert_eq!(count(&url, "SELECT count(*) FROM incidents").await, 0);
+    held.release().await;
+    let (s, inc) = request.await;
+    assert_eq!(s, StatusCode::CREATED, "{inc}");
+    wait_for(20, "message", || async { (rx.count() == 1).then_some(()) }).await;
+
+    // whatever the status was a minute ago, the last message tells the present one
+    for (i, status) in ["resolved", "open", "resolved"].into_iter().enumerate() {
+        let (s, b) = admin.patch(&format!("/incidents/{}", inc["id"].as_str().unwrap()), json!({ "status": status })).await;
+        assert_eq!(s, StatusCode::OK, "{b}");
+        wait_for(20, "message about the status", || async { (rx.count() == i + 2).then_some(()) }).await;
+        let text = rx.requests()[i + 1].body["notification"]["body"].as_str().unwrap().to_string();
+        assert!(text.starts_with(&format!("Status is now {status}.")), "{text}");
+    }
+    srv.stop().await;
+}
+
+#[tokio::test]
+async fn a_backlog_that_cannot_be_read_is_not_given_up() {
+    let Some(srv) = TestServer::start().await else { return };
+    let admin = srv.admin().await;
+    let mut a = enroll(&srv, &admin, None, "web-01").await;
+    let url = srv.db.url.clone();
+    let held = Held::table(&url, "detections").await;
+    a.send(&failures(12, "root", "203.0.113.65")).await;
+    let down = kill(srv).await;
+    held.release().await;
+    let mut c = PgConnection::connect(&url).await.unwrap();
+    sqlx::query("ALTER TABLE events RENAME TO events_away").execute(&mut c).await.unwrap();
+    let srv = down.start().await;
+    // more than five attempts, two seconds apart
+    tokio::time::sleep(Duration::from_secs(15)).await;
+    assert_eq!(count(&url, "SELECT sum(attempts) FROM detection_queue").await, 0, "not evaluated even once");
+    sqlx::query("ALTER TABLE events_away RENAME TO events").execute(&mut c).await.unwrap();
+    let admin = login(&srv).await;
+    wait_for(20, "incident", || async { incidents(&admin, BRUTE).await.into_iter().next() }).await;
+    srv.stop().await;
+}
+
+#[tokio::test]
+async fn a_reboot_told_late_is_no_stopped_agent() {
+    let Some(srv) = TestServer::start().await else { return };
+    let admin = srv.admin().await;
+    let mut a = enroll(&srv, &admin, None, "web-01").await;
+    let svc = ilios_server::pipeline::service(&srv.state).expect("pipeline running");
+    let at = |action: &str, minutes: i64| {
+        let mut e = ilios_core::Event::new("agent.core", ilios_core::EventCategory::Agent, action);
+        e.ts = chrono::Utc::now() - chrono::Duration::minutes(minutes);
+        e
+    };
+    // the server was away for hours; the agent delivers its backlog in two batches
+    a.send(&[at("agent_stop", 120)]).await;
+    processed(&admin, 1).await;
+    ilios_server::pipeline::runner::tick_once(&srv.state, &svc).await;
+    a.send(&[at("agent_start", 117)]).await;
+    processed(&admin, 2).await;
+    ilios_server::pipeline::runner::tick_once(&srv.state, &svc).await;
+    let stopped = "rule_id=agent-stopped-not-restarted";
+    assert_eq!(incidents(&admin, stopped).await.len(), 0);
+    // and one that did not come back
+    a.send(&[at("agent_stop", 110), at("agent_note", 60)]).await;
+    wait_for(20, "incident", || async { incidents(&admin, stopped).await.into_iter().next() }).await;
+    srv.stop().await;
+}
+
+#[tokio::test]
+async fn one_server_per_database() {
+    use ilios_server::db::{self, instance};
+    let Some(srv) = TestServer::start().await else { return };
+    let url = srv.db.url.clone();
+    let cfg = srv.state.config.database.clone();
+    let e = instance::acquire(&cfg, Duration::from_secs(1)).await.err().expect("refused").to_string();
+    assert!(e.contains("another ILIOS server uses this database (connected from") && e.contains("database.url"), "{e}");
+    // command line tools work beside it
+    db::migrate(&db::connect(&cfg).await.unwrap()).await.unwrap();
+
+    // the connection is lost: the server goes on, and reserves the database again
+    let holders = "SELECT count(*) FROM pg_locks WHERE locktype = 'advisory' AND granted AND objid = 1229738838
+                   AND database = (SELECT oid FROM pg_database WHERE datname = current_database())";
+    let cut = "SELECT count(pg_terminate_backend(pid)) FROM pg_stat_activity
+               WHERE datname = current_database() AND application_name LIKE 'ilios-server lock%'";
+    assert_eq!(count(&url, holders).await, 1);
+    assert_eq!(count(&url, cut).await, 1);
+    wait_for(5, "a free lock", || async { (count(&url, holders).await == 0).then_some(()) }).await;
+    wait_for(30, "the lock again", || async { (count(&url, holders).await == 1).then_some(()) }).await;
+    assert_eq!(srv.client().get("/health").await.0, StatusCode::OK);
+
+    // another one was faster: this one ends
+    assert_eq!(count(&url, cut).await, 1);
+    let other = instance::acquire(&cfg, Duration::from_secs(5)).await.expect("free now");
+    let TestServer { handle, dir, db, tls, .. } = srv;
+    let end = tokio::time::timeout(Duration::from_secs(60), handle.unwrap()).await.expect("ends").unwrap();
+    assert!(end.unwrap_err().to_string().contains("another ILIOS server"));
+    // which one may follow once the other has ended
+    let mut next = Box::pin(Halted { dir, db, tls }.start());
+    assert!(tokio::time::timeout(Duration::from_secs(2), &mut next).await.is_err(), "it waits for the other one to end");
+    other.release().await;
+    next.await.stop().await;
+}
+
+#[tokio::test]
 async fn system_status_retention_and_default_policy() {
     let Some(srv) = TestServer::start().await else { return };
     let admin = srv.admin().await;
