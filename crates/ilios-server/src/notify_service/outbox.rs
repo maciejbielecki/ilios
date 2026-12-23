@@ -435,6 +435,8 @@ async fn send_one(state: &AppState, svc: &NotifyService, q: &Queued) -> bool {
         (_, None) => Err(NotifyError::InvalidConfig("the stored message is unreadable".into()).into()),
     };
     let (attempts, error) = match &result {
+        // Sent, but whoever looks at the log should see who did not get it.
+        Ok(r) if r.incomplete => (r.attempts, r.detail.chars().take(2000).collect()),
         Ok(r) => (r.attempts, String::new()),
         Err(f) => (f.attempts, format!("[{}] {}", f.error.code(), f.error).chars().take(2000).collect()),
     };
@@ -459,7 +461,8 @@ async fn send_one(state: &AppState, svc: &NotifyService, q: &Queued) -> bool {
     let stored = until_stored(state, || async {
         let mut tx = state.db_work.begin().await?;
         if let Some(id) = q.channel_id.filter(|_| tried) {
-            channel_outcome(&mut tx, id, (!error.is_empty()).then_some(error.as_str()), status == "failed").await?;
+            // The channel works also when some of its recipients were refused.
+            channel_outcome(&mut tx, id, result.is_err().then_some(error.as_str()), status == "failed").await?;
         }
         sqlx::query(
             "UPDATE notification_deliveries SET status = $2, attempts = $3, error = $4, claimed_at = NULL,

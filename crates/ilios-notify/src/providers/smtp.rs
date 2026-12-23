@@ -593,6 +593,7 @@ impl Channel for SmtpChannel {
                     }
                     Ok(DeliveryReceipt {
                         attempts: attempt,
+                        incomplete: !refused.is_empty(),
                         detail,
                         provider_message_id: reply.map(|r| self.redactor.redact(&truncate_chars(&r, 200))),
                     })

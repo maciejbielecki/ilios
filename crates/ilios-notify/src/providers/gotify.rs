@@ -131,6 +131,6 @@ impl Channel for GotifyChannel {
         let (reply, attempts) =
             self.http.send(&self.url, |c| c.post(self.url.clone()).header("X-Gotify-Key", &self.token).json(&body), classify).await?;
         let id = reply.json().and_then(|j| j.get("id").map(|v| v.to_string()));
-        Ok(DeliveryReceipt { attempts, detail: "message created".into(), provider_message_id: id })
+        Ok(DeliveryReceipt { attempts, detail: "message created".into(), provider_message_id: id, ..Default::default() })
     }
 }

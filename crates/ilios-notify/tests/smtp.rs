@@ -373,6 +373,7 @@ async fn a_refused_recipient_does_not_stop_the_others() {
     let r = build_channel_with("smtp", &c, &fast_opts()).unwrap().send(&sample()).await.unwrap();
     assert_eq!(r.attempts, 1);
     assert_eq!(r.detail, "accepted for 1 of 2 recipient(s); refused: ops@ilios.test (550 5.1.1 No such user)");
+    assert!(r.incomplete);
     assert_eq!(m.messages.lock().unwrap().len(), 1);
 }
 
@@ -399,6 +400,7 @@ async fn a_postponed_recipient_is_tried_again_without_the_others() {
     let c = cfg(&m, "none", json!({}));
     let r = build_channel_with("smtp", &c, &fast_opts()).unwrap().send(&sample()).await.unwrap();
     assert_eq!((r.attempts, r.detail.as_str()), (2, "accepted for 2 of 2 recipient(s)"));
+    assert!(!r.incomplete);
     let rcpt = |i: usize| m.conversation(i).into_iter().filter(|l| l.starts_with("RCPT")).collect::<Vec<_>>();
     assert_eq!(rcpt(0).len(), 2);
     assert_eq!(rcpt(1), vec!["RCPT TO:<zoe@ilios.test>".to_string()], "no second copy for ops");

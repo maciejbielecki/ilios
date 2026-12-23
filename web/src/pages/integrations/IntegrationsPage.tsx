@@ -1026,7 +1026,7 @@ function DeliveriesTab() {
         ),
     },
     { id: 'attempts', header: t('Attempts'), cell: (d) => <span className="mono">{d.attempts}</span>, align: 'right', hideBelow: 'xl' },
-    { id: 'error', header: t('Error'), cell: (d) => (d.error ? <ErrorDetail raw={d.error} tone={d.status === 'queued' ? 'warn' : 'bad'} compact /> : <span className="muted">—</span>) },
+    { id: 'error', header: t('Error'), cell: (d) => (d.error ? <ErrorDetail raw={d.error} tone={d.status === 'queued' || d.status === 'sent' ? 'warn' : 'bad'} compact /> : <span className="muted">—</span>) },
   ];
   return (
     <Panel title={t('Delivery log')} flush>

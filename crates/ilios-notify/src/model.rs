@@ -226,6 +226,9 @@ pub struct DeliveryReceipt {
     /// Short human-readable confirmation (secrets redacted).
     #[serde(default)]
     pub detail: String,
+    /// Some recipients did not get the message; `detail` names them.
+    #[serde(default)]
+    pub incomplete: bool,
 }
 
 #[cfg(test)]

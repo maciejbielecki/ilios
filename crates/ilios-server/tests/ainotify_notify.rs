@@ -274,6 +274,61 @@ async fn failures_are_recorded_with_attempts_and_degrade_health() {
     srv.stop().await;
 }
 
+/// A mail server that accepts every message, but not for addresses that begin with "gone".
+async fn mail_server() -> u16 {
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+    let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = l.local_addr().unwrap().port();
+    tokio::spawn(async move {
+        while let Ok((s, _)) = l.accept().await {
+            tokio::spawn(async move {
+                let (r, mut w) = s.into_split();
+                let mut lines = BufReader::new(r).lines();
+                let mut data = false;
+                w.write_all(b"220 mail\r\n").await.ok()?;
+                while let Some(line) = lines.next_line().await.ok()? {
+                    let reply = match line.as_str() {
+                        "." => "250 queued",
+                        _ if data => continue,
+                        "DATA" => "354 go on",
+                        l if l.starts_with("RCPT TO:<gone") => "550 No such user",
+                        _ => "250 ok",
+                    };
+                    data = line == "DATA";
+                    w.write_all(format!("{reply}\r\n").as_bytes()).await.ok()?;
+                }
+                Some(())
+            });
+        }
+    });
+    port
+}
+
+#[tokio::test]
+async fn a_refused_recipient_is_in_the_log_of_a_sent_message() {
+    let Some(srv) = server!() else { return };
+    let admin = srv.admin().await;
+    let config = json!({ "host": "127.0.0.1", "port": mail_server().await, "security": "none", "from": "a@ilios.test",
+        "to": ["here@ilios.test", "gone@ilios.test"] });
+    let (s, b) = admin.post("/notifications/channels", json!({ "name": "mail", "kind": "smtp", "config": config })).await;
+    assert_eq!(s, StatusCode::CREATED, "{b}");
+    policy(&admin, json!({ "name": "all", "min_severity": "info", "channel_ids": [b["id"]] })).await;
+    let sys = create_system(&srv, "sys", 2).await;
+    let inc = seed_incident(&srv, sys, 3, "partly", "x", &["m"]).await;
+    announce(&srv, inc).await;
+    let rows = wait(20, "the message", || async {
+        let r = deliveries(&srv, &format!("incident_id = '{inc}'")).await;
+        r.first().is_some_and(settled).then_some(r)
+    })
+    .await;
+    assert_eq!((&rows[0]["status"], &rows[0]["attempts"]), (&json!("sent"), &json!(1)), "{rows:?}");
+    assert!(rows[0]["error"].as_str().unwrap().contains("refused: gone@ilios.test (550"), "{rows:?}");
+    let failing: Option<chrono::DateTime<chrono::Utc>> =
+        sqlx::query_scalar("SELECT failing_since FROM notification_channels").fetch_one(&srv.state.db).await.unwrap();
+    assert!(failing.is_none(), "the channel works");
+    srv.stop().await;
+}
+
 #[tokio::test]
 async fn a_dead_channel_is_a_problem_until_something_arrives() {
     let Some(srv) = server!() else { return };
