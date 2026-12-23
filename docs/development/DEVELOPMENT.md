@@ -221,7 +221,8 @@ A minimal `dev-agent.toml` sets `state_dir` to a scratch directory and
 `collect --module <id>` for quick checks.
 
 UI development: `cd web && npx vite` serves the UI with a proxy to the API
-(see `web/vite.config.ts` for the target).
+(see `web/vite.config.ts` for the target). Every text a person reads goes
+through `t()` and gets a Polish entry: see [TRANSLATION.md](TRANSLATION.md).
 
 ## 6. End-to-end scripts (`scripts/e2e`)
 

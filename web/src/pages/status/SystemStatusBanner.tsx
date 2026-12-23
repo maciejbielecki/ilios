@@ -4,7 +4,7 @@ import { Link } from 'react-router';
 import type { ApiError } from '../../api/client';
 import { ToneGlyph } from '../../components/diagramShared';
 import { componentName, levelOf, STATUS_PATH, troubled, type useSystemStatus } from './systemStatus';
-import { t } from '../../i18n';
+import { t, tServer } from '../../i18n';
 
 type StatusQuery = Pick<ReturnType<typeof useSystemStatus>, 'data' | 'error' | 'isError'>;
 
@@ -32,7 +32,7 @@ export function SystemStatusBanner({ query }: { query: StatusQuery }) {
             <strong>
               {t('ILIOS itself: {part}, {state}.', { part: componentName(first), state: levelOf(first.state).word.toLowerCase() })}
             </strong>{' '}
-            <span>{first.detail}</span>
+            <span>{tServer(first.detail)}</span>
             {list.length > 1 ? <span>{' '}{t('Other parts that need attention: {parts}.', { parts: list.slice(1).map(componentName).join(', ') })}</span> : null}
           </>
         ) : (

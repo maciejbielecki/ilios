@@ -7,7 +7,7 @@ import { NOTIFICATION_TRIGGERS, type NotificationChannel, type NotificationPolic
 import type { FlowEdge, FlowNode, Tone } from '../../components/FlowDiagram';
 import { normalizeSeverity, severityRank, SEVERITY_LABEL } from '../../lib/severity';
 import { describeThrottle, neverSent, policyScope, triggerLabel } from './notify';
-import { listAnd, t, tn } from '../../i18n';
+import { listAnd, t, tc, tn } from '../../i18n';
 
 /** How many policies / channels are drawn; the rest is said in words ("and 37 more"). */
 export const MAX_POLICIES = 14;
@@ -154,7 +154,7 @@ export function buildRoutingGraph(policies: readonly NotificationPolicy[], chann
       id: `p:${p.id}`,
       label: p.name || t('Unnamed policy'),
       sublabel: `${gaps && `${gaps} `}${severityWords(p.min_severity)} · ${sc.text} · ${th.limit}`,
-      value: p.enabled ? undefined : t('Off'),
+      value: p.enabled ? undefined : tc('policy', 'Off'),
       tone: !p.enabled ? 'off' : noChannel || onlyOff ? 'warn' : undefined,
       title: `${p.name}\n${sc.title}\n${th.text}`,
       to: opts.href?.('policy', p.id),

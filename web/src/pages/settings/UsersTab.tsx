@@ -12,7 +12,7 @@ import { QueryState } from '../../components/QueryState';
 import { useToast } from '../../components/Toasts';
 import { Badge, Button, Checkbox, ConfirmButton, Field, InlineError, Input, KeyValue, Modal, Panel, Select, Switch } from '../../components/ui';
 import { ROLE_DESCRIPTIONS, roleName } from '../../lib/roles';
-import { t, tid } from '../../i18n';
+import { t, tc, tid } from '../../i18n';
 import { T } from '../../i18n/T';
 import { humanize } from '../../lib/format';
 
@@ -148,7 +148,7 @@ function EditUserDialog({ user, onClose, isSelf }: { user: User; onClose: () => 
           items={[
             [t('Created'), <Time value={user.created_at} absolute key="c" />],
             [t('Last login'), <Time value={user.last_login_at} key="l" />],
-            [t('MFA'), <BoolBadge value={user.mfa_enabled} yes={t('Enabled')} no={t('Not enabled')} key="m" />],
+            [t('MFA'), <BoolBadge value={user.mfa_enabled} yes={tc('task', 'Enabled')} no={t('Not enabled')} key="m" />],
             [t('Must change password'), <BoolBadge value={user.must_change_password} key="p" />],
           ]}
         />

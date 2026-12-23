@@ -54,7 +54,7 @@ import { activePoliciesByChannel, describeThrottle, isUnusedChannel, kindAudienc
 import { BaseUrlNotice } from './BaseUrlNotice';
 import { RoutingOverview } from './RoutingOverview';
 import '../../styles/ai.css';
-import { t, tn } from '../../i18n';
+import { t, tc, tn } from '../../i18n';
 import { T } from '../../i18n/T';
 
 const EMPTY_SCHEMA: JsonSchema = { type: 'object', properties: {} };
@@ -743,7 +743,7 @@ function PolicyDialog({
           <Select id="np-sev" value={f.min_severity} onChange={(e) => setF({ ...f, min_severity: e.target.value })} options={SEVERITIES.map((s) => ({ value: s, label: `≥ ${SEVERITY_LABEL[s]}` }))} />
         </Field>
         <div className="full">
-          <Switch checked={f.enabled} onChange={(v) => setF({ ...f, enabled: v })} label={t('Enabled')} />
+          <Switch checked={f.enabled} onChange={(v) => setF({ ...f, enabled: v })} label={tc('policy', 'Enabled')} />
         </div>
         <Field label={t('Triggers')} className="full" required error={fe.triggers}>
           <div className="notif-check-grid">
@@ -844,7 +844,7 @@ function PoliciesTab({ canWrite }: { canWrite: boolean }) {
 
   // Width budget, fixed table layout (styles/ai.css `.policies-tbl`). Widths include the 20px cell padding;
   // the wrapper is 987px @1280, 1147px @1440, 1307px @1600 and loses 15px to its scrollbar once virtualised.
-  //   Enabled 80, Triggers 140, From severity 120, Channels 110, Limits 220, actions 130 = 800 (always visible).
+  //   Enabled 92, Triggers 140, From severity 120, Channels 110, Limits 208, actions 130 = 800 (always visible).
   //   Scope 160 is shown from 1440px (hide-lg) -> 960. Name has no width: it takes the rest, never less than 170.
   //   table min-width: 800 + 170 = 970 below 1440, 960 + 170 = 1130 from 1440 (<= 972 / 1132, the virtualised wrappers).
   //   Name: 187 @1280, 187 @1440, 347 @1600 (172 / 172 / 332 virtualised). Below 1440 Scope moves under the name.
@@ -867,8 +867,8 @@ function PoliciesTab({ canWrite }: { canWrite: boolean }) {
     },
     {
       id: 'enabled',
-      header: t('Enabled'),
-      width: 80,
+      header: tc('policy', 'Enabled'),
+      width: 92,
       nowrap: true,
       cell: (p) => <Switch checked={p.enabled} disabled={!canWrite} onChange={(v) => toggle.mutate({ id: p.id, enabled: v })} label={<span className="sr-only">{t('Enable policy {name}', { name: p.name })}</span>} aria-label={t('Enable policy {name}', { name: p.name })} />,
     },
@@ -916,7 +916,7 @@ function PoliciesTab({ canWrite }: { canWrite: boolean }) {
     {
       id: 'throttle',
       header: t('Limits'),
-      width: 220,
+      width: 208,
       cell: (p) => {
         const entry = describeThrottle(p.throttle_max, p.throttle_window_secs, p.dedup_window_secs);
         return (
