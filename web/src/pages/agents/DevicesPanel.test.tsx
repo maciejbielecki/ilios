@@ -84,7 +84,7 @@ describe('Devices without an agent', () => {
   });
 
   it('keeps the section with a wrong number open, so that the reason for the disabled button is in sight', async () => {
-    const { calls } = open({ items: [], listeners: on }, [{ method: 'POST', path: '/devices', status: 201, body: device({}) }]);
+    open({ items: [], listeners: on }, [{ method: 'POST', path: '/devices', status: 201, body: device({}) }]);
     await userEvent.click(await screen.findByRole('button', { name: /^Register 192\.168\.1\.9/ }));
     const form = within(await screen.findByRole('dialog'));
     await userEvent.click(form.getByRole('button', { name: 'More settings' }));
