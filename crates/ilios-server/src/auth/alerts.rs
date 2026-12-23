@@ -24,6 +24,8 @@ use crate::state::AppState;
 
 /// Name of the system that carries the incidents (created with the first one).
 pub const SELF_SYSTEM: &str = "ILIOS server";
+/// Category of the incidents.
+pub const SELF_CATEGORY: &str = "ilios_security";
 /// The same alert is not raised again for this long.
 const QUIET: Duration = Duration::from_secs(600);
 /// Failed logins of all accounts together within [`FAILURE_WINDOW_MINUTES`]
@@ -42,6 +44,8 @@ pub enum SelfAlert {
     LoginAttack { failures: i64 },
     /// Somebody switched off another user's second factor.
     MfaReset { username: String, by: String },
+    /// The signature counter of a passkey went backwards.
+    PasskeyCloned { username: String, passkey: String, ip: Option<String> },
     /// An account got the administrator role.
     NewAdmin { username: String, by: String },
     /// A build was published that agents will install.
@@ -88,6 +92,18 @@ impl SelfAlert {
                 title: format!("Second factor of ILIOS account {username} was reset"),
                 summary: format!("{by} removed the second factor of {username}. Until it is set up again the password alone is enough."),
                 response: "Confirm with both people that this was intended.",
+            },
+            SelfAlert::PasskeyCloned { username, passkey, ip } => Text {
+                key: "passkey_cloned",
+                subject: username.to_lowercase(),
+                severity: Severity::High,
+                title: format!("A passkey of ILIOS account {username} may have been copied"),
+                summary: format!(
+                    "The passkey \"{passkey}\" of {username} was used from {} with a counter that did not grow. Two devices may hold the same \
+                     key. The login was refused.",
+                    ip.as_deref().unwrap_or("an unknown address")
+                ),
+                response: "Ask the owner of the account whether it was them. Remove the passkey and register a new one.",
             },
             SelfAlert::NewAdmin { username, by } => Text {
                 key: "new_admin",
@@ -172,7 +188,7 @@ pub async fn emit_incident(state: &AppState, alert: &SelfAlert) -> anyhow::Resul
         source: DetectionSource::Rule,
         severity: t.severity,
         confidence: 1.0,
-        category: "ilios_security".into(),
+        category: SELF_CATEGORY.into(),
         mitre: Vec::new(),
         tags: vec!["ilios".into()],
         system_id: Some(system_id),

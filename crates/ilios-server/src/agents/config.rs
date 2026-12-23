@@ -1,6 +1,7 @@
 //! Effective agent runtime configuration: `agent_policies` and
 //! `module_configs` layered `global → system → agent` (most specific wins).
 //!
+//! * a collection profile ([`super::profiles`]) lies below all of these;
 //! * policies: partial `AgentRuntimeConfig` objects, deep-merged in order
 //!   onto the defaults;
 //! * modules: per module, `enabled` comes from the most specific scope that
@@ -16,8 +17,10 @@ use serde_json::{Map, Value};
 use sqlx::{PgConnection, Row};
 use uuid::Uuid;
 
+use super::profiles::{self, Applied};
+
 /// Scope of an override row.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Scope {
     Global,
@@ -68,6 +71,9 @@ pub struct Effective {
     pub module_sources: BTreeMap<String, Scope>,
     /// policy scopes that contributed, in order.
     pub policy_sources: Vec<Scope>,
+    /// The collection profile below the individual settings. A module that is
+    /// configured but not in `module_sources` comes from it alone.
+    pub profile: Option<Applied>,
 }
 
 /// Keys a policy may set (everything but `version` and `modules`).
@@ -75,8 +81,10 @@ pub const POLICY_KEYS: [&str; 5] = ["heartbeat_interval_secs", "batch_max_events
 
 /// Compute the effective configuration for an agent. `None` if it does not exist.
 pub async fn effective(conn: &mut PgConnection, agent_id: Uuid) -> Result<Option<Effective>, sqlx::Error> {
-    let Some(row) =
-        sqlx::query("SELECT system_id, config_version FROM agents WHERE id = $1").bind(agent_id).fetch_optional(&mut *conn).await?
+    let Some(row) = sqlx::query("SELECT system_id, config_version FROM agents WHERE id = $1 AND kind = 'agent'")
+        .bind(agent_id)
+        .fetch_optional(&mut *conn)
+        .await?
     else {
         return Ok(None);
     };
@@ -111,14 +119,23 @@ pub async fn effective(conn: &mut PgConnection, agent_id: Uuid) -> Result<Option
             mods.push((s, r.try_get("module_id")?, r.try_get("enabled")?, r.try_get("settings")?));
         }
     }
-    Ok(Some(layer(version, pol, mods)))
+    let profile = profiles::applied(conn, system_id, agent_id).await?;
+    Ok(Some(layer(version, profile.as_ref(), pol, mods)))
 }
 
 /// Pure layering (unit-tested).
-pub fn layer(version: i64, mut policies: Vec<(Scope, Value)>, mut modules: Vec<(Scope, String, bool, Value)>) -> Effective {
+pub fn layer(
+    version: i64,
+    profile: Option<&Applied>,
+    mut policies: Vec<(Scope, Value)>,
+    mut modules: Vec<(Scope, String, bool, Value)>,
+) -> Effective {
     policies.sort_by_key(|(s, _)| *s);
     modules.sort_by_key(|a| a.0);
     let mut base = serde_json::to_value(AgentRuntimeConfig::default()).unwrap_or(Value::Object(Map::new()));
+    if let Some(p) = profile {
+        merge_json(&mut base, &Value::Object(p.contents.policy.clone()));
+    }
     let mut policy_sources = Vec::new();
     for (scope, p) in &policies {
         if let Value::Object(o) = p {
@@ -132,6 +149,9 @@ pub fn layer(version: i64, mut policies: Vec<(Scope, Value)>, mut modules: Vec<(
     config.version = version;
     let mut module_sources = BTreeMap::new();
     let mut merged: BTreeMap<String, (bool, Value)> = BTreeMap::new();
+    for (id, m) in profile.into_iter().flat_map(|p| &p.contents.modules) {
+        merged.insert(id.clone(), (m.enabled, m.settings.clone()));
+    }
     for (scope, id, enabled, settings) in modules {
         let entry = merged.entry(id.clone()).or_insert((enabled, Value::Object(Map::new())));
         entry.0 = enabled;
@@ -141,7 +161,7 @@ pub fn layer(version: i64, mut policies: Vec<(Scope, Value)>, mut modules: Vec<(
         module_sources.insert(id, scope);
     }
     config.modules = merged.into_iter().map(|(id, (enabled, settings))| (id, ModuleSettings { enabled, settings })).collect();
-    Effective { config, module_sources, policy_sources }
+    Effective { config, module_sources, policy_sources, profile: profile.cloned() }
 }
 
 /// Validate a policy object (allowed keys, types and ranges).
@@ -245,9 +265,9 @@ pub fn mask_secrets(settings: &Value) -> Value {
 /// number of agents bumped.
 pub async fn bump_for_scope(conn: &mut PgConnection, scope: Scope, scope_id: Option<Uuid>) -> Result<u64, sqlx::Error> {
     let q = match scope {
-        Scope::Global => sqlx::query("UPDATE agents SET config_version = config_version + 1, updated_at = now() WHERE status <> 'revoked'"),
+        Scope::Global => sqlx::query("UPDATE agents SET config_version = config_version + 1, updated_at = now() WHERE status <> 'revoked' AND kind = 'agent'"),
         Scope::System => sqlx::query(
-            "UPDATE agents SET config_version = config_version + 1, updated_at = now() WHERE system_id = $1 AND status <> 'revoked'",
+            "UPDATE agents SET config_version = config_version + 1, updated_at = now() WHERE system_id = $1 AND status <> 'revoked' AND kind = 'agent'",
         )
         .bind(scope_id),
         Scope::Agent => {
@@ -294,6 +314,7 @@ mod tests {
     fn layering_most_specific_wins() {
         let e = layer(
             7,
+            None,
             vec![
                 (Scope::Agent, json!({"heartbeat_interval_secs": 10})),
                 (Scope::Global, json!({"heartbeat_interval_secs": 60, "buffer_max_mb": 100, "version": 99})),

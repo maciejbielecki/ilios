@@ -382,10 +382,14 @@ fn log_file_for(cfg: &AgentConfig, name: &str, service: bool) -> Option<PathBuf>
 /// doing anything that this version could fail at.
 fn run_process(cli: Cli, cancel: CancellationToken, on_start: impl Future<Output = ()> + Send + 'static) -> Result<i32> {
     use ilios_agent::rollback::{Start, Store};
+    use ilios_agent::state_lock::StateLock;
     let helper = matches!(cli.cmd, Cmd::Helper { .. });
     let helper_service = matches!(cli.cmd, Cmd::Helper { service: true });
     let dirs = AgentConfig::load_for_rollback(cli.config.as_deref());
-    let store = Store::new(&if helper { dirs.helper_dir() } else { dirs.state_dir });
+    let dir = if helper { dirs.helper_dir() } else { dirs.state_dir };
+    // Before the start is counted: a second process says nothing about this version.
+    let lock = StateLock::at_start(&dir)?;
+    let store = Store::new(&dir);
     match std::env::current_exe().map_err(Into::into).and_then(|exe| store.at_start(&exe)) {
         Ok(Start::Normal) => {}
         Ok(Start::RolledBack) => {
@@ -408,14 +412,14 @@ fn run_process(cli: Cli, cancel: CancellationToken, on_start: impl Future<Output
             init_logging(&cfg, log_file_for(&cfg, "agent", service));
             runtime()?.block_on(async move {
                 tokio::spawn(on_start);
-                agent::run(AgentOptions { service, ..AgentOptions::new(cfg) }, cancel).await
+                agent::run(AgentOptions { service, lock, ..AgentOptions::new(cfg) }, cancel).await
             })
         }
         Cmd::Helper { service } => {
             init_logging(&cfg, log_file_for(&cfg, "helper", service));
             runtime()?.block_on(async move {
                 tokio::spawn(on_start);
-                ilios_agent::helper::run_helper(cfg, service, cancel).await
+                ilios_agent::helper::run_helper(cfg, service, lock, cancel).await
             })
         }
         _ => bail!("not a service command"),

@@ -137,7 +137,8 @@ Rules enforced by the server:
   - unlocks the account;
   - revokes the user's sessions and API tokens;
   - sets `must_change_password`.
-- `reset-mfa` clears the user's TOTP secret and recovery codes.
+- `reset-mfa` removes the user's authenticator app, passkeys and recovery codes. After an account was
+  taken over do both: a password reset alone leaves passkeys, which open the account without a password.
 - Neither works on your own account (409 `own_account`): change your password and MFA on the
   profile page, which asks for the current ones.
 
@@ -162,7 +163,7 @@ ilios-server admin accept-audit-tail
 - `reset-password` unlocks the account and revokes its sessions and, without `--keep-api-tokens`,
   its API tokens. Unlike the API reset it does **not** set `must_change_password`. It does not touch
   MFA.
-- `reset-mfa` switches MFA off, unlocks the account and revokes its sessions. The password stays.
+- `reset-mfa` switches MFA off, removes all passkeys, unlocks the account and revokes its sessions. The password stays.
 - `accept-audit-tail` is for the time after a database restore; see
   [../install/BACKUP_RESTORE.md](../install/BACKUP_RESTORE.md).
 
@@ -190,7 +191,7 @@ ILIOS server can always get back in:
 | Lost | What to do |
 |---|---|
 | Password | `admin reset-password --username <U>` |
-| Phone and recovery codes | `admin reset-mfa --username <U>`, log in with the password, set MFA up again on the profile page |
+| Phone or passkey, and recovery codes | `admin reset-mfa --username <U>`, log in with the password, set MFA up again on the profile page |
 | Both | both commands |
 | User name | `admin list-users` |
 
@@ -247,7 +248,9 @@ Behaviour:
 
 ## 2. Account security
 
-### 2.1 Multi-factor authentication (TOTP)
+### 2.1 Multi-factor authentication
+
+A second factor is an authenticator app (TOTP) or a passkey (section 2.4); a user can have both.
 
 From `crates/ilios-server/src/auth/mfa.rs` and `crates/ilios-server/src/api/auth.rs`.
 
@@ -265,13 +268,14 @@ Errors:
 
 | Code | Meaning |
 |---|---|
-| 409 `mfa_already_enabled` | MFA is already on |
+| 409 `mfa_already_enabled` | an authenticator app is already set up |
 | 409 `mfa_setup_required` | `enable` was called before `setup` |
 | 401 `invalid_code` | wrong TOTP or recovery code |
 
 **Enforcing MFA for administrators.** Set `security.require_mfa_for_admins` to `true` (runtime
-setting, section 13). An admin without MFA then gets 403 `mfa_enrollment_required` on everything
-except `/auth/me`, `/auth/logout`, `/auth/password`, `/auth/mfa/setup` and `/auth/mfa/enable`.
+setting, section 13). An admin without an authenticator app or passkey then gets 403
+`mfa_enrollment_required` on everything except `/auth/me`, `/auth/logout`, `/auth/password`,
+`/auth/confirm` and the routes that set up one of them.
 
 **Login with MFA.** A login for a user with MFA returns `{mfa_required: true}`. Until the code is
 verified, other calls return 401 `mfa_required`.
@@ -315,7 +319,7 @@ Some operations need an interactive session. Calls with a token return 403 `sess
 ("this operation requires an interactive session, not an API token"). These are:
 
 - `POST /auth/password`;
-- `POST /auth/mfa/setup`, `POST /auth/mfa/enable`, `POST /auth/mfa/disable`;
+- `POST /auth/mfa/setup`, `POST /auth/mfa/enable`, `POST /auth/mfa/disable`, `/auth/passkeys`;
 - `/auth/sessions` and `/auth/tokens` (a token cannot mint, list or revoke tokens; it may revoke
   itself);
 - creating, changing, deleting and resetting users;
@@ -328,6 +332,102 @@ Example: a read-only token for a monitoring script.
 ```bash
 curl -s -H "Authorization: Bearer $ILIOS_API_TOKEN" https://ilios.example.org:8443/api/v1/incidents/stats
 ```
+
+### 2.4 Passkeys
+
+A passkey is a key kept by a device, a password manager or a security key. It replaces the code after
+the password, or, unlocked with a PIN, fingerprint or face, the whole login. It cannot be guessed and
+does not work on a forged login page.
+
+**What you have to set up once.** Enter the address people open ILIOS under in the setting
+`notifications.public_base_url`, for example `https://ilios.example.org:8443`:
+
+- It must be a name. Browsers do not allow passkeys for an IP address such as
+  `https://192.168.1.10:8443`; give the server a name in your DNS or in the `hosts` files.
+- It must start with `https://`, and the browser must trust the certificate. After clicking away a
+  certificate warning browsers refuse passkeys; import the ILIOS CA certificate or use a certificate
+  of your own ([../install/INSTALL.md](../install/INSTALL.md)).
+- Everybody must open ILIOS under exactly this address, including the port.
+- Choose the name for good: passkeys belong to it. After a change of the name they no longer work
+  (they are shown as unusable); users log in with an authenticator app or a recovery code and add new
+  ones. An administrator helps with `reset-mfa`.
+
+**Users** add, rename and remove passkeys on their own (up to 20 each), after a confirmation with the
+password. The first second factor of an account comes with 10 recovery codes, shown once. A passkey
+fulfils `security.require_mfa_for_admins`.
+
+**Lost device:** log in with another passkey, the authenticator app or a recovery code and remove the
+lost one. Without any of these an administrator resets MFA (section 1.2) or uses the command line
+(section 1.3).
+
+**"A passkey of ILIOS account … may have been copied"** is an incident ILIOS opens when the counter
+some security keys keep went backwards: two devices may hold the same key. The login was refused. Ask
+the user, then remove the passkey and add a new one.
+
+### 2.5 Login through your own login provider (OpenID Connect)
+
+Users can log in with the account they already have at Microsoft Entra ID, Keycloak, Authentik,
+Google Workspace or another OpenID Connect provider. One provider can be configured. It is off after
+an installation or upgrade, and passwords keep working next to it.
+
+**At the provider** create an application (also called client or app registration):
+
+| Asked for | Enter |
+|---|---|
+| Type | web application, confidential client, authorization code flow |
+| Redirect URI | the address ILIOS shows as `redirect_uri`: `<notifications.public_base_url>/api/v1/auth/oidc/callback`, character for character |
+| Signature of the ID token | RS256 (the usual default) or ES256 |
+| Claims of the ID token | `preferred_username`, `name`, `email`; for roles from groups also the groups. They must be in the ID token: ILIOS does not ask the userinfo endpoint |
+
+**In ILIOS** first set `notifications.public_base_url` to the address people open ILIOS under
+(`https://…`), then enter (`PUT /auth/oidc/provider`):
+
+| Field | Meaning |
+|---|---|
+| `name` | text of the button on the login page |
+| `issuer` | the address the provider calls itself, for example `https://id.example.org/realms/staff` or `https://login.microsoftonline.com/<tenant id>/v2.0`. ILIOS reads the rest from `<issuer>/.well-known/openid-configuration` and says so when the spelling differs, including a `/` at the end |
+| `client_id`, `client_secret` | from the application at the provider. The secret is stored encrypted and never shown again. When it expires there, enter the new one here |
+| `ca_pem` | only for a provider with a certificate of your own CA: that CA certificate |
+| `scopes` | what is requested, normally `openid profile email`. Some providers need `groups` in addition |
+| `groups_claim` | name of the claim with the groups, `groups` by default; Keycloak roles: `realm_access.roles` |
+| `role_mapping` | which group gets which role; the highest matching role counts. Entra ID sends the object id of a group, not its name |
+| `auto_create` | who gets an account at the first login: `off` nobody, `mapped` members of a group in the mapping, `all` everybody your provider lets in, as viewer unless a group says more. With a public provider such as Google never use `all` |
+| `trusted_mfa` | values in `amr` or `acr` that mean that the provider asked for a second factor, for example `mfa`. Empty: ILIOS asks for its own whenever the account has one. Such a login also satisfies `security.require_mfa_for_admins`; API tokens of an administrator still need a second factor in ILIOS |
+| `password_for_linked` | `false`: linked users other than administrators can no longer log in with their ILIOS password |
+
+**Existing users** link their account on the profile page. ILIOS never links by name or e-mail
+address, because these can change hands; it uses the permanent id (`sub`) of the provider. An account
+created automatically gets a name with a suffix when the plain one is taken.
+
+**Roles.** The role of an automatically created account follows the groups at every login. Once an
+administrator changes the role in ILIOS it stays as set. Linked accounts keep their ILIOS role. An
+administrator role comes only from an explicit line in the mapping and opens an incident for the
+other administrators. Somebody who left all mapped groups is refused with `mapped`. The last active
+administrator is never demoted.
+
+**Removing people.** Disabling somebody at the provider stops new logins, but not a session that is
+open in ILIOS (at most `session_absolute_hours`), API tokens, passkeys or the ILIOS password. Disable
+the user in ILIOS as well.
+
+**When the provider is down** nobody can log in through it. Open sessions go on. Everybody with an
+ILIOS password or passkey uses that; with `password_for_linked: false` linked users wait, unless an
+administrator turns the setting or the provider off. Administrators can always use their password:
+keep at least one administrator with a password and second factor that work without the provider. If
+none is left, `ilios-server admin reset-password` (section 1.3) gives one a new password.
+
+**Confirmation.** Where ILIOS asks for the password again, linked users can log in at the provider
+again. The provider must state the time of the login (`auth_time`) in the ID token; Entra ID offers it
+as an optional claim. Without it use the ILIOS password or a passkey. A user without either gets a
+password from an administrator.
+
+**After changing the issuer** links to the old one no longer count: users link again, and accounts
+created automatically would be created a second time.
+
+Failed attempts are in the audit log as `auth.sso_login`, `auth.sso_link` and `auth.confirm` with the
+reason. Codes, tokens and the client secret are never recorded. A reverse proxy in front of ILIOS may
+log the callback address with the code in it; the code is useless without the cookie of that browser and the client
+secret, and works only once. Verified against a provider in the integration tests, not against the
+products named here.
 
 ```powershell
 Invoke-RestMethod -Headers @{ Authorization = "Bearer $env:ILIOS_API_TOKEN" } -Uri https://ilios.example.org:8443/api/v1/incidents/stats
@@ -531,9 +631,26 @@ The server hashes the file (SHA-256), signs it with its Ed25519 update key and s
 - 409 `already_exists`: the version/os/arch/package combination already exists;
 - 413 `payload_too_large`: the file is over the size limit.
 
-**An upload is offered immediately.** There is no API to stage or disable an uploaded update.
-Every agent with a matching os, arch and package type and an older version is offered the newest
-newer version at its next heartbeat. Remove an update with `DELETE /agent-updates/{id}`.
+**An upload is offered immediately**, unless it is rolled out in stages (below). Every agent with a
+matching os, arch and package type and an older version is offered the newest newer version at its
+next heartbeat. Remove an update with `DELETE /agent-updates/{id}`.
+
+**Staged rollout.** Set `agents.update_rollout` to `staged`, or choose it for one upload, and a build
+goes to a few computers first:
+
+- Stages: an optional test group (chosen agents or a system), then 10 %, then 50 %, then all
+  computers that can install the build. Computers that are online come first.
+- The next stage begins by itself when the updated computers of the current one have worked for an
+  hour. Computers that are switched off are not waited for.
+- The rollout stops, and nobody else is offered the build, when more than 10 % of the computers it
+  reached undo or refuse the update, fail to install it, run more failed modules than before, or are
+  not heard of for 45 minutes. With few computers one failure is enough. You get a `system_health`
+  notification with their names.
+- Pause, continue or abort it by hand. Continue after a stop offers the build to the failed
+  computers again; an agent that has undone a build does not install the same file again, so upload
+  a corrected build instead. It is offered whatever became of the earlier one.
+- An agent that cannot start an update at all, for example because its folder is not writable, does not
+  tell the server. It counts as failed when it still runs the old version 24 hours after the download.
 
 Agent side (`crates/ilios-agent/src/update.rs`):
 
@@ -623,6 +740,45 @@ Module ids differ per platform; `ilios-agent modules` lists the ones present on 
   ([../status/agent-core.md](../status/agent-core.md)).
 - `ILIOS_AGENT_LOG` sets a log filter.
 
+### 3.8 Devices without an agent (syslog)
+
+Routers, firewalls and NAS boxes can send their log to ILIOS. The messages become events like those
+of agents: they can be searched, are checked by the rules and are deleted with the other events.
+
+1. Open a listener in `server.toml`, for example
+
+   ```toml
+   [syslog]
+   udp_bind = "0.0.0.0:5514"
+   ```
+
+   restart the server, and allow the port in the firewall of the server for your own network only.
+   `tcp_bind` and `tls_bind` (with the certificate of the web UI) work the same way; prefer them when
+   the device offers them. Ports below 1024 need an extra right on Linux, see the head of
+   `ilios-server.service`.
+2. Enter the server's address and this port as syslog or remote log target in the device.
+3. `GET /devices/unknown` now lists the device as a sender that is not registered. Its messages are
+   dropped until you register it: `POST /devices` with a name, this address and a system.
+
+- **Silence:** with `silence_minutes` the notification triggers `agent_offline` and `agent_online`
+  also report a device that has sent nothing for that long. Choose a time in which the device always
+  writes something. Off by default.
+- **Limits:** each device may send `max_per_minute` (6000) messages, all together `max_per_second`
+  (2000, `server.toml`). What exceeds them is dropped, counted and shown in `/system/status`.
+- **Recognised messages:** logins of OpenSSH, Dropbear, MikroTik and Synology and the firewall lines
+  of Linux (netfilter), pfSense and OPNsense become login and firewall events, so that the rules for
+  password guessing and port scans and the threat indicators apply. Everything else is stored as a log
+  entry with its text. These formats were implemented from their documentation and tested with
+  written samples, not with real devices.
+- **Time:** the device's own time is used only when it names its time zone and is plausible;
+  otherwise the time of arrival counts.
+- **Forged messages:** anybody who can reach the UDP port can send messages under the address of a
+  registered device. Treat events of devices as hints. Nothing automatic follows from them:
+  incidents that consist only of device events get no automatic AI analysis, and an agent cannot be
+  told to act on a device. With TCP or TLS a sender cannot pretend another address so easily; the
+  devices do not prove who they are in either case.
+- Passwords in messages are masked with the same patterns the agents use by default.
+
 ---
 
 ## 4. Agent configuration
@@ -650,7 +806,7 @@ Every change bumps the `config_version` of the affected non-revoked agents. Agen
 version in the heartbeat response, fetch the configuration (GetConfig) and apply it without a
 restart.
 
-`GET /agents/{id}/config` shows `{config, source_scope, policy_scopes, applied_version}`.
+`GET /agents/{id}/config` shows `{config, source_scope, profile, policy_scopes, applied_version}`.
 Compare `applied_version` with the server's version to see whether the agent picked the change
 up. The catalog of agent modules and their schemas is at `GET /module-catalog`.
 
@@ -709,6 +865,26 @@ With `privilege_mode = "separated"`:
 `single` runs everything in one process. Details: [../status/agent-core.md](../status/agent-core.md).
 
 Status: running the Windows service in either mode needs Administrator and has not been verified.
+
+### 4.5 Collection profiles
+
+A profile is a ready-made choice of what computers report, for all computers, a system or one agent
+(`/collection-profiles`; contents in `crates/ilios-server/src/agents/profiles.rs`):
+
+| Profile | Compared with the defaults |
+|---|---|
+| `workstation` | metrics every 5 minutes, connections looked at every 10 to 15 seconds, journal from priority notice, no containers |
+| `server` | also database logs and the search for secrets in files; keeps up to 1024 MB while the server is unreachable |
+| `minimal` | no processes, connections, file, registry, container and configuration changes; journal from priority warning; metrics every 5 minutes. Rules that need the missing data cannot fire |
+| `custom` | no profile, the default |
+
+- Look at `POST /collection-profiles/diff` before applying: it shows every value that changes, for how
+  many computers, and which individual settings stay.
+- Individual module settings and policies always win over a profile, also global ones over the
+  profile of a single agent.
+- Of several profiles only the most specific one counts, as a whole.
+- An applied profile stays as it was after a server upgrade. When the new version has a changed
+  one, `newer_version` says so; apply it again to get it.
 
 ---
 
@@ -982,6 +1158,23 @@ unchanged rules is kept.
 | Validate | `POST /rules/validate` | syntax, semantics and embedded tests |
 | Engine statistics | `GET /pipeline/stats` | loaded and rejected rules, indicators, suppressions, module switches |
 
+**Sigma rules** can be imported (`crates/ilios-detect/src/sigma.rs`):
+
+1. Send the files to `POST /rules/sigma/preview`. It shows each converted rule and, for a rule that
+   cannot be converted, every part that has no counterpart here.
+2. `POST /rules/sigma/import` stores the converted rules as drafts, which means switched off.
+3. Test a draft against stored events (section 5.5) and enable it.
+
+- Translated are the categories `process_creation`, `network_connection`, `file_event`,
+  `file_delete`, `dns_query`, `registry_*`, on Windows also `ps_script` and the categories only
+  Sysmon supplies (such as `image_load`), the Windows logs the agents read (such as `security`), and
+  the messages of `sshd`, `su` and `login` on Linux.
+- Not translated are counting and time windows, correlation rules, encodings (`base64`, `wide`),
+  comparisons of two fields, placeholders and regular expressions with look-around. Such a rule is
+  refused as a whole.
+- Many Windows rules look at fields that only Sysmon records. They are converted, and a note says so.
+- Mind the licence of the rules. Author, references and the Sigma id are kept in the converted rule.
+
 ### 5.5 Testing a rule against stored events (dry run)
 
 `POST /rules/test` with either `yaml` or `rule_id`. Optional fields:
@@ -1051,6 +1244,31 @@ Invoke-RestMethod -Method Post -Headers @{ Authorization = "Bearer $env:ILIOS_AP
   -Body $body -Uri https://ilios.example.org:8443/api/v1/threat-indicators/import
 ```
 
+**Threat lists** are downloaded by the server on a schedule. None is set up after installation.
+
+1. Look at `GET /threat-lists/suggestions`: it names a few well-known free lists with their licence
+   terms. Check that the terms allow your use. Any other text or CSV list of addresses, domains or
+   SHA-256 hashes works too, also one on a server of your own.
+2. Try it with `POST /threat-lists/preview`. The answer shows how many entries were found, some
+   examples, and what would be left out.
+3. Create it with `POST /threat-lists` and `"enabled": true`. The first download starts at once.
+
+What the server takes care of:
+
+- Entries that have left the list are removed; entries you switched off by hand stay off.
+- Private addresses, the server's own address and very large networks are never imported.
+- When a download fails, or a list suddenly arrives empty or loses more than half of its entries,
+  the stored entries stay and `/system/status` (component `downloads`) reports it. If the short list
+  is right, accept it with `POST /threat-lists/{id}/run` and `{"accept_shrink": true}`.
+- After `keep_days` (14) without a successful download the entries are no longer matched, because
+  old addresses belong to somebody else.
+- One download may have 64 MiB and `max_entries` (200000) entries; all lists together one million.
+- Addresses in your own network are contacted only while `notifications.allow_private_addresses`
+  is on; link-local and cloud metadata addresses never.
+
+A list tells the operator of its server that you use it, and from which address. Lists of addresses
+can contain errors: watch the detections of a new list for some days before you act on them.
+
 ### 5.8 Behaviour analytics
 
 The server runs six behaviour analyzers (`crates/ilios-detect/src/behavior.rs`):
@@ -1083,7 +1301,37 @@ UI: **Detection Rules → Vulnerabilities**.
 - Advisories are matched against the software inventory that agents report.
 - Findings are listed with `GET /vulnerabilities/findings`. Set their status with
   `PATCH /vulnerabilities/findings/{id}` and `{status: open|accepted|fixed}`.
-- There is no automatic advisory feed. Matching limits are listed in [../status/detect.md](../status/detect.md).
+- Packages of Debian, Ubuntu, AlmaLinux and Rocky Linux are compared only with advisories for the
+  release the agent runs on. Matching limits are listed in [../status/detect.md](../status/detect.md).
+
+**Automatic synchronisation** is off after installation. To let the server fetch advisories:
+
+1. Choose the distributions you run: `PUT /vulnerabilities/sync` with
+   `{"enabled": true, "ecosystems": ["Debian"]}`. `GET /vulnerabilities/sync` lists the names;
+   those with `in_inventory` can match something the agents report.
+2. The first run downloads the whole archive of each ecosystem into the data directory, up to 2 GiB,
+   and deletes it afterwards. Later runs (every 24 hours by default) fetch only what changed.
+3. The result per ecosystem is in `GET /vulnerabilities/sync`; failures also appear in
+   `/system/status` (component `downloads`).
+
+Without internet access, set `base_url` to a mirror in your own network. The server sends no
+inventory anywhere: it downloads complete lists and compares them itself.
+
+### 5.10 Maintenance windows
+
+A maintenance window holds back notifications during planned work, once or every week, for all
+computers, a system or one agent (`/maintenance-windows`). Weekly windows keep their local time when
+the clocks change.
+
+- Detections and incidents are stored as always. Only the notifications about incidents and about
+  computers going offline wait.
+- When it ends, each channel gets one message with the incidents and silent computers that its policies
+  would have reported. Nothing is sent when nothing was held back. A computer that is still silent is
+  then reported as offline.
+- Critical incidents are never held back, unless the window has `hold_critical`. Incidents about ILIOS
+  itself (section 12) and `system_health` always go out.
+- What counts is the time of the notification: events that an agent delivers after the window, about
+  things that happened during it, notify as usual.
 
 ---
 
@@ -1516,6 +1764,13 @@ Upgraded installations keep the policies they have.
 
 The state of both is stored in the database and survives a restart.
 
+**Summary.** `PUT /summary` turns on a daily or weekly message to the channels you choose, at an hour
+of your time zone: new and open incidents with the most important ones by name, silent computers,
+components of ILIOS that need attention, pending agent updates, and the number of new incidents in the
+previous period. When there is nothing to report it says "all quiet", so a missing summary is a
+warning sign. If the server was off at that hour, the summary is sent once after the start.
+`POST /summary/send` sends one now.
+
 ### 9.3 Deep links
 
 Set `notifications.public_base_url` (for example `https://ilios.example.org:8443`) to include links
@@ -1683,6 +1938,7 @@ repeated every hour until it succeeds:
 | Events | `retention.events_days` (whole daily partitions are dropped) |
 | Metric samples | `retention.metrics_days` |
 | Expired or revoked sessions | removed 7 days after expiry or revocation |
+| History of maintenance windows, reports about failed agent updates | 90 days |
 
 These are kept unless you set a number of days (0, the default, keeps them):
 
@@ -1718,6 +1974,7 @@ Runtime settings are stored in the database and changed without a restart (unles
 | `security.require_mfa_for_admins` | `[security]` in server.toml (false) | bool | restrict admins without MFA |
 | `agents.offline_after_secs` | 0 | 0–86400 | offline threshold; 0 = 3 × heartbeat |
 | `agents.offline_grace_secs` | 120 | 0–86400 | time for heartbeats after a start or database outage before agents are reported offline |
+| `agents.update_rollout` | `all_at_once` | `all_at_once`, `staged` | how a new agent build is offered when the upload does not say, see section 3.6 |
 | `agents.certificate_days` | 90 | 1–825 | agent certificate validity |
 | `enrollment.default_expiry_hours` | 24 | 1–8760 | default enrollment token lifetime |
 | `events.default_range_hours` | 24 | 1–8760 | default window of `/events` |
@@ -1739,8 +1996,8 @@ Runtime settings are stored in the database and changed without a restart (unles
 | `rules.test_max_events` | 50000 | 100–1000000 | dry-run event cap |
 | `rules.test_max_range_days` | 7 | 1–30 | dry-run window cap |
 | `remediation.proposal_expiry_hours` | 72 | 1–8760 | undecided proposals expire |
-| `notifications.allow_private_addresses` | true | bool | channels may use loopback and private addresses |
-| `notifications.public_base_url` | empty | ≤ 256 chars | base URL for deep links |
+| `notifications.allow_private_addresses` | true | bool | channels, threat lists and the advisory synchronisation may use loopback and private addresses |
+| `notifications.public_base_url` | empty | ≤ 256 chars | address people open ILIOS under: links in notifications, passkeys (section 2.4), login provider (section 2.5). Changing the host name makes existing passkeys unusable |
 | `notifications.retry_hours` | 24 | 0–168 | how long a delivery is tried again; 0 = only at once |
 | `monitoring.heartbeat_url` | empty | http(s) URL | external monitor, see section 14 |
 | `monitoring.min_free_disk_mb` | 2048 | 0–100000000 | free space of the data directory below which the server reports a problem; 0 = never |
@@ -1767,6 +2024,7 @@ Static configuration is read at start.
 | `[grpc]` | `bind` (`0.0.0.0:8444`), `max_connections` (8192), `max_connections_per_client` (1024; raise it when more agents than that share one address behind NAT) |
 | `[security]` | `login_max_failures` (5), `login_lockout_minutes` (15), `session_idle_minutes` (30), `session_absolute_hours` (12), `rate_limit_per_minute` (600), `auth_rate_limit_per_minute` (20), `require_mfa_for_admins` (initial value of the runtime setting) |
 | `[retention]` | `events_days` (30), `metrics_days` (14); initial values of the runtime settings |
+| `[syslog]` | `udp_bind`, `tcp_bind`, `tls_bind` (all empty = off), `max_per_second` (2000), see section 3.8 |
 | `[telemetry]` | `otlp_endpoint`: must stay empty (section 14) |
 | `[logging]` | `level` (`info`), `format` (`text` or `json`) |
 
@@ -1784,7 +2042,7 @@ authentication and without audit entries. Unmatched paths below `/health` or `/a
 |---|---|---|
 | `GET /health` | none | `{"status":"ok","version":"<version>"}`. Liveness: the process answers. |
 | `GET /health/ready` | none | `{"status":"ok"\|"unavailable","database":bool,"migrated":bool}`. 200 when the database is reachable and all migrations are applied, otherwise 503. |
-| `GET /system/status` | `dashboard:read` | state of the server's components: database, detection (backlog, lag), notifications, retention, disk space, certificates, background tasks |
+| `GET /system/status` | `dashboard:read` | state of the server's components: database, detection (backlog, lag), notifications, retention, disk space, certificates, background tasks, scheduled downloads, syslog intake |
 | `GET /pipeline/stats` | `rules:read` | queue, rules, indicators, suppressions, module switches |
 | Modules page / `GET /modules` | `modules:read` | health of built-in modules, computed from live data (for example `notify.<kind>` is degraded when the latest delivery of an enabled channel failed) |
 | Dashboard | `dashboard:read` | overview counters |
@@ -1859,6 +2117,7 @@ Messages below are quoted from the code.
 | `UI not built. The REST API is available under /api/v1.` | browser, `https://<host>:8443/` | `[http] static_dir` does not contain the built web UI. Point it at the installed UI directory or build `web/`. |
 | 423 `account_locked` | login | Wait for `Retry-After`, or unlock with `POST /users/{id}/reset-password` or `ilios-server admin reset-password`. |
 | 403 `password_change_required` | any API call | The user must change the password first (`POST /auth/password`). |
+| 403 `sso_required` | login with a password | The account is linked and the login provider is mandatory for linked accounts (section 2.5). |
 | 403 `mfa_enrollment_required` | any API call by an admin | `security.require_mfa_for_admins` is on; enrol MFA via the Profile page. |
 | 403 `session_required` | token-based script | The endpoint needs an interactive session (section 2.3). |
 | 403 `csrf_failed` | browser or cookie-based client | Missing or stale `X-CSRF-Token` header. |

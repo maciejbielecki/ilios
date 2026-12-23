@@ -368,7 +368,7 @@ async fn renew(shared: &Shared, client: &mut Client, ident: &Identity) -> Result
         }
     }
     let (nb, na) = crate::enroll::check_issued(&resp.certificate_pem, &key_pem, ident.agent_id, &ca_pem)?;
-    let new_ident = Identity::store_renewed(&shared.state_dir, &key_pem, &resp.certificate_pem, nb, na)?;
+    let new_ident = Identity::store_renewed(&shared.state_dir, ident.agent_id, &key_pem, &resp.certificate_pem, nb, na)?;
     shared.emit(
         agent_event("certificate_renewed", Severity::Info, format!("agent certificate renewed, valid until {na}"))
             .field("not_after", na.to_rfc3339()),

@@ -2,6 +2,7 @@
 
 pub mod config;
 pub mod module_health;
+pub mod profiles;
 pub mod registry;
 
 use std::collections::HashSet;
@@ -14,6 +15,7 @@ use sqlx::Row;
 use uuid::Uuid;
 
 use crate::bus::DomainEvent;
+use crate::maintenance_windows;
 use crate::notify_service::{self, outbox};
 use crate::state::AppState;
 
@@ -34,6 +36,82 @@ pub fn offline_threshold_secs(state: &AppState, agent_id: Uuid) -> i64 {
 /// Derived online flag.
 pub fn is_online(state: &AppState, agent_id: Uuid, status: &str, last_seen: Option<DateTime<Utc>>) -> bool {
     status == "active" && last_seen.is_some_and(|t| (Utc::now() - t).num_seconds() <= offline_threshold_secs(state, agent_id))
+}
+
+/// A computer with an agent that may connect.
+#[derive(Debug, Clone)]
+pub struct Computer {
+    pub id: Uuid,
+    pub system_id: Uuid,
+    pub name: String,
+    pub os: String,
+    pub arch: String,
+    pub version: String,
+    /// Package that the agent installs its updates from, once it has asked.
+    pub package: Option<String>,
+    /// `None`: enrolled, but never reported.
+    pub last_seen: Option<DateTime<Utc>>,
+    /// Often switched off, like a laptop.
+    pub often_off: bool,
+    /// Modules that do not run although they should, as of the last heartbeat.
+    pub failed_modules: i32,
+}
+
+impl Computer {
+    pub fn is_online(&self, state: &AppState) -> bool {
+        is_online(state, self.id, "active", self.last_seen)
+    }
+}
+
+/// All computers. The one place that selects them for the summary and for
+/// the rollout of agent updates.
+pub async fn computers(db: impl sqlx::PgExecutor<'_>) -> Result<Vec<Computer>, sqlx::Error> {
+    sqlx::query(
+        "SELECT id, system_id, name, os_family, arch, agent_version, update_package, last_seen_at, often_off,
+                (SELECT count(*) FROM jsonb_each(CASE jsonb_typeof(health->'modules') WHEN 'object' THEN health->'modules' ELSE '{}' END) m
+                 WHERE m.value->>'state' = 'failed')::int AS failed_modules
+         FROM agents WHERE status = 'active' AND kind = 'agent'
+         ORDER BY name, id",
+    )
+    .fetch_all(db)
+    .await?
+    .iter()
+    .map(|r| {
+        Ok(Computer {
+            id: r.try_get("id")?,
+            system_id: r.try_get("system_id")?,
+            name: r.try_get("name")?,
+            os: r.try_get("os_family")?,
+            arch: r.try_get("arch")?,
+            version: r.try_get("agent_version")?,
+            package: r.try_get("update_package")?,
+            last_seen: r.try_get("last_seen_at")?,
+            often_off: r.try_get("often_off")?,
+            failed_modules: r.try_get("failed_modules")?,
+        })
+    })
+    .collect()
+}
+
+/// Those of `computers` for which a newer build has been published, other than
+/// one whose rollout was stopped or given up.
+pub async fn outdated(db: impl sqlx::PgExecutor<'_>, computers: &[Computer]) -> Result<Vec<Uuid>, sqlx::Error> {
+    let builds: Vec<(String, String, String, String)> = sqlx::query_as(
+        "SELECT os, arch, package, version FROM agent_updates u WHERE enabled AND NOT EXISTS (
+                SELECT 1 FROM agent_rollouts r WHERE r.update_id = u.id AND r.state IN ('stopped', 'aborted'))",
+    )
+    .fetch_all(db)
+    .await?;
+    let newer = |c: &Computer| {
+        !c.version.is_empty()
+            && builds.iter().any(|(os, arch, package, version)| {
+                *os == c.os
+                    && *arch == c.arch
+                    && c.package.as_ref().is_none_or(|p| p == package)
+                    && compare_versions(version, &c.version).is_gt()
+            })
+    };
+    Ok(computers.iter().filter(|c| newer(c)).map(|c| c.id).collect())
 }
 
 const LIVENESS_INTERVAL: Duration = Duration::from_secs(5);
@@ -85,9 +163,11 @@ pub async fn liveness_loop(state: AppState) {
 
 /// One check; `observed` = seconds during which heartbeats could arrive.
 async fn check_liveness(state: &AppState, observed: i64) -> Result<(), sqlx::Error> {
-    let rows = sqlx::query("SELECT id, status, last_seen_at, offline_notified_at, often_off FROM agents WHERE status = 'active'")
-        .fetch_all(&state.db_work)
-        .await?;
+    let rows = sqlx::query(
+        "SELECT id, status, last_seen_at, offline_notified_at, often_off FROM agents WHERE status = 'active' AND kind = 'agent'",
+    )
+    .fetch_all(&state.db_work)
+    .await?;
     let mut agents = Vec::with_capacity(rows.len());
     for r in rows {
         let id: Uuid = r.try_get("id")?;
@@ -113,13 +193,19 @@ async fn check_liveness(state: &AppState, observed: i64) -> Result<(), sqlx::Err
 
     let grace = state.settings.get_i64("agents.offline_grace_secs");
     let mut stored = false;
+    let mut silent = Vec::new();
     for a in &agents {
         let may_report = observed >= grace.max(offline_threshold_secs(state, a.id));
         if a.online && a.reported {
             stored |= report_online(state, a).await?;
         } else if !a.online && !a.reported && !a.often_off && may_report {
-            stored |= report_offline(state, a).await?;
+            silent.push(a);
         }
+    }
+    // stays unreported during a maintenance window, and is therefore reported after it
+    let expected = maintenance_windows::silent_agents(state, &silent.iter().map(|a| a.id).collect::<Vec<_>>()).await?;
+    for a in silent.into_iter().filter(|a| !expected.contains(&a.id)) {
+        stored |= report_offline(state, a).await?;
     }
     if stored {
         notify_service::wake(state);

@@ -9,7 +9,9 @@ use std::sync::atomic::Ordering;
 use std::time::Duration;
 
 use chrono::{DateTime, Utc};
-use ilios_notify::{DedupKey, Notification, NotificationContext, NotifyError, PlanDecision, PlannedDelivery, Trigger};
+use ilios_notify::{
+    ChannelHandle, DedupKey, Notification, NotificationContext, NotifyError, PlanDecision, PlannedDelivery, Policy, Trigger,
+};
 use serde_json::{Value, json};
 use sqlx::{PgConnection, Row};
 use tokio::task::JoinSet;
@@ -17,6 +19,7 @@ use uuid::Uuid;
 
 use super::NotifyService;
 use crate::bus::{DomainEvent, IncidentChange};
+use crate::maintenance_windows::{self, Held};
 use crate::pipeline::incidents::until_stored;
 use crate::state::AppState;
 
@@ -162,12 +165,23 @@ async fn plan_once(state: &AppState, svc: &NotifyService) -> anyhow::Result<bool
             attempts: r.try_get("attempts")?,
         });
     }
-    let (mut done, mut postponed, mut contexts) = (Vec::new(), Vec::new(), Vec::new());
+    if intents.iter().any(|i| maintenance_windows::is_holdable(&i.trigger)) {
+        maintenance_windows::sync(state).await?;
+    }
+    let (policies, channels) = (svc.policies(), svc.channels());
+    let (mut done, mut postponed, mut held, mut messages) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
     for i in &intents {
-        match context_of(state, i).await {
-            Ok(ctx) => {
+        if let Some(id) = i.subject
+            && maintenance_windows::is_holdable(&i.trigger)
+            && let Some(h) = maintenance_windows::holding(state, &i.trigger, id, i.created_at).await?
+        {
+            held.push((i.id, h));
+            continue;
+        }
+        match messages_of(state, i, &policies, &channels).await {
+            Ok(m) => {
                 done.push(i.id);
-                contexts.extend(ctx);
+                messages.extend(m);
             }
             Err(e) if e.downcast_ref::<sqlx::Error>().is_some_and(crate::db::is_transient) => return Err(e),
             Err(e) if i.attempts + 1 >= MAX_PLAN_ATTEMPTS => {
@@ -183,15 +197,20 @@ async fn plan_once(state: &AppState, svc: &NotifyService) -> anyhow::Result<bool
     }
 
     let before = svc.dispatcher.export_state();
-    let (policies, channels) = (svc.policies(), svc.channels());
-    let mut batches: Vec<Vec<PlannedDelivery>> =
-        contexts.iter().map(|ctx| svc.dispatcher.plan(&policies, &channels, ctx)).filter(|b| !b.is_empty()).collect();
+    let mut batches: Vec<Vec<PlannedDelivery>> = messages
+        .iter()
+        .map(|(to, ctx)| match to {
+            Some(to) => svc.dispatcher.plan_direct(&channels, to, ctx),
+            None => svc.dispatcher.plan(&policies, &channels, ctx),
+        })
+        .filter(|b| !b.is_empty())
+        .collect();
     batches.extend(svc.dispatcher.plan_due_digests(&channels).into_iter().map(|d| vec![d]));
     svc.dispatcher.prune();
-    if batches.is_empty() && done.is_empty() && postponed.is_empty() {
+    if batches.is_empty() && done.is_empty() && postponed.is_empty() && held.is_empty() {
         return Ok(false);
     }
-    match store_plan(state, svc, &batches, &done, &postponed).await {
+    match store_plan(state, svc, &batches, done, &postponed, &held).await {
         Ok(rows) => {
             for id in rows {
                 state.bus.publish_stored(DomainEvent::NotificationDelivery { delivery_id: id });
@@ -207,13 +226,25 @@ async fn plan_once(state: &AppState, svc: &NotifyService) -> anyhow::Result<bool
     Ok(intents.len() as i64 == PLAN_BATCH)
 }
 
-async fn context_of(state: &AppState, i: &Intent) -> anyhow::Result<Option<NotificationContext>> {
+/// A message, and the channels it goes to when policies do not decide that.
+type Message = (Option<Vec<Uuid>>, NotificationContext);
+
+async fn messages_of(state: &AppState, i: &Intent, policies: &[Policy], channels: &[ChannelHandle]) -> anyhow::Result<Vec<Message>> {
     let trigger: Trigger = i.trigger.parse().map_err(|e: String| anyhow::anyhow!(e))?;
-    let mut ctx = super::context_for(state, trigger, i.subject, &i.data).await?;
-    if let Some(c) = &mut ctx {
+    let mut out: Vec<Message> = match (trigger, i.subject) {
+        (Trigger::MaintenanceSummary, Some(id)) => {
+            maintenance_windows::summary(state, policies, channels, id).await?.into_iter().map(|(to, c)| (Some(to), c)).collect()
+        }
+        (Trigger::Summary, _) => {
+            let (to, c) = crate::summary::message(state, &i.data).await?;
+            vec![(Some(to), c)]
+        }
+        _ => super::context_for(state, trigger, i.subject, &i.data).await?.map(|c| (None, c)).into_iter().collect(),
+    };
+    for (_, c) in &mut out {
         c.notification.ts = i.created_at;
     }
-    Ok(ctx)
+    Ok(out)
 }
 
 async fn restore(state: &AppState, svc: &NotifyService) -> Result<(), sqlx::Error> {
@@ -227,16 +258,23 @@ async fn restore(state: &AppState, svc: &NotifyService) -> Result<(), sqlx::Erro
     Ok(())
 }
 
-/// Store deliveries and flood-protection state, delete the intents. Returns
-/// the ids of the deliveries.
+/// Store deliveries, what is held back and the flood-protection state, delete
+/// the intents. Returns the ids of the deliveries.
 async fn store_plan(
     state: &AppState,
     svc: &NotifyService,
     batches: &[Vec<PlannedDelivery>],
-    done: &[i64],
+    mut done: Vec<i64>,
     postponed: &[i64],
+    held: &[(i64, Held)],
 ) -> Result<Vec<Uuid>, sqlx::Error> {
     let mut tx = state.db_work.begin().await?;
+    for (intent, h) in held {
+        // otherwise the intent stays and is planned as usual in the next round
+        if maintenance_windows::store_held(&mut tx, h).await? {
+            done.push(*intent);
+        }
+    }
     let mut ids = Vec::new();
     for b in batches {
         let batch = Uuid::now_v7();
@@ -275,7 +313,7 @@ async fn store_plan(
         }
     }
     if !done.is_empty() {
-        sqlx::query("DELETE FROM notification_outbox WHERE id = ANY($1)").bind(done).execute(&mut *tx).await?;
+        sqlx::query("DELETE FROM notification_outbox WHERE id = ANY($1)").bind(&done).execute(&mut *tx).await?;
     }
     if !postponed.is_empty() {
         sqlx::query("UPDATE notification_outbox SET attempts = attempts + 1, not_before = now() + interval '1 minute' WHERE id = ANY($1)")

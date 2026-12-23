@@ -63,10 +63,14 @@ zeroize = { version = "1", features = ["derive"] }
 subtle = "2"
 hmac = "0.12"
 sha1 = "0.10"
+# signatures of passkeys and ID tokens; the version rustls uses
+ring = "0.17"
 data-encoding = "2"
 ipnet = "2"
 boon = "0.6"
 percent-encoding = "2"
+# the ZIP archives of the OSV database (already in the tree through ilios-plugin)
+flate2 = "1"
 # free disk space (the version the collectors use)
 sysinfo = { version = "0.38", default-features = false, features = ["disk"] }
 

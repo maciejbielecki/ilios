@@ -96,6 +96,8 @@ pub struct SessionInfo {
     pub must_change_password: bool,
     /// Set while the session counts as confirmed (see [`confirm`]).
     pub confirmed_until: Option<DateTime<Utc>>,
+    /// The login provider checked a second factor and is trusted with that.
+    pub provider_mfa: bool,
 }
 
 /// Look up a session by token (`None` = unknown/expired/revoked/user disabled)
@@ -105,7 +107,7 @@ pub async fn authenticate(state: &AppState, token: &str) -> Result<Option<Sessio
         return Ok(None);
     }
     let row = sqlx::query(
-        "SELECT s.id, s.user_id, s.csrf_token, s.mfa_verified, s.last_seen_at,
+        "SELECT s.id, s.user_id, s.csrf_token, s.mfa_verified, s.last_seen_at, s.provider_mfa,
                 CASE WHEN s.confirmed_until > now() THEN s.confirmed_until END AS confirmed_until,
                 u.username, u.role, u.disabled, u.mfa_enabled, u.must_change_password
          FROM sessions s JOIN users u ON u.id = s.user_id
@@ -130,6 +132,7 @@ pub async fn authenticate(state: &AppState, token: &str) -> Result<Option<Sessio
         mfa_enabled: r.try_get("mfa_enabled")?,
         must_change_password: r.try_get("must_change_password")?,
         confirmed_until: r.try_get("confirmed_until")?,
+        provider_mfa: r.try_get("provider_mfa")?,
     };
     let last_seen: DateTime<Utc> = r.try_get("last_seen_at")?;
     if info.mfa_verified && Utc::now() - last_seen > Duration::seconds(15) {

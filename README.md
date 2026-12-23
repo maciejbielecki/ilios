@@ -243,8 +243,7 @@ status file under [docs/status/](docs/status/); they are merged in
   small local model, qwen2.5:1.5b on Ollama, was run end to end; see
   [VERIFIED_FEATURES](docs/VERIFIED_FEATURES.md); no cloud LLM was contacted); real
   chat/e-mail services (protocol-level mocks only); a version-to-version
-  upgrade; the CI workflows (never run on
-  GitHub).
+  upgrade under a service manager.
 * Not implemented: OpenTelemetry export, Windows ETW collection, eBPF
   sensors, automatic (approval-free) remediation.
 

@@ -240,7 +240,7 @@ the id of the new agent.
    |---|---|
    | `config_version` | current configuration version; differs from the applied one → agent calls `GetConfig` |
    | `renew_certificate` | < 1/3 of the certificate lifetime left |
-   | `update_available` | an enabled update newer than `agent_version` exists for the agent's OS and architecture |
+   | `update_available` | an enabled update newer than `agent_version` exists for the agent's OS and architecture and is offered to it (a staged rollout begins with a few agents) |
    | `resend_hello` | the server has not seen a `Hello` from this agent since it started |
 
    The agent logs a clock-skew warning from `server_time_unix_ms`.
@@ -288,7 +288,9 @@ system.
   counted (`dropped_events`) and a `buffer_overflow` agent event is recorded.
 * A batch that the buffer refuses (disk full, locked) is kept and repeated with
   growing delays for about two minutes while the collectors wait. What is then
-  given up is counted in `dropped_events` and reported as `events_lost`.
+  given up is counted in `dropped_events` and reported as `events_lost`. For an
+  hour it also holds back the read positions of the collectors concerned, so a
+  restart of the agent in that time reads the records again.
 * A buffer file that SQLite reports as damaged is renamed to
   `buffer.db.corrupt-<time>` (the newest two are kept), a new one is started and
   a `buffer_corrupt` event is recorded.
@@ -395,7 +397,9 @@ access and no identity material. They talk over local IPC (`crates/ilios-agent/s
   connection is dropped. Both processes run the same executable; a different
   `IPC_VERSION` (now 3) ends the session.
 * Each `Events` batch has a number. The main process sends `Ack` once the batch
-  is in its buffer; the helper keeps unconfirmed batches in memory and sends them
+  is in its buffer (`stored: true`) or was given up (`stored: false`, see
+  section 6); only the first moves the saved read positions of the helper's
+  collectors on. The helper keeps unconfirmed batches in memory and sends them
   again to the next session. After `Stop` the helper stops its modules, delivers
   what is left, waits up to 5 s for the acknowledgements and closes the session.
 * Linux: Unix domain socket, mode `0600`, owned by the agent account when the

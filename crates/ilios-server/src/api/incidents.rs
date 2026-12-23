@@ -95,7 +95,7 @@ fn merged_conflict(into_id: Uuid, into_ref: &str, what: &str) -> ApiError {
 }
 
 const SUMMARY_COLUMNS: &str = "i.id, i.number, i.title, i.status, i.severity, i.confidence, i.category, i.system_id, s.name AS system_name,
-    i.agent_id, a.name AS agent_name, i.host, a.os_family, i.source, i.rule_id, i.event_count, i.detection_count, i.first_event_at,
+    i.agent_id, a.name AS agent_name, a.kind AS agent_kind, i.host, a.os_family, i.source, i.rule_id, i.event_count, i.detection_count, i.first_event_at,
     i.last_event_at, i.created_at, i.updated_at, i.assignee_id, u.username AS assignee_name, i.ai_status, i.mitre, i.tags,
     i.resolved_at, i.closed_at";
 
@@ -117,6 +117,7 @@ fn summary_json(r: &PgRow) -> Result<Value, sqlx::Error> {
         "system_name": r.try_get::<String, _>("system_name")?,
         "agent_id": r.try_get::<Option<Uuid>, _>("agent_id")?,
         "agent_name": r.try_get::<Option<String>, _>("agent_name")?,
+        "agent_kind": r.try_get::<Option<String>, _>("agent_kind")?,
         "host": r.try_get::<String, _>("host")?,
         "os_family": r.try_get::<Option<String>, _>("os_family")?,
         "source": r.try_get::<String, _>("source")?,
@@ -890,7 +891,7 @@ async fn events(
 }
 
 const DET_COLUMNS: &str = "d.id, d.ts, d.rule_id, d.rule_name, d.source, d.severity, d.confidence, d.system_id, s.name AS system_name,
-    d.agent_id, a.name AS agent_name, d.host, d.group_key, d.title, d.summary, d.event_ids, d.context, d.incident_id,
+    d.agent_id, a.name AS agent_name, a.kind AS agent_kind, d.host, d.group_key, d.title, d.summary, d.event_ids, d.context, d.incident_id,
     i.number AS incident_number, d.suppressed, d.suppression_id";
 const DET_FROM: &str = "detections d LEFT JOIN systems s ON s.id = d.system_id LEFT JOIN agents a ON a.id = d.agent_id
     LEFT JOIN incidents i ON i.id = d.incident_id";
@@ -909,6 +910,7 @@ fn detection_json(r: &PgRow) -> Result<Value, sqlx::Error> {
         "system_name": r.try_get::<Option<String>, _>("system_name")?,
         "agent_id": r.try_get::<Option<Uuid>, _>("agent_id")?,
         "agent_name": r.try_get::<Option<String>, _>("agent_name")?,
+        "agent_kind": r.try_get::<Option<String>, _>("agent_kind")?,
         "host": r.try_get::<String, _>("host")?,
         "group_key": r.try_get::<String, _>("group_key")?,
         "title": r.try_get::<String, _>("title")?,

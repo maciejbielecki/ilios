@@ -258,9 +258,11 @@ async fn http2_and_graceful_shutdown_work() {
     assert_eq!((r.version(), r.status()), (reqwest::Version::HTTP_2, StatusCode::OK));
     // the client keeps its connection open: stopping must not wait for it
     let started = Instant::now();
-    srv.stop().await;
+    // not `stop`: that also drops the database, which takes longer than the server
+    let halted = srv.halt().await;
     assert!(started.elapsed() < Duration::from_secs(15), "{:?}", started.elapsed());
     assert!(http.get(&url).send().await.is_err());
+    drop(halted);
 }
 
 #[tokio::test]
@@ -462,7 +464,7 @@ async fn reports_are_deleted_by_their_author() {
     srv.stop().await;
 }
 
-async fn cli(srv: &TestServer, args: &[&str]) -> (i32, String) {
+pub async fn cli(srv: &TestServer, args: &[&str]) -> (i32, String) {
     let cfg = crate::common::test_config(&srv.db.url, srv.dir.path());
     let path = srv.dir.path().join("cli.toml");
     std::fs::write(&path, toml::to_string(&cfg).unwrap()).unwrap();

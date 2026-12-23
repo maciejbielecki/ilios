@@ -50,9 +50,11 @@ pub enum ToHelper {
         sha256: String,
         signature: String,
     },
-    /// The batch with this number is in the durable buffer.
+    /// The main process is done with the batch: it is in the durable buffer, or
+    /// (`stored` = false) was given up after many attempts.
     Ack {
         seq: u64,
+        stored: bool,
     },
     /// Sent while the main process runs: what it knows about the server.
     Contact {

@@ -43,9 +43,9 @@ type Connector = Arc<dyn Fn() -> BoxFuture<'static, Result<IpcStream>> + Send + 
 /// Events of the helper on their way into the buffer.
 pub struct HelperBatch {
     pub events: Vec<Event>,
-    /// Told when the pipeline is done with the batch; dropped when the helper
-    /// has to send it again.
-    pub done: oneshot::Sender<()>,
+    /// Told when the pipeline is done with the batch: whether it was stored.
+    /// Dropped when the helper has to send it again.
+    pub done: oneshot::Sender<bool>,
 }
 
 /// Where the link delivers to.
@@ -271,10 +271,10 @@ async fn session(
                 tracing::warn!("the privileged helper did not deliver its last events in time");
                 break Ok(());
             }
-            Some((seq, stored)) = unstored.next(), if !unstored.is_empty() => {
-                if stored {
+            Some((seq, done)) = unstored.next(), if !unstored.is_empty() => {
+                if let Ok(stored) = done {
                     // An error means that the helper is gone; what it sent before is still read.
-                    let _ = write_frame(&mut wr, &ToHelper::Ack { seq }).await;
+                    let _ = write_frame(&mut wr, &ToHelper::Ack { seq, stored }).await;
                 }
             }
             _ = report.tick(), if reporting && !stopping => {
@@ -322,7 +322,7 @@ async fn session(
                     }
                     FromHelper::Events { seq, events } => {
                         let (done, stored) = oneshot::channel();
-                        unstored.push(async move { (seq, stored.await.is_ok()) });
+                        unstored.push(async move { (seq, stored.await) });
                         held = Some(HelperBatch { events, done });
                     }
                     FromHelper::InstallResult { ok, message } => {
@@ -374,7 +374,7 @@ mod tests {
                 for ev in b.events {
                     let _ = tx.send(ev).await;
                 }
-                let _ = b.done.send(());
+                let _ = b.done.send(true);
             }
         });
         to(events, batches)
@@ -505,7 +505,7 @@ mod tests {
             let mut all = Vec::new();
             while let Some(b) = rx.recv().await {
                 all.push(ticks(&b.events));
-                let _ = b.done.send(());
+                let _ = b.done.send(true);
             }
             all
         });

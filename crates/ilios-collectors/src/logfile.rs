@@ -349,6 +349,7 @@ impl Collector for LogfileCollector {
             ctx.health.degraded("no log sources configured");
         }
         let mut cursors: BTreeMap<String, Cursor> = util::load_state(&ctx.state_dir, STATE_FILE).unwrap_or_default();
+        let mut keeper = util::keep_state(&ctx, STATE_FILE);
         let mut sources = Vec::new();
         for s in &cfg.sources {
             sources.push(Source {
@@ -365,7 +366,7 @@ impl Collector for LogfileCollector {
         let refresh_every = Duration::from_secs(cfg.glob_refresh_secs.max(1));
         let summary_every = Duration::from_secs(cfg.rate_limit_summary_secs.max(1));
         let mut last_refresh: Option<Instant> = None;
-        let mut last_save = Instant::now();
+        let mut last_report = Instant::now();
         loop {
             let refresh = last_refresh.is_none_or(|t| t.elapsed() >= refresh_every);
             let c2 = cursors.clone();
@@ -402,6 +403,12 @@ impl Collector for LogfileCollector {
             if refresh {
                 last_refresh = Some(Instant::now());
             }
+            let known = cursors.len();
+            sources.iter().for_each(|s| Groups::began(&s.files, &mut cursors));
+            if cursors.len() > known {
+                keeper.push(cursors.clone());
+                keeper.save_now();
+            }
 
             for (s, records) in sources.iter_mut().zip(batches) {
                 for (path, rec) in records {
@@ -436,14 +443,15 @@ impl Collector for LogfileCollector {
             for s in &sources {
                 s.groups.cursors(&s.files, &mut cursors);
             }
-            if last_save.elapsed() >= Duration::from_secs(5) {
-                save(&ctx, &cursors);
-                last_save = Instant::now();
+            keeper.push(cursors.clone());
+            keeper.tick();
+            if last_report.elapsed() >= Duration::from_secs(5) {
+                last_report = Instant::now();
                 report_health(&ctx, &sources);
             }
             if util::sleep_or_cancel(&ctx.cancel, poll).await {
                 // Report the records that are still open; one that is not accepted
-                // is read again at the next start, from the cursor saved above.
+                // is read again at the next start, from the cursor pushed above.
                 for s in sources.iter_mut() {
                     let mut out = Vec::new();
                     s.groups.flush(true, &mut out);
@@ -459,7 +467,8 @@ impl Collector for LogfileCollector {
                         }
                     }
                 }
-                save(&ctx, &cursors);
+                keeper.push(cursors);
+                keeper.finish().await;
                 return Ok(());
             }
         }
@@ -481,12 +490,6 @@ fn rate_event(source: &str, suppressed: u64, started: bool, rate: f64) -> Event 
         .field("log.rate_limit_state", if started { "started" } else { "summary" })
 }
 
-fn save(ctx: &CollectorContext, cursors: &BTreeMap<String, Cursor>) {
-    if let Err(e) = util::save_state(&ctx.state_dir, STATE_FILE, cursors) {
-        ctx.health.error(format!("cannot persist offsets: {e}"));
-    }
-}
-
 fn report_health(ctx: &CollectorContext, sources: &[Source]) {
     let errors: Vec<String> =
         sources.iter().flat_map(|s| s.files.errors.iter().map(move |(p, e)| format!("{}: {p}: {e}", s.cfg.name))).take(5).collect();
@@ -504,7 +507,9 @@ const DOCS: &str = r#"# Application log files (`agent.logfile`)
 
 Each entry of `sources` tails the files matching its `paths` globs
 (re-expanded every `glob_refresh_secs`). Offsets are persisted in the state
-directory, so nothing is lost or duplicated across agent restarts. Rotation
+directory once the events before them are stored, so nothing is lost or
+duplicated across agent restarts; after a crash the last records can be
+reported twice. Rotation
 by rename (logrotate `create`) is handled by draining the old file before
 switching; `copytruncate` is detected by the size shrinking below the offset.
 UTF-8 and UTF-16 (BOM-detected) files are supported. Compressed rotated files

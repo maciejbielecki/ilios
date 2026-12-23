@@ -36,6 +36,8 @@ pub const HOLD: Duration = Duration::from_secs(60);
 const HEARTBEAT: Duration = Duration::from_secs(60);
 /// The slow facts (sizes, free space) are refreshed this often.
 const SLOW: Duration = Duration::from_secs(300);
+/// How long lost work is worth a warning: nobody can repair it afterwards.
+const LOSS_SHOWN: Duration = Duration::from_secs(24 * 3600);
 /// Setting: address that receives the sign of life.
 pub const K_HEARTBEAT_URL: &str = "monitoring.heartbeat_url";
 /// Setting: free space of the data directory below which it is reported.
@@ -104,6 +106,22 @@ struct Noted {
     retention_failed: Vec<String>,
     partitions_error: Option<String>,
     heartbeat: Option<(DateTime<Utc>, Option<String>)>,
+    losses: Losses,
+}
+
+/// When the counters of lost work last grew. They start at zero with the server.
+#[derive(Default)]
+struct Losses {
+    skipped: (u64, Option<Instant>),
+    errors: (u64, Option<Instant>),
+}
+
+/// Whether `total` has grown within [`LOSS_SHOWN`].
+fn grew_lately(seen: &mut (u64, Option<Instant>), total: u64, now: Instant) -> bool {
+    if total > seen.0 {
+        *seen = (total, Some(now));
+    }
+    seen.1.is_some_and(|at| now.duration_since(at) < LOSS_SHOWN)
 }
 
 /// Facts that components report about themselves, and the latest status.
@@ -326,6 +344,7 @@ async fn collect(state: &AppState, slow: &Slow) -> SystemStatus {
     components.push(disk(state, slow));
     components.push(certificate(state));
     components.push(tasks(state));
+    components.extend(crate::intake::components(state).await);
     SystemStatus {
         state: components.iter().map(|c| c.state).max().unwrap_or(Level::Ok),
         collected_at: Utc::now(),
@@ -336,7 +355,7 @@ async fn collect(state: &AppState, slow: &Slow) -> SystemStatus {
 }
 
 /// The database did not answer: that is its own component's problem.
-fn unknown(id: &'static str, name: &'static str, e: &sqlx::Error) -> Component {
+pub(crate) fn unknown(id: &'static str, name: &'static str, e: &sqlx::Error) -> Component {
     tracing::debug!(component = id, "system status: {e}");
     Component {
         id,
@@ -380,15 +399,21 @@ async fn detection(state: &AppState) -> Result<Component, sqlx::Error> {
     let get = |f: fn(&crate::pipeline::Counters) -> &std::sync::atomic::AtomicU64| c.map_or(0, |c| f(c).load(Ordering::Relaxed));
     let (skipped, panics, storage) = (get(|c| &c.events_shed), get(|c| &c.engine_panics), get(|c| &c.storage_errors));
     let last = c.map_or(0, |c| c.last_batch_at.load(Ordering::Relaxed));
+    let (skipped_lately, errors_lately) = {
+        let facts = facts(state);
+        let mut noted = facts.noted();
+        let (l, now) = (&mut noted.losses, Instant::now());
+        (grew_lately(&mut l.skipped, skipped, now), grew_lately(&mut l.errors, panics + storage, now))
+    };
     let (level, detail) = if svc.is_none() {
         (Level::Failed, "The detection pipeline is not running.".to_string())
     } else if age >= 3600 {
         (Level::Failed, format!("Events wait for {} to be evaluated ({events} events).", minutes(age)))
     } else if age >= 600 {
         (Level::Warning, format!("Events wait for {} to be evaluated ({events} events).", minutes(age)))
-    } else if skipped > 0 {
+    } else if skipped_lately {
         (Level::Warning, format!("{skipped} events were not evaluated since the start of the server; they are stored and searchable."))
-    } else if panics + storage > 0 {
+    } else if errors_lately {
         (Level::Warning, "Detections were lost because of internal errors since the start of the server; see the server log.".to_string())
     } else {
         (Level::Ok, "Events are evaluated as they arrive.".to_string())
@@ -602,6 +627,19 @@ pub fn status_json(state: &AppState) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn lost_work_is_shown_for_a_day_after_the_last_loss() {
+        let t = Instant::now();
+        let at = |h: u64| t + Duration::from_secs(h * 3600);
+        let mut seen = (0, None);
+        assert!(!grew_lately(&mut seen, 0, at(0)));
+        assert!(grew_lately(&mut seen, 5, at(1)));
+        assert!(grew_lately(&mut seen, 5, at(24)));
+        assert!(!grew_lately(&mut seen, 5, at(25)));
+        assert!(grew_lately(&mut seen, 6, at(30)));
+        assert!(!grew_lately(&mut seen, 6, at(54)));
+    }
 
     fn comp(state: Level) -> Vec<Component> {
         vec![Component { id: "x", name: "X", state, detail: String::new(), data: json!({}) }]

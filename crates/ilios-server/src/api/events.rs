@@ -143,7 +143,8 @@ impl Filters {
 }
 
 /// Columns of an event list row (alias `e`, joined `a` agents, `s` systems).
-const ROW_COLS: &str = "e.id, e.ts, e.received_at, e.agent_id, a.name AS agent_name, e.system_id, s.name AS system_name, e.os, e.host,
+const ROW_COLS: &str =
+    "e.id, e.ts, e.received_at, e.agent_id, a.name AS agent_name, a.kind AS agent_kind, e.system_id, s.name AS system_name, e.os, e.host,
     e.module, e.category, e.action, e.outcome, e.severity, e.message, e.actor_user, e.process_name, e.process_pid, e.file_path,
     e.src_ip, e.dst_ip, e.dst_port, e.data";
 
@@ -154,6 +155,7 @@ fn row_json(r: &PgRow) -> Result<Value, sqlx::Error> {
         "received_at": r.try_get::<DateTime<Utc>, _>("received_at")?,
         "agent_id": r.try_get::<Uuid, _>("agent_id")?,
         "agent_name": r.try_get::<Option<String>, _>("agent_name")?,
+        "agent_kind": r.try_get::<Option<String>, _>("agent_kind")?,
         "system_id": r.try_get::<Uuid, _>("system_id")?,
         "system_name": r.try_get::<Option<String>, _>("system_name")?,
         "os": r.try_get::<String, _>("os")?,

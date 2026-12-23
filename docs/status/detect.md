@@ -93,7 +93,10 @@ Nothing was installed in WSL for this package.
   scored (the advisory's own severity is used when present); ecosystems other
   than Debian/Ubuntu (dpkg) and RPM distros use the generic semver-like
   comparison (Alpine `apk` versions are close but not exact); `Finding.ecosystem_match`
-  says `assumed` when the package ecosystem had to be inferred.
+  says `assumed` when the package ecosystem had to be inferred. The server
+  compares packages of Debian, Ubuntu, AlmaLinux and Rocky Linux only with
+  advisories of the same release (`Debian:12`); for other distributions the
+  release is not considered.
 * No platform crate emits kernel-module-load (`kernel` / `module_load`) or
   container lifecycle (`container` / `container_start` with
   `fields.privileged`, `fields.mounts`) events yet. The corresponding rules

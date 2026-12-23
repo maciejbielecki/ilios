@@ -9,7 +9,7 @@
 use std::path::PathBuf;
 use std::time::Duration;
 
-use ilios_core::{CollectorContext, Event, EventSink, HealthHandle, PlatformAdapter, PrivacyPolicy};
+use ilios_core::{CollectorContext, DeliveryTracker, Event, EventSink, HealthHandle, PlatformAdapter, PrivacyPolicy};
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 
@@ -35,19 +35,28 @@ struct Running {
 }
 
 async fn start(id: &str, settings: serde_json::Value) -> Running {
-    let a: Box<dyn PlatformAdapter> = ilios_platform_linux::adapter();
-    let c = a.collectors().into_iter().find(|c| c.manifest().id == id).expect("collector");
     let dir = std::env::temp_dir().join(format!("ilios-live-{}-{}", id, std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
+    start_in(dir, id, settings, None)
+}
+
+/// Continue with the state in `dir`.
+fn start_in(dir: PathBuf, id: &str, settings: serde_json::Value, tracker: Option<DeliveryTracker>) -> Running {
+    let a: Box<dyn PlatformAdapter> = ilios_platform_linux::adapter();
+    let c = a.collectors().into_iter().find(|c| c.manifest().id == id).expect("collector");
     std::fs::create_dir_all(&dir).unwrap();
     let (tx, rx) = mpsc::channel(10_000);
     let health = HealthHandle::new();
     let host = a.host_info();
     let cancel = CancellationToken::new();
+    let mut sink = EventSink::new(tx, id, &host.hostname, health.clone());
+    if let Some(t) = tracker {
+        sink = sink.tracked(t);
+    }
     let ctx = CollectorContext {
         settings,
         privacy: PrivacyPolicy::default(),
-        sink: EventSink::new(tx, id, &host.hostname, health.clone()),
+        sink,
         health,
         cancel: cancel.clone(),
         host,
@@ -97,6 +106,70 @@ async fn live_process_connector_sees_exec_and_exit() {
     // With ignore_own_children=true (default) the agent's own children are
     // suppressed, so this asserts the suppression instead.
     assert!(start.is_none() && stop.is_none(), "own children must be ignored by default");
+}
+
+/// A crash before the event is stored: the record is read again and gives the
+/// same event id; once it is stored it is not read again.
+#[tokio::test(flavor = "multi_thread")]
+async fn live_journal_and_kmsg_repeat_what_was_not_stored() {
+    if !live() || !root() {
+        return;
+    }
+    for (id, settings) in
+        [("linux.journald", serde_json::json!({})), ("linux.kernel", serde_json::json!({"log_source": "kmsg", "generic_max_priority": 7}))]
+    {
+        let dir = std::env::temp_dir().join(format!("ilios-live-again-{id}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let marker = format!("ilios-again-{}-{}", std::process::id(), chrono::Utc::now().timestamp_micros());
+        let has = |e: &Event| e.message.contains(&marker);
+
+        let mut r = start_in(dir.clone(), id, settings.clone(), Some(DeliveryTracker::default()));
+        if id == "linux.journald" {
+            // Its beginning is known: finding it takes many seconds when the journal is not in the file cache.
+            for _ in 0..600 {
+                if dir.join("journald.cursor").exists() {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
+        } else {
+            tokio::time::sleep(Duration::from_secs(3)).await;
+        }
+        if id == "linux.kernel" {
+            std::fs::write("/dev/kmsg", format!("<3>{marker}\n")).unwrap();
+        } else {
+            assert!(std::process::Command::new("logger").args(["-p", "user.err", &marker]).status().unwrap().success());
+        }
+        let first = r.wait_for(20, has).await.unwrap_or_else(|| panic!("{id}: no event"));
+        tokio::time::sleep(Duration::from_millis(2500)).await;
+        if id == "linux.kernel" {
+            // A blocking thread cannot be aborted: stop it, with nothing confirmed.
+            r.cancel.cancel();
+            let _ = (&mut r.task).await;
+        } else {
+            r.task.abort();
+        }
+
+        let tracker = DeliveryTracker::default();
+        let mut r = start_in(dir.clone(), id, settings.clone(), Some(tracker.clone()));
+        let again = loop {
+            let ev = r.wait_for(20, |_| true).await.unwrap_or_else(|| panic!("{id}: not read again"));
+            tracker.stored([ev.id]);
+            if has(&ev) {
+                break ev;
+            }
+        };
+        assert_eq!((first.id, first.ts), (again.id, again.ts), "{id}");
+        r.cancel.cancel();
+        while let Some(ev) = r.rx.recv().await {
+            tracker.stored([ev.id]);
+        }
+        let _ = (&mut r.task).await;
+
+        let mut r = start_in(dir.clone(), id, settings, None);
+        assert!(r.wait_for(4, has).await.is_none(), "{id}: read a third time");
+        r.stop().await;
+    }
 }
 
 #[tokio::test(flavor = "multi_thread")]

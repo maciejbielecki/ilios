@@ -255,6 +255,15 @@ CRL/OCSP; revocation is the server-side serial lookup.
   events are dropped first and a `buffer_overflow` agent event is recorded.
   An agent that is not enrolled yet, or whose identity is revoked, keeps
   buffering.
+* Collectors that read a log save their position (journal cursor, event log
+  bookmark, file offset, kernel log sequence) only when the events up to it are
+  in the buffer (`ilios_core::delivery`: `DeliveryTracker`, `CursorKeeper`); for
+  collectors in the helper the acknowledgement of the main process decides.
+  After a crash of either process, or a power loss, they read the rest again.
+  Such events can therefore appear twice. Records of the journal, the Windows
+  event log, `/dev/kmsg`, the audit log and the container engine get the same
+  event id each time, which buffer and server ignore; lines of plain text files
+  do not, so there a crash can leave doubles.
 * **Privilege separation.** In `separated` mode the agent runs as two
   cooperating processes: the *main* process (unprivileged account; owns
   identity, buffer and the network connection) and a *privileged collector
@@ -276,6 +285,11 @@ CRL/OCSP; revocation is the server-side serial lookup.
   when the new version does not work (`rollback.rs`). Package updates (deb/rpm/msi) run
   through the helper only with `update.allow_package_updates = true`. The helper
   verifies its own copy against its own pinned key, both in `<state_dir>-helper`.
+* One process per state directory: `run` locks `state_dir` and `helper` its own
+  `<state_dir>-helper` for as long as they live (`state_lock.rs`; the operating
+  system releases the lock when the process ends in any way). A second process waits
+  up to 10 s for the first one to end, then exits with code 1 and says that the service
+  is probably running; this does not count as a failed start of an update.
 
 Default paths:
 
@@ -333,6 +347,12 @@ auth_rate_limit_per_minute = 20       # login, setup, MFA, password change, enro
 events_days = 30                      # defaults for the runtime settings retention.*
 metrics_days = 14
 
+[syslog]                              # devices without an agent; off while the addresses are empty
+udp_bind = ""
+tcp_bind = ""
+tls_bind = ""
+max_per_second = 2000
+
 [telemetry]
 otlp_endpoint = ""                    # OpenTelemetry export is NOT implemented: a non-empty value is rejected at start
 
@@ -349,7 +369,7 @@ the database (`GET/PUT /api/v1/settings/{key}`), e.g. `agents.certificate_days`,
 
 Secrets at rest (MFA secrets, CA and update-signing private keys, the server
 TLS key file, LLM provider API keys and headers, notification channel
-configurations) are encrypted with XChaCha20-Poly1305 (AAD
+configurations, access keys of threat lists) are encrypted with XChaCha20-Poly1305 (AAD
 `table.column:row_id`, versioned) under a 32-byte **master key** taken from
 `ILIOS_MASTER_KEY` (base64) or `<data_dir>/master.key` (generated on first
 start, owner-only permissions). Without the master key the server refuses to
@@ -360,7 +380,8 @@ and exits): `0001_init.sql`, `0002_metric_event_ids.sql`, `0010_pipeline.sql`,
 `0011_llm_provider_trust.sql` (`llm_providers.trusted_endpoint`),
 `0012_events_process_cmdline.sql`, and `0020` to `0025` (durable detection queue,
 notification outbox, offline state of agents, default notification policy,
-advisory lookup, event search).
+advisory lookup, event search), `0060_passkeys.sql` and `0061_oidc.sql` (login
+provider).
 Events are stored in daily partitions; a daily retention job drops old event
 partitions and prunes metrics.
 
@@ -424,6 +445,7 @@ src/
   bus.rs         DomainEvent + broadcast bus
   realtime.rs    WebSocket hub
   http/          router, security headers, body limits, UI hosting
+  intake/        scheduled downloads (threat lists, OSV advisories), syslog messages of devices
   pipeline/      detection runner, rule store, incidents, timeline, vulnerabilities, remediation, hooks
   ai_service/    LLM routing, policy, automatic and on-demand analysis worker
   notify_service/ channels, policies, dispatcher, delivery log

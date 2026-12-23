@@ -26,6 +26,7 @@ pub mod rollback;
 pub mod runtime;
 pub mod secure_state;
 pub mod service;
+pub mod state_lock;
 pub mod status;
 pub mod sysstat;
 pub mod transport;

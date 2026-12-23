@@ -94,8 +94,8 @@ Packages: `packaging/deb/build-deb.sh`, `packaging/rpm/build-rpm.sh`,
 `dist\.tools\wix` if missing). Dependency policy (no aws-lc, OpenSSL or
 native-tls; `openssl-probe` allowed): `scripts/build/check-deps.sh`.
 
-CI definitions exist in `.github/workflows/ci.yml` and `release.yml`; they
-have not been run on GitHub yet ([../status/devops.md](../status/devops.md)).
+CI definitions exist in `.github/workflows/ci.yml` and `release.yml`
+([../status/devops.md](../status/devops.md)).
 
 **Code style.** `rustfmt.toml` sets `max_width = 140` and
 `use_small_heuristics = "Max"`. The CI style steps
