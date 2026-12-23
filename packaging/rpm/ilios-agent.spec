@@ -45,6 +45,13 @@ printf 'u ilios-agent - "ILIOS agent" /nonexistent /sbin/nologin\n' > %{buildroo
 getent group ilios-agent >/dev/null || groupadd --system ilios-agent
 getent passwd ilios-agent >/dev/null || useradd --system --gid ilios-agent --home-dir /nonexistent --no-create-home \
   --shell /sbin/nologin --comment "ILIOS agent" ilios-agent
+# for the check after the transaction
+rm -f /run/ilios-agent.upgrade
+if [ "$1" -ge 2 ] && [ -d /run/systemd/system ]; then
+  for u in ilios-agent-helper ilios-agent; do
+    if systemctl is-active --quiet "$u.service"; then echo "$u" >> /run/ilios-agent.upgrade || :; fi
+  done
+fi
 exit 0
 
 %post
@@ -68,6 +75,18 @@ exit 0
 if [ -d /run/systemd/system ]; then
   systemctl daemon-reload >/dev/null 2>&1 || :
   if [ "$1" -ge 1 ]; then systemctl try-restart ilios-agent-helper.service ilios-agent.service >/dev/null 2>&1 || :; fi
+fi
+exit 0
+
+# After an upgrade the old package restarts the service in its postun. This runs after it.
+%posttrans
+if [ -f /run/ilios-agent.upgrade ]; then
+  for u in $(cat /run/ilios-agent.upgrade); do
+    if ! systemctl is-active --quiet "$u.service"; then
+      echo "WARNING: $u ran before the upgrade and does not run now. The cause: journalctl -u $u" >&2
+    fi
+  done
+  rm -f /run/ilios-agent.upgrade
 fi
 exit 0
 

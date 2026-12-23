@@ -51,6 +51,13 @@ find %{buildroot}/usr/share/ilios/web -type f -exec chmod 0644 {} +
 getent group ilios >/dev/null || groupadd --system ilios
 getent passwd ilios >/dev/null || useradd --system --gid ilios --home-dir /var/lib/ilios --no-create-home \
   --shell /sbin/nologin --comment "ILIOS server" ilios
+# for the check after the transaction
+rm -f /run/ilios-server.upgrade
+if [ "$1" -ge 2 ] && [ -d /run/systemd/system ]; then
+  for u in ilios-server; do
+    if systemctl is-active --quiet "$u.service"; then echo "$u" >> /run/ilios-server.upgrade || :; fi
+  done
+fi
 exit 0
 
 %post
@@ -78,6 +85,19 @@ if [ -d /run/systemd/system ]; then
 fi
 if [ "$1" -eq 0 ] && [ -d /var/lib/ilios ]; then
   echo "ilios-server: kept /var/lib/ilios (master key, CA, update key) and user ilios; remove them manually after a backup."
+fi
+exit 0
+
+# After an upgrade the old package restarts the service in its postun. This runs after it.
+%posttrans
+if [ -f /run/ilios-server.upgrade ]; then
+  for u in $(cat /run/ilios-server.upgrade); do
+    if ! systemctl is-active --quiet "$u.service"; then
+      echo "WARNING: $u ran before the upgrade and does not run now. The cause: journalctl -u $u" >&2
+      echo "  To go back, install the old package and restore the database backup (https://github.com/maciejbielecki/ilios/blob/main/docs/install/UPGRADE.md)." >&2
+    fi
+  done
+  rm -f /run/ilios-server.upgrade
 fi
 exit 0
 
