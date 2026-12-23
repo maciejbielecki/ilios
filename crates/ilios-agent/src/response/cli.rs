@@ -51,7 +51,7 @@ pub fn check(cfg: &AgentConfig) -> Result<i32> {
         ok &= good;
         println!("  {:<13} {text}", kind.as_str());
     }
-    match read_json::<Isolation>(&r.dir.join("isolation.json"))? {
+    match read_json::<Isolation>(&r.dir.join("isolation.json"))?.filter(|i| !i.is_ended()) {
         Some(i) => println!("this computer is isolated until {} (order {})", i.until.format("%Y-%m-%d %H:%M UTC"), i.order_id),
         None => println!("this computer is not isolated"),
     }
@@ -140,7 +140,7 @@ const RESTART_HELPER: &str = if cfg!(windows) {
 /// with it.
 fn ask_release(dir: &Path, fw: &dyn Firewall, helper_runs: &dyn Fn() -> bool, wait: Duration) -> Result<bool> {
     let record = dir.join("isolation.json");
-    let there = record.exists();
+    let there = is_recorded(&record);
     let rules = cfg!(target_os = "linux") && fw.in_force().unwrap_or(there);
     // First of all: the rest needs room on the disk.
     let lifted = if rules { fw.lift() } else { Ok(()) };
@@ -151,7 +151,7 @@ fn ask_release(dir: &Path, fw: &dyn Firewall, helper_runs: &dyn Fn() -> bool, wa
             std::fs::remove_file(&record).context("the record of the isolation cannot be removed")?;
         }
         let until = Instant::now() + wait;
-        while record.exists() && Instant::now() < until {
+        while is_recorded(&record) && Instant::now() < until {
             std::thread::sleep(Duration::from_millis(100));
         }
         if !helper_runs() {
@@ -161,7 +161,7 @@ fn ask_release(dir: &Path, fw: &dyn Firewall, helper_runs: &dyn Fn() -> bool, wa
             }
         } else if cfg!(target_os = "linux") {
             // It finds the request with its next step.
-        } else if record.exists() {
+        } else if is_recorded(&record) {
             bail!("the helper has not ended the isolation; {RESTART_HELPER}");
         } else if let Err(e) = asked {
             bail!("the helper was asked, but cannot tell whether it has ended the isolation ({e:#}). If it goes on, {RESTART_HELPER}");

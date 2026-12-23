@@ -10,6 +10,9 @@ pub struct FakeFirewall {
     pub active: Mutex<Option<(Allowed, Duration)>>,
     pub broken: Mutex<bool>,
     pub cannot_lift: Mutex<bool>,
+    /// The program that sets and shows the rules is missing.
+    pub missing: Mutex<bool>,
+    pub boot: Mutex<u32>,
 }
 
 impl FakeFirewall {
@@ -18,7 +21,7 @@ impl FakeFirewall {
     }
 
     fn works(&self) -> Result<()> {
-        if *self.broken.lock().unwrap() { bail!("broken") } else { Ok(()) }
+        if *self.broken.lock().unwrap() || *self.missing.lock().unwrap() { bail!("broken") } else { Ok(()) }
     }
 }
 
@@ -27,6 +30,9 @@ impl Firewall for FakeFirewall {
         Ok("fake".into())
     }
     fn isolate(&self, allowed: &Allowed, time: Duration) -> Result<()> {
+        if *self.missing.lock().unwrap() {
+            bail!("nft is missing");
+        }
         // Half-way: something is set up already when it fails.
         *self.active.lock().unwrap() = Some((allowed.clone(), time));
         self.works()
@@ -37,14 +43,20 @@ impl Firewall for FakeFirewall {
         Ok(())
     }
     fn lift(&self) -> Result<()> {
-        if *self.cannot_lift.lock().unwrap() {
+        if *self.cannot_lift.lock().unwrap() || *self.missing.lock().unwrap() {
             bail!("cannot lift");
         }
         *self.active.lock().unwrap() = None;
         Ok(())
     }
     fn in_force(&self) -> Result<bool> {
+        if *self.missing.lock().unwrap() {
+            bail!("nft is missing");
+        }
         Ok(self.get().is_some())
+    }
+    fn boot_id(&self) -> Option<String> {
+        Some(self.boot.lock().unwrap().to_string())
     }
 }
 
@@ -164,6 +176,13 @@ impl Computer {
         assert!(self.give(r, &o).is_empty(), "the result comes later");
         assert!(self.fw.get().is_some());
         o.id
+    }
+
+    /// The rules are gone, and from now on `nft` as well if `missing`.
+    fn reboot(&self, missing: bool) {
+        *self.fw.active.lock().unwrap() = None;
+        *self.fw.boot.lock().unwrap() += 1;
+        *self.fw.missing.lock().unwrap() = missing;
     }
 
     fn file(&self, name: &str) -> PathBuf {
@@ -369,13 +388,108 @@ fn rules_that_are_gone_are_set_up_again_for_a_while() {
 }
 
 #[test]
+fn after_a_restart_of_the_computer_without_nft() {
+    let isolated = |r: &Responder| r.subscribe().borrow().state.isolation.is_some();
+    // It is back in time.
+    let mut c = Computer::new();
+    let (r, _) = c.start();
+    let id = c.isolate(&r, 2);
+    r.answered(id, c.now);
+    c.reboot(true);
+    let (r, _) = c.start();
+    c.pass(60);
+    assert!(r.tick(c.now).is_empty() && isolated(&r));
+    *c.fw.missing.lock().unwrap() = false;
+    c.pass(5);
+    assert!(r.tick(c.now).is_empty() && isolated(&r));
+    assert_eq!(c.fw.get().expect("set up again").1.as_secs(), 2 * 3600 - 65);
+
+    // It never is: without rules there is no isolation, even if nothing can be removed.
+    c.reboot(true);
+    let (r, _) = c.start();
+    c.pass(119);
+    assert!(r.tick(c.now).is_empty() && isolated(&r));
+    c.pass(1);
+    let ev = r.tick(c.now);
+    assert_eq!(actions(&ev), ["response_released"]);
+    assert!(!isolated(&r) && !c.file("isolation.json").exists());
+
+    // Only the helper has started again: the rules may be there until the kernel ends them.
+    let mut c = Computer::new();
+    let (r, _) = c.start();
+    let id = c.isolate(&r, 1);
+    r.answered(id, c.now);
+    c.pass(600);
+    *c.fw.missing.lock().unwrap() = true;
+    let (r, _) = c.start();
+    c.pass(600);
+    assert!(r.tick(c.now).is_empty() && isolated(&r));
+    c.pass(2399);
+    assert!(r.tick(c.now).is_empty() && isolated(&r));
+    c.pass(1);
+    assert_eq!(actions(&r.tick(c.now)), ["response_released"]);
+    assert!(!isolated(&r) && !c.file("isolation.json").exists());
+}
+
+#[test]
+fn an_isolation_that_is_to_end_does_not_come_back() {
+    // An administrator has asked, and no tick has seen it yet.
+    let mut c = Computer::new();
+    let (r, _) = c.start();
+    let first = c.isolate(&r, 4);
+    r.answered(first, c.now);
+    let ask = |c: &Computer| std::fs::write(c.file("release"), b"").unwrap();
+    // The rules cannot be removed at the moment.
+    let stuck = |c: &Computer| {
+        *c.fw.cannot_lift.lock().unwrap() = true;
+        let o = c.order(ResponseAction::ReleaseHost {});
+        assert_eq!(actions(&c.give(&r, &o)), ["response_failed"]);
+        *c.fw.cannot_lift.lock().unwrap() = false;
+    };
+    for end in [&ask as &dyn Fn(&Computer), &stuck] {
+        end(&c);
+        let o = c.order(ResponseAction::IsolateHost { hours: 1 });
+        assert_eq!(actions(&c.give(&r, &o)), ["response_released"], "the older one");
+        c.pass(121);
+        assert_eq!(actions(&r.tick(c.now)), ["response_failed"]);
+        assert!(c.fw.get().is_none() && !c.file("isolation.json").exists());
+        let next = c.isolate(&r, 4);
+        r.answered(next, c.now);
+    }
+}
+
+/// Another program holds the file open.
+#[cfg(windows)]
+#[test]
+fn a_record_that_cannot_be_deleted_isolates_nothing() {
+    use std::os::windows::fs::OpenOptionsExt as _;
+    let mut c = Computer::new();
+    let (r, _) = c.start();
+    let id = c.isolate(&r, 4);
+    r.answered(id, c.now);
+    // Readable and writable for others, not deletable.
+    let open = std::fs::OpenOptions::new().read(true).share_mode(3).open(c.file("isolation.json")).unwrap();
+    let o = c.order(ResponseAction::ReleaseHost {});
+    assert_eq!(actions(&c.give(&r, &o)), ["response_released", "response_executed"]);
+    assert!(c.file("isolation.json").exists() && !is_recorded(&c.file("isolation.json")));
+    let (r, ev) = c.start();
+    assert!(ev.is_empty() && c.fw.get().is_none());
+    drop(open);
+    c.pass(5);
+    r.tick(c.now);
+    assert!(!c.file("isolation.json").exists());
+}
+
+#[test]
 fn rules_that_cannot_be_removed_are_tried_again() {
     let mut c = Computer::new();
     let (r, _) = c.start();
     let id = c.isolate(&r, 1);
     r.answered(id, c.now);
     *c.fw.cannot_lift.lock().unwrap() = true;
-    c.pass(3601);
+    // Before the time is over: after that the kernel has ended them.
+    c.pass(100);
+    std::fs::write(c.file("release"), b"").unwrap();
     assert!(r.tick(c.now).is_empty() && r.tick(c.now).is_empty());
     *c.fw.cannot_lift.lock().unwrap() = false;
     assert_eq!(actions(&r.tick(c.now)), ["response_released"]);

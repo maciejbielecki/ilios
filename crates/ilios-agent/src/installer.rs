@@ -22,7 +22,7 @@ use std::process::{Command, Stdio};
 use anyhow::{Context, Result, bail};
 use chrono::{DateTime, Utc};
 use ilios_core::{Event, Severity};
-use ilios_pki::secure_fs::write_private_file;
+use ilios_pki::secure_fs::write_admin_file;
 use serde::{Deserialize, Serialize};
 
 use crate::runtime::agent_event;
@@ -86,7 +86,7 @@ pub fn start(helper_dir: &Path, staged: Staged, version: &str, kind: &str) -> Re
     staged.move_to(&package)?;
     let (program, args) = installer(kind, &package)?;
     let job = Job { version: version.into(), kind: kind.into(), package, program, args, started_at: Utc::now() };
-    let started = write_private_file(&dir.join("job.json"), &serde_json::to_vec_pretty(&job)?)
+    let started = write_admin_file(&dir.join("job.json"), &serde_json::to_vec_pretty(&job)?)
         .context("cannot write the installation job")
         .and_then(|()| spawn_runner(&dir));
     if started.is_err() {
@@ -164,7 +164,7 @@ pub fn run(dir: &Path) -> Result<()> {
         Err(e) => Outcome { ok: false, message: format!("cannot run {}: {e}", job.program.display()) },
     };
     let _ = std::fs::remove_file(&job.package);
-    write_private_file(&dir.join("result.json"), &serde_json::to_vec_pretty(&outcome)?).context("cannot write the result")
+    write_admin_file(&dir.join("result.json"), &serde_json::to_vec_pretty(&outcome)?).context("cannot write the result")
 }
 
 /// The event about a finished installation, once.

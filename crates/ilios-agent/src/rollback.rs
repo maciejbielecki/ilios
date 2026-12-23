@@ -122,7 +122,7 @@ impl Store {
     }
 
     fn write(&self, name: &str, value: &impl Serialize) -> Result<()> {
-        secure_fs::write_private_file(&self.dir.join(name), &serde_json::to_vec_pretty(value)?)
+        secure_fs::write_admin_file(&self.dir.join(name), &serde_json::to_vec_pretty(value)?)
             .with_context(|| format!("cannot write {}", self.dir.join(name).display()))
     }
 
@@ -213,7 +213,8 @@ impl Store {
         }
         // Do not act on files that somebody else prepared.
         if let Some(owner) = self.dir.parent() {
-            crate::trust::prepare(owner)?;
+            // Of an agent in one process it is the state directory, which its user keeps.
+            secure_fs::create_admin_dir(owner).with_context(|| format!("{} cannot be trusted", owner.display()))?;
         }
         crate::trust::prepare(&self.dir)?;
         let Some(mut p) = self.pending() else { return Ok(Start::Normal) };

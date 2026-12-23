@@ -1589,7 +1589,8 @@ expires.
 **Isolation.** Only the ILIOS server, DNS, DHCP and loopback stay reachable; remote desktop, SSH and file
 shares do not. It ends:
 
-- at the end of the time (1 to 72 hours), also without the server and after a restart;
+- at the end of the time (1 to 72 hours), also without the server and after a restart (when the clock was
+  set back in between, a restart makes it that much longer; set back to before its start, it ends);
 - with `agent_release_host`;
 - on the computer with `ilios-agent response release`, as administrator;
 - after 2 minutes when the agent cannot reach the server through it; the order then counts as failed, and

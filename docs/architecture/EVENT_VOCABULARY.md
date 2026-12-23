@@ -284,16 +284,21 @@ whether the collector already honoured it.
 
 Replaced in any case (`crates/ilios-core/src/redact.rs`), whatever the policy says:
 
-1. Values with a telling name: `password`, `passwd`, `pwd`, `passphrase`, `secret`, `token`, `api_key`, `access_key`, `private_key`, `subscription-key`, `authorization` and names that end in them (`client_secret`, `PGPASSWORD`, `X-Api-Key`), as `name=value`, `name: value`, `--name value`, in JSON (also numbers, objects, lists and JSON inside a string), XML and lists of arguments.
+1. Values with a telling name: `password`, `passwd`, `pwd`, `passphrase`, `secret`, `token`, `api_key`, `access_key`, `private_key`, `subscription-key`, `account_key`, `auth_key`, `master_key`, `authorization` and names that end in them (`client_secret`, `PGPASSWORD`, `X-Api-Key`), as `name=value`, `name: value`, `--name value`, in JSON (also numbers, objects, lists and JSON inside a string), XML and lists of arguments, and the `value` beside `"name": "password"`. `pass` counts in JSON, as `x_pass` and in `&pass=`.
 2. `Authorization` headers with their scheme (`Bearer`, `Basic`, `Digest`, …), `Bearer` tokens elsewhere, `Cookie` and `Set-Cookie`.
 3. Credentials in URLs (`://user:pass@`) and signatures of signed URLs (`sig=`, `X-Amz-Signature=`).
-4. Passwords in the arguments of `curl -u`, `mysql -p`, `sshpass`, `plink`, `psexec`, `schtasks`, `net user`, `net use`, `ConvertTo-SecureString`, and in SQL (`IDENTIFIED BY '…'`). The command stays readable.
+4. Passwords in the arguments of `curl -u`, `mysql -p`, `sshpass`, `plink`, `psexec`, `schtasks`, `net user`, `net use`, `sqlcmd -P`, `redis-cli -a`, `docker login -p`, `ConvertTo-SecureString`, and in SQL (`IDENTIFIED BY '…'`). The command stays readable.
 5. Private keys in PEM form, JSON Web Tokens, and tokens of GitHub, GitLab, Slack and similar services by their form.
 
 A word after `password` or `token` without `=`, `:` or an option is replaced only
 when it is quoted or contains a digit, so `password changed for user bob` and `Accepted password for ann`
-stay as they are. A value in `fields` whose name says that it is a secret is replaced
+stay as they are, and so do `/etc/passwd` and `PWD=/home/bob`. A value in `fields` whose name says that it is a secret is replaced
 as a whole; `true`, `false` and a plain number under a plural (`total_tokens`) stay.
+
+What is replaced ends where another command begins, so that detection still sees that command:
+after a quote or bracket that is not closed only the next word is replaced, and a quoted value ends
+at `&`, `|` or `;` when a command with arguments follows. The rest of a passphrase like
+`"one & two three"` therefore stays readable.
 
 Collectors also call `PrivacyPolicy::apply_cmdline` themselves for command
 lines they put in other places (for example `fields.command` in `linux.cron`
