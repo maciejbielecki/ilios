@@ -640,7 +640,7 @@ async fn wait_for(
     // a computer that is being watched after the update is progress
     let progress = |(m, off): &&(&Member, Option<i64>)| off.is_none() && m.state == "updated";
     let long = stage.iter().map(|(m, _)| m.offered_at).max().is_some_and(|t| (now - t).num_hours() >= PATIENCE_HOURS);
-    if r.waiting_reported || !long || open.iter().any(|m| progress(m)) {
+    if r.waiting_reported || !long || open.iter().any(progress) {
         return Ok(false);
     }
     let mut names: Vec<String> =
