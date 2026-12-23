@@ -8,12 +8,13 @@ import type { SettingsResponse, SystemStatus } from '../../api/types';
 import { useAuth } from '../../auth/AuthContext';
 import { Time } from '../../components/badges';
 import { ToneGlyph } from '../../components/diagramShared';
+import { ErrorDetail } from '../../components/ErrorDetail';
 import { QueryState } from '../../components/QueryState';
 import { Summary } from '../../components/Summary';
 import { useToast } from '../../components/Toasts';
 import { Button, Field, Input, Panel } from '../../components/ui';
 import { settingError } from '../settings/settingsText';
-import { adviceFor, componentName, heartbeatState, levelOf, statusSentence, useSystemStatus } from './systemStatus';
+import { adviceFor, componentName, failingChannels, heartbeatState, levelOf, statusSentence, useSystemStatus, type FailingChannel } from './systemStatus';
 import '../../styles/settings.css';
 import { t, tServer } from '../../i18n';
 import { T } from '../../i18n/T';
@@ -89,6 +90,25 @@ function SettingForm({
   );
 }
 
+function FailingChannels({ list }: { list: FailingChannel[] }) {
+  const { can } = useAuth();
+  if (!list.length) return null;
+  return (
+    <ul className="update-names" aria-label={t('Channels that do not deliver')}>
+      {list.map((c) => (
+        <li key={c.id}>
+          {can('integrations:read') ? <Link to="/notifications?tab=channels">{c.name}</Link> : <strong>{c.name}</strong>}{' '}
+          <span className="small muted">
+            {c.since ? <T text="fails since {time}" values={{ time: <Time value={c.since} absolute /> }} /> : null}
+            {c.last_failure_at ? <>{', '}<T text="last attempt {time}" values={{ time: <Time value={c.last_failure_at} /> }} /></> : null}
+          </span>
+          <ErrorDetail raw={c.error} tone="warn" compact />
+        </li>
+      ))}
+    </ul>
+  );
+}
+
 function ComponentRows({ status }: { status: SystemStatus }) {
   const { can } = useAuth();
   return (
@@ -105,6 +125,7 @@ function ComponentRows({ status }: { status: SystemStatus }) {
             </div>
             <div className="status-text">
               <p>{tServer(c.detail)}</p>
+              <FailingChannels list={failingChannels(c)} />
               {advice ? (
                 <p className="status-advice">
                   <strong>{t('What to do:')}</strong> {advice.text} {advice.link && can(advice.link.perm) ? <Link to={advice.link.to}>{advice.link.label}</Link> : null}

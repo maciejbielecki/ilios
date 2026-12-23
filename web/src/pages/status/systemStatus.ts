@@ -73,6 +73,20 @@ const COMPONENT: Record<string, { name: string; advice: Advice }> = {
   },
 };
 
+export interface FailingChannel {
+  id: string;
+  name: string;
+  since: string | null;
+  last_failure_at: string | null;
+  error: string;
+}
+
+/** The channels whose latest message did not arrive; an older server does not name them. */
+export function failingChannels(c: SystemComponent): FailingChannel[] {
+  const list = c.id === 'notifications' ? c.data?.failing_channels : null;
+  return Array.isArray(list) ? (list as FailingChannel[]) : [];
+}
+
 /** A component this console does not know yet still appears, with the server's name for it. */
 export function componentName(c: SystemComponent): string {
   return COMPONENT[c.id]?.name ?? c.name;
