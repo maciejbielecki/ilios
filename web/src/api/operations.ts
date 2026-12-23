@@ -76,6 +76,8 @@ export interface Rollout {
   updated_at: Timestamp;
   /** Only from the address of the rollout: at most 1000, problems first. */
   agents?: RolloutMember[];
+  /** Computers of the current stage that have neither finished nor failed, at most 50; missing on an older server. */
+  waiting_for?: { agent_id: Uuid; name: string; online: boolean }[];
 }
 
 /** A build with how it is rolled out; null means it is offered to everybody. */

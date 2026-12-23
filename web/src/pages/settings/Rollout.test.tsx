@@ -21,16 +21,37 @@ const member = { agent_id: 'a1', name: 'web-01', agent_version: '1.0.0', stage: 
 const server = (r: Rollout | null, more: MockRoute[] = [], role: 'admin' | 'operator' = 'admin') =>
   mockServer(
     [
+      ...more,
       { path: '/agent-updates', body: { ...updates, items: [build(r)] } },
       { path: '/agent-updates/u1/rollout', body: { ...r, agents: r?.state === 'stopped' ? [member] : [] } },
       { path: '/agents', body: { items: [{ id: 'a1', name: 'web-01', hostname: 'web-01', os_family: 'linux', arch: 'x86_64', status: 'active', online: true, agent_version: '1.0.0' }], total: 1, limit: 500, offset: 0 } },
       { path: '/settings', body: { 'agents.update_rollout': { value: 'staged', default: 'all_at_once' } } },
-      ...more,
     ],
     { role },
   );
 
 afterEach(() => vi.unstubAllGlobals());
+
+describe('for whom a stage waits', () => {
+  const waiting_for = [{ agent_id: 'a1', name: 'web-01', online: true }, { agent_id: 'a2', name: 'laptop-7', online: false }];
+  const show = (r: Rollout) => {
+    server(r, [{ path: '/agent-updates/u1/rollout', body: { ...r, agents: [{ ...member, stage: 1, state: 'installing', detail: '' }] } }]);
+    renderPage(<AgentUpdatesTab />, { url: '/settings?tab=updates' });
+  };
+
+  it('names the computers, leads to them and says which are switched off', async () => {
+    show(ro({ waiting_for }));
+    const list = within(await screen.findByRole('list', { name: 'This stage waits for these computers' }));
+    await waitFor(() => expect(list.getAllByRole('listitem').map((li) => li.textContent)).toEqual(['web-01 Installing', 'laptop-7 switched off']));
+    expect(list.getByRole('link', { name: 'laptop-7' })).toHaveAttribute('href', '/agents/a2');
+  });
+
+  it('says nothing for an older server or a paused rollout', async () => {
+    show(ro({ state: 'paused', waiting_for }));
+    await screen.findByText(/is paused/);
+    expect(screen.queryByText('This stage waits for these computers')).not.toBeInTheDocument();
+  });
+});
 
 describe('a rollout in words', () => {
   it('says where it is', () => {

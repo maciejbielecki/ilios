@@ -32,6 +32,8 @@ export function RolloutPanel({ build, canWrite }: { build: StagedAgentUpdate & {
   const s = rolloutSentence(r, build.version);
   const bad = troubled(q.data?.agents);
   const manual = (q.data?.agents ?? []).filter((a) => a.state === 'manual');
+  const waiting = r.state === 'running' ? (r.waiting_for ?? []) : [];
+  const stateOf = (id: string) => q.data?.agents?.find((a) => a.agent_id === id)?.state;
   const others = (q.data?.agents ?? []).filter((a) => !bad.includes(a) && !manual.includes(a));
   return (
     <Panel title={t('Rollout of version {version} for {os} ({package})', { version: build.version, os: OS_NAME[build.os] ?? build.os, package: build.package })}>
@@ -46,6 +48,22 @@ export function RolloutPanel({ build, canWrite }: { build: StagedAgentUpdate & {
             </div>
           ))}
         </dl>
+        {waiting.length > 0 ? (
+          <div>
+            <strong>{t('This stage waits for these computers')}</strong>
+            <ul className="update-names" aria-label={t('This stage waits for these computers')}>
+              {waiting.map((a) => {
+                const state = stateOf(a.agent_id);
+                return (
+                  <li key={a.agent_id}>
+                    <Link to={`/agents/${a.agent_id}`}>{a.name}</Link> <span className="small muted">{!a.online ? t('switched off') : state ? memberWord(state) : null}</span>
+                  </li>
+                );
+              })}
+            </ul>
+            {waiting.length >= 50 ? <p className="small muted" style={{ margin: '4px 0 0' }}>{t('There may be more: the list ends after 50.')}</p> : null}
+          </div>
+        ) : null}
         {bad.length > 0 ? (
           <div>
             <strong>{t('Computers with a problem')}</strong>
