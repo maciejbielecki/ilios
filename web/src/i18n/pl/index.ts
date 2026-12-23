@@ -7,6 +7,7 @@ import { incidents } from './incidents';
 import { integrations } from './integrations';
 import { modules } from './modules';
 import { moduleTexts } from './moduleTexts';
+import { operations } from './operations';
 import { overview } from './overview';
 import { reports } from './reports';
 import { rules } from './rules';
@@ -16,7 +17,7 @@ import { settings } from './settings';
 export { codes } from './codes';
 
 /** One file per area; a text that several areas use stands in `common`. */
-export const AREAS: Record<string, Dictionary> = { common, overview, incidents, agents, events, rules, ai, integrations, modules, reports, settings };
+export const AREAS: Record<string, Dictionary> = { common, overview, incidents, agents, events, rules, ai, integrations, modules, reports, settings, operations };
 
 export const texts: Dictionary = Object.assign({}, ...Object.values(AREAS));
 
