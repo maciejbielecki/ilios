@@ -3,6 +3,7 @@ import { useRef } from 'react';
 import { Link, useSearchParams } from 'react-router';
 import { ClipboardCheck } from 'lucide-react';
 import { asItems } from '../../api/client';
+import { rowsInterval } from '../../api/hostActions';
 import { useApiQuery } from '../../api/hooks';
 import type { ListResponse, RemediationAction } from '../../api/types';
 import { useAuth } from '../../auth/AuthContext';
@@ -17,7 +18,8 @@ import { IncidentLifecycle } from '../incidents/IncidentLifecycle';
 import { actionLabel } from '../incidents/labels';
 import { incidentSentence } from '../incidents/listModel';
 import { useElementWidth } from '../../lib/useElementWidth';
-import { DecisionControls, isOpenManualTask, RemediationDetail, useRemediationSettings } from '../incidents/RemediationPanel';
+import { DecisionControls, isOpenManualTask, RemediationDetail } from '../incidents/RemediationPanel';
+import { useRemediationSettings } from '../incidents/remediationSettings';
 import { IncidentTabs } from '../incidents/IncidentTabs';
 import { actionSentence, approvalsSummary } from './approvalModel';
 import { RemediationQueue } from './RemediationQueue';
@@ -71,10 +73,12 @@ function Count({ n }: { n: number }) {
 
 /** Latest decided actions; one request, no per-row lookups. */
 function RecentlyDecided() {
-  const q = useApiQuery<ListResponse<RemediationAction>>('/remediations', {
-    status: 'approved,rejected,succeeded,failed,expired',
-    limit: 40,
-  });
+  const q = useApiQuery<ListResponse<RemediationAction>>(
+    '/remediations',
+    { status: 'approved,executing,rejected,succeeded,failed,expired', limit: 40 },
+    // an order to an agent is answered a little later
+    { refetchInterval: rowsInterval },
+  );
   const rows = asItems(q.data)
     .filter((r) => !isOpenManualTask(r))
     .sort((a, b) => (b.decided_at ?? b.updated_at).localeCompare(a.decided_at ?? a.updated_at))
@@ -140,7 +144,7 @@ export default function ApprovalsPage() {
             { id: 'p', label: t('Proposed'), sublabel: t('an analyst or the AI proposes an action') },
             { id: 'pol', label: t('Policy check'), sublabel: t('the remediation policy decides whether it needs approval') },
             { id: 'you', label: t('You decide'), sublabel: summary.decide ? t('approve or reject') : t('another administrator approves or rejects'), tone: summary.decide ? 'warn' : undefined },
-            { id: 'run', label: t('Carried out'), sublabel: t('the agent or the server executes it') },
+            { id: 'run', label: t('Carried out'), sublabel: t('by the server, by the agent on the computer or by you') },
             { id: 'ver', label: t('Verified'), sublabel: t('the result is checked and recorded') },
           ]}
         />

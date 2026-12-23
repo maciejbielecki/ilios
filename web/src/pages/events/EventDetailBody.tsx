@@ -16,6 +16,7 @@ import { ErrorPanel } from '../../components/QueryState';
 import { TreeDiagram } from '../../components/TreeDiagram';
 import { Badge, Button, Disclosure, KeyValue, Mono, Skeleton } from '../../components/ui';
 import { humanize } from '../../lib/format';
+import { StopProcessButton } from '../agents/HostActionDialogs';
 import { CommandBlock, EventDetails, unwrap, type EventResponse } from './EventDrawer';
 import { fullEvent } from './eventFields';
 import { actionLabel, eventText, keyFacts } from './eventReadable';
@@ -116,6 +117,7 @@ export function EventDetailBody({
             {t('Create rule from this event')}
           </Button>
         ) : null}
+        {fetched ? <StopProcessButton ev={ev} row={shown.row ?? row} /> : null}
         {ev.agent_id ? (
           <Link className="btn btn-ghost btn-sm" to={sourcePath(ev.agent_id, shown.row?.agent_kind)} title={shown.row?.agent_kind === 'device' ? undefined : t('Open the agent that reported this event')}>
             {shown.row?.agent_kind === 'device' ? t('Open device') : t('Open agent')}

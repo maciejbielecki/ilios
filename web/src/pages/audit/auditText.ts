@@ -3,6 +3,7 @@
 // `area.object.verb`, e.g. `notification.channel.update`, `auth.login`).
 
 import type { AuditEntry } from '../../api/types';
+import { orderKind } from '../../lib/hostOrders';
 import { language, t, tid, tn, type Values } from '../../i18n';
 
 /** Actions about an object: the sentence with its name, and the one for an object whose name is not known. */
@@ -178,9 +179,33 @@ export function httpAction(action: string): { method: string; route: string } | 
 
 const isAnon = (e: AuditEntry) => e.actor_name === 'anonymous' || (!e.actor_id && !e.actor_name);
 
+/** Orders to agents (`response.*`): what was ordered, and what the computer made of it. */
+function hostActionSentence(e: AuditEntry, actor: string): string {
+  const d = e.details ?? {};
+  const v: Values = { actor, what: typeof d.action === 'string' ? orderKind(d.action) : '' };
+  switch (e.action) {
+    case 'response.order':
+      return t('{actor} approved an order for a computer: {what}', v);
+    case 'response.released':
+      return t('{actor} reported that its isolation has ended', v);
+    default:
+      switch (d.state) {
+        case 'executed':
+          return t('{actor} carried out an order: {what}', v);
+        case 'refused':
+          return t('{actor} refused an order: {what}', v);
+        case 'expired':
+          return t('An order expired because the computer did not answer: {what}', v);
+        default:
+          return t('{actor} could not carry out an order: {what}', v);
+      }
+  }
+}
+
 /** Known actions as a sentence; anything else names the action as it is written in the log. */
 function whatHappened(e: AuditEntry, actor: string): string {
   if (e.action === 'auth.login' || e.action === 'auth.login_password') return t('{actor} signed in', { actor });
+  if (e.action.startsWith('response.')) return hostActionSentence(e, actor);
   const simple = SIMPLE[e.action];
   if (simple) return simple({ actor });
   const name = auditSubject(e);
@@ -212,6 +237,7 @@ export function auditSentence(e: AuditEntry): string {
   // the server writes this entry only for a refused sign-in, and then without a name
   if (e.action === 'auth.sso_login') return e.outcome === 'success' ? t('{actor} signed in', { actor }) : t('A sign-in through the login provider was refused');
   const sentence = http ? t('{actor} called {call}', { actor, call }) : whatHappened(e, actor);
+  if (e.action === 'response.result') return sentence;
   if (e.outcome === 'failure') return t('{sentence} (it failed)', { sentence });
   return e.outcome === 'denied' ? t('{sentence} (denied: not allowed)', { sentence }) : sentence;
 }

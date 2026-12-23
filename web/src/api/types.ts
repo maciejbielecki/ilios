@@ -4,6 +4,8 @@
 // documented in REST.md (string severities, secrets never returned, resolved
 // foreign-key names).
 
+import type { ResponseOrder } from './hostActions';
+
 export type Uuid = string;
 export type Timestamp = string; // RFC 3339 UTC
 
@@ -736,7 +738,8 @@ export type DecisionKind = 'true_positive' | 'false_positive' | 'benign' | 'acce
 export type RemediationStatus =
   | 'proposed' | 'approved' | 'rejected' | 'executing' | 'succeeded' | 'failed' | 'expired' | 'blocked_by_policy';
 
-export type RemediationExecutor = 'server' | 'manual';
+/** `agent`: the agent on the computer, by a signed order (`api/hostActions.ts`). */
+export type RemediationExecutor = 'server' | 'manual' | 'agent';
 
 /** `policy_decision` stored with a proposal (pipeline/remediation.rs `decide`). Empty `{}` for fresh AI rows. */
 export interface RemediationPolicyDecision {
@@ -750,7 +753,7 @@ export interface RemediationPolicyDecision {
 
 /**
  * `result` of a remediation: server actions record `{executor:'server', executed_by_system:true, ok, output|error,
- * finished_at}`; approved manual tasks carry `{executor:'manual', executed_by_system:false, task_status,
+ * finished_at}`; an order of an agent records `{executor:'agent', ok, order_state, detail}`; approved manual tasks carry `{executor:'manual', executed_by_system:false, task_status,
  * instructions:{<os>:[steps]}, outcome?}`.
  */
 export interface RemediationResult {
@@ -792,6 +795,8 @@ export interface RemediationAction {
   decided_at: Timestamp | null;
   decision_note: string;
   result: RemediationResult;
+  /** Executor `agent` only, and only after the approval. */
+  order?: ResponseOrder | null;
   created_at: Timestamp;
   updated_at: Timestamp;
   /** Set only while `status = proposed`. */
@@ -818,6 +823,8 @@ export interface RemediationSettings {
   /** Four-eyes rule: a user cannot approve a remediation they proposed. Setting key `remediation.require_distinct_approver`. */
   require_distinct_approver: boolean;
   proposal_expiry_hours: number;
+  /** Agents may isolate their computer and stop processes. Setting key `remediation.host_actions`. */
+  host_actions?: boolean;
 }
 
 export const REMEDIATION_DISTINCT_APPROVER_KEY = 'remediation.require_distinct_approver';

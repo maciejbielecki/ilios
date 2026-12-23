@@ -8,6 +8,7 @@ import { Fragment, useEffect, useMemo, useRef, useState, type ReactNode } from '
 import { Link, useSearchParams } from 'react-router';
 import { Activity, RotateCcw, ShieldCheck, Sparkles } from 'lucide-react';
 import { api } from '../../api/client';
+import { HOST_ACTIONS_KEY } from '../../api/hostActions';
 import { useApiMutation, useApiQuery } from '../../api/hooks';
 import type { SettingEntry, SettingsResponse } from '../../api/types';
 import { useAuth } from '../../auth/AuthContext';
@@ -82,6 +83,7 @@ const LABELS: Record<string, string> = {
   'notifications.allow_private_addresses': t('Allow channels in your own network'),
   'remediation.proposal_expiry_hours': t('Proposals expire after'),
   'remediation.require_distinct_approver': t('Require a different approver (four-eyes rule)'),
+  [HOST_ACTIONS_KEY]: t('Let agents act on their computers'),
   'events.default_range_hours': t('Default event search window'),
   'events.search_indexes': t('Faster search in events of past days'),
   'ingest.max_event_bytes': t('Largest accepted event'),
@@ -127,6 +129,7 @@ const HELP: Record<string, string> = {
   'notifications.retry_hours': t('When a channel does not accept a message, ILIOS tries again for this long, at growing intervals. With 0 it tries only a few times at once.'),
   'notifications.allow_private_addresses': t('On: channels may use a mail server, Gotify or ntfy in your own network. Turn it off when the people who edit channels must not reach internal services through this server.'),
   'remediation.proposal_expiry_hours': t('A remediation proposal that nobody approves or rejects within this time expires.'),
+  [HOST_ACTIONS_KEY]: t('When on, an approved action can isolate a computer or stop a process on it, if the computer allows it.'),
   'remediation.require_distinct_approver': t('When on, nobody can approve a remediation they proposed themselves.'),
   'events.default_range_hours': t('How far back the event list looks when you have not chosen a start or end time.'),
   'events.search_indexes': t('Builds an index for the events of each day that has ended. Searches over several days become much faster and the database needs more disk space.'),
@@ -182,8 +185,8 @@ export const AI_PAGE_KEYS: ReadonlySet<string> = new Set([
   ...AI_PAGE_FLAGS.map((f) => `ai.local.${f}`),
 ]);
 
-/** The four-eyes rule is edited (with a confirmation) on the Remediation tab, so it is not rendered here. */
-export const REMEDIATION_TAB_KEYS: ReadonlySet<string> = new Set(['remediation.require_distinct_approver']);
+/** The four-eyes rule and the switch of the host actions are edited (with a confirmation) on the Remediation tab, so they are not rendered here. */
+export const REMEDIATION_TAB_KEYS: ReadonlySet<string> = new Set(['remediation.require_distinct_approver', HOST_ACTIONS_KEY]);
 
 /** Edited beside the state they belong to, on the System status tab. */
 export const STATUS_TAB_KEYS: ReadonlySet<string> = new Set(['monitoring.heartbeat_url', 'monitoring.min_free_disk_mb']);
@@ -434,7 +437,7 @@ function ApprovalRuleCard() {
         <ShieldCheck size={18} aria-hidden />
         <div style={{ flex: 1 }}>
           <strong>{t('The approval rule is on the Remediation tab')}</strong>
-          <div className="small muted settings-prose">{t('Whether a different person must approve a remediation (the four-eyes rule) is changed there.')}</div>
+          <div className="small muted settings-prose">{t('Two things are changed there: whether a different person must approve a remediation (the four-eyes rule), and whether agents may isolate their computers and stop processes.')}</div>
         </div>
         <Link to="/settings?tab=remediation" className="btn btn-secondary btn-sm">{t('Open Remediation settings')}</Link>
       </div>
@@ -630,7 +633,7 @@ export function GeneralSettings({ onSection }: { onSection?: (id: SectionId) => 
           const away = sections.flatMap((s) => s.all.filter(hidden));
           const changedAway = away.filter((i) => JSON.stringify(i.entry.value) !== JSON.stringify(i.entry.default)).length;
           const showCard = grouped.aiCovered && (!needle || t('AI analysis settings are on the AI page').toLowerCase().includes(needle));
-          const showRuleCard = grouped.ruleCovered && (!needle || `${t('The approval rule is on the Remediation tab')} four-eyes`.toLowerCase().includes(needle));
+          const showRuleCard = grouped.ruleCovered && (!needle || [t('The approval rule is on the Remediation tab'), labelOf(HOST_ACTIONS_KEY), 'four-eyes', HOST_ACTIONS_KEY].some((x) => x.toLowerCase().includes(needle)));
           const showStatusCard = grouped.statusCovered && (!needle || ['monitoring', 'heartbeat', t('The external monitor and the free disk space are on the System status tab').toLowerCase()].some((x) => x.includes(needle)));
           if (visible.length === 0 && !showCard && !showRuleCard && !showStatusCard) return <p className="muted">{t('No setting matches “{filter}”.', { filter })}</p>;
           return (

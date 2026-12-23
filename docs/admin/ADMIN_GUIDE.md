@@ -1511,7 +1511,10 @@ ordered, and nothing happens without a person's approval. All of this has to be 
 
 1. On the server: `PUT /settings/remediation.host_actions` with `{"value": true}` (admin, in a
    confirmed session: password and code, passkey or login provider).
-2. On each computer where it is wanted, as administrator, in `agent.toml`:
+2. On each computer where it is wanted, as administrator, in `agent.toml`. Change the lines that are
+   already there: a section that is in the file twice is an error, and the agent then does not start.
+   `privilege_mode` stands above the first `[section]`; `[response]` is added at the end only when the
+   file has none yet (lines that start with `#` do not count).
 
    ```toml
    privilege_mode = "separated"
@@ -1521,8 +1524,9 @@ ordered, and nothing happens without a person's approval. All of this has to be 
    actions = ["isolate_host", "release_host", "stop_process"]
    ```
 
-   Restart both services, then run `ilios-agent response check`. It says for each action whether it
-   would work, without doing it. Linux needs the package `nftables`. When the check cannot find
+   Save the file and run `ilios-agent response check` **before** the restart. It reads the file, reports
+   a mistake in it, and says for each action whether it would work, without doing it. Restart both
+   services only when the file has no error. Linux needs the package `nftables`. When the check cannot find
    out the address of the server, name it in `server_addresses`. After enrolling with another
    server run `ilios-agent pin-update-key`.
 3. A user proposes the action (`POST /agents/{id}/response`, or for an incident), and **another
@@ -1548,6 +1552,15 @@ The agent refuses processes of the operating system, of logon sessions and of IL
 
 Isolating and stopping a process are refused while the agent is being updated. Every step is in the
 audit log, on the timeline of the incident and sent to policies with the trigger `system_health`.
+
+UI: the switch is under **Settings → Remediation**, *Let agents act on their computers*. The page of a
+computer has the section *Isolate this computer, stop a process*: it says what is still missing, with the
+lines for `agent.toml` to copy, and lists the latest orders with their result. **Isolate this computer** asks
+for the hours and a reason; while the computer is isolated a banner shows the end and offers **End the
+isolation**. **Stop this process** is on an event that names a process with its pid, start time and program.
+Each of these only proposes; the approval is under **Incidents → Approvals**, where the dialog names the
+computer, the action and the time or the process. What became of an order is on the page of the computer,
+in the incident and under *Recently decided* on the Approvals page.
 
 Try it on a computer you can reach at its console before you rely on it. On Windows the isolation has
 been written against the documentation of the Windows Filtering Platform and has not been run yet.

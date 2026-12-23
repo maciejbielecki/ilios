@@ -1490,6 +1490,26 @@ kbd,
   gap: 6px;
   align-items: center;
 }
+/* phones: title and close button in the first row, the actions below; in one row they push the close button out of view */
+@media (max-width: 560px) {
+  .drawer-head {
+    flex-wrap: wrap;
+    justify-content: flex-start;
+  }
+  .drawer-head > .modal-title {
+    flex: 1 1 calc(100% - 60px);
+    min-width: 0;
+  }
+  .drawer-actions {
+    display: contents;
+  }
+  .drawer-actions > * {
+    order: 2;
+  }
+  .drawer-actions > :last-child {
+    order: 1;
+  }
+}
 .drawer-body {
   padding: 14px 16px;
   overflow: auto;

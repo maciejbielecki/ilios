@@ -84,7 +84,6 @@ export const incidents: Dictionary = {
   'the remediation policy decides whether it needs approval': 'zasady określają, czy potrzebna jest zgoda',
   'approve or reject': 'zatwierdź lub odrzuć',
   'another administrator approves or rejects': 'inny administrator zatwierdza lub odrzuca',
-  'the agent or the server executes it': 'wykonuje je agent albo serwer',
   Verified: 'Sprawdzone',
   'the result is checked and recorded': 'wynik jest sprawdzany i zapisywany',
   'Select an action to see its incident and the reason for it here.': 'Wybierz działanie, aby zobaczyć tutaj jego incydent i uzasadnienie.',
@@ -656,8 +655,8 @@ export const incidents: Dictionary = {
   'Manual task (performed by an operator)': 'Zadanie ręczne (wykonuje je operator)',
   'Decision note': 'Uwagi do decyzji',
   'Policy:': 'Zasady:',
-  'This is an operator task. Perform the steps below on the host, then record the outcome. ILIOS has no remote command channel to agents.':
-    'To zadanie dla operatora. Wykonaj poniższe kroki na komputerze, a potem zapisz wynik. ILIOS nie ma możliwości zdalnego wydawania poleceń agentom.',
+  'This is an operator task. Perform the steps below on the host, then record the outcome. ILIOS does not do this one itself.':
+    'To zadanie dla operatora. Wykonaj poniższe kroki na komputerze, a potem zapisz wynik. Tego działania ILIOS nie wykonuje sam.',
   '<b>Outcome succeeded</b> — recorded by {who} {when}': '<b>Wynik: udane</b>. Zapis: {who}, {when}',
   '<b>Outcome failed</b> — recorded by {who} {when}': '<b>Wynik: nieudane</b>. Zapis: {who}, {when}',
   'Execution failed: {error}': 'Wykonanie nie powiodło się: {error}',
@@ -667,7 +666,6 @@ export const incidents: Dictionary = {
   'no policy': 'brak zasady',
   'disabled by policy': 'wyłączone w zasadach',
   'Proposal blocked by policy': 'Zasady nie pozwalają na tę propozycję',
-  'It now needs approval by a user with remediation:approve.': 'Teraz musi ją zatwierdzić użytkownik z uprawnieniem remediation:approve.',
   'Propose remediation': 'Zaproponuj działanie naprawcze',
   'Only actions from the fixed catalog can be proposed. Every proposal is checked against the remediation policy and needs approval.':
     'Można proponować tylko działania ze stałej listy. Każda propozycja jest sprawdzana według zasad i wymaga zatwierdzenia.',

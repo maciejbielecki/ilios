@@ -4,6 +4,7 @@ import userEvent from '@testing-library/user-event';
 import { mockServer, renderPage, type MockRoute } from '../../test/harness';
 import { page, remApprovedManual, remProposedManual } from '../../test/fixtures/incidents';
 import { decidedRows, ownProposal, withdrawnRow } from '../../test/fixtures/approvals';
+import { hostOrder, hostRemediation } from '../../test/fixtures/hostActions';
 import ApprovalsPage from './ApprovalsPage';
 
 const SETTINGS = { path: '/remediation/settings', body: { require_distinct_approver: true, proposal_expiry_hours: 72 } };
@@ -78,6 +79,14 @@ describe('Approvals page', () => {
     const decidedCalls = calls.filter((c) => c.path === '/remediations' && !['proposed', 'approved'].includes(c.query.get('status') ?? ''));
     expect(decidedCalls).toHaveLength(1);
     expect(decidedCalls[0]!.query.get('status')).toContain('rejected');
+  });
+  it('lists an approved order that the computer has not answered yet, with its state in words', async () => {
+    const { calls } = mockServer(routes({ decided: [hostRemediation({ status: 'executing', order: hostOrder('waiting') })] }), { role: 'admin' });
+    renderPage(<ApprovalsPage />);
+    await userEvent.click(await screen.findByRole('button', { name: /Recently decided/ }));
+    expect(await screen.findByText('Waiting for the computer')).toBeInTheDocument();
+    expect(screen.getByText(/The computer gets the order with its next report/)).toBeInTheDocument();
+    expect(calls.some((c) => c.query.get('status')?.split(',').includes('executing'))).toBe(true);
   });
   it('lists a withdrawn proposal as "Withdrawn", not as rejected', async () => {
     mockServer(routes({ decided: [withdrawnRow] }), { role: 'admin' });

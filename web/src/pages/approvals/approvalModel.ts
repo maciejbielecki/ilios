@@ -52,6 +52,18 @@ export function actionPhrase(a: Pick<RemediationAction, 'action_type' | 'label' 
     }
     case 'isolate_host':
       return t('Isolate the host from the network');
+    case 'agent_isolate_host': {
+      const hours = num(p, 'hours');
+      return hours !== null ? tn(hours, 'Isolate the computer from the network for {n} hour', 'Isolate the computer from the network for {n} hours') : t('Isolate the computer from the network');
+    }
+    case 'agent_release_host':
+      return t('End the isolation of the computer');
+    case 'agent_stop_process': {
+      const exe = text(p, 'exe');
+      const pid = num(p, 'pid');
+      const what = exe ? t('Stop process {name}', { name: exe }) : t('Stop a process');
+      return pid !== null ? `${what} (${t('pid {pid}', { pid })})` : what;
+    }
     case 'rotate_credentials': {
       const account = text(p, 'account');
       return account ? t('Rotate the credentials of {account}', { account }) : t('Rotate the credentials of an account');

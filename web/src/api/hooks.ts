@@ -23,7 +23,7 @@ type ExtraQueryOptions<T> = Omit<UseQueryOptions<T, ApiError, T, ApiQueryKey>, '
 
 /** While the server or its database is away a query asks again by itself; otherwise at the interval it wants. */
 type Interval<T> = UseQueryOptions<T, ApiError, T, ApiQueryKey>['refetchInterval'];
-function retryInOutage<T>(wanted: Interval<T>): Interval<T> {
+export function retryInOutage<T>(wanted: Interval<T>): Interval<T> {
   return (q) => {
     const e = q.state.error;
     if (q.state.status === 'error' && e instanceof ApiError && e.isOutage) return e.retryDelay;

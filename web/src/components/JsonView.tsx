@@ -74,7 +74,7 @@ export function CodeBlock({ children, copy, maxHeight = 360 }: { children: strin
           <CopyButton value={children} />
         </div>
       ) : null}
-      <pre className="code" style={{ maxHeight }}>
+      <pre className="code" style={{ maxHeight, paddingRight: copy ? 44 : undefined }}>
         <code>{children}</code>
       </pre>
     </div>
