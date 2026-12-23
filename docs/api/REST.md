@@ -48,8 +48,9 @@ Account-security operations need an interactive session. API-token callers get
 * `POST /remediations/{id}/approve` and `PUT /remediation/policies/{action_type}`;
 * `PUT /settings/{key}` for `security.*`, `remediation.*`, `monitoring.*`,
   `notifications.*`, `retention.*`, `ai.local_only`, `ai.external.*` and
-  `ai.local.*`, and every other route that changes AI egress (see the AI
-  section).
+  `ai.local.*`, and every other route that changes AI egress: the egress fields
+  of the AI policy, adding a provider and changing the `base_url`, `is_local` or
+  `trusted_endpoint` of one (see the AI section).
 
 A token is refused while its owner must change the password
 (`password_change_required`) or enable MFA (`mfa_enrollment_required`).
@@ -57,8 +58,11 @@ A token is refused while its owner must change the password
 **Confirmation (`reauth_required`).** Routes that could hand the account or the
 server to somebody else also need the caller's own password again, not older
 than **10 minutes**: the five user routes above, `POST /auth/tokens`, adding and
-removing passkeys, linking with a login provider and configuring one, approving a host action, changing `remediation.host_actions` and
-switching `remediation.require_distinct_approver` off. A login (with its second factor) counts as such a confirmation. Later the route answers
+removing passkeys, adding an authenticator app next to a passkey (or to an account
+without a password), linking with a login provider and configuring one, approving a host action, changing `remediation.host_actions` and
+switching `remediation.require_distinct_approver` off. A login (with its second factor) counts as such a confirmation, from its first
+step on: the second factor does not make an old login at a login provider a recent
+one. Later the route answers
 
 ```json
 HTTP 403
@@ -101,12 +105,13 @@ session gets a new token.
 **Restricted sessions.** With a cookie session:
 
 * if the user has `must_change_password`, every route except `/auth/me`,
-  `/auth/logout` and `/auth/password` answers **403 `password_change_required`**;
+  `/auth/logout`, `/auth/password`, `/auth/confirm`,
+  `/auth/confirm/passkey/options` and `/auth/oidc/confirm/start` answers
+  **403 `password_change_required`**;
 * if the setting `security.require_mfa_for_admins` is on and an administrator
   has no second factor (authenticator app or passkey), every route except those
-  three plus `/auth/mfa/setup`, `/auth/mfa/enable`, `/auth/passkeys`,
-  `/auth/passkeys/register/options`, `/auth/confirm` and
-  `/auth/oidc/confirm/start` answers **403 `mfa_enrollment_required`**.
+  plus `/auth/mfa/setup`, `/auth/mfa/enable`, `/auth/passkeys` and
+  `/auth/passkeys/register/options` answers **403 `mfa_enrollment_required`**.
 
 Permission checks: a route guarded by `Authorized<perm::X>` answers
 **403 `forbidden`** with `details.required = "<permission>"` when the caller
@@ -429,9 +434,9 @@ username, not a single repeated character. Usernames: 3–64 characters of
 | POST | `/auth/logout` | session cookie | — | 204, clears the cookie. CSRF is checked for a verified session (403 `csrf_failed`); 401 without a cookie |
 | GET | `/auth/me` | — | — | `{user, permissions[], csrf_token (null for tokens), mfa_enabled, second_factors:["totp"\|"passkey"\|"recovery_code"], mfa_enrollment_required, has_password, sso:{linked, account}, confirmed_until (null for tokens), auth_method:"session"\|"api_token"}` |
 | POST | `/auth/confirm` | — (session only, auth rate limit) | `{password, code?}` or `{passkey, password?}` | `{ok, confirmed_until}`; 401 `invalid_credentials`, 401 `passkey_rejected`; 422 `code` when the account has MFA and neither code nor passkey is given, 422 `password` when it is needed. See Confirmation above and Passkeys |
-| POST | `/auth/password` | — (session only, auth rate limit) | `{current_password, new_password, keep_api_tokens?: [token id]}`; `current_password` is left out when `has_password` is false, which needs a confirmed session | `{ok, other_sessions_revoked, api_tokens_revoked, api_tokens_kept, passkeys}` (`passkeys`: how many of the caller's still open the account; show the list when somebody else may have added one). All API tokens of the caller are revoked except those listed in `keep_api_tokens`; 401 `invalid_credentials` (wrong current password); 422 on policy or for an id that is not an active token of the caller |
-| POST | `/auth/mfa/setup` | — (session only) | — | `{secret, otpauth_url}` (pending until enabled); 409 `mfa_already_enabled` (there is an authenticator app) |
-| POST | `/auth/mfa/enable` | — (session only) | `{code}` | `{recovery_codes[]}` (they replace earlier ones); 409 `mfa_already_enabled`, 409 `mfa_setup_required`, 401 `invalid_code` |
+| POST | `/auth/password` | — (session only, auth rate limit) | `{current_password, new_password, keep_api_tokens?: [token id]}`; `current_password` is left out when `has_password` is false, which needs a confirmed session | `{ok, other_sessions_revoked, api_tokens_revoked, api_tokens_kept, passkeys, sso}` (`passkeys`: how many of the caller's still open the account; show the list when somebody else may have added one. `sso`: the link with the login provider, which stays, as `{account, linked_at, removed: false}`, or null; show it, because an unknown one lets its maker in, and offer `DELETE /auth/oidc/link`). All API tokens of the caller are revoked except those listed in `keep_api_tokens`; 401 `invalid_credentials` (wrong current password); 422 on policy or for an id that is not an active token of the caller |
+| POST | `/auth/mfa/setup` | — (session only; confirmed session when there is a passkey or no password) | — | `{secret, otpauth_url}` (pending until enabled); 409 `mfa_already_enabled` (there is an authenticator app) |
+| POST | `/auth/mfa/enable` | — (as for setup) | `{code}` | `{recovery_codes[]}`: 10 with the first second factor, an empty list when there are codes already (those stay valid); 409 `mfa_already_enabled`, 409 `mfa_setup_required`, 401 `invalid_code` |
 | POST | `/auth/mfa/disable` | — (session only, auth rate limit) | `{password, code}` (`password` only when `has_password`; otherwise a confirmed session) | Removes the authenticator app. `{ok, mfa_enabled}` (still true while there is a passkey); 401 `invalid_credentials`, 409 `no_authenticator_app` (only passkeys: remove them one by one) |
 | GET | `/auth/methods` | public | — | For the login page: `{password:true, passkey:bool, sso:{name}\|null, pending_second_factors:[...]}`. `passkey` is true when somebody has one for the present address; `pending_second_factors` lists what a login waiting for its second factor accepts (as `methods` of `/auth/login`), else empty |
 | GET | `/auth/passkeys` | — (session only) | — | own passkeys `{items:[{id, name, created_at, last_used_at, address, usable}], total, limit, offset, unavailable}` |
@@ -520,7 +525,8 @@ members of `credential` that are read: `rawId`, `type`,
 * An answer is valid once, for 5 minutes, for the purpose and session its options
   were made for, and not after a restart of the server.
 * The first second factor of an account returns 10 `recovery_codes`; they are
-  shown only then. Later passkeys return an empty list.
+  shown only then. Later passkeys, and an authenticator app added later, return an
+  empty list.
 * The login without a password needs a PIN, fingerprint or face check. It is not
   affected by a lockout after wrong passwords, and failures do not count towards
   one.
@@ -609,10 +615,10 @@ The five routes that change something need a confirmed session (403
 | GET | `/users?q=&role=` | `q` matches username/email/display name | paginated `user` objects |
 | POST | `/users` | `{username, password, role, email?, display_name?, must_change_password?}` | 201 `user`; 409 `username_taken` |
 | GET | `/users/{id}` | — | `user` |
-| PATCH | `/users/{id}` | `{role?, email?, display_name?, disabled?, must_change_password?}` | `user`; disabling revokes the user's sessions and API tokens; a changed role no longer follows the login provider. 409 `last_admin` (last active admin demoted or disabled) |
+| PATCH | `/users/{id}` | `{role?, email?, display_name?, disabled?, must_change_password?}` | `user`; disabling revokes the user's sessions and API tokens; a changed role no longer follows the login provider. 409 `last_admin` (last active admin demoted or disabled); 422 `must_change_password` when it is set to true for an account without a password |
 | DELETE | `/users/{id}` | — | 204; 409 `last_admin` |
-| POST | `/users/{id}/reset-password` | `{new_password}` | `{ok, sessions_revoked, api_tokens_revoked, passkeys}`; clears lockout; sets `must_change_password`. `passkeys` is the number of passkeys that still open the account: remove them with `reset-mfa` after a theft. 409 `own_account` for oneself: use `/auth/password` |
-| POST | `/users/{id}/reset-mfa` | — | `{ok}`; removes the authenticator app, all passkeys and the recovery codes. 409 `own_account` for oneself: use `/auth/mfa/disable` |
+| POST | `/users/{id}/reset-password` | `{new_password}` | `{ok, sessions_revoked, api_tokens_revoked, passkeys, sso}`; clears lockout; sets `must_change_password`. `passkeys` is the number of passkeys that still open the account: remove them with `reset-mfa` after a theft. `sso` is null, or the link with the login provider `{account, linked_at, removed}`: a link that somebody added is removed; that of an account the provider made stays (`removed: false`) and still opens the account. 409 `own_account` for oneself: use `/auth/password` |
+| POST | `/users/{id}/reset-mfa` | — | `{ok, sso}`; removes the authenticator app, all passkeys and the recovery codes. `sso` as above, always with `removed: false`: the link still opens the account; `reset-password` removes it. 409 `own_account` for oneself: use `/auth/mfa/disable` |
 
 ### Dashboard (`api/dashboard.rs`) — `dashboard:read`
 
@@ -1221,7 +1227,10 @@ is refused for a hosted kind on its default endpoint (422 field
 is 403 `forbidden` (`details.required: "ai:egress"`, `details.fields:
 ["trusted_endpoint"]`). When a caller without `ai:egress` changes `base_url`,
 the override is reset to false (audited as `trusted_endpoint_reset`) and the
-new URL must pass the address check. On upgrade, existing providers get
+new URL must pass the address check; sending `trusted_endpoint: true` along with
+the new URL is the 403 above. An API token cannot add a provider or change
+`base_url`, `is_local` or `trusted_endpoint` at all, whatever its scopes (403
+`session_required`); the other fields, models and routes stay available to it. On upgrade, existing providers get
 `trusted_endpoint: false`; a provider marked local whose URL is not local is
 not switched silently but blocked at send time until it is fixed or trusted.
 
