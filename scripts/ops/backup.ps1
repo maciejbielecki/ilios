@@ -135,14 +135,15 @@ try {
     $json = ($manifest | ConvertTo-Json) -replace '":\s+', '": '
     [System.IO.File]::WriteAllText((Join-Path $b "manifest.json"), $json + "`n")
 
+    # Written in the private folder and moved when complete: an archive under its final name is a whole
+    # one. Move-Item refuses a file somebody put there.
     $archive = Join-Path $OutDir "$name.tar.gz"
-    # Private before the first byte is written; New-Item also refuses a file somebody put there.
-    New-Item -ItemType File $archive | Out-Null
-    Set-IliosPrivateAcl -Path $archive -ExtraAccounts @("*" + [Security.Principal.WindowsIdentity]::GetCurrent().User.Value)
-    & "$env:SystemRoot\System32\tar.exe" -C $work -czf $archive $name
+    $part = Join-Path $work "$name.tar.gz"
+    & "$env:SystemRoot\System32\tar.exe" -C $work -czf $part $name
     if ($LASTEXITCODE -ne 0) { throw "tar failed" }
-    Set-IliosPrivateAcl -Path $archive -ExtraAccounts @("*" + [Security.Principal.WindowsIdentity]::GetCurrent().User.Value)
-    $h = (Get-FileHash -Algorithm SHA256 $archive).Hash.ToLower()
+    Set-IliosPrivateAcl -Path $part -ExtraAccounts @("*" + [Security.Principal.WindowsIdentity]::GetCurrent().User.Value)
+    $h = (Get-FileHash -Algorithm SHA256 $part).Hash.ToLower()
+    Move-Item $part $archive
     [System.IO.File]::WriteAllText("$archive.sha256", "$h  $name.tar.gz`n")
     Write-Host ("==> {0} ({1:N1} MiB)" -f $archive, ((Get-Item $archive).Length / 1MB))
     Write-Warning "this archive contains the master key and the database password. Encrypt it and store it off-host."

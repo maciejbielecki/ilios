@@ -161,8 +161,8 @@ PGDUMP_VERSION="$($PG_DUMP --version 2>/dev/null | head -1 || echo unknown)"
 
 echo "==> data directory $DATA_DIR"
 tar -C "$DATA_DIR" --numeric-owner -cf - . | (mkdir -p "$B/data" && tar -C "$B/data" -xpf -)
-[ -f "$CONFIG" ] && cp -p "$CONFIG" "$B/config/server.toml"
-[ -f "$ENV_FILE" ] && cp -p "$ENV_FILE" "$B/config/server.env"
+if [ -f "$CONFIG" ]; then cp -p "$CONFIG" "$B/config/server.toml"; fi
+if [ -f "$ENV_FILE" ]; then cp -p "$ENV_FILE" "$B/config/server.env"; fi
 
 SERVER_VERSION="unknown"
 for b in /usr/bin/ilios-server "$(command -v ilios-server 2>/dev/null || true)"; do
@@ -189,9 +189,12 @@ cat > "$B/manifest.json" <<EOF
   "files": "see SHA256SUMS"
 }
 EOF
+# A name of an archive in the output directory always means a complete one.
 ARCHIVE="$OUT/$NAME.tar.gz"
-tar -C "$WORK" --numeric-owner -czf "$ARCHIVE" "$NAME"
-chmod 0600 "$ARCHIVE"
-(cd "$OUT" && sha256sum "$NAME.tar.gz" > "$NAME.tar.gz.sha256" && chmod 0600 "$NAME.tar.gz.sha256")
+tar -C "$WORK" --numeric-owner -czf "$WORK/$NAME.tar.gz" "$NAME"
+(cd "$WORK" && sha256sum "$NAME.tar.gz" > "$NAME.tar.gz.sha256")
+chmod 0600 "$WORK/$NAME.tar.gz" "$WORK/$NAME.tar.gz.sha256"
+mv "$WORK/$NAME.tar.gz.sha256" "$ARCHIVE.sha256"
+mv "$WORK/$NAME.tar.gz" "$ARCHIVE"
 echo "==> $ARCHIVE ($(du -h "$ARCHIVE" | cut -f1))"
 echo "WARNING: this archive contains the master key and the database password. Encrypt it and store it off-host."
