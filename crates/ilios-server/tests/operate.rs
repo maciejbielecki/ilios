@@ -241,7 +241,7 @@ async fn attacks_on_ilios_are_never_held_back() {
     policy(&admin, &ch, json!({})).await;
     // nor can somebody who may write rules hide them
     let hide = json!({ "name": "noise", "reason": "x", "conditions": { "category": "ilios_security" } });
-    let operator = srv.user(&admin, "op", "operator").await;
+    let operator = srv.user(&admin, "oper", "operator").await;
     let (s, b) = operator.post("/suppressions", hide).await;
     assert_eq!(s, StatusCode::CREATED, "{b}");
     let a = enroll(&srv, &admin, None, "web-01").await;

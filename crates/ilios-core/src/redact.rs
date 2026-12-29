@@ -238,7 +238,7 @@ fn end_of_secret(s: &str, c: &Captures) -> usize {
         .filter(|g| {
             g.start() > all.start()
                 && g.end() == all.end()
-                && g.len() > 0
+                && !g.is_empty()
                 && c.name("value").is_none()
                 && c.name("arg").is_none()
                 && c.name("name").is_none()
