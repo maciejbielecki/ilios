@@ -444,8 +444,8 @@ fn evict_lru<V>(map: &mut HashMap<String, V>, touch: impl Fn(&V) -> u64, max: us
     n as u64
 }
 
-/// [`evict_lru`] for threshold groups, among those of the host that has the
-/// most: one host must not be able to push out the windows of the others.
+/// [`evict_lru`] for threshold groups. One host must not be able to push out
+/// the windows of the others: when one has many, only its own go.
 fn evict_groups(map: &mut HashMap<String, TGroup>, max: usize) -> u64 {
     if map.len() < max.max(1) {
         return 0;
@@ -454,10 +454,13 @@ fn evict_groups(map: &mut HashMap<String, TGroup>, max: usize) -> u64 {
     for g in map.values() {
         *per_host.entry(&g.host).or_insert(0) += 1;
     }
-    let Some(host) = per_host.into_iter().max_by_key(|(h, n)| (*n, *h)).map(|(h, _)| h.to_string()) else { return 0 };
+    let share = (max / 10).max(1);
+    let Some(host) = per_host.into_iter().filter(|(_, n)| *n > share).max_by_key(|(h, n)| (*n, *h)).map(|(h, _)| h.to_string()) else {
+        return evict_lru(map, |g| g.touch, max);
+    };
     let mut v: Vec<(u64, String)> = map.iter().filter(|(_, g)| g.host == host).map(|(k, g)| (g.touch, k.clone())).collect();
     v.sort();
-    v.truncate((max / 10).max(1));
+    v.truncate(share);
     for (_, k) in &v {
         map.remove(k);
     }
@@ -923,7 +926,7 @@ impl Engine {
                     Some(f) => {
                         f.total += 1;
                         push_capped(&mut f.ids, ev.id, limits.max_event_ids_per_detection);
-                        if f.total >= f.next || ev.ts - f.told >= Duration::hours(REPEAT_HOURS) {
+                        if f.total >= f.next || n >= u64::from(*count) && ev.ts - f.told >= Duration::hours(REPEAT_HOURS) {
                             f.told = ev.ts;
                             ctx.insert("count".into(), f.total.into());
                             ctx.insert("in_window".into(), n.into());

@@ -266,8 +266,9 @@ The migrations run at start. What behaves differently afterwards:
 
 ### Upgrading from 0.2.0 or older: publishing agent builds, login provider
 
-* **API tokens that publish agent builds need the scope `updates:manage`.** A
-  token without scopes gets 403 there from now on. Create one with this scope for
+* **API tokens that publish or delete agent builds, or start, pause, continue or
+  give up a rollout, need the scope `updates:manage`.** A token without scopes
+  gets 403 there from now on. Create one with this scope for
   `publish-agent-update.ps1`/`.sh`.
 * With `password_for_linked: false` a passkey no longer opens a linked account
   either (administrators excepted), and people whose account the login provider

@@ -446,23 +446,26 @@ async fn login(
         .bind(format!("{}\n{}", p.issuer, claims.subject))
         .execute(&mut *tx)
         .await?;
-    let found: Option<(Uuid, bool)> =
-        sqlx::query_as("SELECT user_id, role_from_provider FROM oidc_identities WHERE issuer = $1 AND subject = $2")
-            .bind(&p.issuer)
-            .bind(&claims.subject)
-            .fetch_optional(&mut *tx)
-            .await?;
+    let found: Option<(Uuid, bool, bool)> = sqlx::query_as(
+        "SELECT user_id, role_from_provider, access_lost_at IS NOT NULL FROM oidc_identities WHERE issuer = $1 AND subject = $2",
+    )
+    .bind(&p.issuer)
+    .bind(&claims.subject)
+    .fetch_optional(&mut *tx)
+    .await?;
     let created = found.is_none();
     let mut promoted = false;
     let user_id = match found {
-        Some((id, follows)) => {
-            if follows && !p.role_mapping.is_empty() {
+        Some((id, follows, lost)) => {
+            if (follows || lost) && !p.role_mapping.is_empty() {
                 if p.role_for(claims).is_none() {
                     access_lost(&mut tx, id).await?;
                     tx.commit().await?;
                     return Err(SsoError::new("sso_not_allowed", "no group of the role mapping contains this person any more"));
                 }
-                promoted = follow_role(&mut tx, p, id, claims).await?;
+                if follows {
+                    promoted = follow_role(&mut tx, p, id, claims).await?;
+                }
             }
             id
         }
@@ -698,6 +701,13 @@ async fn confirm(st: &AppState, p: &Provider, flow: &Flow, claims: &Claims, ip: 
             .await?;
     if !same {
         return Err(SsoError::new("sso_wrong_account", format!("not the provider account linked with {}", user.username)));
+    }
+    let follows: bool =
+        sqlx::query_scalar("SELECT role_from_provider FROM oidc_identities WHERE user_id = $1").bind(user.id).fetch_one(&mut *tx).await?;
+    if follows && !p.role_mapping.is_empty() && p.role_for(claims).is_none() {
+        access_lost(&mut tx, user.id).await?;
+        tx.commit().await?;
+        return Err(SsoError::new("sso_not_allowed", "no group of the role mapping contains this person any more"));
     }
     let now = Utc::now().timestamp();
     // `prompt=login` is a request; only `auth_time` proves that it was honoured

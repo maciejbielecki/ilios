@@ -396,9 +396,33 @@ async fn accounts_and_roles_from_the_provider() {
     assert_eq!(bearer.get("/users").await.0, StatusCode::OK);
     assert_eq!(bearer.get("/auth/me").await.1["permissions"].as_array().unwrap().iter().filter(|p| **p == "updates:manage").count(), 0);
     let gone = merge(who.clone(), json!({ "groups": ["sales"] }));
-    assert_eq!(Browser::new(&srv).login(&p, gone).await, "/login?sso_error=sso_not_allowed");
+    assert_eq!(Browser::new(&srv).login(&p, gone.clone()).await, "/login?sso_error=sso_not_allowed");
     assert_eq!(with.c.get("/users").await.0, StatusCode::UNAUTHORIZED);
     assert_eq!(bearer.get("/users").await.0, StatusCode::UNAUTHORIZED);
+    // another role does not let them in again, an administrator who says so does
+    assert_eq!(admin.get(&format!("/users/{id}")).await.1["access_lost"], json!(true));
+    let (s, r) = admin.patch(&format!("/users/{id}"), json!({ "role": "viewer" })).await;
+    assert_eq!((s, &r["access_lost"]), (StatusCode::OK, &json!(true)), "{r}");
+    assert_eq!(Browser::new(&srv).login(&p, gone.clone()).await, "/login?sso_error=sso_not_allowed");
+    let (s, r) = admin.patch(&format!("/users/{id}"), json!({ "restore_access": true })).await;
+    assert_eq!((s, &r["access_lost"]), (StatusCode::OK, &json!(false)), "{r}");
+    assert_eq!(Browser::new(&srv).login(&p, gone.clone()).await, "/?sso=ok");
+    // from here on as if nobody had touched the account
+    let follow = "UPDATE oidc_identities SET role_from_provider = true WHERE user_id = $1";
+    sqlx::query(follow).bind(uuid::Uuid::parse_str(&id).unwrap()).execute(&srv.state.db).await.unwrap();
+    assert_eq!(again.login(&p, merge(who.clone(), json!({ "groups": ["root"] }))).await, "/?sso=ok");
+    // the group is renamed at the provider: one administrator stays in, although others have the role still
+    let local = "UPDATE users SET disabled = $2 WHERE username = $1";
+    sqlx::query(local).bind(ADMIN_USER).bind(true).execute(&srv.state.db).await.unwrap();
+    let second = Browser::new(&srv);
+    let other = json!({ "sub": "second", "preferred_username": "second" });
+    assert_eq!(second.login(&p, merge(other.clone(), json!({ "groups": ["root"] }))).await, "/?sso=ok");
+    for c in [gone, merge(other, json!({ "groups": ["sales"] }))] {
+        assert_eq!(Browser::new(&srv).login(&p, c).await, "/login?sso_error=sso_not_allowed");
+    }
+    assert_eq!(again.c.get("/users").await.0, StatusCode::UNAUTHORIZED);
+    assert_eq!(second.c.get("/users").await.0, StatusCode::OK);
+    sqlx::query(local).bind(ADMIN_USER).bind(false).execute(&srv.state.db).await.unwrap();
     assert_eq!(again.login(&p, merge(who.clone(), json!({ "groups": ["root"] }))).await, "/?sso=ok");
     // a role given by hand stays
     let (s, r) = admin.patch(&format!("/users/{id}"), json!({ "role": "operator" })).await;

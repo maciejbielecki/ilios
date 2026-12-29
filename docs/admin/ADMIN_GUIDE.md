@@ -427,9 +427,12 @@ created automatically gets a name with a suffix when the plain one is taken.
 administrator changes the role in ILIOS it stays as set. Linked accounts keep their ILIOS role. An
 administrator role comes only from an explicit line in the mapping and opens an incident for the
 other administrators. Somebody who left all mapped groups is refused with `mapped`: at that login
-attempt the account also loses its sessions and API tokens, and neither password nor passkey opens it
-until the groups are back. An administrator can end this by giving the account another role. The last
-active administrator is never demoted and keeps the other ways in. People whose account the provider
+attempt (or when they confirm an open session at the provider) the account also loses its sessions and
+API tokens, and neither password nor passkey opens it until the groups are back, also when the provider
+is switched off or removed. Another role changes nothing about that. **Settings → Users** marks the
+account "No access" and has **Restore access**: from then on the role is set in ILIOS. On the server
+`ilios-server admin reset-password` does the same. The last administrator who can still log in is never
+demoted and keeps the other ways in. People whose account the provider
 made cannot remove the link themselves.
 
 **Removing people.** Disabling somebody at the provider stops new logins, but not a session that is

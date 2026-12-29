@@ -77,6 +77,8 @@ export interface User {
   must_change_password: boolean;
   last_login_at: Timestamp | null;
   created_at: Timestamp;
+  /** the login provider withdrew the access; nobody can log in to the account */
+  access_lost?: boolean;
 }
 
 export type SecondFactor = 'totp' | 'passkey' | 'recovery_code';

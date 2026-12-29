@@ -509,8 +509,34 @@ fn an_attack_that_goes_on_is_reported_again() {
     let mut e = engine(vec![rule(BRUTE)]);
     let mut evs: Vec<Event> = (0..10_000).map(|i| auth("login_failed", "u", "203.0.113.5", i / 100)).collect();
     run(&mut e, &evs);
-    evs = (1..=180).map(|m| auth("login_failed", "u", "203.0.113.5", 100 + m * 60)).collect();
+    evs = (1..=720).map(|n| auth("login_failed", "u", "203.0.113.5", 100 + n * 15)).collect();
     assert_eq!(run(&mut e, &evs).len(), 3, "once an hour");
+    // what is below the threshold is not worth a new report
+    evs = (1..=180).map(|m| auth("login_failed", "u", "203.0.113.5", 10_900 + m * 60)).collect();
+    assert_eq!(run(&mut e, &evs).len(), 0);
+}
+
+#[test]
+fn many_hosts_with_one_window_each_take_turns() {
+    let mut cfg = EngineConfig { behavior: None, ..Default::default() };
+    cfg.limits.max_groups_per_rule = 100;
+    let mut e = Engine::new(cfg);
+    e.set_rules(vec![rule(BRUTE)]);
+    let from = |host: String, at| {
+        let mut ev = auth("login_failed", "u", "203.0.113.5", at);
+        ev.host = host;
+        ev
+    };
+    for i in 0..150 {
+        e.process(&from(format!("a{i:03}"), 1));
+    }
+    let evs: Vec<Event> = (0..10).map(|i| from("zz".into(), 2 + i)).collect();
+    let mut found = 0;
+    for (i, ev) in evs.iter().enumerate() {
+        found += e.process(ev).len();
+        e.process(&from(format!("b{i:03}"), 2));
+    }
+    assert_eq!(found, 1, "the newest window is not the one that goes");
 }
 
 #[test]

@@ -362,10 +362,13 @@ const MAX_NAME: usize = 512;
 
 /// Whether the database understood a statement and refused its content, so
 /// that repeating it is of no use. Other classes: connection (08), conflict
-/// (40), resources (53), operator (57), system (58).
+/// (40), rights and transactions (25, 42), resources (53), operator (57),
+/// system (58), internal (XX).
 fn refused(e: &sqlx::Error) -> bool {
     match e {
-        sqlx::Error::Database(d) => !d.code().is_some_and(|c| ["08", "40", "53", "55", "57", "58"].iter().any(|t| c.starts_with(t))),
+        sqlx::Error::Database(d) => {
+            !d.code().is_some_and(|c| ["08", "25", "40", "42", "53", "55", "57", "58", "XX"].iter().any(|t| c.starts_with(t)))
+        }
         sqlx::Error::Encode(_) => true,
         _ => false,
     }
@@ -481,7 +484,9 @@ impl<'a> Store<'a> {
             Err(SyncError::Database(e)) if refused(&e) => tracing::warn!("a batch of advisories was refused, storing them one by one: {e}"),
             r => return r,
         }
-        // One of them must not keep all others away.
+        // One of them must not keep all others away. When not one of many can
+        // be stored, it is not their content.
+        let (all, mut left_out) = (batch.advisories.len(), 0);
         let single = batch.advisories.into_iter().map(|a| Batch { advisories: vec![a], ..Batch::default() });
         let gone = Batch { withdrawn: batch.withdrawn, ..Batch::default() };
         for b in single.chain([gone]) {
@@ -489,6 +494,10 @@ impl<'a> Store<'a> {
             match (self.store(b).await, id) {
                 (Err(SyncError::Database(e)), Some(id)) if refused(&e) => {
                     tracing::warn!("the advisory {id} cannot be stored and is left out: {e}");
+                    left_out += 1;
+                    if all > 1 && left_out == all {
+                        return Err(e.into());
+                    }
                     self.done.skipped += 1;
                 }
                 (r, _) => r?,

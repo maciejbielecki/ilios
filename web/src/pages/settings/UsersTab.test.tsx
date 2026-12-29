@@ -21,6 +21,24 @@ async function reset(passkeys: number, sso: { password?: object; mfa?: object } 
   return { calls, dialog };
 }
 
+describe('An account whose access the login provider withdrew', () => {
+  afterEach(() => vi.unstubAllGlobals());
+
+  it('is marked and can be let in again', async () => {
+    const { calls } = mockServer([
+      { path: '/users', body: { items: [{ ...ann, access_lost: true }], total: 1, limit: 500, offset: 0 } },
+      { method: 'PATCH', path: '/users/u2', body: ann },
+    ]);
+    renderPage(<UsersTab />, { url: '/settings?tab=users' });
+    expect(await screen.findByText('No access')).toBeInTheDocument();
+    await userEvent.click(screen.getByText('ann'));
+    await userEvent.click(await screen.findByRole('button', { name: 'Restore access' }));
+    const asked = await screen.findByText(/Let ann log in again/);
+    await userEvent.click(within(asked.closest('[role="alertdialog"],[role="dialog"]') as HTMLElement).getByRole('button', { name: 'Restore access' }));
+    await waitFor(() => expect(calls.find((c) => c.method === 'PATCH')?.body).toEqual({ restore_access: true }));
+  });
+});
+
 describe('Password reset by an administrator', () => {
   afterEach(() => vi.unstubAllGlobals());
 

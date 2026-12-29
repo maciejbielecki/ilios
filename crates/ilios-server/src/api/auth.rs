@@ -137,7 +137,8 @@ async fn register_failure(st: &AppState, user_id: Uuid, ip: Option<&str>) -> Api
 /// Why the login provider keeps this account from logging in with a password
 /// or passkey: the administrator wants linked accounts to use the provider
 /// (without a working configuration ILIOS is good enough again, and
-/// administrators can always get in), or the provider withdrew the access.
+/// administrators can always get in), or the provider withdrew the access
+/// (until an administrator gives it back, also without the provider).
 pub(super) async fn provider_refusal(st: &AppState, user_id: Uuid, role: &str) -> Result<Option<(&'static str, ApiError)>, sqlx::Error> {
     let found: Option<(bool, bool)> = sqlx::query_as(
         "SELECT i.access_lost_at IS NOT NULL, coalesce(NOT p.password_for_linked, false)

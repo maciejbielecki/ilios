@@ -857,9 +857,11 @@ policy:
   (hashes, SIDs, addresses, states) are not redacted; `KEPT` in `privacy.rs`
   lists them, and a new event field does not compile without a decision.
   A secret without quotes ends where a word ends for a shell (`| ; & < >`, a
-  backtick, `$(`), so that nobody can hide a command from the rules behind
-  `token=1`. The other side of it: the rest of an unquoted password that contains
-  such a character stays readable.
+  backtick, `$(`), and any secret in front of such a character and the name of a
+  common program (`;curl `, `|sh`), so that nobody can hide such a command from
+  the rules behind `token=1`. The other side of it: the rest of an unquoted
+  password that contains such a character stays readable. A program with an
+  unusual name can still be hidden in quotes.
   This is recognition by form, not a guarantee: a password in a sentence that
   consists of letters only ("password correcthorse") or in a format of its own
   is not found. The server applies the same to messages of syslog devices. Texts for

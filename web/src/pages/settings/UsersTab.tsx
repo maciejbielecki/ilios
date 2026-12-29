@@ -161,6 +161,11 @@ function EditUserDialog({ user, onClose, isSelf }: { user: User; onClose: () => 
     },
     onError: (e) => toast.error(t('MFA reset failed'), errorMessage(e)),
   });
+  const restore = useApiMutation(() => api.patch(`/users/${user.id}`, { restore_access: true }), {
+    invalidate: ['/users'],
+    onSuccess: () => toast.success(t('{username} can log in again', { username: user.username })),
+    onError: (e) => toast.error(t('The access was not restored'), errorMessage(e)),
+  });
   const del = useApiMutation(() => api.del(`/users/${user.id}`), {
     invalidate: ['/users'],
     onSuccess: () => {
@@ -197,6 +202,23 @@ function EditUserDialog({ user, onClose, isSelf }: { user: User; onClose: () => 
             [t('Must change password'), <BoolBadge value={user.must_change_password} key="p" />],
           ]}
         />
+        {user.access_lost ? (
+          <div className="banner banner-warn" role="status">
+            <div className="stack-sm">
+              <div>{t('The groups at the login provider no longer give {username} access, so nobody can log in to this account. That ends by itself when the groups are back.', { username: user.username })}</div>
+              <div>
+                <ConfirmButton
+                  title={t('Restore access')}
+                  message={t('Let {username} log in again, although the login provider withdrew the access? From then on the role is set here, and the groups no longer change it.', { username: user.username })}
+                  confirmLabel={t('Restore access')}
+                  onConfirm={() => restore.mutateAsync()}
+                >
+                  {t('Restore access')}
+                </ConfirmButton>
+              </div>
+            </div>
+          </div>
+        ) : null}
         <div className="form-grid">
           <Field label={t('Role')} htmlFor="eu-role" hint={roleHint(f.role)}>
             <Select id="eu-role" value={f.role} onChange={(e) => set({ role: e.target.value })} options={roleOptions} />
@@ -295,7 +317,7 @@ export function UsersTab() {
     { id: 'role', header: t('Role'), width: 100, sortValue: (u) => u.role, cell: (u) => <Badge tone={u.role === 'admin' ? 'accent' : 'neutral'}>{roleName(u.role)}</Badge> },
     { id: 'email', header: 'E-mail', hideBelow: 'md', cell: (u) => u.email || <span className="muted">—</span> },
     { id: 'mfa', header: t('MFA'), width: 90, cell: (u) => <BoolBadge value={u.mfa_enabled} yes={t('On')} no={t('Off')} /> },
-    { id: 'state', header: t('State'), width: 110, cell: (u) => (u.disabled ? <Badge tone="bad">{t('Disabled')}</Badge> : u.must_change_password ? <Badge tone="warn">{t('Must change pw')}</Badge> : <Badge tone="good">{t('Active')}</Badge>) },
+    { id: 'state', header: t('State'), width: 110, cell: (u) => (u.disabled ? <Badge tone="bad">{t('Disabled')}</Badge> : u.access_lost ? <Badge tone="bad">{t('No access')}</Badge> : u.must_change_password ? <Badge tone="warn">{t('Must change pw')}</Badge> : <Badge tone="good">{t('Active')}</Badge>) },
     { id: 'login', header: t('Last login'), width: 110, hideBelow: 'sm', sortValue: (u) => u.last_login_at ?? '', cell: (u) => <Time value={u.last_login_at} /> },
   ];
   return (

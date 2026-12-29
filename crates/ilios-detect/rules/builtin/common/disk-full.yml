@@ -1,7 +1,7 @@
 id: disk-full
 name: Disk full
 description: >-
-  At least 99 % of a disk is used.
+  At least 99 % of a disk is used, so programs can no longer write to it.
 severity: high
 category: availability
 mitre: [T1499]

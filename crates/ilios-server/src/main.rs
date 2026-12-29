@@ -423,11 +423,26 @@ async fn admin(cfg: Config, cmd: AdminCmd) -> anyhow::Result<()> {
                 .rows_affected();
             let tokens = if keep_api_tokens { 0 } else { ilios_server::auth::tokens::revoke_all(&mut tx, id, &[]).await? };
             let sso = ilios_server::auth::sso_link::remove_for_reset(&mut tx, id).await?;
+            // Whoever may do this on the server means the account to open again.
+            let back = sqlx::query(
+                "UPDATE oidc_identities SET access_lost_at = NULL, role_from_provider = false WHERE user_id = $1 AND access_lost_at IS NOT NULL",
+            )
+            .bind(id)
+            .execute(&mut *tx)
+            .await?
+            .rows_affected()
+                > 0;
             let passkeys = ilios_server::auth::passkeys::count(&mut tx, id).await?;
-            let details = json!({ "sessions_revoked": n, "api_tokens_revoked": tokens, "passkeys": passkeys, "sso": sso });
+            let details =
+                json!({ "access_restored": back, "sessions_revoked": n, "api_tokens_revoked": tokens, "passkeys": passkeys, "sso": sso });
             audit::append(&mut tx, &cli_actor("user.reset_password").target("user", id).details(details)).await?;
             tx.commit().await?;
             println!("password of {username} reset; {n} session(s) and {tokens} API token(s) revoked; account unlocked");
+            if back {
+                println!(
+                    "the login provider had withdrawn the access; it is restored, and the groups there no longer decide about the role"
+                );
+            }
             if passkeys > 0 {
                 println!("{passkeys} passkey(s) still open the account; `admin reset-mfa` removes them");
             }

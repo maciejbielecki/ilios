@@ -114,13 +114,17 @@ fn firewall(ev: &mut Event, action: &str, network: NetworkInfo) {
 ///
 /// Programs write what strangers send them, which can look like such a line.
 /// So it has to come from the kernel or from a device that names no program,
-/// and `OUT=` has to follow, after a prefix as short as the kernel allows.
+/// and `OUT=` has to follow, after a prefix of a length the kernel allows
+/// (127 characters) with the time in front of it.
 fn netfilter(m: &Message, ev: &mut Event) -> bool {
-    const PREFIX: usize = 64;
-    if !matches!(m.app.to_ascii_lowercase().as_str(), "" | "kernel" | "kern" | "ulogd" | "firewall") {
+    const PREFIX: usize = 160;
+    let text = m.text.as_str();
+    let kernel = matches!(m.app.to_ascii_lowercase().as_str(), "" | "kernel" | "kern" | "ulogd" | "firewall");
+    // a device without the name of a program: `DROP_WAN: IN=…` has the prefix in its place
+    let named = !kernel && m.facility() == Some(0) && text.starts_with("IN=");
+    if !kernel && !named {
         return false;
     }
-    let text = m.text.as_str();
     let Some(start) = text.find("IN=").filter(|i| *i == 0 || !text.as_bytes()[i - 1].is_ascii_alphanumeric()) else { return false };
     if start > PREFIX || !text[start..].split_whitespace().nth(1).is_some_and(|w| w.starts_with("OUT=")) {
         return false;
@@ -129,7 +133,7 @@ fn netfilter(m: &Message, ev: &mut Event) -> bool {
         text[start..].split_whitespace().find_map(|p| p.split_once('=').filter(|(n, v)| *n == k && !v.is_empty()).map(|(_, v)| v))
     };
     let (Some(src), Some(dst)) = (get("SRC").and_then(address), get("DST").and_then(address)) else { return false };
-    let prefix = text[..start].trim();
+    let prefix = if named { m.app.as_str() } else { text[..start].trim() };
     let upper = prefix.to_ascii_uppercase();
     let says = |words: &[&str]| words.iter().any(|w| upper.contains(w));
     let action = if says(&["BLOCK", "DROP", "REJECT", "DENY"]) {
@@ -283,6 +287,8 @@ fn mikrotik(s: &str) -> Option<Login<'_>> {
 /// `User [admin] from [192.0.2.1] failed to log in via [DSM] due to ...`,
 /// `User [admin] from [192.0.2.1] logged in successfully via [DSM].`
 fn synology(s: &str) -> Option<Login<'_>> {
+    // DSM puts the kind of log in front, which can also be in the text: `Connection: User [`
+    let s = s.split_once(": ").filter(|(k, _)| k.len() <= 32 && k.chars().all(|c| c.is_ascii_alphabetic())).map_or(s, |(_, r)| r);
     let rest = s.strip_prefix("User [")?;
     let (user, rest) = rest.rsplit_once("] from [")?;
     let (from, rest) = rest.split_once("] ")?;
@@ -326,6 +332,12 @@ mod tests {
                 "DSM",
             ),
             (
+                "<14>1 2026-12-22T10:00:00Z ds System - - - Connection: User [eve] from [203.0.113.9] logged in successfully via [DSM].",
+                true,
+                "eve",
+                "DSM",
+            ),
+            (
                 "<14>1 2026-12-22T10:00:00Z ds Connection - - - User [eve] from [203.0.113.9] logged in successfully via [DSM].",
                 true,
                 "eve",
@@ -364,6 +376,7 @@ mod tests {
             "<14>nginx: IN=eth0 OUT= SRC=198.51.100.1 DST=192.0.2.1 PROTO=TCP DPT=22",
             "<4>kernel: IN=eth0 SRC=198.51.100.1 DST=192.0.2.1",
             "<14>GET /IN=eth0?SRC=198.51.100.1 DST=192.0.2.1",
+            "<14>DROP_WAN: IN=eth0 OUT= SRC=198.51.100.1 DST=192.0.2.1 PROTO=TCP DPT=22",
         ] {
             assert_eq!(ev(raw).action, "log_record", "{raw}");
         }
@@ -392,6 +405,13 @@ mod tests {
         assert_eq!((e.action.as_str(), n.direction.as_deref()), ("firewall_allow", Some("outbound")));
         assert_eq!((n.src_ip.as_deref(), n.dst_port), (Some("2001:db8::5"), Some(53)));
 
+        // without the name of a program, and with a long prefix
+        for raw in [
+            "<4>Dec 22 10:00:00 gw DROP_WAN: IN=eth0 OUT= SRC=203.0.113.9 DST=192.0.2.1 PROTO=UDP",
+            r#"<4>Dec 22 10:00:00 gw kernel: [WAN_LOCAL-D-2147483647] DESCR="a rule with a long name that says Block All Traffic" IN=eth8 OUT= SRC=203.0.113.9 DST=192.0.2.1"#,
+        ] {
+            assert_eq!(ev(raw).action, "firewall_block", "{raw}");
+        }
         for raw in ["<4>x: ORIGIN=1 SRC=a DST=b", "<4>IN=eth0 SRC=1.2.3 DST=4", "<4>filterlog: 1,2,3", "<4>filterlog: ,,,,,,,,4"] {
             assert_eq!(ev(raw).action, "log_record", "{raw}");
         }
