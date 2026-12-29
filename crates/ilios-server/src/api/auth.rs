@@ -134,16 +134,28 @@ async fn register_failure(st: &AppState, user_id: Uuid, ip: Option<&str>) -> Api
     Ok(locked)
 }
 
-/// Whether the administrator wants this linked account to use the provider.
-/// Without a working configuration the password is good enough again.
-async fn sso_only(st: &AppState, user_id: Uuid) -> Result<bool, sqlx::Error> {
-    sqlx::query_scalar(
-        "SELECT EXISTS (SELECT 1 FROM oidc_provider p JOIN oidc_identities i ON i.issuer = p.issuer
-                        WHERE i.user_id = $1 AND p.enabled AND NOT p.password_for_linked)",
+/// Why the login provider keeps this account from logging in with a password
+/// or passkey: the administrator wants linked accounts to use the provider
+/// (without a working configuration ILIOS is good enough again, and
+/// administrators can always get in), or the provider withdrew the access.
+pub(super) async fn provider_refusal(st: &AppState, user_id: Uuid, role: &str) -> Result<Option<(&'static str, ApiError)>, sqlx::Error> {
+    let found: Option<(bool, bool)> = sqlx::query_as(
+        "SELECT i.access_lost_at IS NOT NULL, coalesce(NOT p.password_for_linked, false)
+         FROM oidc_identities i LEFT JOIN oidc_provider p ON p.issuer = i.issuer AND p.enabled WHERE i.user_id = $1",
     )
     .bind(user_id)
-    .fetch_one(&st.db)
-    .await
+    .fetch_optional(&st.db)
+    .await?;
+    let refuse = |reason, code, text| Some((reason, ApiError::new(StatusCode::FORBIDDEN, code, text)));
+    Ok(match found {
+        Some((true, _)) => {
+            refuse("the login provider withdrew the access", "sso_access_lost", "the login provider no longer gives this account access")
+        }
+        Some((_, true)) if role != "admin" => {
+            refuse("linked accounts use the login provider", "sso_required", "this account logs in through the login provider")
+        }
+        _ => None,
+    })
 }
 
 fn unknown_names(st: &AppState) -> Arc<UnknownNames> {
@@ -245,9 +257,9 @@ async fn login(
         return Err(ApiError::new(StatusCode::FORBIDDEN, "account_disabled", "this account is disabled"));
     }
     let role: String = row.try_get("role")?;
-    if role != "admin" && sso_only(&st, user_id).await? {
-        audit::record_best_effort(&st.db, &audit_fail(Outcome::Denied, Some(user_id), "password login is off for linked accounts")).await;
-        return Err(ApiError::new(StatusCode::FORBIDDEN, "sso_required", "this account logs in through the login provider"));
+    if let Some((reason, e)) = provider_refusal(&st, user_id, &role).await? {
+        audit::record_best_effort(&st.db, &audit_fail(Outcome::Denied, Some(user_id), reason)).await;
+        return Err(e);
     }
     let username: String = row.try_get("username")?;
     let mfa_enabled: bool = row.try_get("mfa_enabled")?;

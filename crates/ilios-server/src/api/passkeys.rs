@@ -209,6 +209,10 @@ async fn login(
     };
     match (result, &user) {
         (Ok(p), Some(u)) if !u.disabled => {
+            if let Some((reason, e)) = super::auth::provider_refusal(&st, u.id, &u.role).await? {
+                audit::record_best_effort(&st.db, &fail(Outcome::Denied, reason)).await;
+                return Err(e);
+            }
             let details = json!({ "method": "passkey", "passkey": p.name });
             complete_login(&st, u, None, ip_s, user_agent(&headers), details).await
         }

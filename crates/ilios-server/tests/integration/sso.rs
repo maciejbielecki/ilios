@@ -345,7 +345,7 @@ async fn accounts_and_roles_from_the_provider() {
     for pw in ["!", "", "Unrelated-Pass-2024"] {
         assert_eq!(srv.client().post("/auth/login", json!({ "username": name, "password": pw })).await.0, StatusCode::UNAUTHORIZED);
     }
-    assert_eq!(b.c.delete("/auth/oidc/link").await.1["error"]["code"], "password_required");
+    assert_eq!(b.c.delete("/auth/oidc/link").await.1["error"]["code"], "managed_by_provider");
 
     // without a recent login at the provider: no way to a confirmation through a new authenticator app
     let stale = Browser::new(&srv);
@@ -385,6 +385,21 @@ async fn accounts_and_roles_from_the_provider() {
         .set(&mut srv.state.db.acquire().await.unwrap(), "security.require_mfa_for_admins", &json!(false), None)
         .await
         .unwrap();
+    // the provider manages this account
+    let (s, r) = with.c.delete("/auth/oidc/link").await;
+    assert_eq!((s, &r["error"]["code"]), (StatusCode::CONFLICT, &json!("managed_by_provider")), "{r}");
+    // whoever leaves all groups loses what is open as well, until they are back
+    let (s, tok) = with.c.post("/auth/tokens", json!({ "name": "t" })).await;
+    assert_eq!(s, StatusCode::CREATED, "{tok}");
+    let bearer = srv.client();
+    bearer.set_bearer(Some(tok["token"].as_str().unwrap().into()));
+    assert_eq!(bearer.get("/users").await.0, StatusCode::OK);
+    assert_eq!(bearer.get("/auth/me").await.1["permissions"].as_array().unwrap().iter().filter(|p| **p == "updates:manage").count(), 0);
+    let gone = merge(who.clone(), json!({ "groups": ["sales"] }));
+    assert_eq!(Browser::new(&srv).login(&p, gone).await, "/login?sso_error=sso_not_allowed");
+    assert_eq!(with.c.get("/users").await.0, StatusCode::UNAUTHORIZED);
+    assert_eq!(bearer.get("/users").await.0, StatusCode::UNAUTHORIZED);
+    assert_eq!(again.login(&p, merge(who.clone(), json!({ "groups": ["root"] }))).await, "/?sso=ok");
     // a role given by hand stays
     let (s, r) = admin.patch(&format!("/users/{id}"), json!({ "role": "operator" })).await;
     assert_eq!(s, StatusCode::OK, "{r}");

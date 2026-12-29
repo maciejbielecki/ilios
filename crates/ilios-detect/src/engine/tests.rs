@@ -502,3 +502,30 @@ fn reset_state_drops_windows_and_keeps_rules() {
     e.reset_state();
     assert_eq!(run(&mut e, &evs[9..]).len(), 1, "ten new events are needed, and the rule is still there");
 }
+
+/// 10,000 attempts and then one a minute: the count never doubles again.
+#[test]
+fn an_attack_that_goes_on_is_reported_again() {
+    let mut e = engine(vec![rule(BRUTE)]);
+    let mut evs: Vec<Event> = (0..10_000).map(|i| auth("login_failed", "u", "203.0.113.5", i / 100)).collect();
+    run(&mut e, &evs);
+    evs = (1..=180).map(|m| auth("login_failed", "u", "203.0.113.5", 100 + m * 60)).collect();
+    assert_eq!(run(&mut e, &evs).len(), 3, "once an hour");
+}
+
+#[test]
+fn one_host_cannot_push_out_the_windows_of_others() {
+    let mut cfg = EngineConfig { behavior: None, ..Default::default() };
+    cfg.limits.max_groups_per_rule = 100;
+    let mut e = Engine::new(cfg);
+    e.set_rules(vec![rule(BRUTE)]);
+    run(&mut e, &(0..9).map(|i| auth("login_failed", "u", "203.0.113.5", i)).collect::<Vec<_>>());
+    let long = "x".repeat(100_000);
+    for i in 0..500 {
+        let mut ev = auth("login_failed", "u", &format!("{long}{i}"), 10);
+        ev.host = "evil".into();
+        e.process(&ev);
+    }
+    assert!(e.stats().threshold_groups <= 100 && e.stats().groups_evicted_lru >= 400);
+    assert_eq!(run(&mut e, &[auth("login_failed", "u", "203.0.113.5", 11)]).len(), 1);
+}

@@ -133,6 +133,10 @@ pub async fn run_helper(cfg: AgentConfig, service: bool, lock: Option<StateLock>
     crate::trust::prepare(&helper_dir)?;
     let _lock = StateLock::or_acquire(lock, &helper_dir).await?;
     crate::trust::adopt_key_once(&helper_dir, &cfg.state_dir)?;
+    #[cfg(windows)]
+    if service && let Err(e) = crate::service::windows::restrict_main() {
+        tracing::warn!("the main service keeps rights it does not need: {e:#}");
+    }
     crate::trust::migrate_module_state(&cfg.state_dir.join("helper-modules"), &helper_dir.join("modules"));
     let mut env = HelperEnv::new(registry, helper_dir, cfg.update.clone(), Duration::from_secs(cfg.shutdown_timeout_secs));
     env.response = Arc::new(Responder::new(&cfg, &env.helper_dir, response::Tools::system()));
@@ -379,7 +383,9 @@ where
     let mut health_tick = tokio::time::interval(HEALTH_INTERVAL);
     // Whether the main process still listens when the loop ends.
     let mut main_gone = false;
-    // Messages that arrived while a configuration was applied.
+    // Messages that arrived while a configuration was applied. With this many
+    // the main process has to wait: each can be large.
+    const MAX_LATER: usize = 16;
     let mut later: VecDeque<Result<Option<ToHelper>>> = VecDeque::new();
     let result: Result<()> = loop {
         tokio::select! {
@@ -424,7 +430,7 @@ where
                             tokio::pin!(apply);
                             // A module that stops waits for the acknowledgement of its last events.
                             loop {
-                                let open = !matches!(later.back(), Some(Ok(None) | Err(_)));
+                                let open = later.len() < MAX_LATER && !matches!(later.back(), Some(Ok(None) | Err(_)));
                                 tokio::select! {
                                     rep = &mut apply => break rep,
                                     msg = rd.recv(), if open => match msg {

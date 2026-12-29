@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { ListOrdered, Trash2, Upload } from 'lucide-react';
-import { api, asItems, errorMessage } from '../../api/client';
+import { api, asItems, confirmFirst, errorMessage } from '../../api/client';
 import { useApiMutation, useApiQuery } from '../../api/hooks';
 import type { StagedAgentUpdate } from '../../api/operations';
 import type { ListResponse, SettingsResponse } from '../../api/types';
@@ -33,7 +33,8 @@ function UploadDialog({ open, onOpenChange }: { open: boolean; onOpenChange: (o:
   const { plan, errors: planErrors } = planOf(planForm);
   const planReady = mode !== 'staged' || Object.keys(planErrors).length === 0;
   const up = useApiMutation(
-    () => {
+    async () => {
+      await confirmFirst();
       const fd = new FormData();
       fd.set('version', f.version.trim());
       fd.set('os', f.os);

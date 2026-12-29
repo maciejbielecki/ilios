@@ -209,7 +209,11 @@ pub async fn handle(
             det.group_key = format!("{source}:{}:{}:{}", det.rule_id, system_id, det.host);
         }
         let linked: Vec<Event> = det.event_ids.iter().filter_map(|id| events.get(id).map(|e| (*e).clone())).collect();
-        let suppression_id = suppressions.first_match(&det, &linked, now).map(|s| s.id.unwrap_or_else(Uuid::nil));
+        let suppression_id = if crate::auth::alerts::is_self(&det) {
+            None
+        } else {
+            suppressions.first_match(&det, &linked, now).map(|s| s.id.unwrap_or_else(Uuid::nil))
+        };
         let key = det.group_key.clone();
         if !groups.contains_key(&key) {
             order.push(key.clone());

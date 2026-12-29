@@ -70,7 +70,7 @@ pub fn build(m: &Message, sender: IpAddr, transport: Transport, received: DateTi
     ev.host = sender.to_string();
     ev.tags.push(TAG.into());
     // what a known format says wins over the priority of the message
-    let _ = netfilter(&m.text, &mut ev) || filterlog(m, &mut ev) || login(m, &mut ev);
+    let _ = login(m, &mut ev) || filterlog(m, &mut ev) || netfilter(m, &mut ev);
     ev.message = redact(&m.text);
     ev.source = Some(EventSource { kind: "syslog".into(), provider: (!m.app.is_empty()).then(|| m.app.clone()), ..EventSource::default() });
 
@@ -111,8 +111,20 @@ fn firewall(ev: &mut Event, action: &str, network: NetworkInfo) {
 
 /// Lines of the Linux packet filter, which many routers are built on:
 /// `DROP IN=eth0 OUT= SRC=... DST=... PROTO=TCP SPT=... DPT=...`.
-fn netfilter(text: &str, ev: &mut Event) -> bool {
+///
+/// Programs write what strangers send them, which can look like such a line.
+/// So it has to come from the kernel or from a device that names no program,
+/// and `OUT=` has to follow, after a prefix as short as the kernel allows.
+fn netfilter(m: &Message, ev: &mut Event) -> bool {
+    const PREFIX: usize = 64;
+    if !matches!(m.app.to_ascii_lowercase().as_str(), "" | "kernel" | "kern" | "ulogd" | "firewall") {
+        return false;
+    }
+    let text = m.text.as_str();
     let Some(start) = text.find("IN=").filter(|i| *i == 0 || !text.as_bytes()[i - 1].is_ascii_alphanumeric()) else { return false };
+    if start > PREFIX || !text[start..].split_whitespace().nth(1).is_some_and(|w| w.starts_with("OUT=")) {
+        return false;
+    }
     let get = |k: &str| {
         text[start..].split_whitespace().find_map(|p| p.split_once('=').filter(|(n, v)| *n == k && !v.is_empty()).map(|(_, v)| v))
     };
@@ -271,7 +283,7 @@ fn mikrotik(s: &str) -> Option<Login<'_>> {
 /// `User [admin] from [192.0.2.1] failed to log in via [DSM] due to ...`,
 /// `User [admin] from [192.0.2.1] logged in successfully via [DSM].`
 fn synology(s: &str) -> Option<Login<'_>> {
-    let rest = &s[s.find("User [")? + "User [".len()..];
+    let rest = s.strip_prefix("User [")?;
     let (user, rest) = rest.rsplit_once("] from [")?;
     let (from, rest) = rest.split_once("] ")?;
     let (ok, rest) = match rest.strip_prefix("failed to log in via [") {
@@ -342,6 +354,22 @@ mod tests {
             assert!(a.user.unwrap().contains("198.51.100.1"), "{raw}");
         }
         assert_eq!(ev("<14>login failure for user a from somewhere via ssh").action, "log_record");
+    }
+
+    /// A program that writes down what it was sent is no firewall and no login.
+    #[test]
+    fn text_from_strangers_is_no_event_of_the_device() {
+        for raw in [
+            "<14>nginx: GET /?x=User [admin] from [198.51.100.1] logged in successfully via [DSM]",
+            "<14>nginx: IN=eth0 OUT= SRC=198.51.100.1 DST=192.0.2.1 PROTO=TCP DPT=22",
+            "<4>kernel: IN=eth0 SRC=198.51.100.1 DST=192.0.2.1",
+            "<14>GET /IN=eth0?SRC=198.51.100.1 DST=192.0.2.1",
+        ] {
+            assert_eq!(ev(raw).action, "log_record", "{raw}");
+        }
+        // nor does a user name hide the login it belongs to
+        let e = ev("<38>sshd[1]: Failed password for invalid user IN= OUT= SRC=198.51.100.1 DST=192.0.2.1 from 203.0.113.9 port 1 ssh2");
+        assert_eq!((e.action.as_str(), e.auth.unwrap().src_ip.as_deref()), ("login_failed", Some("203.0.113.9")));
     }
 
     #[test]

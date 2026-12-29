@@ -105,6 +105,12 @@ pub(super) async fn other_active_admins(conn: &mut PgConnection, except: Uuid) -
         .await
 }
 
+/// [`load`] for a change that depends on what is there now.
+async fn load_locked(conn: &mut PgConnection, id: Uuid) -> ApiResult<UserRow> {
+    sqlx::query("SELECT 1 FROM users WHERE id = $1 FOR UPDATE").bind(id).execute(&mut *conn).await?;
+    load(conn, id).await
+}
+
 async fn load(conn: &mut PgConnection, id: Uuid) -> ApiResult<UserRow> {
     sqlx::query_as::<_, UserRow>(sqlf!("SELECT {USER_COLUMNS} FROM users WHERE id = $1"))
         .bind(id)
@@ -240,7 +246,7 @@ async fn update(
 ) -> ApiResult<impl IntoResponse> {
     auth.require_confirmed()?;
     let mut tx = st.db.begin().await?;
-    let cur = load(&mut tx, id).await?;
+    let cur = load_locked(&mut tx, id).await?;
     let role = b.role.as_deref().map(parse_role).transpose()?;
     let demote = cur.role == "admin" && role.is_some_and(|r| r != Role::Admin);
     let disable = cur.role == "admin" && b.disabled == Some(true) && !cur.disabled;
@@ -296,7 +302,10 @@ async fn update(
     .await?;
     if role.is_some_and(|r| r.as_str() != cur.role) {
         // from now on the groups at the login provider do not change it any more
-        sqlx::query("UPDATE oidc_identities SET role_from_provider = false WHERE user_id = $1").bind(id).execute(&mut *tx).await?;
+        sqlx::query("UPDATE oidc_identities SET role_from_provider = false, access_lost_at = NULL WHERE user_id = $1")
+            .bind(id)
+            .execute(&mut *tx)
+            .await?;
     }
     if b.disabled == Some(true) {
         session::revoke_all(&mut tx, id, None).await?;
@@ -313,7 +322,7 @@ async fn update(
 async fn remove(auth: Authorized<perm::UsersManage>, State(st): State<AppState>, Path(id): Path<Uuid>) -> ApiResult<impl IntoResponse> {
     auth.require_confirmed()?;
     let mut tx = st.db.begin().await?;
-    let cur = load(&mut tx, id).await?;
+    let cur = load_locked(&mut tx, id).await?;
     if cur.role == "admin" && !cur.disabled && other_active_admins(&mut tx, id).await? == 0 {
         return Err(ApiError::conflict("last_admin", "the last active administrator cannot be deleted"));
     }
@@ -375,7 +384,7 @@ async fn reset_mfa(auth: Authorized<perm::UsersManage>, State(st): State<AppStat
     auth.require_confirmed()?;
     not_oneself(&auth, id, "POST /api/v1/auth/mfa/disable")?;
     let mut tx = st.db.begin().await?;
-    let cur = load(&mut tx, id).await?;
+    let cur = load_locked(&mut tx, id).await?;
     let n = passkeys::reset_mfa(&mut tx, id).await?;
     // Whoever is logged in could set up a second factor of their own now.
     let revoked = session::revoke_all(&mut tx, id, None).await?;

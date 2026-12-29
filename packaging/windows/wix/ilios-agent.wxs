@@ -95,7 +95,10 @@
                           Type="ownProcess" Start="auto" ErrorControl="normal" Account="NT SERVICE\ilios-agent"
                           Arguments="run --service --privilege-mode separated" Vital="yes">
             <util:ServiceConfig FirstFailureActionType="restart" SecondFailureActionType="restart" ThirdFailureActionType="restart" RestartServiceDelayInSeconds="5" ResetPeriodInDays="1" />
-            <ServiceConfig FailureActionsWhen="failedToStopOrReturnedError" OnInstall="yes" OnReinstall="yes" />
+            <ServiceConfig FailureActionsWhen="failedToStopOrReturnedError" OnInstall="yes" OnReinstall="yes">
+              <!-- Nothing else, above all not SeImpersonatePrivilege, which every service account gets otherwise. -->
+              <RequiredPrivilege Name="SeChangeNotifyPrivilege" />
+            </ServiceConfig>
           </ServiceInstall>
           <ServiceControl Id="StopRemoveMain" Name="ilios-agent" Stop="both" Remove="uninstall" Wait="yes" />
           <ServiceControl Id="StopRemoveHelper" Name="ilios-agent-helper" Stop="both" Remove="uninstall" Wait="yes" />

@@ -327,7 +327,8 @@ holding them. Admin holds every permission.
 | `pki:manage` | x | | | |
 
 `updates:manage` covers publishing and removing agent updates (an enabled
-update is offered to every matching agent at its next heartbeat).
+update is offered to every matching agent at its next heartbeat). An API token
+has it only when its scopes name it.
 `ai:egress` covers what may leave the server towards an AI provider: the
 provider `trusted_endpoint` override and the egress fields of the AI policy
 (see the AI section). Both are admin-only; a scoped API token carries a
@@ -429,7 +430,7 @@ username, not a single repeated character. Usernames: 3–64 characters of
 
 | Method | Path | Perm | Request | Response / errors |
 |---|---|---|---|---|
-| POST | `/auth/login` | public (auth rate limit) | `{username, password}` | Sets the cookie. `{mfa_required:true, methods:["totp"\|"passkey"\|"recovery_code"]}` or `{mfa_required:false, user, permissions[], csrf_token, mfa_enrollment_required}`. 401 `invalid_credentials` (also for unknown users), 423 `account_locked`, 403 `account_disabled`, 403 `sso_required` (right password, but linked accounts must use the login provider) |
+| POST | `/auth/login` | public (auth rate limit) | `{username, password}` | Sets the cookie. `{mfa_required:true, methods:["totp"\|"passkey"\|"recovery_code"]}` or `{mfa_required:false, user, permissions[], csrf_token, mfa_enrollment_required}`. 401 `invalid_credentials` (also for unknown users), 423 `account_locked`, 403 `account_disabled`, 403 `sso_required` (right password, but linked accounts must use the login provider), 403 `sso_access_lost` (the groups at the login provider no longer give this account access) |
 | POST | `/auth/mfa/verify` | pending session cookie (auth rate limit) | `{code}` (TOTP or recovery code) or `{passkey}` (see Passkeys) | New cookie; `{mfa_required:false, user, permissions, csrf_token, mfa_enrollment_required}`. 401 `unauthenticated` (no/expired pending login), 401 `invalid_code`, 401 `passkey_rejected`, 422 when both are missing, 423 `account_locked` |
 | POST | `/auth/logout` | session cookie | — | 204, clears the cookie. CSRF is checked for a verified session (403 `csrf_failed`); 401 without a cookie |
 | GET | `/auth/me` | — | — | `{user, permissions[], csrf_token (null for tokens), mfa_enabled, second_factors:["totp"\|"passkey"\|"recovery_code"], mfa_enrollment_required, has_password, sso:{linked, account}, confirmed_until (null for tokens), auth_method:"session"\|"api_token"}` |
@@ -445,7 +446,7 @@ username, not a single repeated character. Usernames: 3–64 characters of
 | PATCH | `/auth/passkeys/{id}` | — (session only) | `{name}` (1–64 characters) | the passkey |
 | DELETE | `/auth/passkeys/{id}` | — (confirmed session) | — | `{ok, mfa_enabled}`; with the last second factor MFA is off and the recovery codes are gone |
 | POST | `/auth/passkeys/login/options` | public (auth rate limit) | — | `{publicKey}` for `navigator.credentials.get()`; 409 `passkeys_unavailable` |
-| POST | `/auth/passkeys/login` | public (auth rate limit) | `{credential}` | Like a complete `/auth/login`. 401 `passkey_rejected`, 403 `account_disabled` |
+| POST | `/auth/passkeys/login` | public (auth rate limit) | `{credential}` | Like a complete `/auth/login`. 401 `passkey_rejected`, 403 `account_disabled`, 403 `sso_required`, 403 `sso_access_lost` (see `/auth/login`) |
 | POST | `/auth/mfa/passkey/options` | pending session cookie (auth rate limit) | — | `{publicKey}`; 409 `no_passkey`, 401 `unauthenticated` |
 | POST | `/auth/confirm/passkey/options` | — (session only) | — | `{publicKey}`; 409 `no_passkey` |
 | GET | `/auth/sessions` | — (session only) | — | own MFA-complete sessions `{items:[{id, ip, user_agent, created_at, last_seen_at, expires_at, current}], total, limit, offset}` |
@@ -553,7 +554,7 @@ Off until an administrator configures it.
 | POST | `/auth/oidc/login/start` | public | `{return_to?}` | `{redirect_url}`; 409 `sso_off`, 503 `sso_unavailable` |
 | POST | `/auth/oidc/link/start` | confirmed session | `{return_to?}` | same |
 | POST | `/auth/oidc/confirm/start` | session | `{return_to?}` | same; 409 `sso_not_linked` |
-| DELETE | `/auth/oidc/link` | confirmed session | — | 204; 409 `password_required` (the account has no password: set one first) |
+| DELETE | `/auth/oidc/link` | confirmed session | — | 204; 409 `managed_by_provider` (the provider made the account, withdrew its access, or `password_for_linked` is off and the caller is no administrator), 409 `password_required` (the account has no password: set one first) |
 | GET | `/auth/oidc/callback` | the provider sends the browser here | `code`, `state`, `iss`, `error` | always 303 into the web interface |
 
 ```json
@@ -702,7 +703,7 @@ from `/devices/unknown`:
 | Method | Path | Perm | Request | Response / errors |
 |---|---|---|---|---|
 | GET | `/agent-updates` | `agents:read` | | paginated `{id, version, os, arch, package, file_name, size_bytes, sha256, signature, release_notes, enabled, published_by, published_at, rollout}`; `rollout` is null (offered to everybody) or a rollout as below, without `agents` |
-| POST | `/agent-updates` | `updates:manage` | multipart: `version`, `os` (`windows` \| `linux`), `arch`, `package` (`msi` \| `deb` \| `rpm` \| `binary`), `release_notes?`, `rollout?`, `file` | 201 record + `version_confirmed_by` (`file` \| `file_name` \| null) and, when it is null, `warning` (text); the server computes SHA-256 and signs it (Ed25519). 422 when the file contradicts `version`, `os`, `arch` or `package`. 409 `already_exists` (same version/os/arch/package), 413 `payload_too_large`, 400 `bad_request` (multipart) |
+| POST | `/agent-updates` | `updates:manage`; confirmed session or a token with this scope | multipart: `version`, `os` (`windows` \| `linux`), `arch`, `package` (`msi` \| `deb` \| `rpm` \| `binary`), `release_notes?`, `rollout?`, `file` | 201 record + `version_confirmed_by` (`file` \| `file_name` \| null) and, when it is null, `warning` (text); the server computes SHA-256 and signs it (Ed25519). 422 when the file contradicts `version`, `os`, `arch` or `package`. 409 `already_exists` (same version/os/arch/package), 413 `payload_too_large`, 400 `bad_request` (multipart) |
 | DELETE | `/agent-updates/{id}` | `updates:manage` | | 204 (with its rollout) |
 | GET | `/agent-updates/{id}/rollout` | `agents:read` | | rollout + `agents`; 404 when the build has none |
 | POST | `/agent-updates/{id}/rollout` | `updates:manage` | plan (below); `{}` = the defaults | 201 rollout + `agents`; 409 `rollout_active` while one is `running` or `paused`. A finished, stopped or aborted one is replaced |

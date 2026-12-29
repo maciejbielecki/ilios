@@ -12,6 +12,8 @@ export const login: Dictionary = {
   'Enter one of your recovery codes.': 'Wpisz jeden z kodów odzyskiwania.',
   'Your account has a passkey, but this browser cannot use passkeys. Use another browser or a code.': 'To konto ma klucz dostępu, ale ta przeglądarka ich nie obsługuje. Użyj innej przeglądarki albo kodu.',
   'The sign-in took too long. Start again.': 'Logowanie trwało zbyt długo. Zacznij od nowa.',
+  'The login provider no longer gives this account access. Ask an administrator.': 'Dostawca logowania odebrał temu kontu dostęp. Zwróć się do administratora.',
+  'The login provider manages this account. Only an administrator can change that.': 'Tym kontem zarządza dostawca logowania. Zmienić to może tylko administrator.',
   'This account signs in through the login provider, not with a password.': 'To konto loguje się przez dostawcę logowania, a nie hasłem.',
   'Your account is not linked with the login provider.': 'Twoje konto nie jest połączone z dostawcą logowania.',
 
@@ -42,6 +44,7 @@ export const login: Dictionary = {
 
   // confirmation of sensitive changes
   'Confirm that it is you': 'Potwierdź, że to Ty',
+  'Confirm that it is you first.': 'Najpierw potwierdź, że to Ty.',
   'One more step': 'Jeszcze jeden krok',
   'Confirmed': 'Potwierdzono',
   'Now repeat what you wanted to do.': 'Teraz powtórz to, co chcesz zrobić.',

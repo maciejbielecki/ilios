@@ -23,7 +23,7 @@ use crate::auth::oidc::token::{CLOCK_SKEW_SECS, Claims};
 use crate::auth::oidc::{self, AutoCreate, FLOW_SECS, Flow, FlowKind, Provider, RoleRule, SsoError};
 use crate::auth::password::NO_PASSWORD;
 use crate::auth::session::{self, CONFIRM_MINUTES};
-use crate::auth::{AuthContext, Authorized, cookie_value, perm};
+use crate::auth::{AuthContext, Authorized, cookie_value, perm, tokens};
 use crate::crypto::sha256_hex;
 use crate::error::{ApiError, ApiResult, Json, Query};
 use crate::state::AppState;
@@ -317,6 +317,23 @@ async fn unlink(ctx: AuthContext, State(st): State<AppState>) -> ApiResult<impl 
     let mut tx = st.db.begin().await?;
     let hash: String =
         sqlx::query_scalar("SELECT password_hash FROM users WHERE id = $1 FOR UPDATE").bind(ctx.user_id).fetch_one(&mut *tx).await?;
+    // The provider decides about this account: with a password of its own it
+    // could get around that.
+    let bound: bool = sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM oidc_identities i LEFT JOIN oidc_provider p ON p.issuer = i.issuer AND p.enabled
+                        WHERE i.user_id = $1 AND (i.role_from_provider OR i.access_lost_at IS NOT NULL
+                              OR ($2 AND NOT coalesce(p.password_for_linked, true))))",
+    )
+    .bind(ctx.user_id)
+    .bind(ctx.role != Role::Admin)
+    .fetch_one(&mut *tx)
+    .await?;
+    if bound {
+        return Err(ApiError::conflict(
+            "managed_by_provider",
+            "the login provider manages this account; only an administrator can change that",
+        ));
+    }
     if hash == NO_PASSWORD {
         return Err(ApiError::conflict("password_required", "set a password first, or you could not log in any more"));
     }
@@ -440,6 +457,11 @@ async fn login(
     let user_id = match found {
         Some((id, follows)) => {
             if follows && !p.role_mapping.is_empty() {
+                if p.role_for(claims).is_none() {
+                    access_lost(&mut tx, id).await?;
+                    tx.commit().await?;
+                    return Err(SsoError::new("sso_not_allowed", "no group of the role mapping contains this person any more"));
+                }
                 promoted = follow_role(&mut tx, p, id, claims).await?;
             }
             id
@@ -454,7 +476,7 @@ async fn login(
     if user.disabled {
         return Err(SsoError::new("account_disabled", format!("the account {} is disabled", user.username)));
     }
-    sqlx::query("UPDATE oidc_identities SET last_login_at = now(), label = $2 WHERE user_id = $1")
+    sqlx::query("UPDATE oidc_identities SET last_login_at = now(), label = $2, access_lost_at = NULL WHERE user_id = $1")
         .bind(user_id)
         .bind(label(claims))
         .execute(&mut *tx)
@@ -499,13 +521,45 @@ async fn login(
     Ok(r)
 }
 
+/// The groups of an account made by the provider give it no role any more:
+/// end its sessions and tokens, and refuse every login until they do again.
+/// The last active administrator is only refused this login.
+async fn access_lost(conn: &mut PgConnection, user_id: Uuid) -> Result<(), SsoError> {
+    let (username, role, disabled): (String, String, bool) =
+        sqlx::query_as("SELECT username, role, disabled FROM users WHERE id = $1 FOR UPDATE").bind(user_id).fetch_one(&mut *conn).await?;
+    if role == "admin" && !disabled && other_active_admins(conn, user_id).await? == 0 {
+        tracing::warn!("{username} keeps its access: it is the last active administrator");
+        return Ok(());
+    }
+    let new = sqlx::query("UPDATE oidc_identities SET access_lost_at = now() WHERE user_id = $1 AND access_lost_at IS NULL")
+        .bind(user_id)
+        .execute(&mut *conn)
+        .await?
+        .rows_affected()
+        > 0;
+    let sessions = session::revoke_all(&mut *conn, user_id, None).await?;
+    let tokens = tokens::revoke_all(&mut *conn, user_id, &[]).await?;
+    if new {
+        audit::append(
+            conn,
+            &AuditEntry::new("user.access_lost")
+                .actor(ActorType::System, None, "sso")
+                .target("user", user_id)
+                .details(json!({ "username": username, "sessions_revoked": sessions, "tokens_revoked": tokens })),
+        )
+        .await
+        .map_err(|e| SsoError::new("sso_failed", e.to_string()))?;
+    }
+    Ok(())
+}
+
 /// Give an account made by the provider the role its groups have now.
 /// Returns whether it became an administrator.
 async fn follow_role(conn: &mut PgConnection, p: &Provider, user_id: Uuid, claims: &Claims) -> Result<bool, SsoError> {
     let role =
         p.role_for(claims).ok_or_else(|| SsoError::new("sso_not_allowed", "no group of the role mapping contains this person any more"))?;
     let (username, current): (String, String) =
-        sqlx::query_as("SELECT username, role FROM users WHERE id = $1").bind(user_id).fetch_one(&mut *conn).await?;
+        sqlx::query_as("SELECT username, role FROM users WHERE id = $1 FOR UPDATE").bind(user_id).fetch_one(&mut *conn).await?;
     if current == role.as_str() {
         return Ok(false);
     }

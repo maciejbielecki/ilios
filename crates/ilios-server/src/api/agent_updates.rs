@@ -118,6 +118,10 @@ fn check_labels(a: &Artifact, file_name: &str, version: &str, os: &str, arch: &s
 }
 
 async fn upload(auth: Authorized<perm::UpdatesManage>, State(st): State<AppState>, mut mp: Multipart) -> ApiResult<impl IntoResponse> {
+    // Agents run what is published here. A token needs the scope by name.
+    if auth.is_session() {
+        auth.require_confirmed()?;
+    }
     let max = st.config.http.max_upload_bytes;
     let dir = updates_dir(&st.config);
     tokio::fs::create_dir_all(&dir).await.map_err(ApiError::internal)?;

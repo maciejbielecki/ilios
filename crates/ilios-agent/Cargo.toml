@@ -74,6 +74,7 @@ windows-sys = { version = "0.61", features = [
     "Win32_Storage_FileSystem",
     "Win32_NetworkManagement_WindowsFilteringPlatform",
     "Win32_System_Rpc",
+    "Win32_System_Services",
 ] }
 
 [target.'cfg(unix)'.dependencies]

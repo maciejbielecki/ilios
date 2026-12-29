@@ -1,0 +1,39 @@
+id: disk-almost-full
+name: Disk almost full
+description: >-
+  The space used on a disk went above the limit of the metrics module
+  (90 % unless configured otherwise).
+severity: medium
+category: availability
+mitre: [T1499]
+tags: [infrastructure, disk]
+confidence: 0.9
+title: "Disk {{fields.labels.mount}} on {{host}} is almost full"
+summary: "{{message}}"
+potential_impact: >-
+  When the disk is full, programs can no longer write: databases stop, logs
+  and backups have gaps, updates fail.
+recommended_response: >-
+  Find out what grows (logs, backups, temporary files, a database), free
+  space or enlarge the disk.
+false_positives:
+  - Disks that are meant to be full, for example an archive. Leave them out with exclude_mounts of agent.metrics.
+group_by: [fields.labels.mount]
+detect:
+  match:
+    category: application
+    action: performance_anomaly
+    fields.metric: disk.used_pct
+    fields.state: raised
+    fields.value|lt: 99
+tests:
+  - name: limit exceeded
+    expect: 1
+    events:
+      - {category: application, action: performance_anomaly, module: agent.metrics, fields: {metric: disk.used_pct, state: raised, value: 91.2, limit: 90.0, samples: 1, labels: {mount: /, fs: ext4}}}
+  - name: space again, or something else is busy
+    expect: 0
+    events:
+      - {category: application, action: performance_anomaly, fields: {metric: disk.used_pct, state: cleared, value: 80.0, labels: {mount: /}}}
+      - {category: application, action: performance_anomaly, fields: {metric: cpu.usage_pct, state: raised, value: 97.0}}
+      - {category: application, action: performance_anomaly, fields: {metric: disk.used_pct, state: raised, value: 99.5, labels: {mount: /}}}

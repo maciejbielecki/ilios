@@ -25,7 +25,7 @@ use serde_json::json;
 use sqlx::{Connection as _, PgConnection, Row};
 use uuid::Uuid;
 
-use crate::auth::alerts::SELF_CATEGORY;
+use crate::auth::alerts::SELF_GROUP;
 use crate::notify_service::{self, outbox};
 use crate::state::AppState;
 
@@ -195,13 +195,13 @@ pub async fn holding(state: &AppState, trigger: &str, incident: Uuid, at: DateTi
         "SELECT o.id, i.severity, i.system_id, i.category
          FROM incidents i JOIN maintenance_occurrences o ON o.closed_at IS NULL AND o.starts_at <= $2 AND $2 < o.ends_at
               AND (o.scope_type = 'all' OR o.system_id = i.system_id OR o.agent_id = i.agent_id)
-         WHERE i.id = $1 AND (i.severity < $3 OR o.hold_critical) AND i.category <> $4
+         WHERE i.id = $1 AND (i.severity < $3 OR o.hold_critical) AND NOT starts_with(i.group_key, $4)
          ORDER BY o.ends_at DESC, o.id LIMIT 1",
     )
     .bind(incident)
     .bind(at)
     .bind(Severity::Critical.as_i16())
-    .bind(SELF_CATEGORY)
+    .bind(SELF_GROUP)
     .fetch_optional(&state.db_work)
     .await?;
     row.map(|r| {
