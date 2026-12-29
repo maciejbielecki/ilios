@@ -30,6 +30,30 @@ pub fn write_atomic(path: &Path, data: &[u8]) -> Result<()> {
     Ok(())
 }
 
+/// Read a small text file from a folder that a less privileged process can
+/// write to. Only a regular file counts: a link could lead anywhere, and a
+/// pipe would keep the reader waiting for ever.
+pub fn read_small(path: &Path) -> std::io::Result<String> {
+    use std::io::{Error, Read as _};
+    const MAX: u64 = 1024 * 1024;
+    let mut opts = std::fs::OpenOptions::new();
+    opts.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt as _;
+        opts.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+    }
+    let f = opts.open(path)?;
+    if !f.metadata()?.is_file() {
+        return Err(Error::other("not a regular file"));
+    }
+    let mut text = String::new();
+    if f.take(MAX + 1).read_to_string(&mut text)? as u64 > MAX {
+        return Err(Error::other("the file is too large"));
+    }
+    Ok(text)
+}
+
 /// Write a file readable only by the owner (0600 on Unix; on Windows the
 /// file inherits the ACL of the state directory, which the installer
 /// restricts to the agent account, SYSTEM and Administrators).
@@ -59,6 +83,22 @@ pub fn create_private_dir(path: &Path) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_small_regular_files_are_read() {
+        let d = tempfile::tempdir().unwrap();
+        let p = |n: &str| d.path().join(n);
+        std::fs::write(p("a"), "x").unwrap();
+        std::fs::write(p("big"), vec![b'x'; 1024 * 1024 + 1]).unwrap();
+        assert_eq!(read_small(&p("a")).unwrap(), "x");
+        assert!(read_small(&p("big")).is_err() && read_small(d.path()).is_err() && read_small(&p("none")).is_err());
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(p("a"), p("link")).unwrap();
+            assert!(std::process::Command::new("mkfifo").arg(p("pipe")).status().unwrap().success());
+            assert!(read_small(&p("link")).is_err() && read_small(&p("pipe")).is_err());
+        }
+    }
 
     #[test]
     fn atomic_and_private() {

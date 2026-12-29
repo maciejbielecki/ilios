@@ -136,6 +136,17 @@ function confirmPassword(refusal: ApiError): Promise<boolean> {
   return reauthPending;
 }
 
+/**
+ * Ask for the password before a large upload when the server is going to: a browser that is still sending does not
+ * read the refusal and only reports a broken connection.
+ */
+export async function confirmFirst(): Promise<void> {
+  const me = await api.get<{ confirmed_until?: string | null; mfa_enabled?: boolean }>('/auth/me');
+  if (me.confirmed_until && Date.parse(me.confirmed_until) - Date.now() > 60_000) return;
+  const refusal = new ApiError(403, 'reauth_required', t('Confirm that it is you first.'), { code_required: me.mfa_enabled === true });
+  if (!(await confirmPassword(refusal))) throw refusal;
+}
+
 /** Serialize query parameters; empty values are omitted, arrays become comma lists. */
 export function buildQuery(params?: QueryParams): string {
   if (!params) return '';
@@ -178,6 +189,8 @@ const PLAIN_MESSAGE: Record<string, string> = {
   internal_error: t('The server ran into a problem with this request. Its log says more.'),
   database_unavailable: t('The server works, but it has no connection to its database right now.'),
   session_required: t('Only a person who is signed in can do this, not an API token.'),
+  sso_access_lost: t('The login provider no longer gives this account access. Ask an administrator.'),
+  managed_by_provider: t('The login provider manages this account. Only an administrator can change that.'),
   sso_required: t('This account signs in through the login provider, not with a password.'),
   sso_unavailable: t('The login provider does not answer. Try again later or use your password.'),
   sso_off: t('Sign-in through a login provider is not set up on this server.'),

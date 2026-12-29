@@ -370,8 +370,8 @@ MFA verify and `/auth/me`. Bearer-token requests do not need it. Verified:
   `PUT /settings/{key}` for
   `security.*`, `remediation.*`, `monitoring.*`, `notifications.*` and
   `retention.*`. A leaked token of an administrator can still do everything else
-  its scopes allow, including publishing agent updates (`updates:manage`): give
-  tokens scopes.
+  its scopes allow. Publishing agent updates needs the scope `updates:manage` by
+  name; a token without scopes cannot do it.
 * A token stops working while its owner has to change the password, or is an
   administrator without the required MFA.
 * Verified: `api_tokens_scopes_and_revocation`, `tests/security_review.rs`,
@@ -578,7 +578,8 @@ Signature primitives: `crates/ilios-pki/src/signing.rs`.
   the helper (Linux, upgrades) pins it in `<state_dir>-helper/update.pub`,
   which the unprivileged account cannot change (`trust.rs`); after that only
   `ilios-agent pin-update-key`, run as root / Administrator, replaces it.
-* `POST /api/v1/agent-updates` (permission **`updates:manage`**, admin only;
+* `POST /api/v1/agent-updates` (permission **`updates:manage`**, admin only, in a
+  session confirmed in the last minutes or with a token that names this scope;
   `DELETE` needs the same, listing needs `agents:read`) stores the
   upload in `<data_dir>/updates`, computes SHA-256 and signs
   the digest together with version, OS, architecture and package type
@@ -588,7 +589,9 @@ Signature primitives: `crates/ilios-pki/src/signing.rs`.
   prevents a plugin signature (`ILIOS-PLUGIN-V1`) from being accepted as an
   update signature and vice versa. A new update is enabled immediately and
   offered to every enabled agent with the same OS, architecture and package
-  type whose version is lower; there is no staged rollout.
+  type whose version is lower, unless the upload is rolled out in stages
+  (ADMIN_GUIDE, section 3.6). A build that is deleted on the server stays validly
+  signed: a host that has a copy and an older agent would still accept it.
   Verified: `agent_updates_need_admin_only_permission`.
 * Agents learn about updates from the heartbeat (`update_available`) and
   `CheckUpdate`; the OS is taken from the agent record, not from the request.
@@ -739,7 +742,9 @@ shipped service definitions start the main process with
 
 * **Main process**: unprivileged (`ilios-agent` user on Linux,
   `NT SERVICE\ilios-agent` on Windows). Owns identity, buffer and the network
-  connection.
+  connection. On Windows the service asks for `SeChangeNotifyPrivilege` only, so
+  the account does not have `SeImpersonatePrivilege`; the helper sets this for
+  installations of earlier versions, from the next start of the service on.
 * **Helper**: root / LocalSystem. Runs only the collectors that need elevation
   and streams their events to main. It opens no network connection and holds
   no identity material. On Linux the unit enforces
@@ -851,6 +856,12 @@ policy:
   a path like `…\1Password 7\…` stays readable. Identifiers with a fixed form
   (hashes, SIDs, addresses, states) are not redacted; `KEPT` in `privacy.rs`
   lists them, and a new event field does not compile without a decision.
+  A secret without quotes ends where a word ends for a shell (`| ; & < >`, a
+  backtick, `$(`), and any secret in front of such a character and the name of a
+  common program (`;curl `, `|sh`), so that nobody can hide such a command from
+  the rules behind `token=1`. The other side of it: the rest of an unquoted
+  password that contains such a character stays readable. A program with an
+  unusual name can still be hidden in quotes.
   This is recognition by form, not a guarantee: a password in a sentence that
   consists of letters only ("password correcthorse") or in a format of its own
   is not found. The server applies the same to messages of syslog devices. Texts for
@@ -928,6 +939,8 @@ policy:
   data received before the handshake is rejected); AUTH over
   `security = none` requires `allow_insecure_auth`. With `tls_ca_pem` only that
   CA is trusted.
+* Many small alerts cannot hold back a serious one: critical alerts, offline
+  computers and `system_health` have slots of their own (`throttle.rs`).
 * Throttle and dedup state is stored in the database and survives a restart. A
   message that was being sent when the server stopped can arrive twice.
 * All providers were verified against in-process mocks only (notify.md).

@@ -303,9 +303,17 @@ struct Fired {
     total: u64,
     next: u64,
     ids: Vec<Uuid>,
+    /// Time of the event that was reported last.
+    told: DateTime<Utc>,
 }
 
+/// An attack that goes on is reported again after this time at the latest,
+/// also when it has not doubled: its incident may be closed by now.
+const REPEAT_HOURS: i64 = 1;
+
 struct TGroup {
+    /// The host whose event opened the group.
+    host: String,
     corr: Vec<(String, String)>,
     entries: VecDeque<Entry>,
     distinct: HashMap<String, u32>,
@@ -404,7 +412,7 @@ pub struct Engine {
 const ANY: &str = "*";
 
 fn corr_values(fields: &[FieldPath], ev: &Event) -> Vec<(String, String)> {
-    fields.iter().map(|f| (f.as_str().to_string(), f.text(ev).unwrap_or_default())).collect()
+    fields.iter().map(|f| (f.as_str().to_string(), crate::util::kept(&f.text(ev).unwrap_or_default()).into_owned())).collect()
 }
 
 fn corr_key(corr: &[(String, String)], ev: &Event, across_hosts: bool) -> String {
@@ -434,6 +442,29 @@ fn evict_lru<V>(map: &mut HashMap<String, V>, touch: impl Fn(&V) -> u64, max: us
         map.remove(k);
     }
     n as u64
+}
+
+/// [`evict_lru`] for threshold groups. One host must not be able to push out
+/// the windows of the others: when one has many, only its own go.
+fn evict_groups(map: &mut HashMap<String, TGroup>, max: usize) -> u64 {
+    if map.len() < max.max(1) {
+        return 0;
+    }
+    let mut per_host: HashMap<&str, usize> = HashMap::new();
+    for g in map.values() {
+        *per_host.entry(&g.host).or_insert(0) += 1;
+    }
+    let share = (max / 10).max(1);
+    let Some(host) = per_host.into_iter().filter(|(_, n)| *n > share).max_by_key(|(h, n)| (*n, *h)).map(|(h, _)| h.to_string()) else {
+        return evict_lru(map, |g| g.touch, max);
+    };
+    let mut v: Vec<(u64, String)> = map.iter().filter(|(_, g)| g.host == host).map(|(k, g)| (g.touch, k.clone())).collect();
+    v.sort();
+    v.truncate(share);
+    for (_, k) in &v {
+        map.remove(k);
+    }
+    v.len() as u64
 }
 
 fn push_capped(ids: &mut Vec<Uuid>, id: Uuid, cap: usize) {
@@ -829,10 +860,11 @@ impl Engine {
                 let corr = corr_values(group_by, ev);
                 let key = corr_key(&corr, ev, *across_hosts);
                 if !groups.contains_key(&key) {
-                    stats.groups_evicted_lru += evict_lru(groups, |g| g.touch, limits.max_groups_per_rule);
+                    stats.groups_evicted_lru += evict_groups(groups, limits.max_groups_per_rule);
                     groups.insert(
                         key.clone(),
                         TGroup {
+                            host: ev.host.clone(),
                             corr: corr.clone(),
                             entries: VecDeque::new(),
                             distinct: HashMap::new(),
@@ -857,7 +889,7 @@ impl Engine {
                     stats.late_events_dropped += 1;
                     return;
                 }
-                let val = distinct.as_ref().map(|d| d.text(ev).unwrap_or_default());
+                let val = distinct.as_ref().map(|d| crate::util::kept(&d.text(ev).unwrap_or_default()).into_owned());
                 let pos = g.entries.partition_point(|e| e.ts <= ev.ts);
                 if let Some(v) = &val {
                     *g.distinct.entry(v.clone()).or_insert(0) += 1;
@@ -894,13 +926,14 @@ impl Engine {
                     Some(f) => {
                         f.total += 1;
                         push_capped(&mut f.ids, ev.id, limits.max_event_ids_per_detection);
-                        if f.total >= f.next {
+                        if f.total >= f.next || n >= u64::from(*count) && ev.ts - f.told >= Duration::hours(REPEAT_HOURS) {
+                            f.told = ev.ts;
                             ctx.insert("count".into(), f.total.into());
                             ctx.insert("in_window".into(), n.into());
                             ctx.insert("extension".into(), true.into());
                             let ids = std::mem::take(&mut f.ids);
                             let nonce = format!("ext{}", f.total);
-                            f.next = f.next.saturating_mul(2);
+                            f.next = f.total.max(f.next / 2).saturating_mul(2);
                             out.push(build_detection(
                                 cr,
                                 ev,
@@ -920,7 +953,7 @@ impl Engine {
                         ids.reverse();
                         ctx.insert("count".into(), n.into());
                         ctx.insert("extension".into(), false.into());
-                        g.fired = Some(Fired { total, next: total.max(u64::from(*count)).saturating_mul(2), ids: Vec::new() });
+                        g.fired = Some(Fired { total, next: total.max(u64::from(*count)).saturating_mul(2), ids: Vec::new(), told: ev.ts });
                         out.push(build_detection(
                             cr,
                             ev,

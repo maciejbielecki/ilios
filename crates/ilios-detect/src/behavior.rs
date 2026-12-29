@@ -23,7 +23,7 @@ use ilios_core::{Event, EventCategory, Severity};
 use serde::{Deserialize, Serialize};
 
 use crate::detection::{Detection, DetectionSource};
-use crate::util::{fingerprint, uuid_from};
+use crate::util::{fingerprint, kept, uuid_from};
 
 /// Settings shared by the "never seen before" analyzers.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -215,12 +215,27 @@ pub struct BehaviorEngine {
     volume: HashMap<String, VolumeStat>,
     emitted: u64,
     evicted: u64,
+    /// Bytes added to `novelty` for each [`owner`] since its size was last
+    /// brought below the limit.
+    sizes: HashMap<String, usize>,
+}
+
+/// What the values remembered for one system (or host without a system) may
+/// take. Its agents decide how many they send; the limit is about 100,000
+/// paths. When it is reached the values seen longest ago go.
+const MAX_BYTES_PER_OWNER: usize = 8 * 1024 * 1024;
+/// About what an entry takes besides its text.
+const ENTRY_BYTES: usize = 64;
+
+/// The [`scope`] an entity begins with.
+fn owner(entity: &str) -> &str {
+    entity.split('|').next().unwrap_or(entity)
 }
 
 fn scope(ev: &Event) -> String {
     match ev.system_id {
         Some(s) => s.to_string(),
-        None => format!("host:{}", ev.host.to_lowercase()),
+        None => format!("host:{}", kept(&ev.host.to_lowercase())),
     }
 }
 
@@ -244,6 +259,10 @@ fn evict_oldest<V>(map: &mut HashMap<String, V>, last: impl Fn(&V) -> DateTime<U
     n as u64
 }
 
+fn entity_bytes(name: &str, e: &EntityValues) -> usize {
+    name.len() + ENTRY_BYTES + e.values.keys().map(|v| v.len() + ENTRY_BYTES).sum::<usize>()
+}
+
 struct Finding<'a> {
     analyzer: &'static str,
     name: &'a str,
@@ -260,7 +279,15 @@ struct Finding<'a> {
 
 impl BehaviorEngine {
     pub fn new(cfg: BehaviorConfig) -> BehaviorEngine {
-        BehaviorEngine { cfg, novelty: HashMap::new(), hours: HashMap::new(), volume: HashMap::new(), emitted: 0, evicted: 0 }
+        BehaviorEngine {
+            cfg,
+            novelty: HashMap::new(),
+            hours: HashMap::new(),
+            volume: HashMap::new(),
+            emitted: 0,
+            evicted: 0,
+            sizes: HashMap::new(),
+        }
     }
 
     pub fn config(&self) -> &BehaviorConfig {
@@ -300,10 +327,11 @@ impl BehaviorEngine {
     /// histograms are ignored; bounds are enforced.
     pub fn import_state(&mut self, state: BehaviorState) {
         self.novelty.clear();
+        self.sizes.clear();
         for (k, v) in state.novelty {
             let Some(id) = [FIRST_PROC, LOGIN_SRC, LISTEN, OUTBOUND].into_iter().find(|x| *x == k) else { continue };
             let mut map: HashMap<String, EntityValues> = v.into_iter().collect();
-            for e in map.values_mut() {
+            for (name, e) in &mut map {
                 while e.values.len() > self.cfg.max_values_per_entity.max(1) {
                     let oldest = e.values.iter().min_by_key(|(_, t)| **t).map(|(k, _)| k.clone());
                     match oldest {
@@ -313,6 +341,7 @@ impl BehaviorEngine {
                         None => break,
                     }
                 }
+                *self.sizes.entry(owner(name).to_string()).or_insert(0) += entity_bytes(name, e);
             }
             evict_oldest(&mut map, |e| e.last_seen, self.cfg.max_entities);
             self.novelty.insert(id, map);
@@ -330,15 +359,62 @@ impl BehaviorEngine {
     /// Observe a value for an entity. Returns true when the value is new and
     /// the entity is past its learning period.
     fn observe(&mut self, analyzer: &'static str, entity: &str, value: &str, ts: DateTime<Utc>) -> bool {
+        let (entity, value) = (&*kept(entity), &*kept(value));
+        let (new, added) = self.remember(analyzer, entity, value, ts);
+        if added > 0 {
+            let owner = owner(entity);
+            let size = self.sizes.entry(owner.to_string()).or_insert(0);
+            *size += added;
+            if *size > MAX_BYTES_PER_OWNER {
+                self.shrink(owner);
+            }
+        }
+        new
+    }
+
+    /// Drop the values of `whose` that were seen longest ago until a tenth of
+    /// the limit is free.
+    fn shrink(&mut self, whose: &str) {
+        let mut size = 0;
+        let mut all: Vec<(DateTime<Utc>, &'static str, String, String)> = Vec::new();
+        for (analyzer, map) in &self.novelty {
+            for (name, e) in map.iter().filter(|(n, _)| owner(n) == whose) {
+                size += entity_bytes(name, e);
+                all.extend(e.values.iter().map(|(v, t)| (*t, *analyzer, name.clone(), v.clone())));
+            }
+        }
+        all.sort();
+        for (_, analyzer, name, value) in all {
+            if size <= MAX_BYTES_PER_OWNER / 10 * 9 {
+                break;
+            }
+            let Some(map) = self.novelty.get_mut(analyzer) else { continue };
+            let Some(e) = map.get_mut(&name) else { continue };
+            e.values.remove(&value);
+            size = size.saturating_sub(value.len() + ENTRY_BYTES);
+            if e.values.is_empty() {
+                map.remove(&name);
+                size = size.saturating_sub(name.len() + ENTRY_BYTES);
+                self.evicted += 1;
+            }
+        }
+        self.sizes.insert(whose.to_string(), size);
+    }
+
+    /// Returns whether the value is new for an entity that is known long
+    /// enough, and the bytes added.
+    fn remember(&mut self, analyzer: &'static str, entity: &str, value: &str, ts: DateTime<Utc>) -> (bool, usize) {
+        let mut added = 0;
         let max_values = self.cfg.max_values_per_entity.max(1);
         let max_entities = self.cfg.max_entities;
         let learning = Duration::seconds(self.cfg.learning_period_secs.min(i64::MAX as u64 / 1000) as i64);
         let map = self.novelty.entry(analyzer).or_default();
         if !map.contains_key(entity) {
             map.insert(entity.to_string(), EntityValues { first_seen: ts, last_seen: ts, values: BTreeMap::new() });
+            added += entity.len() + ENTRY_BYTES;
             self.evicted += evict_oldest(map, |e| e.last_seen, max_entities);
         }
-        let Some(e) = map.get_mut(entity) else { return false };
+        let Some(e) = map.get_mut(entity) else { return (false, added) };
         if ts < e.first_seen {
             e.first_seen = ts;
         }
@@ -351,7 +427,7 @@ impl BehaviorEngine {
                 if ts > *t {
                     *t = ts;
                 }
-                false
+                (false, added)
             }
             None => {
                 if e.values.len() >= max_values {
@@ -363,7 +439,7 @@ impl BehaviorEngine {
                     }
                 }
                 e.values.insert(value.to_string(), ts);
-                learned
+                (learned, added + value.len() + ENTRY_BYTES)
             }
         }
     }
@@ -523,6 +599,7 @@ impl BehaviorEngine {
         let c = self.cfg.unusual_login_hours.clone();
         let local = ev.ts + Duration::minutes(i64::from(c.utc_offset_minutes.clamp(-24 * 60, 24 * 60)));
         let hour = local.hour() as usize;
+        let entity = &*kept(entity);
         if !self.hours.contains_key(entity) {
             self.hours.insert(entity.to_string(), HourHistogram { first_seen: ev.ts, last_seen: ev.ts, hours: vec![0; 24], total: 0 });
             self.evicted += evict_oldest(&mut self.hours, |h| h.last_seen, self.cfg.max_entities);
@@ -663,6 +740,29 @@ fn finding_to_detection(f: Finding<'_>, ev: &Event) -> Detection {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn one_system_cannot_fill_the_memory() {
+        let t0 = DateTime::parse_from_rfc3339("2026-01-01T00:00:00Z").unwrap().with_timezone(&Utc);
+        let at = |n: i64| t0 + Duration::seconds(n);
+        let mut e = BehaviorEngine::new(BehaviorConfig::default());
+        e.observe(FIRST_PROC, "good", "/bin/ls", at(0));
+        let long = "x".repeat(1000);
+        for n in 0..60_000 {
+            e.observe(OUTBOUND, &format!("evil|{}", n / 50), &format!("{n}{long}"), at(n));
+        }
+        let bytes = |e: &BehaviorEngine, whose: &str| -> usize {
+            e.novelty.values().flatten().filter(|(n, _)| owner(n) == whose).map(|(n, v)| entity_bytes(n, v)).sum()
+        };
+        let evil = bytes(&e, "evil");
+        assert!((MAX_BYTES_PER_OWNER / 2..=MAX_BYTES_PER_OWNER).contains(&evil), "{evil}");
+        assert!(e.novelty[FIRST_PROC].contains_key("good"), "others keep what was learned");
+        let week = at(8 * 86_400);
+        assert!(!e.observe(FIRST_PROC, "good", "/bin/ls", week) && e.observe(FIRST_PROC, "good", "/bin/new", week));
+        // Long values are cut, and still told apart.
+        assert!(e.observe(FIRST_PROC, "good", &format!("{long}a"), week) && e.observe(FIRST_PROC, "good", &format!("{long}b"), week));
+        assert!(!e.observe(FIRST_PROC, "good", &format!("{long}a"), week));
+    }
     use ilios_core::{AuthInfo, NetworkInfo, ProcessInfo};
 
     fn t0() -> DateTime<Utc> {

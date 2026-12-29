@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { fireEvent, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import type { Rollout, StagedAgentUpdate } from '../../api/operations';
-import { apiError, mockServer, renderPage, type MockRoute } from '../../test/harness';
+import { apiError, meWith, mockServer, renderPage, type MockRoute } from '../../test/harness';
 import updates from '../../test/fixtures/reports/agent-updates.json';
 import { AgentUpdatesTab } from './AgentUpdatesTab';
 import { memberCounts, memberWord, newPlan, offerWord, planOf, rolloutSentence, rolloutSteps, waitsForHands } from './rolloutText';
@@ -144,7 +144,10 @@ describe('Agent updates in stages', () => {
   });
 
   it('an upload follows the setting and sends the plan', async () => {
-    const { calls } = server(null, [{ method: 'POST', path: '/agent-updates', status: 201, body: build(ro()) }]);
+    const { calls } = server(null, [
+      { path: '/auth/me', body: meWith({ confirmed_until: new Date(Date.now() + 600_000).toISOString() }) },
+      { method: 'POST', path: '/agent-updates', status: 201, body: build(ro()) },
+    ]);
     renderPage(<AgentUpdatesTab />);
     await userEvent.click(await screen.findByRole('button', { name: /Publish build/ }));
     const dialog = await screen.findByRole('dialog');

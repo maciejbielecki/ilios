@@ -127,6 +127,35 @@ fn check_service_exe(exe: &Path) -> Result<()> {
     Ok(())
 }
 
+/// All that the main service needs of the rights Windows gives a service
+/// account. Without this list it also gets those to act as another user who
+/// talks to it, which is how a taken over service becomes the system.
+const MAIN_PRIVILEGES: &str = "SeChangeNotifyPrivilege";
+
+/// Have the service manager remove every other right when the main service
+/// starts the next time. Installations of earlier versions get it from the
+/// helper, see [`restrict_main`].
+fn restrict_privileges(svc: &windows_service::service::Service) -> std::io::Result<()> {
+    use windows_sys::Win32::System::Services::{
+        ChangeServiceConfig2W, SERVICE_CONFIG_REQUIRED_PRIVILEGES_INFO, SERVICE_REQUIRED_PRIVILEGES_INFOW,
+    };
+    // a list of texts: each ends with a zero, the list with another one
+    let mut names: Vec<u16> = MAIN_PRIVILEGES.encode_utf16().chain([0, 0]).collect();
+    let info = SERVICE_REQUIRED_PRIVILEGES_INFOW { pmszRequiredPrivileges: names.as_mut_ptr() };
+    // SAFETY: the handle is open for as long as `svc` lives, `info` and `names` outlive the call, which copies them.
+    let ok = unsafe { ChangeServiceConfig2W(svc.raw_handle() as _, SERVICE_CONFIG_REQUIRED_PRIVILEGES_INFO, (&raw const info).cast()) };
+    if ok == 0 { Err(std::io::Error::last_os_error()) } else { Ok(()) }
+}
+
+/// [`restrict_privileges`] for the installed main service (needs LocalSystem
+/// or an administrator).
+pub fn restrict_main() -> Result<()> {
+    let mgr =
+        ServiceManager::local_computer(None::<&str>, ServiceManagerAccess::CONNECT).context("cannot open the Service Control Manager")?;
+    let svc = mgr.open_service(MAIN_SERVICE, ServiceAccess::CHANGE_CONFIG).with_context(|| format!("cannot open {MAIN_SERVICE}"))?;
+    restrict_privileges(&svc).with_context(|| format!("cannot restrict {MAIN_SERVICE}"))
+}
+
 /// Create both services, configure failure actions, descriptions and the
 /// state-directory ACL. Requires Administrator.
 pub fn install(agent_user: &str, state_dir: &Path) -> Result<Vec<String>> {
@@ -174,6 +203,7 @@ pub fn install(agent_user: &str, state_dir: &Path) -> Result<Vec<String>> {
     svc.set_description("ILIOS monitoring agent: buffers events locally and delivers them to the ILIOS server over mutual TLS.")?;
     svc.update_failure_actions(failure_actions())?;
     svc.set_failure_actions_on_non_crash_failures(true)?;
+    restrict_privileges(&svc).with_context(|| format!("cannot restrict {MAIN_SERVICE}"))?;
     done.push(format!("created service {MAIN_SERVICE} ({account})"));
 
     // State directory: SYSTEM + Administrators full, the agent account modify, nobody else

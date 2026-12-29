@@ -1,0 +1,36 @@
+id: disk-full
+name: Disk full
+description: >-
+  At least 99 % of a disk is used, so programs can no longer write to it.
+severity: high
+category: availability
+mitre: [T1499]
+tags: [infrastructure, disk]
+confidence: 0.95
+title: "Disk {{fields.labels.mount}} on {{host}} is full"
+summary: "{{message}}"
+potential_impact: >-
+  Programs can no longer write: databases stop, logs and backups have gaps,
+  and an attacker's traces may be missing.
+recommended_response: >-
+  Free space now, then find out what filled the disk. Check afterwards that
+  databases, backups and logging work again.
+false_positives:
+  - Disks that are meant to be full, for example an archive. Leave them out with exclude_mounts of agent.metrics.
+group_by: [fields.labels.mount]
+detect:
+  match:
+    category: application
+    action: performance_anomaly
+    fields.metric: disk.used_pct
+    fields.state: raised
+    fields.value|gte: 99
+tests:
+  - name: nothing left
+    expect: 1
+    events:
+      - {category: application, action: performance_anomaly, module: agent.metrics, fields: {metric: disk.used_pct, state: raised, value: 99.4, limit: 90.0, samples: 1, labels: {mount: "C:\\", fs: NTFS}}}
+  - name: almost full
+    expect: 0
+    events:
+      - {category: application, action: performance_anomaly, fields: {metric: disk.used_pct, state: raised, value: 92.0, labels: {mount: /}}}

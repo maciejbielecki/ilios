@@ -2,8 +2,11 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { fireEvent, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import updates from '../../test/fixtures/reports/agent-updates.json';
-import { apiError, mockServer, renderPage } from '../../test/harness';
+import { apiError, meWith, mockServer, renderPage } from '../../test/harness';
+import { setReauthHandler } from '../../api/client';
 import { AgentUpdatesTab } from './AgentUpdatesTab';
+
+const CONFIRMED = meWith({ confirmed_until: new Date(Date.now() + 600_000).toISOString() });
 
 describe('Agent updates', () => {
   afterEach(() => vi.unstubAllGlobals());
@@ -20,6 +23,7 @@ describe('Agent updates', () => {
 
   it('shows the server field error of a refused upload', async () => {
     const { calls } = mockServer([
+      { path: '/auth/me', body: CONFIRMED },
       { path: '/agent-updates', body: updates },
       { method: 'POST', path: '/agent-updates', status: 422, body: apiError('validation_failed', 'invalid input', { fields: { version: 'use letters, digits, ".", "-" and "+"' } }) },
     ]);
@@ -33,8 +37,37 @@ describe('Agent updates', () => {
     await waitFor(() => expect(calls.some((c) => c.method === 'POST' && c.path === '/agent-updates')).toBe(true));
   });
 
+  it('asks who is there before it sends the file', async () => {
+    const { calls } = mockServer([
+      { path: '/auth/me', body: meWith({ confirmed_until: null, mfa_enabled: true }) },
+      { path: '/agent-updates', body: updates },
+      { method: 'POST', path: '/agent-updates', status: 201, body: updates.items[0] },
+    ]);
+    const asked: unknown[] = [];
+    let answer = false;
+    setReauthHandler(async (refusal) => {
+      asked.push(refusal.details?.code_required);
+      return answer;
+    });
+    renderPage(<AgentUpdatesTab />);
+    await userEvent.click(await screen.findByRole('button', { name: /Publish build/ }));
+    const dialog = await screen.findByRole('dialog');
+    await userEvent.type(within(dialog).getByLabelText(/^Version/), '9.9.9');
+    fireEvent.change(within(dialog).getByLabelText(/^File/), { target: { files: [new File(['x'], 'agent.deb')] } });
+    const sent = () => calls.filter((c) => c.method === 'POST' && c.path === '/agent-updates').length;
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Upload' }));
+    expect(await screen.findByText('Confirm that it is you first.')).toBeInTheDocument();
+    expect(sent()).toBe(0);
+    answer = true;
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Upload' }));
+    await waitFor(() => expect(sent()).toBe(1));
+    expect(asked).toEqual([true, true]);
+    setReauthHandler(null);
+  });
+
   it('keeps the warning on screen when the server could not read the version', async () => {
     mockServer([
+      { path: '/auth/me', body: CONFIRMED },
       { path: '/agent-updates', body: updates },
       { method: 'POST', path: '/agent-updates', status: 201, body: { ...updates.items[0], version: '9.9.9', warning: 'the version could not be read from this file' } },
     ]);

@@ -298,9 +298,10 @@ async fn dispatcher_throttles_and_emits_digest() {
         clock.advance(Duration::from_secs(1));
     }
     use DeliveryStatus::*;
-    assert_eq!(statuses, vec![Sent, Sent, Throttled, Throttled, Throttled]);
+    // the critical one has a slot of its own
+    assert_eq!(statuses, vec![Sent, Sent, Throttled, Throttled, Sent]);
     let st = d.throttle_state(ch.id).unwrap();
-    assert_eq!((st.sent_in_window, st.suppressed_pending), (2, 3));
+    assert_eq!(st.suppressed_pending, 2);
     assert!(d.flush_digests(&chans).await.is_empty(), "window still closed");
     clock.advance(Duration::from_secs(300));
     let recs = d.flush_digests(&chans).await;
@@ -308,12 +309,12 @@ async fn dispatcher_throttles_and_emits_digest() {
     assert_eq!(recs[0].status, Sent);
     assert_eq!(recs[0].trigger, "throttle_digest");
     assert_eq!(recs[0].policy_id, None);
-    assert_eq!(recs[0].subject, "[CRITICAL] 3 further alerts suppressed in the last 6 minutes");
+    assert_eq!(recs[0].subject, "[HIGH] 2 further alerts suppressed in the last 6 minutes");
     let reqs = m.requests();
-    assert_eq!(reqs.len(), 3);
-    let digest = reqs[2].json();
+    assert_eq!(reqs.len(), 4);
+    let digest = reqs[3].json();
     assert_eq!(digest["notification"]["trigger"], "throttle_digest");
-    assert!(digest["notification"]["body"].as_str().unwrap().contains("critical 1, high 2"));
+    assert!(digest["notification"]["body"].as_str().unwrap().contains("high 2"));
 }
 
 #[tokio::test]

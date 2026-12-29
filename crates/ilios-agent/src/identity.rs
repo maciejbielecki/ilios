@@ -77,7 +77,7 @@ impl Identity {
     /// Read `identity.json` (no secrets).
     pub fn load(state_dir: &Path) -> Result<Identity> {
         let path = p(state_dir, IDENTITY_FILE);
-        let text = std::fs::read_to_string(&path).with_context(|| {
+        let text = crate::fsutil::read_small(&path).with_context(|| {
             format!("this agent is not enrolled ({} missing); run `ilios-agent enroll --bundle-file <file>`", path.display())
         })?;
         serde_json::from_str(&text).with_context(|| format!("{} is corrupt", path.display()))

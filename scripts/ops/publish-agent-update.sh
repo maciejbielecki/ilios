@@ -31,7 +31,7 @@ while [ $# -gt 0 ]; do
   esac
 done
 for v in SERVER CA FILE VERSION OS ARCH PKG; do [ -n "${!v}" ] || die "--$(echo "$v" | tr 'A-Z' 'a-z' | sed 's/pkg/package/') is required"; done
-[ -n "${ILIOS_API_TOKEN:-}" ] || die "set ILIOS_API_TOKEN (API token with updates:manage)"
+[ -n "${ILIOS_API_TOKEN:-}" ] || die "set ILIOS_API_TOKEN (API token whose scopes name updates:manage)"
 [ -f "$FILE" ] || die "$FILE not found"; [ -f "$CA" ] || die "$CA not found"
 case "$OS" in windows|linux) ;; *) die "--os must be windows or linux";; esac
 case "$PKG" in binary|deb|rpm|msi) ;; *) die "--package must be binary, deb, rpm or msi";; esac

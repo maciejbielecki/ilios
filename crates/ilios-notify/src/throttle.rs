@@ -119,7 +119,12 @@ pub struct Digest<K> {
     pub emitted_at: DateTime<Utc>,
     pub window: Duration,
     pub max: u32,
+    /// Titles of the most severe ones, at most [`MAX_NAMED`].
+    pub worst: Vec<(Severity, String)>,
 }
+
+/// So many of the alerts that were held back are named in a digest.
+pub const MAX_NAMED: usize = 5;
 
 impl<K> Digest<K> {
     /// Minutes covered by the digest (since the first suppressed alert, at least 1).
@@ -147,6 +152,12 @@ impl<K> Digest<K> {
             self.window.as_secs(),
             self.by_severity.breakdown()
         );
+        let body = if self.worst.is_empty() {
+            body
+        } else {
+            let names: Vec<String> = self.worst.iter().map(|(s, t)| format!("- {s}: {t}")).collect();
+            format!("{body}\n\nThe most severe:\n{}", names.join("\n"))
+        };
         let mut n = Notification::new(Trigger::ThrottleDigest, sev, title, body);
         n.ts = self.emitted_at;
         for s in Severity::ALL.iter().rev() {
@@ -172,6 +183,11 @@ pub struct Admission<K> {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct Lane {
     sent: VecDeque<DateTime<Utc>>,
+    /// Those that do not wait for the others ([`Throttle::admit_notification`]).
+    #[serde(default)]
+    urgent: VecDeque<DateTime<Utc>>,
+    #[serde(default)]
+    worst: Vec<(Severity, String)>,
     suppressed: SeverityCounts,
     first_suppressed: Option<DateTime<Utc>>,
     last_suppressed: Option<DateTime<Utc>>,
@@ -182,8 +198,17 @@ struct Lane {
 impl Lane {
     fn prune(&mut self, now: DateTime<Utc>) {
         let cutoff = now - chrono_dur(self.window);
-        while self.sent.front().is_some_and(|t| *t <= cutoff) {
-            self.sent.pop_front();
+        for sent in [&mut self.sent, &mut self.urgent] {
+            while sent.front().is_some_and(|t| *t <= cutoff) {
+                sent.pop_front();
+            }
+        }
+    }
+    fn remember(&mut self, severity: Severity, title: &str) {
+        let at = self.worst.iter().position(|(s, _)| *s < severity).unwrap_or(self.worst.len());
+        if at < MAX_NAMED {
+            self.worst.insert(at, (severity, title.chars().take(200).collect()));
+            self.worst.truncate(MAX_NAMED);
         }
     }
     fn has_slot(&self) -> bool {
@@ -226,11 +251,35 @@ impl<K: Eq + Hash + Clone> Throttle<K> {
     /// under a limit of `max` per `window`. `max == 0` or a zero window
     /// disables throttling for the call. Allowed alerts consume a slot.
     pub fn admit(&mut self, key: &K, now: DateTime<Utc>, severity: Severity, window: Duration, max: u32) -> Admission<K> {
+        self.decide(key, now, severity, false, "", window, max)
+    }
+
+    /// [`Throttle::admit`] for a notification. The ones that nobody may miss
+    /// have `max` slots of their own: whoever causes many small alerts must
+    /// not be able to hide a serious one behind them.
+    pub fn admit_notification(&mut self, key: &K, now: DateTime<Utc>, n: &Notification, window: Duration, max: u32) -> Admission<K> {
+        let urgent = n.severity == Severity::Critical || matches!(n.trigger, Trigger::AgentOffline | Trigger::SystemHealth);
+        self.decide(key, now, n.severity, urgent, &n.title, window, max)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn decide(
+        &mut self,
+        key: &K,
+        now: DateTime<Utc>,
+        severity: Severity,
+        urgent: bool,
+        title: &str,
+        window: Duration,
+        max: u32,
+    ) -> Admission<K> {
         if max == 0 || window.is_zero() {
             return Admission { allowed: true, digest: None };
         }
         let lane = self.lanes.entry(key.clone()).or_insert_with(|| Lane {
             sent: VecDeque::new(),
+            urgent: VecDeque::new(),
+            worst: Vec::new(),
             suppressed: SeverityCounts::default(),
             first_suppressed: None,
             last_suppressed: None,
@@ -241,13 +290,19 @@ impl<K: Eq + Hash + Clone> Throttle<K> {
         lane.max = max;
         lane.prune(now);
         let digest = Self::emit_if_due(key, lane, now);
-        if lane.has_slot() {
+        if urgent && (lane.urgent.len() as u64) < u64::from(max) {
+            lane.urgent.push_back(now);
+            Admission { allowed: true, digest }
+        } else if lane.has_slot() {
             lane.sent.push_back(now);
             Admission { allowed: true, digest }
         } else {
             lane.suppressed.add(severity);
             lane.first_suppressed.get_or_insert(now);
             lane.last_suppressed = Some(now);
+            if !title.is_empty() {
+                lane.remember(severity, title);
+            }
             Admission { allowed: false, digest }
         }
     }
@@ -265,6 +320,7 @@ impl<K: Eq + Hash + Clone> Throttle<K> {
             emitted_at: now,
             window: lane.window,
             max: lane.max,
+            worst: std::mem::take(&mut lane.worst),
         };
         lane.suppressed = SeverityCounts::default();
         lane.first_suppressed = None;
@@ -283,7 +339,7 @@ impl<K: Eq + Hash + Clone> Throttle<K> {
                 out.push(d);
             }
         }
-        self.lanes.retain(|_, l| !l.sent.is_empty() || l.suppressed.total() > 0);
+        self.lanes.retain(|_, l| !l.sent.is_empty() || !l.urgent.is_empty() || l.suppressed.total() > 0);
         out
     }
 
@@ -445,6 +501,32 @@ mod tests {
         // No second digest.
         assert!(th.take_due_digests(at(301)).is_empty());
         assert_eq!(th.state(&k, at(301)).unwrap().suppressed_pending, 0);
+    }
+
+    #[test]
+    fn many_small_alerts_do_not_hold_back_a_serious_one() {
+        let mut th = Throttle::new();
+        let k = "chan";
+        let n = |trigger, severity, title: &str| Notification::new(trigger, severity, title, "");
+        for i in 0..5 {
+            th.admit_notification(&k, at(i), &n(Trigger::IncidentCreated, Severity::Medium, &format!("noise {i}")), W, 2);
+        }
+        assert!(!th.admit_notification(&k, at(6), &n(Trigger::IncidentCreated, Severity::High, "real"), W, 2).allowed);
+        assert!(th.admit_notification(&k, at(7), &n(Trigger::IncidentCreated, Severity::Critical, "a"), W, 2).allowed);
+        assert!(th.admit_notification(&k, at(8), &n(Trigger::AgentOffline, Severity::Medium, "b"), W, 2).allowed);
+        // They have a limit too.
+        assert!(!th.admit_notification(&k, at(9), &n(Trigger::IncidentCreated, Severity::Critical, "last"), W, 2).allowed);
+        // A state stored by an earlier version can still be read.
+        let mut old = serde_json::to_value(&th).unwrap();
+        for f in ["urgent", "worst"] {
+            old["lanes"][0][1].as_object_mut().unwrap().remove(f).unwrap();
+        }
+        serde_json::from_value::<Throttle<String>>(old).unwrap();
+        // The digest names the worst first.
+        let d = th.take_due_digests(at(400)).remove(0);
+        let names: Vec<&str> = d.worst.iter().map(|(_, t)| t.as_str()).collect();
+        assert_eq!(names, ["last", "real", "noise 2", "noise 3", "noise 4"]);
+        assert!(d.to_notification().body.contains("- critical: last\n- high: real"), "{}", d.to_notification().body);
     }
 
     #[test]

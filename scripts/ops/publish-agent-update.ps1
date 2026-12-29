@@ -24,7 +24,7 @@ param(
     [string] $Notes = ""
 )
 $ErrorActionPreference = "Stop"
-if (-not $env:ILIOS_API_TOKEN) { throw "set `$env:ILIOS_API_TOKEN (API token with updates:manage)" }
+if (-not $env:ILIOS_API_TOKEN) { throw "set `$env:ILIOS_API_TOKEN (API token whose scopes name updates:manage)" }
 $File = (Resolve-Path $File).Path
 $CaFile = (Resolve-Path $CaFile).Path
 $local = (Get-FileHash -Algorithm SHA256 $File).Hash.ToLower()

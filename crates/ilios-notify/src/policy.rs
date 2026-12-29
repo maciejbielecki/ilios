@@ -304,7 +304,8 @@ impl Dispatcher {
                         continue;
                     }
                 }
-                let adm = throttle.admit(&ch.id, now, n.severity, Duration::from_secs(u64::from(p.throttle_window_secs)), p.throttle_max);
+                let adm =
+                    throttle.admit_notification(&ch.id, now, n, Duration::from_secs(u64::from(p.throttle_window_secs)), p.throttle_max);
                 if let Some(d) = adm.digest {
                     let mut dp = mk(d.to_notification(), PlanDecision::Send, None);
                     dp.incident_id = None;

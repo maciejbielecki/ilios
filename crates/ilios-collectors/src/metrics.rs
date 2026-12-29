@@ -338,6 +338,10 @@ fn round2(v: f64) -> f64 {
     (v * 100.0).round() / 100.0
 }
 
+/// A disk that is raised already is raised again from here on: only then does
+/// it stop programs.
+const DISK_FULL: Threshold = Threshold { limit: 99.0, samples: 1, clear_below: Some(97.0) };
+
 /// Compare samples against thresholds and build alert events.
 fn threshold_events(tracker: &mut ThresholdTracker, cfg: &MetricsSettings, samples: &[MetricSample]) -> Vec<Event> {
     let mut evs = Vec::new();
@@ -353,7 +357,14 @@ fn threshold_events(tracker: &mut ThresholdTracker, cfg: &MetricsSettings, sampl
         };
         let Some(t) = t else { continue };
         let key = format!("{}{:?}", s.name, s.labels);
-        let Some(tr) = tracker.observe(&key, s.value, &t) else { continue };
+        let mut transition = tracker.observe(&key, s.value, &t);
+        if s.name == "disk.used_pct"
+            && t.limit < DISK_FULL.limit
+            && let Some(Transition::Raised) = tracker.observe(&format!("full {key}"), s.value, &DISK_FULL)
+        {
+            transition = Some(Transition::Raised);
+        }
+        let Some(tr) = transition else { continue };
         let mut ev = Event::new(ID, EventCategory::Application, "performance_anomaly")
             .field("metric", s.name.clone())
             .field("value", s.value)
@@ -570,7 +581,8 @@ event with `metrics[]`:
 When a value stays above `limit` for `samples` consecutive samples an
 `application/performance_anomaly` event with `fields.state = "raised"` is
 emitted **once**; when it drops below `clear_below` (default `limit - 5`) a
-`fields.state = "cleared"` event follows. Set a threshold to `null` to disable.
+`fields.state = "cleared"` event follows. A disk raises a second time at 99 %.
+The built-in rules `disk-almost-full` and `disk-full` make incidents of it. Set a threshold to `null` to disable.
 
 ## Requirements
 No privileges. Load average is not available on Windows. Disk I/O rates are
@@ -580,6 +592,22 @@ emitted only for disks for which the OS reports I/O counters.
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_disk_raises_again_when_it_is_full() {
+        let cfg = MetricsSettings::default();
+        let mut tr = ThresholdTracker::default();
+        let mut at = |v: f64| -> Vec<String> {
+            let s = [sample("disk.used_pct", v, "percent", &[("mount", "/")])];
+            threshold_events(&mut tr, &cfg, &s).iter().map(|e| format!("{} {}", e.fields["state"].as_str().unwrap(), e.severity)).collect()
+        };
+        assert_eq!(at(91.0), ["raised medium"]);
+        assert!(at(98.0).is_empty());
+        assert_eq!(at(99.5), ["raised high"]);
+        assert!(at(98.0).is_empty() && at(99.5).is_empty(), "no flood around the limit");
+        assert_eq!(at(50.0), ["cleared info"]);
+        assert_eq!(at(100.0), ["raised high"], "once, not twice");
+    }
 
     #[test]
     fn threshold_state_machine() {

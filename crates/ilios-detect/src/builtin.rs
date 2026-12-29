@@ -32,6 +32,8 @@ static BUILTIN: &[(&str, &str)] = rules![
     "common/db-login-failure-burst.yml",
     "common/db-privilege-change.yml",
     "common/db-sql-injection.yml",
+    "common/disk-almost-full.yml",
+    "common/disk-full.yml",
     "common/dns-suspicious-query.yml",
     "common/firewall-disabled.yml",
     "common/ilios-secret-access.yml",

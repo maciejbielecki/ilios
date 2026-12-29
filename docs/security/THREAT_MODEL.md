@@ -90,7 +90,7 @@ D denial of service, E elevation of privilege.
 | S | Agent impersonation | mTLS against the agent CA; identity only from the verified certificate; serial + fingerprint lookup (`grpc/link.rs`) | An attacker who copies `agent.key` from a host impersonates that agent until it is revoked or the certificate expires. |
 | T | Spoofed ids in events | `agent_id`, `system_id`, `os`, `host` overwritten from the agent record (`ingest/mod.rs`) | An agent can still send arbitrary event *content* for its own system (any module, category, action). |
 | T | Timestamp games | Future timestamps clamped and tagged; events older than retention rejected | Back-dated events inside the retention window are accepted and can confuse ordering. |
-| T | Malicious update | SHA-256 + Ed25519 over digest, version, OS, architecture and package type, key pinned at enrollment, older versions refused, rejected artifacts deleted (`ilios-agent/src/update.rs`) | Uploading and deleting updates needs `updates:manage`, held only by `admin` and not obtainable through token scopes (`api/agent_updates.rs`, `ilios-core/src/rbac.rs`). Whoever holds the database and the master key can still sign updates; see 4.11. |
+| T | Malicious update | SHA-256 + Ed25519 over digest, version, OS, architecture and package type, key pinned at enrollment, older versions refused, rejected artifacts deleted (`ilios-agent/src/update.rs`) | Uploading and deleting updates needs `updates:manage`, held only by `admin`, an upload in a session also needs a recent confirmation, and an API token the scope by name (`api/agent_updates.rs`, `ilios-core/src/rbac.rs`). Whoever holds the database and the master key can still sign updates; see 4.11. |
 | R | Agent denies sending | Events stored with the authenticated agent id; enroll and renew audited | — |
 | I | Traffic interception | TLS 1.2/1.3, mutual authentication | — |
 | D | Flooding by an agent | Batch limit (`ingest.max_batch_events`), event size limit, bounded pipeline queue with shedding (server-pipeline.md) | A compromised agent can still fill storage within those limits; shed batches are stored but not evaluated by detection. |
@@ -147,7 +147,7 @@ D denial of service, E elevation of privilege.
 | E/I | SSRF via threat lists and the advisory mirror (`rules:write`) | The same address filter as for channels, redirects not followed, sizes and times limited, checking a list and changing the mirror need a login session and are audited (`ilios-notify/src/download.rs`, `api/threat_lists.rs`, `api/osv_sync.rs`) | The same setting decides about private addresses, so by default an account with `rules:write` can make the server fetch from internal addresses. Checking a list shows up to 20 entries and 10 rejected lines (100 characters each) of the answer, and errors tell whether something answers there. |
 | S/T | Forged webhooks at the receiver | HMAC-SHA256 `X-Ilios-Signature` + `X-Ilios-Timestamp` | Replay protection depends on the receiver. |
 | I | SMTP downgrade | STARTTLS mandatory when configured; insecure AUTH needs `allow_insecure_auth` | — |
-| D | Alert storms | Throttle with digest, dedup; their state is stored in the database and survives a restart | A message that was being sent when the server stopped can arrive twice. |
+| D | Alert storms | Throttle with digest, slots of their own for critical alerts, dedup; their state is stored in the database and survives a restart | A message that was being sent when the server stopped can arrive twice. |
 
 ### 4.8 Plugin sandbox ⇄ host
 
@@ -174,7 +174,7 @@ D denial of service, E elevation of privilege.
 |---|---|---|
 | `viewer` | Read dashboards, systems, agents, events, incidents, rules, AI, integrations (masked), modules (secret settings masked), reports except `compliance_audit`, remediation | Reads all telemetry, including command lines if collected. |
 | `analyst` | Viewer + edit incidents, request AI analysis, write reports, propose remediation | Close or mark incidents false positive; trigger AI analyses that send (policy-filtered) data to configured providers. |
-| `operator` | Analyst + write systems, agents, enrollment, rules, AI providers and the non-egress AI policy, integrations, modules | Install and enable plugins signed by an already trusted signer. Add LLM providers and route tasks to them; mark a provider local only if its address is inside the network (no `trusted_endpoint`, no change of local-only mode or of the external/local data policies, which need `ai:egress`). Disable or edit detection rules and suppressions. Point notification channels at internal addresses. Cannot upload agent updates (`updates:manage`) or approve remediation. |
+| `operator` | Analyst + write systems, agents, enrollment, rules, AI providers and the non-egress AI policy, integrations, modules | Install and enable plugins signed by an already trusted signer. Add LLM providers and route tasks to them; mark a provider local only if its address is inside the network (no `trusted_endpoint`, no change of local-only mode or of the external/local data policies, which need `ai:egress`). Disable or edit detection rules and suppressions (not those about ILIOS itself). Point notification channels at internal addresses. Cannot upload agent updates (`updates:manage`) or approve remediation. |
 | `admin` | Everything, including `users:manage`, `settings:write`, `pki:manage`, `remediation:approve`, `updates:manage`, `ai:egress`, `audit:read` | Everything an operator can, plus agent updates (code execution on agents with `update.enabled = true`), trusted signers, AI egress decisions, remediation policies and approvals, users and roles. Approving one's own remediation proposal is refused while `remediation.require_distinct_approver` is on (default), but an administrator can turn it off or create a second account; both are audited. Cannot rewrite the audit chain through the API. |
 
 ### 4.11 Agent update trust chain
@@ -193,8 +193,8 @@ D denial of service, E elevation of privilege.
    an older version. Only root / Administrator can replace the key
    (`ilios-agent pin-update-key`).
 4. The update is offered at once to every enabled agent with the same `os`
-   and `arch` (and package type) whose version is lower; there is no staged
-   rollout (`grpc/link.rs`).
+   and `arch` (and package type) whose version is lower, or in stages when the
+   upload says so (`grpc/link.rs`, `rollouts.rs`).
 5. On the agent, `binary` packages are installed automatically while
    `[update] enabled = true` (default); `msi`/`deb`/`rpm` packages also need
    `allow_package_updates = true` (default `false`).
@@ -349,9 +349,11 @@ Each item states the risk plainly and what an operator can do about it.
     after a fresh enrollment; it pins the key of that enrollment.
 
 11. **Agent updates: mitigated, residual risk remains.** Upload and delete
-    need `updates:manage` (admin only, not grantable through token scopes);
+    need `updates:manage` (admin only; a token of an administrator only with this
+    scope), an upload in a session also a recent confirmation;
     test `agent_updates_need_admin_only_permission`. An upload is offered at
-    once to every matching agent (no staged rollout), and anyone with the
+    once to every matching agent unless it is rolled out in stages, one failing
+    computer stops the rollout of a small fleet, and anyone with the
     database and the master key can sign builds (4.11).
     *Operator:* keep the number of administrators small; monitor
     `agent_update.*` audit entries; set `update.enabled = false` where updates

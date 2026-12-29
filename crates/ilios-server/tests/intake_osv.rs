@@ -190,7 +190,10 @@ async fn broken_sources_and_permissions() {
     assert_eq!(analyst.put("/vulnerabilities/sync", json!({ "enabled": true })).await.0, StatusCode::FORBIDDEN);
 
     // a mirror with only the archive works; a damaged archive is reported
-    mirror.put("npm/all.zip", archive(&[advisory("GHSA-1", "2026-01-01T00:00:00Z", "npm", "left-pad", "2.0.0")], false));
+    // One advisory that the database refuses does not keep the others away.
+    sqlx::query("ALTER TABLE vulnerability_advisories ADD CONSTRAINT t CHECK (id <> 'BAD')").execute(&srv.state.db).await.unwrap();
+    let npm = ["BAD", "GHSA-1"].map(|id| advisory(id, "2026-01-01T00:00:00Z", "npm", "left-pad", "2.0.0"));
+    mirror.put("npm/all.zip", archive(&npm, false));
     let mut damaged = archive(&[advisory("PY-1", "2026-01-01T00:00:00Z", "PyPI", "x", "2.0.0")], false);
     damaged.truncate(damaged.len() - 30);
     mirror.put("PyPI/all.zip", damaged);
@@ -201,6 +204,7 @@ async fn broken_sources_and_permissions() {
     .await;
     let of = |v: &Value, n: &str| v["ecosystems"].as_array().unwrap().iter().find(|e| e["ecosystem"] == n).cloned().unwrap();
     assert_eq!(of(&v, "npm")["last_result"], "ok", "{v}");
+    assert_eq!((&of(&v, "npm")["last_counts"]["stored"], &of(&v, "npm")["last_counts"]["skipped"]), (&json!(1), &json!(1)), "{v}");
     assert!(of(&v, "PyPI")["last_error"].as_str().unwrap().contains("not a usable ZIP archive"), "{v}");
     assert!(of(&v, "Go")["last_error"].as_str().unwrap().contains("404"), "{v}");
     let c = serde_json::to_value(ilios_server::intake::components(&srv.state).await).unwrap();

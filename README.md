@@ -45,7 +45,7 @@ pinned internal CA and one-time tokens, mutual-TLS agent link, ingestion with
 idempotent at-least-once delivery, layered module configuration
 (global → system → agent) with ready-made collection profiles, staged agent
 updates, a syslog receiver for devices without an agent, a YAML detection-rule language (match, threshold,
-sequence, absence) with 60 built-in rules and import of Sigma rules, behaviour
+sequence, absence) with 62 built-in rules and import of Sigma rules, behaviour
 baselines, threat intelligence indicators and lists, OSV vulnerability matching against software
 inventory, incidents with timeline, comments, decisions and merge, a
 remediation catalog with mandatory human approval (including actions an agent

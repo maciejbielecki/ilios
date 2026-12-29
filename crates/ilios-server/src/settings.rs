@@ -263,8 +263,24 @@ impl Settings {
         Value::Object(out)
     }
 
-    /// Validate and persist; returns `(old, new)` values.
+    /// [`Settings::store`] outside of a transaction: the value applies at once.
     pub async fn set(
+        &self,
+        db: &mut sqlx::PgConnection,
+        key: &str,
+        value: &Value,
+        user: Option<Uuid>,
+    ) -> Result<(Value, Value), SettingsError> {
+        let (old, new) = self.store(db, key, value, user).await?;
+        if let Ok(mut m) = self.values.write() {
+            m.insert(key.to_string(), new.clone());
+        }
+        Ok((old, new))
+    }
+
+    /// Validate and persist; returns `(old, new)` values. The value applies
+    /// after [`Settings::reload`], which belongs after the commit.
+    pub async fn store(
         &self,
         db: &mut sqlx::PgConnection,
         key: &str,
@@ -283,9 +299,6 @@ impl Settings {
         .bind(user)
         .execute(db)
         .await?;
-        if let Ok(mut m) = self.values.write() {
-            m.insert(key.to_string(), v.clone());
-        }
         Ok((old, v))
     }
 }

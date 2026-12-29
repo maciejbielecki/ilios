@@ -47,6 +47,9 @@ pub struct UserRow {
     pub must_change_password: bool,
     pub last_login_at: Option<DateTime<Utc>>,
     pub created_at: DateTime<Utc>,
+    /// The login provider withdrew the access; nobody can log in.
+    #[sqlx(default)]
+    pub access_lost: bool,
 }
 
 impl UserRow {
@@ -56,13 +59,14 @@ impl UserRow {
             "id": self.id, "username": self.username, "email": self.email, "display_name": self.display_name,
             "role": self.role, "mfa_enabled": self.mfa_enabled, "disabled": self.disabled,
             "must_change_password": self.must_change_password, "last_login_at": self.last_login_at,
-            "created_at": self.created_at,
+            "created_at": self.created_at, "access_lost": self.access_lost,
         })
     }
 }
 
 pub const USER_COLUMNS: &str =
-    "id, username, email, display_name, role, mfa_enabled, disabled, must_change_password, last_login_at, created_at";
+    "id, username, email, display_name, role, mfa_enabled, disabled, must_change_password, last_login_at, created_at,
+     EXISTS (SELECT 1 FROM oidc_identities i WHERE i.user_id = users.id AND i.access_lost_at IS NOT NULL) AS access_lost";
 
 /// Username rules: 3–64 characters of `[A-Za-z0-9._@-]`.
 pub fn validate_username(u: &str) -> Result<String, ApiError> {
@@ -96,13 +100,22 @@ fn parse_role(r: &str) -> Result<Role, ApiError> {
 /// Advisory lock key serializing admin-count checks ("ILIOSADM").
 const ADMIN_LOCK: i64 = 0x494C_494F_5341_444D;
 
-/// Lock and count active administrators other than `except`.
+/// Lock and count administrators other than `except` who can still log in.
 pub(super) async fn other_active_admins(conn: &mut PgConnection, except: Uuid) -> Result<i64, sqlx::Error> {
     sqlx::query("SELECT pg_advisory_xact_lock($1)").bind(ADMIN_LOCK).execute(&mut *conn).await?;
-    sqlx::query_scalar("SELECT count(*) FROM users WHERE role = 'admin' AND NOT disabled AND id <> $1")
-        .bind(except)
-        .fetch_one(&mut *conn)
-        .await
+    sqlx::query_scalar(
+        "SELECT count(*) FROM users u WHERE role = 'admin' AND NOT disabled AND id <> $1
+            AND NOT EXISTS (SELECT 1 FROM oidc_identities i WHERE i.user_id = u.id AND i.access_lost_at IS NOT NULL)",
+    )
+    .bind(except)
+    .fetch_one(&mut *conn)
+    .await
+}
+
+/// [`load`] for a change that depends on what is there now.
+async fn load_locked(conn: &mut PgConnection, id: Uuid) -> ApiResult<UserRow> {
+    sqlx::query("SELECT 1 FROM users WHERE id = $1 FOR UPDATE").bind(id).execute(&mut *conn).await?;
+    load(conn, id).await
 }
 
 async fn load(conn: &mut PgConnection, id: Uuid) -> ApiResult<UserRow> {
@@ -230,6 +243,8 @@ struct PatchBody {
     display_name: Option<String>,
     disabled: Option<bool>,
     must_change_password: Option<bool>,
+    /// `true` lets somebody in again whose access the login provider withdrew.
+    restore_access: Option<bool>,
 }
 
 async fn update(
@@ -240,7 +255,7 @@ async fn update(
 ) -> ApiResult<impl IntoResponse> {
     auth.require_confirmed()?;
     let mut tx = st.db.begin().await?;
-    let cur = load(&mut tx, id).await?;
+    let cur = load_locked(&mut tx, id).await?;
     let role = b.role.as_deref().map(parse_role).transpose()?;
     let demote = cur.role == "admin" && role.is_some_and(|r| r != Role::Admin);
     let disable = cur.role == "admin" && b.disabled == Some(true) && !cur.disabled;
@@ -282,6 +297,22 @@ async fn update(
         }
         changes.insert("must_change_password".into(), json!(m));
     }
+    let restore = b.restore_access == Some(true) && cur.access_lost;
+    if restore {
+        changes.insert("restore_access".into(), json!(true));
+    }
+    if restore || role.is_some_and(|r| r.as_str() != cur.role) {
+        // From now on the groups at the login provider do not change it any
+        // more. Another role alone lets nobody in who had to leave.
+        sqlx::query(
+            "UPDATE oidc_identities SET role_from_provider = false,
+                    access_lost_at = CASE WHEN $2 THEN NULL ELSE access_lost_at END WHERE user_id = $1",
+        )
+        .bind(id)
+        .bind(restore)
+        .execute(&mut *tx)
+        .await?;
+    }
     let user: UserRow = sqlx::query_as(sqlf!(
         "UPDATE users SET role = $2, email = $3, display_name = $4, disabled = $5, must_change_password = $6, updated_at = now()
          WHERE id = $1 RETURNING {USER_COLUMNS}"
@@ -294,10 +325,6 @@ async fn update(
     .bind(b.must_change_password.unwrap_or(cur.must_change_password))
     .fetch_one(&mut *tx)
     .await?;
-    if role.is_some_and(|r| r.as_str() != cur.role) {
-        // from now on the groups at the login provider do not change it any more
-        sqlx::query("UPDATE oidc_identities SET role_from_provider = false WHERE user_id = $1").bind(id).execute(&mut *tx).await?;
-    }
     if b.disabled == Some(true) {
         session::revoke_all(&mut tx, id, None).await?;
         tokens::revoke_all(&mut tx, id, &[]).await?;
@@ -313,7 +340,7 @@ async fn update(
 async fn remove(auth: Authorized<perm::UsersManage>, State(st): State<AppState>, Path(id): Path<Uuid>) -> ApiResult<impl IntoResponse> {
     auth.require_confirmed()?;
     let mut tx = st.db.begin().await?;
-    let cur = load(&mut tx, id).await?;
+    let cur = load_locked(&mut tx, id).await?;
     if cur.role == "admin" && !cur.disabled && other_active_admins(&mut tx, id).await? == 0 {
         return Err(ApiError::conflict("last_admin", "the last active administrator cannot be deleted"));
     }
@@ -375,7 +402,7 @@ async fn reset_mfa(auth: Authorized<perm::UsersManage>, State(st): State<AppStat
     auth.require_confirmed()?;
     not_oneself(&auth, id, "POST /api/v1/auth/mfa/disable")?;
     let mut tx = st.db.begin().await?;
-    let cur = load(&mut tx, id).await?;
+    let cur = load_locked(&mut tx, id).await?;
     let n = passkeys::reset_mfa(&mut tx, id).await?;
     // Whoever is logged in could set up a second factor of their own now.
     let revoked = session::revoke_all(&mut tx, id, None).await?;

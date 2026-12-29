@@ -17,6 +17,19 @@ pub(crate) fn uuid_from(parts: &[&[u8]]) -> Uuid {
     uuid::Builder::from_random_bytes(b).into_uuid()
 }
 
+/// Longest text that is kept in memory for each entity, group or value.
+pub(crate) const KEPT_CHARS: usize = 512;
+
+/// `s` for the memory of an analysis. An agent decides how long its texts are;
+/// long ones are cut and told apart by a hash of the whole.
+pub(crate) fn kept(s: &str) -> std::borrow::Cow<'_, str> {
+    if s.len() <= KEPT_CHARS {
+        return s.into();
+    }
+    let head: String = s.chars().take(200).collect();
+    format!("{head}…{}", fingerprint(&[s])).into()
+}
+
 /// Short stable hex fingerprint of the given parts.
 pub(crate) fn fingerprint(parts: &[&str]) -> String {
     let mut h = Sha256::new();

@@ -194,8 +194,8 @@ certificates. Identities are cached per serial.
   requires the returned `ca_chain_pem` to contain the pinned CA, swaps the
   files atomically and reconnects. After a failure it retries after 1 hour.
 * Server: issues the certificate with the same rules as enrollment and audits
-  `agent.certificate_renew`. The previous certificate is not revoked; it stays
-  valid until it expires.
+  `agent.certificate_renew`. The certificate that asked stays valid until it
+  expires, in case the answer is lost; all older ones of the agent are revoked.
 
 Status file `docs/status/agent-core.md`: renewal on the server flag is
 verified; the agent-side 1/3 trigger is unit-tested only.

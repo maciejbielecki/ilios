@@ -157,6 +157,8 @@ Wait-Until "agent $version is connected, with a separate helper" 90 {
 # The server shows the level of both services together, and the helper has full rights. The log has that of the main service.
 $start = Select-String -Path "$data\agent\logs\agent.log" -Pattern "agent starting version=" | Select-Object -Last 1
 Assert ($start -and $start.Line -match "privilege=" -and $start.Line -notmatch "privilege=Full") "the main service does not claim administrator rights"
+$rights = (Get-ItemProperty "HKLM:\SYSTEM\CurrentControlSet\Services\ilios-agent").PSObject.Properties["RequiredPrivileges"]
+Assert ($rights -and "$($rights.Value)" -eq "SeChangeNotifyPrivilege") "the main service has no right to act as other users"
 Assert (@(Get-Agents)[0].id -eq $agentId) "it kept its identity"
 Assert (-not (Test-Path $reason)) "no failure reason is left behind"
 

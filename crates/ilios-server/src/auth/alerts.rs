@@ -24,8 +24,13 @@ use crate::state::AppState;
 
 /// Name of the system that carries the incidents (created with the first one).
 pub const SELF_SYSTEM: &str = "ILIOS server";
-/// Category of the incidents.
+/// Category of the incidents. People can change it: [`is_self`] and
+/// [`SELF_GROUP`] tell whether an incident is one of these.
 pub const SELF_CATEGORY: &str = "ilios_security";
+/// How the rule ids of the alerts begin.
+const SELF_RULE: &str = "ilios.self.";
+/// How the group keys of the incidents begin.
+pub const SELF_GROUP: &str = "ilios.self:";
 /// The same alert is not raised again for this long.
 const QUIET: Duration = Duration::from_secs(600);
 /// Failed logins of all accounts together within [`FAILURE_WINDOW_MINUTES`]
@@ -52,6 +57,12 @@ pub enum SelfAlert {
     UpdatePublished { version: String, os: String, package: String, by: String },
     /// The audit log was changed, or its newest entries are missing.
     AuditLogDamaged { detail: String },
+}
+
+/// Is this an alert about ILIOS itself? No suppression applies to it: whoever
+/// may write rules must not be able to hide an attack on the server.
+pub fn is_self(d: &Detection) -> bool {
+    d.rule_id.starts_with(SELF_RULE) && d.group_key.starts_with(SELF_GROUP)
 }
 
 struct Text {
@@ -160,7 +171,7 @@ pub fn raise(state: &AppState, alert: SelfAlert) {
 /// continues) an incident; the notification is stored together with it.
 pub async fn emit_incident(state: &AppState, alert: &SelfAlert) -> anyhow::Result<()> {
     let t = alert.text();
-    let group_key = format!("ilios.self:{}:{}", t.key, t.subject);
+    let group_key = format!("{SELF_GROUP}{}:{}", t.key, t.subject);
     let recent = state.ext.get::<Recent>().unwrap_or_else(|| {
         let r = Arc::new(Recent::default());
         state.ext.insert(r.clone());
@@ -183,7 +194,7 @@ pub async fn emit_incident(state: &AppState, alert: &SelfAlert) -> anyhow::Resul
     let det = Detection {
         id: Uuid::now_v7(),
         ts: Utc::now(),
-        rule_id: format!("ilios.self.{}", t.key),
+        rule_id: format!("{SELF_RULE}{}", t.key),
         rule_name: "ILIOS self-protection".into(),
         source: DetectionSource::Rule,
         severity: t.severity,

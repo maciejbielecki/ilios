@@ -38,11 +38,12 @@ pub struct TokenInfo {
 }
 
 /// Effective permissions: the role's permissions, intersected with `scopes`
-/// when scopes are set.
+/// when scopes are set. Publishing agent builds means running programs on every
+/// host, so a token must name that scope.
 pub fn effective_permissions(role: Role, scopes: &[String]) -> Vec<Permission> {
     let role_perms = role.permissions();
     if scopes.is_empty() {
-        return role_perms.to_vec();
+        return role_perms.iter().copied().filter(|p| *p != Permission::UpdatesManage).collect();
     }
     role_perms.iter().copied().filter(|p| scopes.iter().any(|s| s == p.as_str())).collect()
 }
@@ -120,5 +121,8 @@ mod tests {
             }
         }
         assert_eq!(effective_permissions(Role::Admin, &["updates:manage".into()]), vec![Permission::UpdatesManage]);
+        let all = effective_permissions(Role::Admin, &[]);
+        assert!(!all.contains(&Permission::UpdatesManage), "only by name");
+        assert_eq!(all.len() + 1, Role::Admin.permissions().len());
     }
 }

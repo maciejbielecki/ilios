@@ -217,7 +217,8 @@ pub async fn sync(state: &AppState, eco: &str) -> anyhow::Result<()> {
             }
             tx.commit().await?;
         }
-        Err(SyncError::Database(e)) => return Err(e.into()),
+        // The database is away or busy: nothing can be noted, and it is no fault of the source.
+        Err(SyncError::Database(e)) if !refused(&e) => return Err(e.into()),
         Err(e) => {
             tracing::warn!(ecosystem = eco, "OSV advisories not updated: {e}");
             let failures = row.try_get::<i32, _>("failures")?.saturating_add(1);
@@ -356,13 +357,45 @@ enum Item {
     Unusable,
 }
 
+/// Longer names of packages and ecosystems do not fit into an index.
+const MAX_NAME: usize = 512;
+
+/// Whether the database understood a statement and refused its content, so
+/// that repeating it is of no use. Other classes: connection (08), conflict
+/// (40), rights and transactions (25, 42), resources (53), operator (57),
+/// system (58), internal (XX).
+fn refused(e: &sqlx::Error) -> bool {
+    match e {
+        sqlx::Error::Database(d) => {
+            !d.code().is_some_and(|c| ["08", "25", "40", "42", "53", "55", "57", "58", "XX"].iter().any(|t| c.starts_with(t)))
+        }
+        sqlx::Error::Encode(_) => true,
+        _ => false,
+    }
+}
+
+/// PostgreSQL stores no NUL characters.
+fn without_nul(v: &mut Value) {
+    match v {
+        Value::String(s) if s.contains('\0') => s.retain(|c| c != '\0'),
+        Value::Array(a) => a.iter_mut().for_each(without_nul),
+        Value::Object(m) => m.values_mut().for_each(without_nul),
+        _ => {}
+    }
+}
+
 fn read_advisory(body: &[u8]) -> Item {
-    let Ok(v) = serde_json::from_slice::<Value>(body) else { return Item::Unusable };
+    let Ok(mut v) = serde_json::from_slice::<Value>(body) else { return Item::Unusable };
+    without_nul(&mut v);
     if v.get("withdrawn").is_some_and(|w| !w.is_null()) {
         let id = v.get("id").and_then(Value::as_str).filter(|id| id.len() <= MAX_ID);
         return id.map_or(Item::Unusable, |id| Item::Withdrawn(id.to_string()));
     }
     let Ok(mut a) = parse_osv_value(v) else { return Item::Unusable };
+    a.affected.retain(|p| p.name.len() <= MAX_NAME && p.ecosystem.len() <= MAX_NAME);
+    if a.id.is_empty() || a.id.len() > MAX_ID {
+        return Item::Unusable;
+    }
     for p in &mut a.affected {
         // the enumerated versions repeat what the ranges say, at many times the size
         if p.ranges.iter().any(|r| r.kind != RangeKind::Git && !r.events.is_empty()) {
@@ -405,7 +438,7 @@ fn event_text(e: &RangeEvent) -> &str {
 }
 
 /// What is stored in one transaction.
-#[derive(Default)]
+#[derive(Default, Clone)]
 struct Batch {
     advisories: Vec<Advisory>,
     withdrawn: Vec<String>,
@@ -447,6 +480,33 @@ impl<'a> Store<'a> {
 
     async fn flush(&mut self) -> Result<(), SyncError> {
         let batch = std::mem::take(&mut self.batch);
+        match self.store(batch.clone()).await {
+            Err(SyncError::Database(e)) if refused(&e) => tracing::warn!("a batch of advisories was refused, storing them one by one: {e}"),
+            r => return r,
+        }
+        // One of them must not keep all others away. When not one of many can
+        // be stored, it is not their content.
+        let (all, mut left_out) = (batch.advisories.len(), 0);
+        let single = batch.advisories.into_iter().map(|a| Batch { advisories: vec![a], ..Batch::default() });
+        let gone = Batch { withdrawn: batch.withdrawn, ..Batch::default() };
+        for b in single.chain([gone]) {
+            let id = b.advisories.first().map(|a| a.id.clone());
+            match (self.store(b).await, id) {
+                (Err(SyncError::Database(e)), Some(id)) if refused(&e) => {
+                    tracing::warn!("the advisory {id} cannot be stored and is left out: {e}");
+                    left_out += 1;
+                    if all > 1 && left_out == all {
+                        return Err(e.into());
+                    }
+                    self.done.skipped += 1;
+                }
+                (r, _) => r?,
+            }
+        }
+        Ok(())
+    }
+
+    async fn store(&mut self, batch: Batch) -> Result<(), SyncError> {
         let mut tx = self.state.db_work.begin().await?;
         let (stored, names) = vuln::store_changed(&mut tx, batch.advisories).await?;
         let gone = sqlx::query("DELETE FROM vulnerability_advisories WHERE id = ANY($1)")
@@ -531,6 +591,16 @@ mod tests {
         assert!((2..=5).contains(&large), "{large}");
         let id = "D".repeat(1_000_000);
         assert!(matches!(read_advisory(json!({ "id": id, "withdrawn": "2026-01-01T00:00:00Z" }).to_string().as_bytes()), Item::Unusable));
+    }
+
+    #[test]
+    fn what_the_database_cannot_store_is_removed() {
+        let doc = json!({ "id": "D-1", "summary": "a\u{0}b", "affected": [
+            { "package": { "ecosystem": "PyPI", "name": "x".repeat(5000) }, "versions": ["1"] },
+            { "package": { "ecosystem": "PyPI", "name": "b\u{0}" }, "versions": ["1"] } ] });
+        let Item::Advisory(a) = read_advisory(doc.to_string().as_bytes()) else { panic!() };
+        assert_eq!((a.summary.as_str(), a.affected.len(), a.affected[0].name.as_str()), ("ab", 1, "b"));
+        assert!(refused(&sqlx::Error::Encode("x".into())) && !refused(&sqlx::Error::PoolTimedOut));
     }
 
     #[test]

@@ -264,6 +264,19 @@ The migrations run at start. What behaves differently afterwards:
 * **Secrets that agents up to 0.1.3 stored unmasked** stay in the database until
   retention deletes the events. Change passwords that you find there.
 
+### Upgrading from 0.2.0 or older: publishing agent builds, login provider
+
+* **API tokens that publish or delete agent builds, or start, pause, continue or
+  give up a rollout, need the scope `updates:manage`.** A token without scopes
+  gets 403 there from now on. Create one with this scope for
+  `publish-agent-update.ps1`/`.sh`.
+* With `password_for_linked: false` a passkey no longer opens a linked account
+  either (administrators excepted), and people whose account the login provider
+  made cannot remove the link.
+* Disks above 90 % now open an incident, at 99 % one of high severity. The
+  agents report a disk when it passes the limit, so one that is full already
+  shows up after the next start of its agent.
+
 ### Upgrading from a build with the unkeyed audit chain
 
 Builds before the keyed audit chain hashed `audit_log` with plain SHA-256.

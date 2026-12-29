@@ -73,29 +73,17 @@ async fn set(
 ) -> ApiResult<impl IntoResponse> {
     guard(&auth, &key, &b.value)?;
     let mut tx = st.db.begin().await?;
-    let (old, new) = st.settings.set(&mut tx, &key, &b.value, Some(auth.user_id)).await.map_err(|e| match e {
+    let (old, new) = st.settings.store(&mut tx, &key, &b.value, Some(auth.user_id)).await.map_err(|e| match e {
         SettingsError::Unknown(_) => ApiError::not_found("setting"),
         SettingsError::Invalid { message, .. } => ApiError::validation("value", message),
         SettingsError::Db(e) => ApiError::from(e),
     })?;
-    let done: ApiResult<()> = async {
-        if key == "ingest.max_batch_events" {
-            // part of the configuration served to agents
-            crate::agents::config::bump_for_scope(&mut tx, crate::agents::config::Scope::Global, None).await?;
-        }
-        audit::append(&mut tx, &auth.audit("settings.update").target("setting", &key).details(json!({ "old": old, "new": new }))).await?;
-        tx.commit().await?;
-        Ok(())
+    if key == "ingest.max_batch_events" {
+        // part of the configuration served to agents
+        crate::agents::config::bump_for_scope(&mut tx, crate::agents::config::Scope::Global, None).await?;
     }
-    .await;
-    if let Err(e) = done {
-        // set() already updated the in-memory value; restore it from the database
-        if let Err(re) = st.settings.reload(&st.db).await {
-            tracing::warn!("settings reload after failed update: {re}");
-        }
-        return Err(e);
-    }
-    // make the committed value visible immediately (set() validated it; reload is authoritative)
+    audit::append(&mut tx, &auth.audit("settings.update").target("setting", &key).details(json!({ "old": old, "new": new }))).await?;
+    tx.commit().await?;
     st.settings.reload(&st.db).await?;
     if key.starts_with("notifications.") {
         super::notifications::reload(&st).await; // channels are built with these settings

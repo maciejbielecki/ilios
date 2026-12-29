@@ -92,7 +92,8 @@ What the admin-only permissions gate (from the route handlers in `crates/ilios-s
 | `ai:egress` | changing `local_only`, `external.*` or `local.*` through `PUT /ai/policy` or `PATCH /modules/ai.analysis`; setting `trusted_endpoint` on an LLM provider (section 8) |
 
 API token scopes are intersected with the owner's role, so a scoped token of a non-admin can never
-hold an admin-only permission.
+hold an admin-only permission. A token without scopes has all permissions of its owner except
+`updates:manage`, which has to be named.
 
 Other notable gates:
 
@@ -425,16 +426,22 @@ created automatically gets a name with a suffix when the plain one is taken.
 **Roles.** The role of an automatically created account follows the groups at every login. Once an
 administrator changes the role in ILIOS it stays as set. Linked accounts keep their ILIOS role. An
 administrator role comes only from an explicit line in the mapping and opens an incident for the
-other administrators. Somebody who left all mapped groups is refused with `mapped`. The last active
-administrator is never demoted.
+other administrators. Somebody who left all mapped groups is refused with `mapped`: at that login
+attempt (or when they confirm an open session at the provider) the account also loses its sessions and
+API tokens, and neither password nor passkey opens it until the groups are back, also when the provider
+is switched off or removed. Another role changes nothing about that. **Settings → Users** marks the
+account "No access" and has **Restore access**: from then on the role is set in ILIOS. On the server
+`ilios-server admin reset-password` does the same. The last administrator who can still log in is never
+demoted and keeps the other ways in. People whose account the provider
+made cannot remove the link themselves.
 
 **Removing people.** Disabling somebody at the provider stops new logins, but not a session that is
 open in ILIOS (at most `session_absolute_hours`), API tokens, passkeys or the ILIOS password. Disable
 the user in ILIOS as well.
 
 **When the provider is down** nobody can log in through it. Open sessions go on. Everybody with an
-ILIOS password or passkey uses that; with `password_for_linked: false` linked users wait, unless an
-administrator turns the setting or the provider off. Administrators can always use their password:
+ILIOS password or passkey uses that; with `password_for_linked: false` linked users wait (their
+passkeys do not work either), unless an administrator turns the setting or the provider off. Administrators can always use their password:
 keep at least one administrator with a password and second factor that work without the provider. If
 none is left, `ilios-server admin reset-password` (section 1.3) gives one a new password.
 
@@ -621,7 +628,8 @@ Publishing is reserved for administrators: uploading and deleting need `updates:
 only the `admin` role holds; listing needs `agents:read`. A published build runs on every matching
 agent that accepts updates, so this is code execution on monitored hosts. In the UI, the upload and
 delete controls are shown only to users with `updates:manage` (implemented; not yet verified in a
-browser).
+browser). Before an upload the console asks for the password again when the last confirmation is too
+old. An API token can publish only when its scopes name `updates:manage`; a token without scopes cannot.
 
 Trust chain: the server signs the SHA-256 of the file together with version, system, architecture and
 package type (context `ILIOS-UPDATE-V2`; for agents up to 0.1.3 also
@@ -677,7 +685,8 @@ agent version"), or choose **In stages** for one upload, and a build goes to a f
   reached undo or refuse the update, fail to install it, run more failed modules than before, or are
   not heard of for 45 minutes while the server was running. A computer marked as often switched off has
   three days to come back; until then the list says that it vanished. When two computers of a stage
-  vanish in the update, both count at once. With few computers one failure is enough. You get a `system_health`
+  vanish in the update, both count at once. With few computers one failure is enough, also a false one
+  from a computer that somebody else controls: look at it, then press **Continue**. You get a `system_health`
   notification with their names.
 - **Settings → Agent updates** shows each open rollout: its stage, how many computers updated, and the
   computers with a problem and why. Administrators can press **Pause**, **Continue** or **Give up**
@@ -1114,11 +1123,11 @@ detect:
     within: 15m
 ```
 
-### 5.3 Built-in rules (60)
+### 5.3 Built-in rules (62)
 
 Location: `crates/ilios-detect/rules/builtin/`. All are `match` rules unless marked otherwise.
 
-**Common (29)**
+**Common (31)**
 
 | Rule id | Severity |
 |---|---|
@@ -1143,6 +1152,8 @@ Location: `crates/ilios-detect/rules/builtin/`. All are `match` rules unless mar
 | `db-login-failure-burst` (threshold) | high |
 | `db-privilege-change` | medium |
 | `db-sql-injection` | high |
+| `disk-almost-full` (above the limit of `agent.metrics`, 90 %) | medium |
+| `disk-full` (99 %) | high |
 | `dns-suspicious-query` | medium |
 | `firewall-disabled` | high |
 | `ilios-secret-access` | critical |
@@ -1273,6 +1284,9 @@ How conditions match (`crates/ilios-detect/src/suppress.rs`):
 
 A suppressed detection is still stored, with `suppressed = true`. It does not open or update an
 incident.
+
+Alerts about ILIOS itself (`ilios.self.*`: attacks on logins, new administrators, published agent
+builds, a damaged audit log) are never suppressed, nor held back by a maintenance window.
 
 ### 5.7 Threat intelligence
 
@@ -1919,7 +1933,10 @@ Upgraded installations keep the policies they have.
 **Throttling:**
 
 - At most `throttle_max` messages per channel per sliding window of `throttle_window_secs`.
-- Excess alerts are counted and later sent as one digest ("Alerts suppressed").
+- Alerts of critical severity, computers going offline and `system_health` have `throttle_max` messages
+  of their own in each window, so many small alerts cannot hold them back.
+- Excess alerts are counted and later sent as one digest ("Alerts suppressed"), which names the five
+  most severe ones.
 - `0` in either field disables throttling.
 
 **Deduplication:**
